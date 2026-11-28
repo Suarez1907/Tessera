@@ -126,7 +126,7 @@ object DraftJudge {
             val reason = pair?.second ?: "Hakem yanıtında yer almadı; taslak olarak korundu."
             // Never allow LLM output to silently reject a protected core invariant.
             if (isProtectedInvariant(item) && verdict == DraftVerdict.REJECT) {
-                DraftDecision(item, DraftVerdict.PROMOTE, "ProofCarryingPatchGate çekirdek değişmezi koruması: silinemedi, korundu.")
+                DraftDecision(item, DraftVerdict.PROMOTE, "ProofCarryingPatchGate çekirdek değişmezi koruması aktif: korundu.")
             } else {
                 DraftDecision(item, verdict, reason)
             }
