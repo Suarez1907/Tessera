@@ -327,7 +327,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     private var architectOverride: ModelRef? = null
     private var architectThinkingOverride: String? = null
 
-    fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: ModelRef.parse(settings.architectModel) ?: singleRef()
+    /** In free-only mode, returns the first free model from [preferred] then the catalog; null if none. */
+    internal fun freeModelRef(preferred: String): ModelRef? {
+        ModelRef.parse(preferred)?.takeIf { Pricing.isFreeModel(it.model) && settings.keyFor(it.provider).isNotBlank() }?.let { return it }
+        return settings.modelCatalog.asSequence()
+            .mapNotNull { ModelRef.parse(it) }
+            .firstOrNull { Pricing.isFreeModel(it.model) && settings.keyFor(it.provider).isNotBlank() }
+    }
+
+    fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: run {
+        if (settings.freeOnlyMode) freeModelRef(settings.freeArchitectModel) ?: ModelRef.parse(settings.architectModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
+        else ModelRef.parse(settings.architectModel) ?: singleRef()
+    }
     fun lockedArchitectRef() = ModelRef.parse(settings.architectModel) ?: singleRef()
     fun architectThinking() = architectThinkingOverride ?: settings.thinkingArchitect
     fun editorRef() = modelOverride ?: roleOverrides["editor"] ?: ModelRef.parse(settings.editorModel) ?: singleRef()
