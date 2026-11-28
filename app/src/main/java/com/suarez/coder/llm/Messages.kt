@@ -96,6 +96,12 @@ data class CallOptions(
     val cachedContent: String? = null,
     /** Sampling temperature (several candidates of the same edit differ); null = the model's default. */
     val temperature: Double? = null,
+    /** Nucleus sampling top_p from ModelPresetRegistry when supported by the model. */
+    val topP: Double? = null,
+    /** Explicit parallel_tool_calls toggle when tools are present and supported by the model. */
+    val parallelToolCalls: Boolean? = null,
+    /** Explicit reasoning token budget when ThinkingMode.BUDGET_TOKENS is active. */
+    val reasoningMaxTokens: Int? = null,
     /** Live cut. Null keeps the existing non-streaming request. */
     val watchdog: MidStreamWatchdog? = null,
     /** OpenRouter: ask the router to prefer the cheaper provider. Ignored when false. */

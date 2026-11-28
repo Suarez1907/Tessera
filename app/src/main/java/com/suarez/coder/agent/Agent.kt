@@ -351,16 +351,34 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         com.suarez.coder.cost.CacheTtlTracker.label(hitPercent, cacheTtl.view(cacheProviderKey(), now))
     fun mainRef() = if (settings.architectMode) architectRef() else singleRef()
 
-    fun client(ref: ModelRef): LlmClient = when (ref.provider) {
-        Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
-        Provider.DEEPSEEK -> OpenAiCompatClient("DeepSeek", settings.deepseekBaseUrl, settings.deepseekKey, ref.model)
-        Provider.OPENROUTER -> OpenAiCompatClient("OpenRouter", OpenRouterCatalog.BASE_URL, settings.openrouterKey, ref.model,
-            vision = openRouterModels()[ref.model]?.vision == true,
-            reasoning = openRouterModels()[ref.model]?.reasoning == true,
-            json = openRouterModels()[ref.model]?.json == true,
-            openRouter = true,
-            cacheControl = OpenRouterCatalog.needsCacheControl(ref.model),
-            extraHeaders = mapOf("X-Title" to "Coder"))
+    fun client(ref: ModelRef): LlmClient {
+        val preset = if (settings.modelPresetsEnabled) settings.presetFor(ref.model) else null
+        return when (ref.provider) {
+            Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
+            Provider.DEEPSEEK -> OpenAiCompatClient(
+                "DeepSeek",
+                settings.deepseekBaseUrl,
+                settings.deepseekKey,
+                ref.model,
+                reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
+                json = preset?.supportsStrictJson ?: true,
+            )
+            Provider.OPENROUTER -> {
+                val meta = openRouterModels()[ref.model]
+                OpenAiCompatClient(
+                    "OpenRouter",
+                    OpenRouterCatalog.BASE_URL,
+                    settings.openrouterKey,
+                    ref.model,
+                    vision = meta?.vision == true,
+                    reasoning = meta?.reasoning ?: (preset != null && preset.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE),
+                    json = meta?.json ?: (preset?.supportsStrictJson == true),
+                    openRouter = true,
+                    cacheControl = (preset?.needsExplicitCacheBreakpoints() == true) || OpenRouterCatalog.needsCacheControl(ref.model),
+                    extraHeaders = mapOf("X-Title" to "Coder"),
+                )
+            }
+        }
     }
 
     private var orMetaRaw: String? = null
@@ -743,7 +761,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         jsonMode: Boolean,
         temperature: Double? = null,
     ): ChatMessage.Assistant {
-        val maxOut = learnedMaxOut(role, maxOutConfigured)
+        val preset = if (settings.modelPresetsEnabled) settings.presetFor(ref.model) else null
+        val rawMaxOut = learnedMaxOut(role, maxOutConfigured)
+        val maxOut = if (preset != null && rawMaxOut != null) rawMaxOut.coerceAtMost(preset.maxOutputTokens) else rawMaxOut
+        val effThinking = preset?.effectiveThinking(role, thinking) ?: thinking
+        val effTemp = if (preset != null) preset.effectiveTemperature(role, temperature) else temperature
+        val effTopP = preset?.effectiveTopP()
         beforeCall?.invoke()
         checkBudget(history, ui)
         val client = client(ref)
@@ -769,15 +792,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 proseGuard = watchdogProse && role in setOf("agent", "editor", "escalation"),
                 diffToolAvailable = toolSpecs.any { it.name == "github_apply_diff" },
                 largeFiles = large,
+                proseLimit = preset?.watchdogProseLimit ?: com.suarez.coder.llm.MidStreamWatchdog.PROSE_LIMIT,
             )
         } else null
         var opts = CallOptions(
-            thinkingLevel = thinking?.takeIf { it != "minimal" },
+            thinkingLevel = effThinking?.takeIf { it != "minimal" },
             maxOutputTokens = maxOut,
-            minimalThinking = thinking == "minimal",
+            minimalThinking = effThinking == "minimal",
             serviceTier = tier,
             jsonMode = jsonMode,
-            temperature = temperature,
+            temperature = effTemp,
+            topP = effTopP,
+            parallelToolCalls = if (toolSpecs.isNotEmpty()) preset?.supportsParallelToolCalls else null,
+            reasoningMaxTokens = if (preset?.thinkingMode == com.suarez.coder.llm.ThinkingMode.BUDGET_TOKENS) preset.reasoningMaxTokens else null,
             watchdog = dog,
             priceSort = economic.supported && economic.priceSort,
         )

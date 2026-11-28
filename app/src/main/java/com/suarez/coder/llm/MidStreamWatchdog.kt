@@ -12,6 +12,7 @@ class MidStreamWatchdog(
     /** Files already in context that are longer than [LARGE_FILE_LINES]. */
     val largeFiles: Map<String, String> = emptyMap(),
     val enabled: Boolean = true,
+    val proseLimit: Int = PROSE_LIMIT,
 ) {
     enum class Reason(val label: String) {
         REPEAT("tekrar"),
@@ -53,7 +54,7 @@ class MidStreamWatchdog(
             return false
         }
         prose += delta.length
-        return prose > PROSE_LIMIT
+        return prose > proseLimit
     }
 
     private fun rewrite(text: String): Boolean {
