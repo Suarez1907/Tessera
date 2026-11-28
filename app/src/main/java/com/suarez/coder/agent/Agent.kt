@@ -340,6 +340,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             .firstOrNull { Pricing.isFreeModel(it.model) && settings.keyFor(it.provider).isNotBlank() }
     }
 
+    // free-only resolution helpers
     fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: run {
         if (settings.freeOnlyMode) freeModelRef(settings.freeArchitectModel) ?: ModelRef.parse(settings.architectModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
         else ModelRef.parse(settings.architectModel) ?: singleRef()
