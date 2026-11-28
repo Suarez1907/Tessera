@@ -119,6 +119,11 @@ class Settings(context: Context) {
     val currentModel: String
         get() = modelFor(provider)
 
+    /** Optional judge model for evaluating DRAFT rules/antibodies. Blank falls back to [currentModel]; never touches architectModel. */
+    var draftJudgeModel: String
+        get() = str("draft_judge_model")
+        set(v) = put("draft_judge_model", v.trim())
+
     private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
     private fun putBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
 

@@ -394,6 +394,8 @@ private fun ArchitectPage(vm: ChatViewModel) {
         }
         TextSetting("Ucuz sınıflandırma modeli", s.routerModel, mono = true, placeholder = "boş = otomatik",
             info = "Yerel kural emin olamazsa ve Decision 1 kullanılamazsa tek kelimelik sınıflandırma yapan model (sağlayıcı/model).") { s.routerModel = it }
+        TextSetting("Hakem modeli (taslak kurallar)", s.draftJudgeModel, mono = true, placeholder = "boş = mevcut model",
+            info = "Taslak (DRAFT) kural ve antikorları değerlendirir. Boşsa aktif model kullanılır; Mimar modelini değiştirmez.") { s.draftJudgeModel = it }
     }
 }
 
