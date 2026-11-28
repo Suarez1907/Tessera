@@ -656,6 +656,21 @@ class Settings(context: Context) {
         }
         set(v) = prefs.edit().putBoolean("pre_push_gate", v).apply()
 
+    /** Automatically sync SKILL.md files from the user's GitHub starred repositories. */
+    var autoSyncStarredSkills: Boolean
+        get() = bool("auto_sync_starred_skills", true)
+        set(v) = putBool("auto_sync_starred_skills", v)
+
+    /** Cached ETag for GET /user/starred?sort=created&direction=desc (304 = zero quota). */
+    var starredSkillsEtag: String
+        get() = str("starred_skills_etag")
+        set(v) = put("starred_skills_etag", v)
+
+    /** Epoch millis of the last starred-skills sync attempt. */
+    var starredSkillsLastSyncAt: Long
+        get() = prefs.getLong("starred_skills_last_sync_at", 0L)
+        set(v) = prefs.edit().putLong("starred_skills_last_sync_at", v).apply()
+
     // ---- Selected context files ----
 
     var contextRepo: String
