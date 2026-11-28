@@ -345,7 +345,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (settings.freeOnlyMode) freeModelRef(settings.freeArchitectModel) ?: ModelRef.parse(settings.architectModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
         else ModelRef.parse(settings.architectModel) ?: singleRef()
     }
-    fun lockedArchitectRef() = ModelRef.parse(settings.architectModel) ?: singleRef()
+    fun lockedArchitectRef() = if (settings.freeOnlyMode) architectRef() else ModelRef.parse(settings.architectModel) ?: singleRef()
     fun architectThinking() = architectThinkingOverride ?: settings.thinkingArchitect
     fun editorRef() = modelOverride ?: roleOverrides["editor"] ?: run {
         if (settings.freeOnlyMode) freeModelRef(settings.freeEditorModel) ?: ModelRef.parse(settings.editorModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
@@ -870,7 +870,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         local.route.name, local.route != Route.COMPLEX_ARCHITECT)
                 } else {
                     var decisionError: String? = null
-                    if (settings.useDecision1 && decisionProviders().isNotEmpty()) {
+                    if (settings.useDecision1 && !settings.freeOnlyMode && decisionProviders().isNotEmpty()) {
                         val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) }
                         val d = router.route(request.text, recentContext(history), repo, context.ref, context.hasManualFiles)
                         if (d.fallbackReason == null) {
