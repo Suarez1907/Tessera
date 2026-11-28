@@ -62,6 +62,17 @@ object Pricing {
             m.startsWith("gemini-3.5-flash-lite") || m.startsWith("gemini-3.1-flash-lite") || m.startsWith("gemini-3-flash")
     }
 
+    /**
+     * True when the model costs nothing: an OpenRouter `:free` variant, or a known model whose
+     * published per-token price is zero. Unknown models count as paid (safe default).
+     */
+    fun isFreeModel(modelId: String): Boolean {
+        val raw = modelId.lowercase().trim().removePrefix("openrouter/").removePrefix("gemini/").removePrefix("deepseek/")
+        if (raw.endsWith(":free")) return true
+        val p = lookupTable(raw) ?: return false
+        return p.input == 0.0 && p.output == 0.0
+    }
+
     /** True when the price comes from the published table (not a guess). */
     fun isKnown(model: String) = lookupTable(model) != null
 
