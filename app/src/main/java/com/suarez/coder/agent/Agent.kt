@@ -97,6 +97,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.architecturalImmunity(changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
+            guards.proofGate(repo, branch, changes)
         }
         tools.beforeWrite = { repo, branch -> guards.checkpoint(repo, branch) }
         tools.afterCommit = { repo, result, paths, newFiles ->

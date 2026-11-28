@@ -220,6 +220,11 @@ class Settings(context: Context) {
         get() = bool("output_diet_enabled", true)
         set(v) = putBool("output_diet_enabled", v)
 
+    /** Faz 9 Kademe 0: kırmızı CI'da deterministik ($0) onarım tarifi üretilsin mi. */
+    var tier0RepairHook: Boolean
+        get() = bool("tier0_repair_hook", true)
+        set(v) = putBool("tier0_repair_hook", v)
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

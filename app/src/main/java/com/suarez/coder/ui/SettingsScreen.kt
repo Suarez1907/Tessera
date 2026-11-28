@@ -358,6 +358,20 @@ private fun ArchitectPage(vm: ChatViewModel) {
     }
 
     Group {
+        Title("Faz 7–9 canlı bağlantılar", "Hepsi modele ek çağrı yapmadan ya da yalnızca normal turda çalışır. Kapalıyken ilgili kapı/harfiyat devre dışı kalır; Mimar modeli ve sabit sistem öneki değişmez.")
+        SwitchSetting("Değişmez kapısı", ".coder/invariants.json commit öncesi ($0)", s.architecturalImmunityEnabled,
+            "Kanıt taşıyan yama kapısı: commit'ten önce tüm değişmezler doğrulanır, biri kırılırsa commit durur ve sohbete monokrom bir uyarı düşer.") { s.architecturalImmunityEnabled = it }
+        SwitchSetting("Kademe 0 onarım kancası", "$0 mekanik onarım tarifi", s.tier0RepairHook,
+            "Kırmızı CI'da derleyici hataları mekanikse (eksik import, @OptIn, val→var, çift import) model çağrısı yapmadan deterministik tarif eklenir.") { s.tier0RepairHook = it }
+        SwitchSetting("Çıktı diyeti", "Sıkı max_tokens + düşünme tavanı", s.outputDietEnabled,
+            "Zorluğa göre düşünme bütçesi ve hedef satır sayısına göre sıkı çıktı tavanı; yalnızca kesilmede bir kez 2x genişler.") { s.outputDietEnabled = it }
+        SwitchSetting("Spekülatif ön-getirme", "İlk turdan önce bağlam hazır", s.speculativePrefetchEnabled,
+            "Kullanıcı yazarken repo haritası ve sık dosyalar önceden hazırlanır; ilk yanıt gecikmesi kısalır.") { s.speculativePrefetchEnabled = it }
+        SwitchSetting("Sıfır maliyet şelalesi", "Ücretsiz kota → ucuz → ücretli", s.zeroCostWaterfallEnabled,
+            "İstek önce ücretsiz kota ve yerel Tier-0'a, sonra ucuz modele, en son ücretli modele gider.") { s.zeroCostWaterfallEnabled = it }
+    }
+
+    Group {
         Title("Orkestratör", "Yalnızca Mimar'a giden (çok dosyalı) işlerde kullanılır. Kapalı: normal akış, ek çağrı yok. " +
             "Hafif Sıralı: plan → alt görevler sırayla, her biri ayrı commit. Tam: plan → dosyaları çakışmayan işçiler paralel → " +
             "İnceleyici → tek commit. Sohbet ekranındaki kontrol panelinden görev başına değiştirilebilir.")
