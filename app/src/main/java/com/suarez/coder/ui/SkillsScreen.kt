@@ -108,7 +108,43 @@ fun SkillsPage(vm: ChatViewModel) {
     var deleting by remember { mutableStateOf<Skill?>(null) }
     var importing by remember { mutableStateOf(false) }
     var warnings by remember { mutableStateOf<Pair<String, List<com.suarez.coder.skills.SkillSafety.Finding>>?>(null) }
+    var expandedSkill by remember { mutableStateOf<String?>(null) }
+    @Suppress("UNUSED_VARIABLE") val sv = vm.settingsVersion
+    val autoSync = vm.settings.autoSyncStarredSkills
+    val lastSyncAt = vm.settings.starredSkillsLastSyncAt
+    val lastSyncLabel = remember(lastSyncAt) {
+        if (lastSyncAt <= 0L) "Son eşitleme: henüz yapılmadı"
+        else "Son eşitleme: " + java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastSyncAt))
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        MonoCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("GitHub Yıldızlılarını Otomatik Eşitle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong)
+                    Text(lastSyncLabel, style = Mono.tiny, color = weak)
+                }
+                Switch(
+                    checked = autoSync,
+                    onCheckedChange = { vm.setAutoSyncStarredSkills(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.surface, checkedTrackColor = strong,
+                        uncheckedThumbColor = weak, uncheckedTrackColor = MaterialTheme.colorScheme.surface, uncheckedBorderColor = line,
+                    ),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.syncStarredSkillsNow() },
+                    enabled = !vm.starredSyncBusy,
+                    border = BorderStroke(1.dp, line),
+                ) {
+                    Icon(Icons.Outlined.Refresh, null, tint = strong, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (vm.starredSyncBusy) "Eşitleniyor…" else "Şimdi Eşitle", style = Mono.small, color = strong)
+                }
+                vm.skillsStatus?.let { Text(it, style = Mono.tiny, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
+            }
+        }
         MonoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Yetenekler", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong, modifier = Modifier.weight(1f))
@@ -121,19 +157,21 @@ fun SkillsPage(vm: ChatViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = weak)
             if (vm.skills.isEmpty()) Text("Yetenek yok.", style = MaterialTheme.typography.bodySmall, color = weak)
             vm.skills.forEach { s ->
-                Column {
+                val isExpanded = expandedSkill == s.name
+                val originRepo = s.origin?.takeIf { !it.startsWith("evolution:") }?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                Column(Modifier.fillMaxWidth().clickable { expandedSkill = if (isExpanded) null else s.name }.padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("/" + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
                                 Tag(s.source.label)
                                 s.workflow?.let { Tag("bulut: $it") }
-                                if (s.origin?.startsWith("evolution:") == true) Tag("öz-gelişim önerisi") else if (s.origin != null) Tag("GitHub")
+                                if (s.origin?.startsWith("evolution:") == true) Tag("öz-gelişim önerisi") else if (originRepo != null) Tag(originRepo)
                                 if (s.hasScripts) Tag("betik içerir")
                                 val findings = remember(s) { if (s.origin != null) com.suarez.coder.skills.SkillSafety.scan(s) else emptyList() }
                                 if (findings.isNotEmpty()) Box(Modifier.clickable { warnings = s.name to findings }) { Tag("uyarı ${findings.size}") }
                             }
-                            Text(s.description, style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(s.description, style = MaterialTheme.typography.bodySmall, color = weak, maxLines = if (isExpanded) 6 else 2, overflow = TextOverflow.Ellipsis)
                         }
                         if (s.origin != null && !s.origin.startsWith("evolution:")) IconButton(onClick = { vm.updateSkill(s.name) }) { Icon(Icons.Outlined.Refresh, "Kaynaktan güncelle", tint = weak) }
                         if (s.source != Skill.Source.REPO) {
@@ -143,6 +181,12 @@ fun SkillsPage(vm: ChatViewModel) {
                         Switch(checked = s.enabled, onCheckedChange = { vm.setSkillEnabled(s.name, it) }, colors = SwitchDefaults.colors(
                             checkedThumbColor = MaterialTheme.colorScheme.surface, checkedTrackColor = strong,
                             uncheckedThumbColor = weak, uncheckedTrackColor = MaterialTheme.colorScheme.surface, uncheckedBorderColor = line))
+                    }
+                    if (isExpanded) {
+                        HorizontalDivider(color = line, modifier = Modifier.padding(vertical = 6.dp))
+                        val preview = s.body.trim().take(320).ifBlank { "(İçerik yok)" }
+                        Text("Kullanım: /${s.name} · load_skill(\"${s.name}\")", style = Mono.tiny, color = strong)
+                        Text(preview + if (s.body.trim().length > 320) "…" else "", style = Mono.tiny, color = weak, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
             }

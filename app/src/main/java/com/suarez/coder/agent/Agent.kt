@@ -571,6 +571,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (settings.docsLookup) runCatching { requestContext.dependencies() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
             parts += "DEPENDENCIES (versions the project uses; write code for these, check unsure APIs with lookup_docs):\n" + it.joinToString(", ")
         }
+        // Deterministic, KV-cache-friendly skill catalog for every model (Architect, Executor, single agent, Free-Only).
+        tools.skills?.all(tools.activeRepo())?.let { com.suarez.coder.skills.SkillCatalogPrompt.build(it) }?.let { parts += it }
         if (kind == "architect") architectHasMap = hasMap
         // No date in the prefix: an identical snapshot stays cacheable across days.
         val text = if (parts.isEmpty()) null else

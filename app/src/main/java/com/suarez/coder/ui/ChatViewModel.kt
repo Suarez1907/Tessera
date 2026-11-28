@@ -591,9 +591,53 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var skillsStatus by mutableStateOf<String?>(null)
         private set
+    var starredSyncBusy by mutableStateOf(false)
+        private set
 
     // Kotlin runs initializers in source order: this must come after the skill state above.
-    init { refreshSkills() }
+    init {
+        refreshSkills()
+        com.suarez.coder.skills.StarredSkillSyncWorker.schedule(getApplication(), settings.autoSyncStarredSkills)
+    }
+
+    fun setAutoSyncStarredSkills(enabled: Boolean) {
+        settings.autoSyncStarredSkills = enabled
+        settingsVersion++
+        com.suarez.coder.skills.StarredSkillSyncWorker.schedule(getApplication(), enabled)
+    }
+
+    fun syncStarredSkillsNow() {
+        val repo = agent.tools.skills ?: return
+        if (starredSyncBusy) return
+        if (settings.githubToken.isBlank()) {
+            skillsStatus = "GitHub token gerekli."
+            return
+        }
+        starredSyncBusy = true
+        skillsStatus = "Yıldızlı repolar eşitleniyor…"
+        viewModelScope.launch {
+            val res = runCatching {
+                withContext(Dispatchers.IO) {
+                    com.suarez.coder.skills.StarredSkillWatcher.create(settings, agent.tools.github, repo).sync(force = true)
+                }
+            }
+            skillsStatus = res.fold(
+                onSuccess = { r ->
+                    when {
+                        r.notModified -> "Değişiklik yok (304)."
+                        r.added.isEmpty() && r.skippedUnsafe.isEmpty() -> "Yeni yetenek bulunamadı (${r.scannedRepos} repo tarandı)."
+                        else -> "Eşitlendi: +${r.added.size} yeni" +
+                            (if (r.skippedUnsafe.isNotEmpty()) " · ${r.skippedUnsafe.size} güvensiz atlandı" else "") +
+                            " (${r.scannedRepos} repo)"
+                    }
+                },
+                onFailure = { "Eşitleme hatası: ${it.message?.take(120)}" },
+            )
+            starredSyncBusy = false
+            settingsVersion++
+            refreshSkills()
+        }
+    }
 
     // ---- Importing skills from GitHub (starred repositories or a link) ----
 
