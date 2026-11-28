@@ -67,4 +67,25 @@ class LogFilterTest {
         assertTrue("Should contain manifest not found", result.contains("manifest not found"))
         assertFalse("Should not contain fallback header", result.contains("(Belirgin hata satırı bulunamadı; logun son 40 satırı)"))
     }
+
+    @Test
+    fun testKotlinCompilerErrorsAreExtracted() {
+        val log = """
+            e: file:///dummy.kt:10: Overload resolution ambiguity between candidates: fun <T> Array<out T>.isNotEmpty(): Boolean
+            e: file:///dummy.kt:10: Cannot infer type for this parameter. Please specify it explicitly.
+            e: file:///dummy.kt:10: Cannot infer type for type parameter 'T'. Specify it explicitly.
+            e: file:///dummy.kt:10: Type 'State<Float>' has no method 'getValue(Nothing?, KProperty0<*>)', so it cannot serve as a delegate.
+            e: file:///dummy.kt:10: None of the following candidates is applicable because of a receiver type mismatch: fun <T> Collection<T>.isNotEmpty(): Boolean
+            e: file:///dummy.kt:10: Argument type mismatch: actual type is 'TweenSpec<uninferred T>', but 'InfiniteRepeatableSpec<Float>' was expected.
+        """.trimIndent()
+
+        val result = LogFilter.extract(log)
+
+        assertFalse("Should not contain fallback header", result.contains("(Belirgin hata satırı bulunamadı"))
+        assertTrue("Should contain Overload resolution ambiguity", result.contains("Overload resolution ambiguity"))
+        assertTrue("Should contain Cannot infer type", result.contains("Cannot infer type"))
+        assertTrue("Should contain has no method", result.contains("has no method"))
+        assertTrue("Should contain receiver type mismatch", result.contains("receiver type mismatch"))
+        assertTrue("Should contain Argument type mismatch", result.contains("Argument type mismatch"))
+    }
 }
