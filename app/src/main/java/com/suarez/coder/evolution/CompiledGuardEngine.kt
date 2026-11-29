@@ -173,13 +173,14 @@ class CompiledGuardEngine(private val file: File? = null) {
                 if (sym != null && sym !in COMMON_IDENTIFIERS) {
                     val id = "unresolved_${sym.lowercase()}"
                     if (id !in guards) {
+                        val esc = Regex.escape(sym)
                         val g = CompiledGuard(
                             id = id,
                             kind = GuardKind.FORBIDDEN_ADDED_REGEX,
                             repoScope = gen.repo.ifBlank { "*" },
                             pathGlob = "*.kt",
-                            pattern = "\\b${Regex.escape(sym)}\\b",
-                            triggerRegex = "(fun|class|object|val|var|import)\\s+.*\\b${Regex.escape(sym)}\\b",
+                            pattern = "\\b$esc\\b",
+                            triggerRegex = "(\\bfun\\s+(?:<[^>]+>\\s+)?(?:[A-Za-z0-9_<>?]+\\.)?$esc\\b|\\b(?:class|interface|object|typealias|val|var)\\s+$esc\\b|^\\s*import\\s+[\\w.]*\\b$esc\\b)",
                             message = "`$sym` sembolü önceki ${gen.occurrences} CI derlemesinde tanımsız referans hatası üretti; tanımını veya import'unu aynı commit'e ekleyin.",
                             blocking = true,
                             sourceGenomeId = gen.genomeId,
@@ -267,7 +268,7 @@ class CompiledGuardEngine(private val file: File? = null) {
                 GuardKind.FORBIDDEN_ADDED_REGEX -> {
                     if (g.pattern.isBlank()) continue
                     val re = runCatching { Regex(g.pattern) }.getOrNull() ?: continue
-                    val defRe = g.triggerRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it) }.getOrNull() }
+                    val defRe = g.triggerRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it, RegexOption.MULTILINE) }.getOrNull() }
                     val definedInCommit = defRe != null && changes.any { (_, _, a) -> a != null && defRe.containsMatchIn(a) }
                     if (definedInCommit) continue
                     for ((path, before, after) in changes) {
