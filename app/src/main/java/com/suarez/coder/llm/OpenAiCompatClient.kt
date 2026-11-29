@@ -78,10 +78,16 @@ class OpenAiCompatClient(
             .put("messages", buildMessages(system, history))
         options.maxOutputTokens?.let { body.put("max_tokens", it) }
         options.temperature?.let { body.put("temperature", it) }
+        options.topP?.let { body.put("top_p", it) }
         if (openRouter) body.put("usage", JSONObject().put("include", true))
         if (json && options.jsonMode && tools.isEmpty()) body.put("response_format", JSONObject().put("type", "json_object"))
-        if (reasoning) OpenRouterCatalog.effortFor(options.thinkingLevel, options.minimalThinking)?.let {
-            body.put("reasoning", JSONObject().put("effort", it))
+        if (reasoning) {
+            val effort = OpenRouterCatalog.effortFor(options.thinkingLevel, options.minimalThinking)
+            if (effort != null) {
+                body.put("reasoning", JSONObject().put("effort", effort))
+            } else if (options.reasoningMaxTokens != null && options.reasoningMaxTokens > 0) {
+                body.put("reasoning", JSONObject().put("max_tokens", options.reasoningMaxTokens))
+            }
         }
         if (tools.isNotEmpty()) {
             val arr = JSONArray()
@@ -90,6 +96,7 @@ class OpenAiCompatClient(
                     JSONObject().put("name", it.name).put("description", it.description).put("parameters", it.parameters)))
             }
             body.put("tools", arr)
+            options.parallelToolCalls?.let { body.put("parallel_tool_calls", it) }
         }
         if (options.priceSort && openRouter) body.put("provider", JSONObject().put("sort", "price"))
         if (options.serviceTier == "flex" && !name.equals("DeepSeek", true)) body.put("service_tier", "flex")
@@ -119,6 +126,14 @@ class OpenAiCompatClient(
         }
         if (res.code == 400 && body.has("response_format") && errorMessage(res.body).contains("response_format", ignoreCase = true)) {
             body.remove("response_format")
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+        }
+        if (res.code == 400 && body.has("top_p") && errorMessage(res.body).contains("top_p", ignoreCase = true)) {
+            body.remove("top_p")
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+        }
+        if (res.code == 400 && body.has("parallel_tool_calls") && errorMessage(res.body).contains("parallel_tool_calls", ignoreCase = true)) {
+            body.remove("parallel_tool_calls")
             res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
         }
         if (res.code == 400 && com.suarez.coder.cost.FinOpsArbitrageEngine.stripUnsupported(body, errorMessage(res.body))) {

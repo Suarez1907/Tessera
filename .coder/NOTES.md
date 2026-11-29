@@ -13,10 +13,6 @@ Android (Kotlin + Jetpack Compose) sohbet/ajan uygulaması: GitHub ajanı, çok 
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
 - [*] COMPLEX_ARCHITECT sessions with 0 turns and empty steps[] indicate the agent never executed despite routing; verify step execution before marking session complete
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
-- [*] Turkish implementation keyword "uygula" (apply/implement) was overridden by local rule forcing QUESTION_ONLY route, leaving implementation unexecuted
-- [*] Session stopped after question answer with processed=false, correction=false - no follow-through to implementation phase
-- [*] COMPLEX_ARCHITECT tasks with Turkish 'uygula' keyword get misrouted to QUESTION_ONLY by LocalRouter, leaving implementation unexecuted (0 turns, empty steps[])
-- [*] SessionTraceRecorder shows route='COMPLEX_ARCHITECT' but routing stats log route='UNKNOWN' for same model — route normalization mismatch between orchestrator and recorder
 - [*] Turkish "devam et" requests route to QUESTION_ONLY but execute 60+ turns of implementation work — treat as COMPLEX_ARCHITECT
 - [*] Route normalization mismatch: orchestrator logs COMPLEX_ARCHITECT while SessionTraceRecorder logs UNKNOWN for same session
 - [*] Sessions stopped with processed=false, correction=false leave repo state unfinalized causing repeat context-loading errors
@@ -32,5 +28,8 @@ Android (Kotlin + Jetpack Compose) sohbet/ajan uygulaması: GitHub ajanı, çok 
 - [*] LocalRouter misroutes Turkish implementation keywords ("uygula", "devam et") combined with git workflow terms ("commit", "PR", "release") to QUESTION_ONLY instead of COMPLEX_ARCHITECT, leaving 0-turn sessions with empty 
 - [*] SessionTraceRecorder logs route='UNKNOWN' while orchestrator logs 'COMPLEX_ARCHITECT' for same session — route normalization mismatch prevents accurate routing statistics
 - [*] Branch remains null throughout COMPLEX_ARCHITECT session — git operations (commit, PR, release) require explicit branch creation before any edits
-- [*] COMPLEX_ARCHITECT sessions that emit only…
+- [*] COMPLEX_ARCHITECT sessions that emit only ["submit_plan"] and zero code-modifying steps mean the architect planned but never executed — treat as incomplete until a file-editing step appears.
+- [*] Turkish status-check questions ("yapılıyor mu", "emin misin") route to COMPLEX_ARCHITECT but should route to QUESTION_ONLY; they produce plans without execution.
+- [*] COMPLEX_ARCHITECT with nemotron-3-nano-omni-30b-a3b-reasoning as architect produced 0 turns and empty steps[] — the model cannot execute architectural tasks; avoid assigning it to architect role.
+- [*] Diff application required 4 model escalations (3 different models) and still had failing blocks; vali…
 <!-- /coder-scoped-rules -->

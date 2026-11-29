@@ -1,0 +1,90 @@
+package com.suarez.coder
+
+import com.suarez.coder.bots.BotProfileStore
+import com.suarez.coder.bots.SkillCategory
+import com.suarez.coder.bots.WorkerModelPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class BotProfileStoreTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun seedsThreeDefaultTemplatesOnFirstOpen() {
+        val file = File(tempFolder.root, "bot_profiles.json")
+        val store = BotProfileStore(file)
+
+        val bots = store.all()
+        assertEquals(3, bots.size)
+
+        val feature = bots.first { it.name == "Feature Builder Bot" }
+        assertEquals(WorkerModelPolicy.BALANCED, feature.workerModelPolicy)
+        assertEquals(2.0, feature.maxBudgetUsd, 0.001)
+        assertEquals(15, feature.maxSupervisorTurns)
+        assertEquals(2, feature.architectEscalationFailures)
+        assertEquals(3, feature.maxCiRetries)
+        assertFalse(feature.allowAutoMerge)
+
+        val evo = bots.first { it.name == "Self-Evo Free Bot" }
+        assertEquals(WorkerModelPolicy.FREE_ONLY, evo.workerModelPolicy)
+        assertEquals(0.0, evo.maxBudgetUsd, 0.001)
+        assertEquals(20, evo.maxSupervisorTurns)
+        assertEquals("evo/", evo.branchPrefix)
+
+        val ci = bots.first { it.name == "CI & Bug Fixer Bot" }
+        assertEquals(WorkerModelPolicy.BALANCED, ci.workerModelPolicy)
+        assertEquals(1.0, ci.maxBudgetUsd, 0.001)
+        assertEquals(10, ci.maxSupervisorTurns)
+        assertTrue(SkillCategory.CI_DEVOPS in ci.preferredSkillCategories)
+        assertTrue(SkillCategory.KOTLIN_GRADLE in ci.preferredSkillCategories)
+    }
+
+    @Test
+    fun updatesProfileAndPersistsAcrossInstances() {
+        val file = File(tempFolder.root, "bot_profiles.json")
+        val store = BotProfileStore(file)
+        val bot = store.all().first()
+
+        val updated = bot.copy(
+            name = "Custom Feature Bot",
+            maxBudgetUsd = 4.5,
+            maxSupervisorTurns = 22,
+            allowAutoMerge = true, // must be forced false
+        )
+        store.save(updated)
+
+        val reloaded = BotProfileStore(file).get(bot.id)
+        assertNotNull(reloaded)
+        assertEquals("Custom Feature Bot", reloaded!!.name)
+        assertEquals(4.5, reloaded.maxBudgetUsd, 0.001)
+        assertEquals(22, reloaded.maxSupervisorTurns)
+        assertFalse(reloaded.allowAutoMerge)
+    }
+
+    @Test
+    fun managesPersistentMemoryFactsAddRemoveAndClear() {
+        val file = File(tempFolder.root, "bot_profiles.json")
+        val store = BotProfileStore(file)
+        val botId = store.all().first().id
+
+        val afterAdd1 = store.addMemoryFact(botId, "Always run unit tests before PR")!!
+        val afterAdd2 = store.addMemoryFact(botId, "Keep monochrome theme")!!
+        assertEquals(2, afterAdd2.persistentMemory.size)
+
+        val factIdToRemove = afterAdd1.persistentMemory.first().id
+        val afterRemove = store.removeMemoryFact(botId, factIdToRemove)!!
+        assertEquals(1, afterRemove.persistentMemory.size)
+        assertEquals("Keep monochrome theme", afterRemove.persistentMemory.first().text)
+
+        val afterClear = store.clearMemory(botId)!!
+        assertTrue(afterClear.persistentMemory.isEmpty())
+    }
+}

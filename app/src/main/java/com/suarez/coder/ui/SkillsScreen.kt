@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,6 +109,19 @@ fun SkillsPage(vm: ChatViewModel) {
     var deleting by remember { mutableStateOf<Skill?>(null) }
     var importing by remember { mutableStateOf(false) }
     var warnings by remember { mutableStateOf<Pair<String, List<com.suarez.coder.skills.SkillSafety.Finding>>?>(null) }
+    var selectedCategory by remember { mutableStateOf<com.suarez.coder.skills.SkillCategory?>(null) }
+    val repoCategories = remember(vm.settings.defaultRepo, vm.settings.contextFiles) {
+        com.suarez.coder.skills.SkillCategorizer.inferRepoCategories(
+            repoName = vm.settings.defaultRepo,
+            files = vm.settings.contextFiles,
+        )
+    }
+    val rankedSkills = remember(vm.skills, repoCategories) {
+        com.suarez.coder.skills.SkillRanker.rank(vm.skills, repoCategories = repoCategories)
+    }
+    val visibleSkills = remember(rankedSkills, selectedCategory) {
+        if (selectedCategory == null) rankedSkills else rankedSkills.filter { it.category == selectedCategory }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MonoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -119,13 +133,65 @@ fun SkillsPage(vm: ChatViewModel) {
             Text("Sistem talimatına yalnızca ad ve tek satır açıklama girer; tam talimat ajan load_skill çağırınca yüklenir. " +
                 "Repo yetenekleri .coder/skills/<ad>/SKILL.md yolundan okunur ve aynı addaki genel yeteneği ezer. Sohbette /ad ile çağrılır.",
                 style = MaterialTheme.typography.bodySmall, color = weak)
-            if (vm.skills.isEmpty()) Text("Yetenek yok.", style = MaterialTheme.typography.bodySmall, color = weak)
-            vm.skills.forEach { s ->
+            if (vm.skills.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                ) {
+                    val allSelected = selectedCategory == null
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (allSelected) strong else Color.Transparent,
+                        border = BorderStroke(1.dp, if (allSelected) strong else line),
+                        modifier = Modifier.clickable { selectedCategory = null },
+                    ) {
+                        Text(
+                            "Tümü (${rankedSkills.size})",
+                            style = Mono.tiny,
+                            color = if (allSelected) MaterialTheme.colorScheme.surface else strong,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    com.suarez.coder.skills.SkillCategory.entries.forEach { cat ->
+                        val count = rankedSkills.count { it.category == cat }
+                        if (count > 0) {
+                            val active = selectedCategory == cat
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (active) strong else Color.Transparent,
+                                border = BorderStroke(1.dp, if (active) strong else line),
+                                modifier = Modifier.clickable { selectedCategory = if (active) null else cat },
+                            ) {
+                                Text(
+                                    "${cat.label} ($count)",
+                                    style = Mono.tiny,
+                                    color = if (active) MaterialTheme.colorScheme.surface else strong,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (visibleSkills.isEmpty()) Text("Yetenek yok.", style = MaterialTheme.typography.bodySmall, color = weak)
+            visibleSkills.forEach { ranked ->
+                val s = ranked.skill
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("/" + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("/" + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, strong), color = Color.Transparent) {
+                                    Text(
+                                        "${ranked.score}/100",
+                                        style = Mono.tiny.copy(fontFeatureSettings = "tnum"),
+                                        color = strong,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
+                                Tag(ranked.category.label)
                                 Tag(s.source.label)
                                 if (s.source == Skill.Source.AUTO_SYNTHESIZED) Tag("Otomatik Sentez")
                                 if (s.status == Skill.Status.DRAFT) Tag("Taslak")
@@ -136,7 +202,7 @@ fun SkillsPage(vm: ChatViewModel) {
                                 val findings = remember(s) { if (s.origin != null) com.suarez.coder.skills.SkillSafety.scan(s) else emptyList() }
                                 if (findings.isNotEmpty()) Box(Modifier.clickable { warnings = s.name to findings }) { Tag("uyarı ${findings.size}") }
                             }
-                            Text(s.description, style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("Ne işe yarar? ${ranked.summary}", style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(s.statLine(), style = Mono.tiny, color = weak)
                             s.reviewNote?.let { Text(it, style = Mono.tiny, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         }

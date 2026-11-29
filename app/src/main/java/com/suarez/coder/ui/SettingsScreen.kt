@@ -386,6 +386,46 @@ private fun ArchitectPage(vm: ChatViewModel) {
     }
 
     Group {
+        Title("Model önayarları (22 parametre)", "Claude, GPT, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, Kimi, GLM ve MiniMax için sıcaklık, düşünme modu, JSON şeması, önbellek ve watchdog sınırlarını otomatik ayarlar.")
+        var presetsOn by remember { mutableStateOf(s.modelPresetsEnabled) }
+        var overrideVer by remember { mutableIntStateOf(0) }
+        SwitchSetting("Otomatik model önayarları", "${com.suarez.coder.llm.ModelPresetRegistry.PRESETS.size} yerleşik profil", presetsOn) {
+            presetsOn = it; s.modelPresetsEnabled = it; vm.refreshSettings()
+        }
+        val archPreset = remember(s.architectModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.architectModel) }
+        val edPreset = remember(s.editorModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.editorModel) }
+        Text(
+            "Mimar (${archPreset.family.label}): temp=${archPreset.architectTemperature ?: "kilitli"} · düşünme=${archPreset.thinkingMode.name} · bağlam=${archPreset.contextWindow / 1000}k · tavan=${archPreset.maxOutputTokens}",
+            style = Mono.tiny,
+            color = coder.muted,
+        )
+        Text(
+            "Uygulayıcı (${edPreset.family.label}): temp=${edPreset.editorTemperature ?: "kilitli"} · düşünme=${edPreset.thinkingMode.name} · watchdog=${edPreset.watchdogProseLimit} · paralelAraç=${edPreset.supportsParallelToolCalls}",
+            style = Mono.tiny,
+            color = coder.muted,
+        )
+        key(overrideVer) {
+            TextSetting(
+                label = "Özel önayar JSON (model kimliği → alanlar)",
+                initial = s.modelPresetOverrides,
+                mono = true,
+                singleLine = false,
+                placeholder = "{\"anthropic/claude-sonnet-4.6\": {\"editorTemperature\": 0.0}}",
+                info = "Model kimliğine göre 22 parametreden herhangi birini ezebilirsiniz (ör. editorTemperature, watchdogProseLimit, defaultEditorThinking).",
+            ) {
+                s.modelPresetOverrides = it
+                overrideVer++
+                vm.refreshSettings()
+            }
+        }
+        if (s.modelPresetOverrides.trim() != "{}" && s.modelPresetOverrides.isNotBlank()) {
+            OutlinedButton(onClick = { s.modelPresetOverrides = "{}"; overrideVer++; vm.refreshSettings() }) {
+                Text("Özel önayarları sıfırla")
+            }
+        }
+    }
+
+    Group {
         Title("Yönlendirme", "Akıllı Yönlendirme açıkken sıra: yerel kural ($0) → Decision 1 → ucuz model → manuel ayar.")
         SwitchSetting("Akıllı Yönlendirme", "Görevi otomatik sınıflandır", s.smartRouting) { s.smartRouting = it; vm.refreshSettings() }
         SwitchSetting("Decision 1 kullan", "Sınıflandırma + dosya seçimi + zorluk", s.useDecision1,
@@ -408,6 +448,8 @@ private fun ArchitectPage(vm: ChatViewModel) {
         }
         TextSetting("Ucuz sınıflandırma modeli", s.routerModel, mono = true, placeholder = "boş = otomatik",
             info = "Yerel kural emin olamazsa ve Decision 1 kullanılamazsa tek kelimelik sınıflandırma yapan model (sağlayıcı/model).") { s.routerModel = it }
+        TextSetting("Hakem modeli (taslak kurallar)", s.draftJudgeModel, mono = true, placeholder = "boş = mevcut model",
+            info = "Taslak (DRAFT) kural ve antikorları değerlendirir. Boşsa aktif model kullanılır; Mimar modelini değiştirmez.") { s.draftJudgeModel = it }
     }
 }
 

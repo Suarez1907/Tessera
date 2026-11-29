@@ -119,6 +119,11 @@ class Settings(context: Context) {
     val currentModel: String
         get() = modelFor(provider)
 
+    /** Optional judge model for evaluating DRAFT rules/antibodies. Blank falls back to [currentModel]; never touches architectModel. */
+    var draftJudgeModel: String
+        get() = str("draft_judge_model")
+        set(v) = put("draft_judge_model", v.trim())
+
     private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
     private fun putBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
 
@@ -436,6 +441,31 @@ class Settings(context: Context) {
     var evoWifiOnly: Boolean
         get() = bool("evo_wifi", false)
         set(v) = putBool("evo_wifi", v)
+
+    /** Evolution v2: failure genome tracker, compiled pre-commit guards, adaptive harness tuner & replay bench. */
+    var evoV2Enabled: Boolean
+        get() = bool("evo_v2_enabled", true)
+        set(v) = putBool("evo_v2_enabled", v)
+
+    var compiledGuardsEnabled: Boolean
+        get() = bool("evo_compiled_guards", true)
+        set(v) = putBool("evo_compiled_guards", v)
+
+    var adaptiveHarnessEnabled: Boolean
+        get() = bool("evo_adaptive_harness", true)
+        set(v) = putBool("evo_adaptive_harness", v)
+
+    /** Per-model optimal 22-parameter presets across 11 model families + optional JSON overrides. */
+    var modelPresetsEnabled: Boolean
+        get() = bool("model_presets_enabled", true)
+        set(v) = putBool("model_presets_enabled", v)
+
+    var modelPresetOverrides: String
+        get() = str("model_preset_overrides", "{}")
+        set(v) = put("model_preset_overrides", v.trim().ifBlank { "{}" })
+
+    fun presetFor(modelId: String): com.suarez.coder.llm.ModelPreset =
+        com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId, modelPresetOverrides.takeIf { modelPresetsEnabled })
 
     /** Distinct sessions required before a repeated failure may open a self-PR. */
     var clusterMinSessions: Int
