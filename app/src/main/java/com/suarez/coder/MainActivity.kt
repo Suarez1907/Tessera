@@ -15,14 +15,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.suarez.coder.ui.BotsScreen
 import com.suarez.coder.ui.ChatScreen
 import com.suarez.coder.ui.ChatViewModel
 import com.suarez.coder.ui.CoderTheme
+import com.suarez.coder.ui.Mono
 import com.suarez.coder.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -38,11 +54,45 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(dark) { applySystemBars(dark) }
             CoderTheme(vm.settings.themeMode) {
                 var showSettings by rememberSaveable { mutableStateOf(needsSetup()) }
+                var selectedTab by rememberSaveable { mutableIntStateOf(0) }
                 if (showSettings) {
                     BackHandler { showSettings = false; vm.refreshSettings() }
                     SettingsScreen(vm) { showSettings = false; vm.refreshSettings() }
                 } else {
-                    ChatScreen(vm, onOpenSettings = { showSettings = true })
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        bottomBar = {
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                NavigationBarItem(
+                                    selected = selectedTab == 0,
+                                    onClick = { selectedTab = 0 },
+                                    icon = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "Sohbet") },
+                                    label = { Text("Sohbet", style = Mono.micro) },
+                                )
+                                NavigationBarItem(
+                                    selected = selectedTab == 1,
+                                    onClick = { selectedTab = 1 },
+                                    icon = { Icon(Icons.Outlined.SmartToy, contentDescription = "Botlar") },
+                                    label = { Text("Botlar", style = Mono.micro) },
+                                )
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
+                            if (selectedTab == 0) {
+                                ChatScreen(vm, onOpenSettings = { showSettings = true })
+                            } else {
+                                BotsScreen(
+                                    vm = vm,
+                                    onOpenChatSession = { chatId ->
+                                        vm.openSession(chatId)
+                                        selectedTab = 0
+                                    },
+                                    onOpenSettings = { showSettings = true },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
