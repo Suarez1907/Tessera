@@ -18,7 +18,7 @@ class AntiLoopCircuitBreaker(
     private val wholeFileRewriteMaxLines: Int = 400,
     private val freeAlternativeModel: String = "",
 ) {
-    enum class Strategy { APPLY_DIFF, REPLACE_LINES, WHOLE_FILE }
+    enum class Strategy { APPLY_DIFF, REPLACE_LINES, WHOLE_FILE, ASK_ARCHITECT, ESCALATE_FREE_FAMILY }
 
     enum class Action { NONE, SWITCH_STRATEGY, ARCHITECT_NUDGE, FREE_ALT }
 
@@ -28,7 +28,49 @@ class AntiLoopCircuitBreaker(
         val isIntervention: Boolean get() = action != Action.NONE
     }
 
+    data class NextAction(
+        val strategy: Strategy,
+        val promptTail: String?,
+        val lockModel: Boolean,
+    )
+
+    private val repeatCounts = LinkedHashMap<String, Int>()
+
     private val counts = LinkedHashMap<String, Int>()
+
+    /**
+     * Deterministik sıradaki aksiyon: 1. tekrarda strateji döndürülür,
+     * 2. tekrarda freeOnlyMode ise ücretsiz model ailesi içinde yükseltme,
+     * değilse kilitli mimara çıkış (lockModel=true).
+     */
+    fun next(filePath: String, errSigHash: Int, currentStrategy: Strategy, freeOnlyMode: Boolean): NextAction {
+        val key = filePath.trim() + "#" + errSigHash
+        val n = (repeatCounts[key] ?: 0) + 1
+        repeatCounts[key] = n
+        if (n < MAX_REPEATS) {
+            val nextStrategy = when (currentStrategy) {
+                Strategy.APPLY_DIFF -> Strategy.REPLACE_LINES
+                else -> Strategy.WHOLE_FILE
+            }
+            return NextAction(nextStrategy, "apply_diff yerine replace_lines kullan", false)
+        }
+        repeatCounts[key] = 0
+        return if (freeOnlyMode) {
+            NextAction(Strategy.ESCALATE_FREE_FAMILY, null, false)
+        } else {
+            NextAction(
+                Strategy.ASK_ARCHITECT,
+                "Sadece 5 satırlık nokta atışı düzeltme tarif et. maxOut=400. thinking=low.",
+                true,
+            )
+        }
+    }
+
+    /** Tekrar sayaçlarını sıfırlar. */
+    fun resetRepeats(path: String) {
+        val prefix = path.trim() + "#"
+        repeatCounts.keys.filter { it.startsWith(prefix) }.forEach { repeatCounts.remove(it) }
+    }
 
     /** Kilitli mimar modeli: bu kesici tarafından asla değiştirilmez. */
     val lockedArchitectModel: String get() = architectModel
@@ -96,5 +138,6 @@ class AntiLoopCircuitBreaker(
         const val MAX_OUT = 400
         const val THINKING = "low"
         const val MAX_NUDGE_LINES = 5
+        const val MAX_REPEATS = 2
     }
 }
