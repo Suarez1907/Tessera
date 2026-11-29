@@ -98,9 +98,14 @@ object Pricing {
         return TABLE.entries.filter { m.startsWith(it.key) }.maxByOrNull { it.key.length }?.value
     }
 
+    /** True when the model is tagged `:free` (OpenRouter) or has $0 input and output price. */
+    fun isFreeModel(model: String, price: Price): Boolean =
+        model.trim().endsWith(":free", ignoreCase = true) || (price.input <= 0.0 && price.output <= 0.0)
+
     fun defaultFor(model: String): Price {
+        val m = model.lowercase().trim()
+        if (m.endsWith(":free")) return Price(0.0, 0.0, 0.0)
         lookupTable(model)?.let { return it }
-        val m = model.lowercase()
         return when {
             m.contains("decision") -> Price(0.10, 0.0, 0.10)
             // DeepSeek V4 standard rates as reported in November 2026 (V4-Pro / V4-Flash); override in Settings if they differ.

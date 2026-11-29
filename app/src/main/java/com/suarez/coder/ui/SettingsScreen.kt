@@ -321,6 +321,16 @@ private fun ArchitectPage(vm: ChatViewModel) {
     val levels = listOf("minimal", "low", "medium", "high").map { it to it }
 
     Group {
+        Title("Ücretsiz Mod", "Tüm model seçimleri ve otomatik yükseltmeler yalnızca ücretsiz (:free veya \$0) modellerle sınırlanır.")
+        var freeOnly by remember { mutableStateOf(s.freeOnlyMode) }
+        SwitchSetting(
+            "Yalnızca Ücretsiz Modeller (Free-Only)",
+            "Ücretli modele otomatik yükseltme yapılmaz; kapatınca kilitli Mimar korunur",
+            freeOnly,
+        ) { freeOnly = it; s.freeOnlyMode = it; vm.refreshSettings() }
+    }
+
+    Group {
         Title("Düşünme seviyesi", "Düşünme tokenları çıktı fiyatından ödenir. 'minimal' yalnızca bazı Flash modellerinde vardır; diğerlerinde 'low' kullanılır. Tek model ajanın seviyesi sohbet ekranındaki kontrol çubuğundan seçilir.")
         var arch by remember { mutableStateOf(s.thinkingArchitect) }
         var editor by remember { mutableStateOf(s.thinkingEditor) }
@@ -332,6 +342,12 @@ private fun ArchitectPage(vm: ChatViewModel) {
 
     Group {
         Title("Çıktı sınırları (token)", "Gemini'de düşünme tokenları da dahildir. Kesilen yanıt bir kez iki katıyla yeniden denenir. En fazla 1.048.576; Gemini 4'te uzun yanıtlar parça parça (devam ettirme ile) alınır. Uzun yanıtlar pahalıdır (Carbon'da 100k çıktı ≈ \$1).")
+        var adaptive by remember { mutableStateOf(s.adaptiveBudget) }
+        SwitchSetting(
+            "Uyarlanabilir çıktı bütçesi",
+            "Gerçek yanıtlardan öğrenilen tavan; kod rollerinde en az 8192 token",
+            adaptive,
+        ) { adaptive = it; s.adaptiveBudget = it; vm.refreshSettings() }
         NumberSetting("Mimar", s.maxOutArchitect) { s.maxOutArchitect = it }
         NumberSetting("Uygulayıcı", s.maxOutEditor) { s.maxOutEditor = it }
         NumberSetting("Tek model ajan", s.maxOutAgent) { s.maxOutAgent = it }

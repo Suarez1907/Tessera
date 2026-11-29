@@ -143,11 +143,30 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** CI ders defteri: aynı hata tekrar gelince sınıf + çözüm ipucu (null depolama yoksa). */
     val ciKnowledge: com.suarez.coder.ci.CiKnowledgeBase? = filesDir?.let { com.suarez.coder.ci.CiKnowledgeBase(java.io.File(it, "ci-lessons.json")) }
 
+    /** True when [ref] is a free model (`:free` tag or $0 input/output price). */
+    fun isFreeModel(ref: ModelRef): Boolean = Pricing.isFreeModel(ref.model, price(ref.model))
+
+    /** Available free models with configured API keys from catalog and OpenRouter metadata. */
+    fun freeCandidates(): List<ModelRef> {
+        val fromCatalog = settings.modelCatalog.mapNotNull { ModelRef.parse(it) }
+        val fromOr = openRouterModels().keys.map { ModelRef(Provider.OPENROUTER, it) }
+        return (fromCatalog + fromOr)
+            .distinctBy { it.key }
+            .filter { settings.keyFor(it.provider).isNotBlank() && isFreeModel(it) }
+    }
+
+    private fun enforceFree(ref: ModelRef): ModelRef {
+        if (!settings.freeOnlyMode || isFreeModel(ref)) return ref
+        return freeCandidates().firstOrNull() ?: ref
+    }
+
     /** The user's ordered stronger models (keys present); falls back to the single escalation model. */
     fun escalationChain(): List<ModelRef> {
         if (modelOverride != null) return emptyList()
         val chain = Escalation.parse(settings.escalationChain).mapNotNull { ModelRef.parse(it) }
-            .filter { settings.keyFor(it.provider).isNotBlank() }.distinctBy { it.key }
+            .filter { settings.keyFor(it.provider).isNotBlank() }
+            .filter { !settings.freeOnlyMode || isFreeModel(it) }
+            .distinctBy { it.key }
         return chain.ifEmpty { listOfNotNull(escalationRef()) }
     }
 
@@ -333,14 +352,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Models ----
 
-    fun singleRef(p: Provider = settings.provider) = modelOverride ?: ModelRef(p, settings.modelFor(p))
+    fun singleRef(p: Provider = settings.provider) = enforceFree(modelOverride ?: ModelRef(p, settings.modelFor(p)))
     /** Per-request override chosen from Decision 1's difficulty score (cleared after each run). */
     private var architectOverride: ModelRef? = null
     private var architectThinkingOverride: String? = null
 
-    fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: ModelRef.parse(settings.architectModel) ?: singleRef()
+    fun architectRef() = enforceFree(modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: ModelRef.parse(settings.architectModel) ?: singleRef())
     fun architectThinking() = architectThinkingOverride ?: settings.thinkingArchitect
-    fun editorRef() = modelOverride ?: roleOverrides["editor"] ?: ModelRef.parse(settings.editorModel) ?: singleRef()
+    fun editorRef() = enforceFree(modelOverride ?: roleOverrides["editor"] ?: ModelRef.parse(settings.editorModel) ?: singleRef())
 
     fun cacheProviderKey(): String = when (editorRef().provider) {
         Provider.GEMINI -> "gemini"
@@ -754,10 +773,25 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runCatching { onSpan?.invoke(Span(kind, name, start, System.currentTimeMillis(), cost, ok)) }
     }
 
+    private val sessionFloorByRole = HashMap<String, Int>()
+
     /** The output cap for a role: learned from real answers (adaptive budget) or the configured value. */
-    fun learnedMaxOut(role: String, configured: Int?): Int? {
+    fun learnedMaxOut(role: String, configured: Int?, thinking: String? = null): Int? {
         if (configured == null || !settings.adaptiveBudget || role !in ADAPTIVE_ROLES) return configured
-        return outputStats?.cap(role, configured) ?: configured
+        val thinkingOn = !thinking.isNullOrBlank() && thinking != "minimal" && thinking != "none"
+        val baseFloor = com.suarez.coder.cost.OutputStats.floorFor(role, thinkingOn)
+        val sessionFloor = sessionFloorByRole[role] ?: 0
+        val effectiveFloor = maxOf(baseFloor, sessionFloor)
+        val ceiling = maxOf(configured, sessionFloor)
+        return outputStats?.cap(role, ceiling, effectiveFloor) ?: ceiling
+    }
+
+    /** Raises the in-session floor immediately (2x, bounded by model maxOutputTokens or 65536) after truncation. */
+    fun noteTruncatedOutput(role: String, currentCap: Int, configured: Int?, modelId: String): Int {
+        val modelMaxOut = com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId).maxOutputTokens
+        val bigger = com.suarez.coder.cost.OutputStats.truncatedRetryCap(currentCap, configured, modelMaxOut)
+        sessionFloorByRole[role] = maxOf(sessionFloorByRole[role] ?: 0, bigger)
+        return bigger
     }
 
     private val outputStats: com.suarez.coder.cost.OutputStats? = filesDir?.let { com.suarez.coder.cost.OutputStats(java.io.File(it, "outstats.json")) }
@@ -777,7 +811,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         jsonMode: Boolean,
         temperature: Double? = null,
     ): ChatMessage.Assistant {
-        val maxOut = learnedMaxOut(role, maxOutConfigured)
+        val maxOut = learnedMaxOut(role, maxOutConfigured, thinking)
         beforeCall?.invoke()
         checkBudget(history, ui)
         val client = client(ref)
@@ -918,8 +952,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         var resp = timed(opts)
         record(resp, opts)
         if (resp.truncated && maxOut != null && maxOut >= 64) {
-            // A cut-off answer is useless (and a cut-off diff is dangerous): retry once with a larger cap.
-            val bigger = minOf(maxOf(maxOut * 2, maxOutConfigured ?: 0), Settings.MAX_OUTPUT)
+            // A cut-off answer is useless (and a cut-off diff is dangerous): retry once with a larger cap and raise session floor.
+            val bigger = noteTruncatedOutput(role, maxOut, maxOutConfigured, ref.model)
             history += ChatMessage.Notice("✂️ ${roleLabel(role)} yanıtı çıktı sınırına ($maxOut token) takıldı; $bigger ile bir kez yeniden deneniyor.")
             ui.update()
             val o2 = opts.copy(maxOutputTokens = bigger)
@@ -937,6 +971,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** [override] forces a route for this request (e.g. the user re-runs it in Architect mode). */
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, override: Route? = null) {
         flexDisabledForRun = false
+        sessionFloorByRole.clear()
         lastArm = null
         lastRoute = null
         tools.oscillation.reset()
@@ -1236,10 +1271,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     fun escalationRef(): ModelRef? {
         if (modelOverride != null) return null
         if (settings.escalationModel.equals("none", true)) return null
-        ModelRef.parse(settings.escalationModel)?.let { return it }
+        ModelRef.parse(settings.escalationModel)?.let { parsed ->
+            if (!settings.freeOnlyMode || isFreeModel(parsed)) return parsed
+        }
+        val skip = Regex("tts|image|live|decision|embedding|transcribe|robotics|omni|banana", RegexOption.IGNORE_CASE)
+        if (settings.freeOnlyMode) {
+            return freeCandidates()
+                .filter { !skip.containsMatchIn(it.model) }
+                .firstOrNull { it.key != editorRef().key && it.key != architectRef().key }
+        }
         val lo = Pricing.blended(price(editorRef().model))
         val hi = Pricing.blended(price(architectRef().model))
-        val skip = Regex("tts|image|live|decision|embedding|transcribe|robotics|omni|banana", RegexOption.IGNORE_CASE)
         val candidates = (settings.modelCatalog + listOf("gemini/gemini-3.8-flash", "gemini/gemini-2.5-flash"))
             .distinct().mapNotNull { ModelRef.parse(it) }
             .filter { !skip.containsMatchIn(it.model) }
@@ -1253,7 +1295,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     /** Model for tier-2 routing: the configured one, else the cheapest catalog model whose thinking can be turned (nearly) off. */
     fun routerRef(): ModelRef? {
-        ModelRef.parse(settings.routerModel)?.let { return it }
+        ModelRef.parse(settings.routerModel)?.let { parsed ->
+            if (!settings.freeOnlyMode || isFreeModel(parsed)) return parsed
+        }
+        if (settings.freeOnlyMode) {
+            return freeCandidates().firstOrNull()
+        }
         val candidates = (settings.modelCatalog + listOf("gemini/gemini-2.5-flash-lite", "gemini/gemini-3.1-flash-lite", "deepseek/deepseek-chat"))
             .distinct().mapNotNull { ModelRef.parse(it) }
             .filter { settings.keyFor(it.provider).isNotBlank() }
@@ -1624,11 +1671,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         val picked = ranked.maxByOrNull { costToGreen?.selectionScore(it) ?: 0.0 }?.modelId
         val fromScore = picked?.let { ModelRef.parse(it) ?: ModelRef.parse("gemini/$it") }
+            ?.takeIf { !settings.freeOnlyMode || isFreeModel(it) }
         val next = fromScore ?: escalationRef() ?: settings.modelCatalog.mapNotNull { ModelRef.parse(it) }.firstOrNull {
-            it.key != current.key && it.key != architect.key && settings.keyFor(it.provider).isNotBlank()
+            it.key != current.key && it.key != architect.key &&
+                settings.keyFor(it.provider).isNotBlank() && (!settings.freeOnlyMode || isFreeModel(it))
         }
         if (next == null || next.key == architect.key || next.key == current.key) return null
         if (settings.keyFor(next.provider).isBlank()) return null
+        if (settings.freeOnlyMode && !isFreeModel(next)) return null
         return next
     }
 
