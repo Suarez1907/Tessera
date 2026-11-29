@@ -278,6 +278,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         a.tools.ciListener = object : ToolRegistry.CiListener {
             override fun started(repo: String, label: String) {
+                runBackend.value = if (label.contains("VPS")) "VPS" else "GH"
                 val ctx = getApplication<Application>()
                 if (!CiWatchService.canNotify(ctx) && !askedNotificationPermission) {
                     askedNotificationPermission = true
@@ -288,10 +289,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
             override fun finished(repo: String, success: Boolean, summary: String, apkUrl: String?) {
                 CiWatchService.finish(getApplication(), repo, success, summary, apkUrl)
+                runBackend.value = null
             }
         }
         return a
     }
+
+    /** Aktif çalışma ortamı rozeti: "VPS" (sıcak sandbox) veya "GH" (GitHub Actions); çalışma yokken null. */
+    var runBackend = androidx.compose.runtime.mutableStateOf<String?>(null)
+        private set
 
     /** The chat on screen loses its agent to a background run: it gets a fresh one. */
     private fun releaseForegroundAgent() {
