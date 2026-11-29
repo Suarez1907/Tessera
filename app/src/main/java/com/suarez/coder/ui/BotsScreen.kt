@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -97,6 +98,9 @@ fun BotsScreen(
             selectedBotId = bots.firstOrNull()?.id.orEmpty()
         }
     }
+
+    // Resume any bots left queued (e.g. after process death) whenever this screen appears.
+    LaunchedEffect(Unit) { vm.botPool.kick() }
 
     val activeMissions = missions.filter {
         it.status != BotMissionStatus.COMPLETED && it.status != BotMissionStatus.CANCELLED
@@ -185,12 +189,14 @@ fun BotsScreen(
                                 enabled = ideaText.isNotBlank() && selectedBotId.isNotBlank(),
                                 onClick = {
                                     val bot = bots.firstOrNull { it.id == selectedBotId } ?: return@Button
-                                    val brief = engine.buildWorkerBrief(bot, ideaText, vm.settings.defaultRepo)
+                                    val repo = vm.settings.defaultRepo
+                                    val brief = engine.buildWorkerBrief(bot, ideaText, repo)
                                     val mission = BotMission(
                                         botId = bot.id,
                                         userIdea = ideaText.trim(),
                                         status = BotMissionStatus.QUEUED,
                                         branchName = "${bot.branchPrefix}mission-${System.currentTimeMillis() % 10000}",
+                                        repo = repo,
                                         decisionLog = listOf(
                                             SupervisorDecision(
                                                 type = SupervisorDecisionType.CONTINUE,
@@ -198,7 +204,9 @@ fun BotsScreen(
                                             ),
                                         ),
                                     )
+                                    vm.createBotChatSession(mission.linkedChatId, mission.userIdea, brief, repo)
                                     queueStore.enqueue(mission)
+                                    vm.botPool.kick()
                                     ideaText = ""
                                     refreshAll()
                                 },
