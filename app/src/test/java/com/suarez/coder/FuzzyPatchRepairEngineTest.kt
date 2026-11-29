@@ -89,4 +89,18 @@ class Demo {
         assertTrue(ok.newText!!.contains("val second = 20"))
         assertFalse(ok.newText!!.contains("val second = 2\n"))
     }
+
+    @Test
+    fun repairIsDeterministic() {
+        val patch = diff(
+            "app/src/Demo.kt",
+            listOf("        val second = 2"),
+            listOf("        val second = 3"),
+        )
+        val first = engine.repair(patch, file)
+        val second = engine.repair(patch, file)
+        assertEquals(first.ok, second.ok)
+        assertEquals(first.diff, second.diff)
+        assertEquals(first.strategy, second.strategy)
+    }
 }

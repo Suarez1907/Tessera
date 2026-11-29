@@ -905,6 +905,21 @@ class Settings(context: Context) {
         get() = str("execution_backend", "github").let { if (it == "sandbox") it else "github" }
         set(v) = put("execution_backend", if (v == "sandbox") "sandbox" else "github")
 
+    /** Sandbox backend'te her kod commit'inden önce sıcak VPS derlemesi (preflight) çalışsın. */
+    var sandboxPreflightCompile: Boolean
+        get() = bool("sandbox_preflight_compile", true)
+        set(v) = putBool("sandbox_preflight_compile", v)
+
+    /** Yazıcı modelden farklı bir ücretsiz aile 3 maddelik hızlı diff denetimi yapsın. */
+    var crossModelFreeAudit: Boolean
+        get() = bool("cross_model_free_audit", true)
+        set(v) = putBool("cross_model_free_audit", v)
+
+    /** Best-of-N aday sayısı (1-3). */
+    var freeBestOfN: Int
+        get() = prefs.getInt("free_best_of_n", 2).coerceIn(1, 3)
+        set(v) = prefs.edit().putInt("free_best_of_n", v.coerceIn(1, 3)).apply()
+
     var sandboxUrl: String
         get() = str("sandbox_url")
         set(v) = put("sandbox_url", v.trim())

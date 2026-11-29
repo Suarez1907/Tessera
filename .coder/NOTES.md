@@ -4,12 +4,6 @@
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
 - [*] COMPLEX_ARCHITECT sessions with 0 turns and empty steps[] indicate the agent never executed despite routing; verify step execution before marking session complete
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
-- [*] 95 turns with 3 QuickCheck failures and 4 CI runs but zero successful commits indicates the agent cannot self-recover from type-check gate without architectural context
-- [*] LocalRouter misroutes Turkish implementation keywords ("uygula", "devam et") combined with git workflow terms ("commit", "PR", "release") to QUESTION_ONLY instead of COMPLEX_ARCHITECT, leaving 0-turn sessions with empty 
-- [*] SessionTraceRecorder logs route='UNKNOWN' while orchestrator logs 'COMPLEX_ARCHITECT' for same session — route normalization mismatch prevents accurate routing statistics
-- [*] Branch remains null throughout COMPLEX_ARCHITECT session — git operations (commit, PR, release) require explicit branch creation before any edits
-- [*] COMPLEX_ARCHITECT sessions that emit only ["submit_plan"] and zero code-modifying steps mean the architect planned but never executed — treat as incomplete until a file-editing step appears.
-- [*] Turkish status-check questions ("yapılıyor mu", "emin misin") route to COMPLEX_ARCHITECT but should route to QUESTION_ONLY; they produce plans without execution.
 - [*] COMPLEX_ARCHITECT with nemotron-3-nano-omni-30b-a3b-reasoning as architect produced 0 turns and empty steps[] — the model cannot execute architectural tasks; avoid assigning it to architect role.
 - [*] Diff application required 4 model escalations (3 different models) and still had failing blocks; validate diff syntax locally with QuickCheck before each github_apply_diff attempt.
 - [*] Branch remained null throughout session; git operations (commit, push, PR) require explicit branch creation via `git checkout -b` before any edits.
@@ -21,5 +15,12 @@
 - [*] Case-sensitive filesystem: `Selfhealingladder.kt` (lowercase 'l') and `SelfHealingLadder.kt` (uppercase 'L') are distinct files; delete the wrong-case duplicate before editing the correct one.
 - [*] Kotlin suspend function calls on nullable receivers require safe-call (`?.`) or non-null assertion (`!!`); the repair ladder's tier functions return nullable coroutine types that must be handled explicitly.
 - [*] Multi-file edits (delete + modify) in a single commit still need a local compile check (`./gradlew :app:compileDebugKotlin`) before pushing to avoid 3+ CI cycles.
-- [*] ProofCarry…
+- [*] ProofCarryingPatchGate.verifyChanges expects (List<FileChange>, File) parameters — check its signature in proof/ProofCarryingPatchGate.kt before calling
+- [*] CommitGuards.kt gates follow a Result<T> returning pattern with sealed error classes; new gates must match this convention
+- [*] .coder/invariants.json path is repo-root relative; resolve via repoRoot.resolve(".coder/invariants.json")
+- [*] Read target files before creating diffs to avoid 'no files changed' and oscillation errors
+- [*] Multi-component memory system (HybridMemoryStore, HybridMemorySearch, SessionMemoryCrystallizer, MemoryInspectorSheet + tests) requires COMPLEX route, not SIMPLE_EDIT
+- [*] Preflight failures (5×) indicate model edited files without reading them first — read all target files before each diff batch
+- [*] Existing context files (SemanticIndex, RepoDependencyGraph, Turn0ContextPacker, CrossSessionPrefixManager, NotesSync) must be read to understand integration points
+- [*] Repair ladder must not escalate to models with 0% CI success rate (qwen/qwen3.8-flash: 0/14); prefer deepseek-v4.1-flash (66% on COMPL…
 <!-- /coder-scoped-rules -->
