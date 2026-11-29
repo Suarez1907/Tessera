@@ -11,7 +11,7 @@ import kotlinx.coroutines.async
  * clean context (its description, its files and short hand-offs of the earlier subtasks) and committed on its own,
  * so a paused or killed run resumes at the next subtask.
  */
-class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
+open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
 
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         var plan = save(start.copy(state = PlanState.RUNNING, note = null), ui)
@@ -80,6 +80,10 @@ class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                         }
                         commit(history, plan, t, originals, state)
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    t.copy(status = TaskStatus.FAILED, error = (e.message ?: "alt görev hatası").take(600))
                 } finally {
                     agent.budgetDeferred = false
                 }

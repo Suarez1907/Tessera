@@ -186,7 +186,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }.trim()
 
     /** Runs the editor ladder for one subtask on an isolated history; nothing from the chat is sent. */
-    protected suspend fun work(
+    protected open suspend fun work(
         local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask, handoffs: List<String>,
         originals: MutableMap<String, String?>, state: MutableMap<String, String?>, outputs: StringBuilder,
     ): ArchitectEditor.Outcome {
