@@ -374,6 +374,12 @@ private fun ArchitectPage(vm: ChatViewModel) {
     }
 
     Group {
+        Title("Otonom Botlar", "Farklı repolardaki botlar birbirini beklemeden paralel çalışır; aynı repo+dal hedefleyenler sıraya girer. Normal sohbet bundan etkilenmez.")
+        NumberSetting("Paralel bot yuvası (1-8)", s.maxConcurrentBots,
+            info = "Aynı anda kaç bot görevi çalışır. Ücretsiz (:free) modeller 3,2 sn arayla ortak hız freniyle istenir.") { s.maxConcurrentBots = it }
+    }
+
+    Group {
         Title("Faz 7–9 canlı bağlantılar", "Hepsi modele ek çağrı yapmadan ya da yalnızca normal turda çalışır. Kapalıyken ilgili kapı/harfiyat devre dışı kalır; Mimar modeli ve sabit sistem öneki değişmez.")
         SwitchSetting("Değişmez kapısı", ".coder/invariants.json commit öncesi ($0)", s.architecturalImmunityEnabled,
             "Kanıt taşıyan yama kapısı: commit'ten önce tüm değişmezler doğrulanır, biri kırılırsa commit durur ve sohbete monokrom bir uyarı düşer.") { s.architecturalImmunityEnabled = it }
