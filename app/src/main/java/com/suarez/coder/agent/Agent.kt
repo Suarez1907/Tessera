@@ -95,6 +95,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
             guards.architecturalImmunity(changes)
+            guards.compiledGuards(repo, branch, changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
         }

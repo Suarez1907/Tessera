@@ -19,6 +19,9 @@ class EvolutionStore(val dir: File) {
     val routing = AdaptiveRoutingStore(File(dir, "routing.json"), File(dir, "stats.json"), ctg)
     val scopedRules = ScopedRuleStore(File(dir, "scoped_rules.json"))
     val clusters = ErrorClusterEngine(File(dir, "clusters.json"))
+    val genomes = FailureGenomeTracker(File(dir, "failure_genomes.json"))
+    val compiledGuards = CompiledGuardEngine(File(dir, "compiled_guards.json"))
+    val harnessTuner = AdaptiveHarnessTuner(File(dir, "harness_tunes.json"))
 
     private fun write(f: File, text: String) {
         val tmp = File(dir, f.name + ".tmp")
@@ -34,7 +37,32 @@ class EvolutionStore(val dir: File) {
         (0 until a.length()).mapNotNull { runCatching { SessionTrace.fromJson(a.getJSONObject(it)) }.getOrNull() }
     }
 
-    @Synchronized fun addTrace(t: SessionTrace) = saveTraces((traces() + t).takeLast(MAX_TRACES))
+    @Synchronized fun addTrace(t: SessionTrace) {
+        saveTraces((traces() + t).takeLast(MAX_TRACES))
+        runCatching { genomes.ingest(t) }
+    }
+
+    /** Runs $0 deterministic Evolution v2 synthesis (guard compilation + adaptive harness tuning). */
+    @Synchronized fun runDeterministicV2(
+        compiledGuardsOn: Boolean = true,
+        adaptiveHarnessOn: Boolean = true,
+        autoApplyHarness: Boolean = false,
+        currentOverridesJson: String = "",
+    ): Triple<List<CompiledGuard>, List<HarnessTuneProposal>, String> {
+        val allGenomes = genomes.all()
+        val newGuards = if (compiledGuardsOn) {
+            compiledGuards.compileFrom(allGenomes, scopedRules.all()).also { list ->
+                list.forEach { g -> g.sourceGenomeId?.let { gid -> genomes.linkGuard(gid, g.id) } }
+            }
+        } else emptyList()
+        val (newTunes, nextOverrides) = if (adaptiveHarnessOn) {
+            harnessTuner.synthesize(allGenomes, currentOverridesJson, autoApply = autoApplyHarness)
+        } else emptyList<HarnessTuneProposal>() to currentOverridesJson
+        return Triple(newGuards, newTunes, nextOverrides)
+    }
+
+    fun replayBenchmark(): ReplayBenchmarkReport =
+        FailureReplayBench.evaluate(traces(), compiledGuards, harnessTuner)
 
     @Synchronized fun updateTrace(id: String, f: (SessionTrace) -> SessionTrace) = saveTraces(traces().map { if (it.id == id) f(it) else it })
 

@@ -441,6 +441,10 @@ class Settings(context: Context) {
         get() = bool("evo_compiled_guards", true)
         set(v) = putBool("evo_compiled_guards", v)
 
+    var adaptiveHarnessEnabled: Boolean
+        get() = bool("evo_adaptive_harness", true)
+        set(v) = putBool("evo_adaptive_harness", v)
+
     /** Per-model optimal 22-parameter presets across 11 model families + optional JSON overrides. */
     var modelPresetsEnabled: Boolean
         get() = bool("model_presets_enabled", true)

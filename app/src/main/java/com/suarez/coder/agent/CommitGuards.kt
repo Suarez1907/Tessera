@@ -94,6 +94,35 @@ internal class CommitGuards(private val agent: Agent) {
         throw com.suarez.coder.tools.ToolException(msg)
     }
 
+    /** Evolution v2: executes $0 deterministic compiled guards synthesized from failure genomes & lessons. */
+    internal suspend fun compiledGuards(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        if (!settings.evoV2Enabled || !settings.compiledGuardsEnabled || agent.isEvolutionSession) return
+        val dir = agent.filesDirOrNull() ?: return
+        val evoDir = java.io.File(dir, "evolution")
+        val engine = com.suarez.coder.evolution.CompiledGuardEngine(java.io.File(evoDir, "compiled_guards.json"))
+        val existingPaths = runCatching {
+            tools.filteredTree(repo, branch.ifBlank { null }).map { it.path }
+        }.getOrDefault(emptyList())
+        val findings = engine.evaluate(repo, changes, existingPaths, allowRetryBypass = true)
+        if (findings.isEmpty()) return
+        val blocking = findings.any { it.blocking }
+        val report = com.suarez.coder.evolution.CompiledGuardEngine.formatReport(findings)
+        if (blocking) {
+            val tracker = com.suarez.coder.evolution.FailureGenomeTracker(java.io.File(evoDir, "failure_genomes.json"))
+            findings.filter { it.blocking }.forEach { tracker.recordMitigation(it.guard.id) }
+        }
+        agent.liveHistory?.add(ChatMessage.Notice(
+            if (blocking) "Derlenmiş Kural commit'i durdurdu (${findings.size} bulgu)" else "Derlenmiş Kural uyarısı (${findings.size} bulgu)",
+            report,
+            isError = blocking,
+        ))
+        if (blocking) {
+            throw com.suarez.coder.tools.ToolException(
+                "Evrim v2 Derlenmiş Kural commit'i durdurdu:\n$report\nSorunu düzeltip tekrar gönder. Yanlış alarmsa aynı değişikliği ikinci kez gönderdiğinde esnetilir."
+            )
+        }
+    }
+
     /** A new run: every change may be reviewed again, every branch gets a fresh checkpoint. */
     fun startRun() { reviewedOnce.clear(); runCheckpoints.clear() }
 

@@ -90,6 +90,27 @@ class EvolutionEngine(
         var consumed = true
         try {
             store.clusters.ingest(t, ClusterThresholds(settings.clusterMinSessions, settings.clusterMinCostUsd, 3))
+            if (settings.evoV2Enabled) {
+                store.genomes.ingest(t)
+                val (newGuards, newTunes, updatedOverrides) = store.runDeterministicV2(
+                    compiledGuardsOn = settings.compiledGuardsEnabled,
+                    adaptiveHarnessOn = settings.adaptiveHarnessEnabled,
+                    autoApplyHarness = settings.autonomyLevel >= 2,
+                    currentOverridesJson = settings.modelPresetOverrides,
+                )
+                if (updatedOverrides != settings.modelPresetOverrides) {
+                    settings.modelPresetOverrides = updatedOverrides
+                }
+                for (g in newGuards) {
+                    store.addLog(EvoTier.GUARD, "Derlenmiş kural eklendi (\$0): ${g.id} — ${g.message.take(140)}")
+                    produced++
+                }
+                for (tp in newTunes) {
+                    val tag = if (tp.applied) "uygulandı" else "önerildi"
+                    store.addLog(EvoTier.HARNESS, "Koşum ayarı $tag (\$0): ${tp.modelId} · ${tp.parameter} ${tp.oldValue} → ${tp.newValue} (${tp.reason})")
+                    produced++
+                }
+            }
             if (settings.evoMemory) store.scopedRules.decay(System.currentTimeMillis())
             if (EvoTier.ROUTING in tiers) store.routing.record(t)
             // A clean session (no errors, retries, CI failures, stops or corrections) teaches nothing: no model call.
@@ -127,6 +148,12 @@ class EvolutionEngine(
                     val pruned = reflector.pruneIfNeeded(merged)
                     store.saveLessons(t.repo, pruned)
                     report.lessons.forEach { lesson -> store.scopedRules.add(t.repo, listOf("*"), lesson, RuleSource.REFLECTOR) }
+                    if (settings.evoV2Enabled && settings.compiledGuardsEnabled) {
+                        store.compiledGuards.compileFrom(store.genomes.all(), store.scopedRules.all()).forEach { g ->
+                            store.addLog(EvoTier.GUARD, "Dersten derlenen kural (\$0): ${g.id} — ${g.message.take(140)}")
+                            produced++
+                        }
+                    }
                     log(EvoTier.MEMORY, "${t.repo}: ${report.lessons.size} ders öğrenildi: " + report.lessons.joinToString("; ").take(300))
                     produced++
                 }
