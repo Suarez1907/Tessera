@@ -232,6 +232,8 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var gModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var dModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var oModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var aModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var qModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
@@ -286,6 +288,42 @@ private fun ProvidersPage(vm: ChatViewModel) {
             scope.launch {
                 fetchStatus = "OpenRouter modelleri alınıyor…"
                 fetchStatus = runCatching { oModels = vm.fetchModels(Provider.OPENROUTER); vm.mergeCatalog(Provider.OPENROUTER, oModels); "${oModels.size} OpenRouter modeli (araç destekli)" }
+                    .getOrElse { it.message ?: "Hata" }
+            }
+        }
+    }
+    Group {
+        Title("Claude (Anthropic)", "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.")
+        TextSetting("API anahtarı", s.anthropicKey, secret = true) { s.anthropicKey = it; vm.refreshSettings() }
+        TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text("Anahtar al: console.anthropic.com") }
+        key(modelVersion) {
+            TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-5-20250929") {
+                s.anthropicModel = it.ifBlank { "claude-sonnet-4-5-20250929" }; vm.refreshSettings()
+            }
+        }
+        TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
+        ModelFetch(aModels, onPick = { s.anthropicModel = it; modelVersion++; vm.refreshSettings() }) {
+            scope.launch {
+                fetchStatus = "Claude modelleri alınıyor…"
+                fetchStatus = runCatching { aModels = vm.fetchModels(Provider.ANTHROPIC); vm.mergeCatalog(Provider.ANTHROPIC, aModels); "${aModels.size} Claude modeli" }
+                    .getOrElse { it.message ?: "Hata" }
+            }
+        }
+    }
+    Group {
+        Title("Qwen (Alibaba DashScope)", "OpenAI uyumlu DashScope API üzerinden doğrudan Qwen3-Coder ve Qwen3 modelleri.")
+        TextSetting("API anahtarı", s.qwenKey, secret = true) { s.qwenKey = it; vm.refreshSettings() }
+        TextButton(onClick = { uri.openUri("https://dashscope.console.aliyun.com/apiKey") }) { Text("Anahtar al: dashscope.console.aliyun.com") }
+        key(modelVersion) {
+            TextSetting("Model", s.qwenModel, mono = true, placeholder = "qwen3-coder-plus") {
+                s.qwenModel = it.ifBlank { "qwen3-coder-plus" }; vm.refreshSettings()
+            }
+        }
+        TextSetting("API adresi", s.qwenBaseUrl, mono = true) { s.qwenBaseUrl = it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" } }
+        ModelFetch(qModels, onPick = { s.qwenModel = it; modelVersion++; vm.refreshSettings() }) {
+            scope.launch {
+                fetchStatus = "Qwen modelleri alınıyor…"
+                fetchStatus = runCatching { qModels = vm.fetchModels(Provider.QWEN); vm.mergeCatalog(Provider.QWEN, qModels); "${qModels.size} Qwen modeli" }
                     .getOrElse { it.message ?: "Hata" }
             }
         }

@@ -21,7 +21,8 @@ internal class CommitGuards(private val agent: Agent) {
      */
     suspend fun supplyChain(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (!settings.supplyChainCheck) return
-        val own = listOf(settings.githubToken, settings.geminiKey, settings.deepseekKey, settings.openrouterKey, settings.context7Key)
+        val own = listOf(settings.githubToken, settings.geminiKey, settings.deepseekKey, settings.openrouterKey, settings.context7Key,
+            settings.anthropicKey, settings.qwenKey)
         val findings = changes.flatMap { (p, b, a) -> if (a == null) emptyList() else com.suarez.coder.security.Secrets.scan(p, b, a, own) }
         if (findings.isNotEmpty()) {
             val text = findings.joinToString("\n") { "${it.path}:${it.line} - ${it.kind}" }

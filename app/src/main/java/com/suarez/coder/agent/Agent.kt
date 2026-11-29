@@ -22,6 +22,7 @@ import com.suarez.coder.decision.LocalRouter
 import com.suarez.coder.decision.Route
 import com.suarez.coder.decision.RoutingDecision
 import com.suarez.coder.decision.SmartRouter
+import com.suarez.coder.llm.AnthropicClient
 import com.suarez.coder.llm.CacheRejectedException
 import com.suarez.coder.llm.CallOptions
 import com.suarez.coder.llm.ChatMessage
@@ -365,6 +366,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.GEMINI -> "gemini"
         Provider.OPENROUTER -> "openrouter"
         Provider.DEEPSEEK -> "deepseek"
+        Provider.ANTHROPIC -> "anthropic"
+        Provider.QWEN -> "qwen"
     }
 
     /** Monochrome meta line, only while the provider cache is still warm. */
@@ -399,6 +402,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     extraHeaders = mapOf("X-Title" to "Coder"),
                 )
             }
+            Provider.ANTHROPIC -> AnthropicClient(
+                apiKey = settings.anthropicKey,
+                model = ref.model,
+                baseUrl = settings.anthropicBaseUrl,
+            )
+            Provider.QWEN -> OpenAiCompatClient(
+                "Qwen",
+                settings.qwenBaseUrl,
+                settings.qwenKey,
+                ref.model,
+                reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
+                json = preset?.supportsStrictJson ?: true,
+            )
         }
     }
 
@@ -417,6 +433,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.GEMINI -> true
         Provider.DEEPSEEK -> false
         Provider.OPENROUTER -> openRouterModels()[ref.model]?.vision == true
+        Provider.ANTHROPIC -> true
+        Provider.QWEN -> ref.model.contains("vl", ignoreCase = true)
     }
 
     // ---- Cost ----

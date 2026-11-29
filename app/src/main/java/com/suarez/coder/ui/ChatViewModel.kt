@@ -324,7 +324,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         keys += listOf("gemini/gemini-2.5-pro", "gemini/gemini-2.5-flash", "gemini/gemini-2.5-flash-lite",
             "deepseek/deepseek-chat", "deepseek/deepseek-reasoner")
         if (settings.openrouterKey.isNotBlank()) keys += "openrouter/" + settings.openrouterModel
-        keys += listOf(agent.singleRef(Provider.GEMINI).key, agent.singleRef(Provider.DEEPSEEK).key, settings.architectModel, settings.editorModel)
+        if (settings.anthropicKey.isNotBlank()) keys += listOf(
+            "anthropic/claude-sonnet-4-5-20250929",
+            "anthropic/claude-opus-4-5-20251101",
+            "anthropic/claude-haiku-4-5-20251001",
+        )
+        if (settings.qwenKey.isNotBlank()) keys += listOf(
+            "qwen/qwen3-coder-plus",
+            "qwen/qwen3-coder-flash",
+            "qwen/qwen3-max",
+        )
+        keys += listOf(
+            agent.singleRef(Provider.GEMINI).key,
+            agent.singleRef(Provider.DEEPSEEK).key,
+            agent.singleRef(Provider.ANTHROPIC).key,
+            agent.singleRef(Provider.QWEN).key,
+            settings.architectModel,
+            settings.editorModel,
+        )
         return keys.mapNotNull { ModelRef.parse(it) }.sortedWith(compareBy({ it.provider.ordinal }, { it.model }))
     }
 
