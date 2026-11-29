@@ -46,6 +46,7 @@ class HotSandboxBackendWakeTest {
         }
 
         val fallback = CountingBackend()
+        var updatedUrl: String? = null
         val hot = HotSandboxBackend(
             baseUrl = "http://34.99.99.99:8080",
             token = "secret-tok",
@@ -54,6 +55,7 @@ class HotSandboxBackendWakeTest {
             wakeUrl = wakeEndpoint,
             wakePollIntervalMs = 10L,
             wakeMaxWaitMs = 500L,
+            onUrlUpdated = { updatedUrl = it },
         )
 
         val result = hot.runBuildAndTest("Suarez1907/coder", "dev", "./gradlew test")
@@ -62,6 +64,8 @@ class HotSandboxBackendWakeTest {
         assertTrue(result.ok)
         assertNull(result.notice)
         assertEquals(0, fallback.builds)
+
+        assertEquals(newBaseUrl, updatedUrl)
 
         val wakeCall = calls.first { it.url == wakeEndpoint }
         assertEquals("POST", wakeCall.method)

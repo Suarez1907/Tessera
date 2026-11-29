@@ -702,6 +702,7 @@ class ToolRegistry(private val settings: Settings) {
             sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
             com.suarez.coder.execution.GitHubActionsBackend(),
             wakeUrl = settings.sandboxWakeUrl,
+            onUrlUpdated = { settings.sandboxUrl = it },
         )
         onVpsPhase?.invoke("Sıcak VPS üzerinde çalıştırılıyor...")
         ciListener?.started(tool, "VPS · $tool")
@@ -936,6 +937,7 @@ class ToolRegistry(private val settings: Settings) {
                 settings.sandboxUrl, settings.sandboxToken, phaseHttp,
                 com.suarez.coder.execution.GitHubActionsBackend(),
                 wakeUrl = settings.sandboxWakeUrl,
+                onUrlUpdated = { settings.sandboxUrl = it },
             )
             val t0 = System.currentTimeMillis()
             val res = hot.runBuildAndTest(repo, ref ?: "", "./gradlew testDebugUnitTest --daemon")
@@ -961,6 +963,7 @@ class ToolRegistry(private val settings: Settings) {
             sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
             com.suarez.coder.execution.GitHubActionsBackend(),
             wakeUrl = settings.sandboxWakeUrl,
+            onUrlUpdated = { settings.sandboxUrl = it },
         )
 
     /** Kısa VPS araması; VPS yoksa/erişilemezse null (GitHub fallback). */

@@ -4,8 +4,6 @@
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
 - [*] COMPLEX_ARCHITECT sessions with 0 turns and empty steps[] indicate the agent never executed despite routing; verify step execution before marking session complete
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
-- [*] Turkish "uygula" + "commit" + "PR" + "release" keywords together indicate a multi-step git workflow requiring COMPLEX_ARCHITECT route, not SIMPLE_EDIT
-- [*] Branch was null throughout session — git operations (commit, PR, release) require explicit branch creation before edits
 - [*] 95 turns with 3 QuickCheck failures and 4 CI runs but zero successful commits indicates the agent cannot self-recover from type-check gate without architectural context
 - [*] LocalRouter misroutes Turkish implementation keywords ("uygula", "devam et") combined with git workflow terms ("commit", "PR", "release") to QUESTION_ONLY instead of COMPLEX_ARCHITECT, leaving 0-turn sessions with empty 
 - [*] SessionTraceRecorder logs route='UNKNOWN' while orchestrator logs 'COMPLEX_ARCHITECT' for same session — route normalization mismatch prevents accurate routing statistics
@@ -21,5 +19,7 @@
 - [*] Refactoring that creates a new file and moves methods from Agent.kt requires reading Agent.kt fully first; SIMPLE_EDIT routing lacks the context to produce a correct diff in one shot.
 - [*] QuickCheck must be run on the new AgentRouting.kt and modified Agent.kt before proposing the diff; 3 consecutive diff failures show the patches had syntax or reference errors.
 - [*] Case-sensitive filesystem: `Selfhealingladder.kt` (lowercase 'l') and `SelfHealingLadder.kt` (uppercase 'L') are distinct files; delete the wrong-case duplicate before editing the correct one.
-- [*] Kotlin suspend function calls on nullable receivers require safe-call (`?.`) or non-null assertion (`!!`); th…
+- [*] Kotlin suspend function calls on nullable receivers require safe-call (`?.`) or non-null assertion (`!!`); the repair ladder's tier functions return nullable coroutine types that must be handled explicitly.
+- [*] Multi-file edits (delete + modify) in a single commit still need a local compile check (`./gradlew :app:compileDebugKotlin`) before pushing to avoid 3+ CI cycles.
+- [*] ProofCarry…
 <!-- /coder-scoped-rules -->

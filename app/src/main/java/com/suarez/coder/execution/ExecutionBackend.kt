@@ -58,6 +58,7 @@ class HotSandboxBackend(
     private val wakeUrl: String = "",
     private val wakePollIntervalMs: Long = WAKE_POLL_INTERVAL_MS,
     private val wakeMaxWaitMs: Long = WAKE_MAX_WAIT_MS,
+    private val onUrlUpdated: (String) -> Unit = {},
 ) : ExecutionBackend {
     override val id = "sandbox"
     private var activeBaseUrl: String = baseUrl
@@ -130,7 +131,10 @@ class HotSandboxBackend(
             val wakeRes = runCatching {
                 http.request("POST", wakeUrl.trim(), token, "{}", WAKE_TIMEOUT_MS)
             }.getOrNull()
-            wakeRes?.body?.let(::parseWakeUrl)?.let { activeBaseUrl = it }
+            wakeRes?.body?.let(::parseWakeUrl)?.let {
+                activeBaseUrl = it
+                onUrlUpdated(it)
+            }
             val deadline = System.currentTimeMillis() + wakeMaxWaitMs
             while (!h.ok) {
                 h = health()
@@ -170,7 +174,7 @@ class HotSandboxBackend(
         const val SHORT_TIMEOUT_MS = 4_000L
         const val APK_TIMEOUT_MS = 240_000L
         const val JOB_TIMEOUT_MS = 180_000L
-        const val WAKE_TIMEOUT_MS = 15_000L
+        const val WAKE_TIMEOUT_MS = 60_000L
         const val WAKE_POLL_INTERVAL_MS = 3_000L
         const val WAKE_MAX_WAIT_MS = 50_000L
     }
