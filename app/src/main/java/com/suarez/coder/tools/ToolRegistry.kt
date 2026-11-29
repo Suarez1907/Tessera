@@ -137,8 +137,9 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"),
             "path" to str("Dosya yolu"), "start_line" to int("İlk satır (1 tabanlı)"), "end_line" to int("Son satır (dahil)"),
             "new_lines" to str("Yeni satırlar (çok satırlı metin; boşsa aralık silinir)"),
+            "new_content" to str("new_lines takma adı (küçük modeller için)"),
             "message" to str("Commit mesajı"), "base_branch" to str("Branch yoksa kaynağı"),
-            required = listOf("repo", "branch", "path", "start_line", "end_line", "new_lines", "message")))
+            required = listOf("repo", "branch", "path", "start_line", "end_line", "message")))
     private val writeFiles = ToolSpec("github_write_files",
         "Yalnızca YENİ dosya oluşturmak, dosyayı tamamen baştan yazmak veya silmek için. Mevcut dosyada değişiklik için github_apply_diff kullan.",
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "message" to str("Commit mesajı"),
@@ -428,7 +429,8 @@ class ToolRegistry(private val settings: Settings) {
     fun normalizeRepo(r: String) = r.trim().removePrefix("https://github.com/").trim('/').removeSuffix(".git")
 
     suspend fun execute(call: ToolCall, readOnly: Boolean = false, allowOps: Boolean = false, role: String? = null): String {
-        val a = call.args
+        // Küçük modellerin bozuk argümanları 0-token ile onarılır (takma ad, çit, tırnaklı int).
+        val a = ToolCallAutoHealer.heal(call.name, call.args)
         fun s(k: String) = a.optString(k).takeIf { a.has(k) && !a.isNull(k) && it.isNotBlank() }
         fun req(k: String) = s(k) ?: throw ToolException("'$k' parametresi gerekli")
         fun i(k: String) = if (a.has(k) && !a.isNull(k)) a.optInt(k) else null
