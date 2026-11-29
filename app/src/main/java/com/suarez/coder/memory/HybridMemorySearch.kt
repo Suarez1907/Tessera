@@ -179,10 +179,7 @@ object HybridMemorySearch {
                 used += need
                 continue
             }
-            val room = maxChars - used - 1
-            if (room >= 60) {
-                out += Hit(entry, score, signalsOf(entry.id, lexical, vector, graphIds))
-            }
+            // Sığmayan satır bütçeyi aşacağı için hiç eklenmez.
             break
         }
         return out
