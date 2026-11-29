@@ -29,7 +29,7 @@ object Pricing {
         "gemini-2.5-flash-lite" to Price(0.10, 0.40, 0.01, 1.00),
         "gemini-2.5-flash" to Price(0.30, 2.50, 0.03, 1.00),
         // ---- DeepSeek & Multi-Family Fallbacks ----
-        "deepseek-chat" to Price(0.28, 0.42, 0.028),
+        "deepseek-chat" to Price(0.14, 0.28, 0.014),
         "deepseek-reasoner" to Price(0.55, 2.19, 0.14),
         "deepseek/deepseek-v4-pro" to Price(0.60, 2.40, 0.14),
         "deepseek/deepseek-v4.1-flash" to Price(0.20, 0.60, 0.02),

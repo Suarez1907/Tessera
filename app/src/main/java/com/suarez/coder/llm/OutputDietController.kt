@@ -38,6 +38,8 @@ object OutputDietController {
         defaultMaxTokens: Int = 4096,
         manualThinkingOverride: String? = null,
         isReadWriteToolTurn: Boolean = true,
+        reasoningHeadroom: Double = 1.0,
+        minOutputFloor: Int = 512,
     ): DietPlan {
         val tier = when (manualThinkingOverride?.lowercase()?.trim()) {
             "none" -> ThinkingTier.NONE
@@ -52,7 +54,10 @@ object OutputDietController {
             }
         }
         val safeTarget = targetLines.coerceAtLeast(1)
-        val dynamicCap = minOf(defaultMaxTokens.coerceAtLeast(512), maxOf(512, safeTarget * 24 + 384))
+        val safeFloor = minOutputFloor.coerceAtLeast(512)
+        val safeHeadroom = reasoningHeadroom.coerceIn(1.0, 4.0)
+        val rawCap = ((safeTarget * 24 + 384) * safeHeadroom).toInt()
+        val dynamicCap = minOf(defaultMaxTokens.coerceAtLeast(safeFloor), maxOf(safeFloor, rawCap))
         return DietPlan(
             thinkingTier = tier,
             thinkingBudgetTokens = tier.budgetTokens,
