@@ -92,6 +92,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             tools.semantic = com.suarez.coder.context.SemanticIndex(tools.github, { r, ref -> tools.filteredTree(r, ref) },
                 java.io.File(filesDir, "semantic"), { settings.geminiKey })
         }
+        // Engelleyici (interception) kanca sırası sabittir ve bu sıra korunur:
+        // CompiledGuardEngine → BotPolicyGateway → TestIntegrityGuard → ProofCarryingPatchGate.
+        // Gözlemci (notification) kancaları asla ajan döngüsünü durdurmaz; hataları yutulur.
+        // Tüm yürütme çağrıları WorkspaceExecutionSeam (VpsFirstExecutionSeam) üzerinden akar.
         tools.preCommit = { repo, branch, changes ->
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
@@ -1480,6 +1484,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /**
      * Tool-use loop. Returns the [stopTool] call when the model makes it (its result is left to the caller),
      * or null when the model answered without tools.
+     *
+     * Kanca hattı: gözlemci (notification) kancaları bu döngüyü asla durdurmaz; yalnızca engelleyici
+     * (interception) kancalar CompiledGuardEngine → BotPolicyGateway → TestIntegrityGuard →
+     * ProofCarryingPatchGate sırasıyla çalışır. Tüm yürütme çağrıları WorkspaceExecutionSeam üzerinden akar.
      */
     suspend fun agentLoop(
         history: MutableList<ChatMessage>,
