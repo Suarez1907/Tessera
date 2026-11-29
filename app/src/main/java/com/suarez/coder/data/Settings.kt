@@ -133,6 +133,14 @@ class Settings(context: Context) {
         get() = bool("architect_mode", false)
         set(v) = putBool("architect_mode", v)
 
+    /**
+     * Yeni oturumun ilk kullanıcı turuna repo hafızasını (BM25+RRF) ekler. Yalnızca dinamik Turn-0 bloğuna girer;
+     * statik sistem öneki ve prompt önbelleği bayt bazında değişmez.
+     */
+    var autoInjectMemoryOnTurn0: Boolean
+        get() = bool("auto_inject_memory_turn0", true)
+        set(v) = putBool("auto_inject_memory_turn0", v)
+
     /** "provider/model" */
     var architectModel: String
         get() = str("architect_model", "gemini/gemini-2.5-pro")
