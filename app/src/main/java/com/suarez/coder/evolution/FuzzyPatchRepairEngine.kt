@@ -116,6 +116,18 @@ class FuzzyPatchRepairEngine(
             else Result(true, Strategy.NONE, canonical)
         }
         val fileLines = normalizeNewlines(fileText).split('\n')
+        // Birebir eşleşme bile birden fazla yerde varsa deterministik seçim yapılamaz: reddet.
+        for (b in blocks) {
+            val dups = exactWindowStarts(fileLines, b.search)
+            if (dups.size > 1) {
+                val positions = dups.joinToString(", ") { start -> (start + 1).toString() }
+                return Result(
+                    false, Strategy.REJECT, canonical,
+                    b.path + ": SEARCH bloğu dosyada " + dups.size + " yerde birebir eşleşiyor (satır " + positions + "); " +
+                        "deterministik seçim yapılamaz. Bloğa daha fazla bağlam satırı ekleyin.",
+                )
+            }
+        }
         val unresolved = blocks.filter { !containsWindow(fileLines, it.search) }
         if (unresolved.isEmpty()) {
             return if (markerChanged) Result(true, Strategy.MARKER_REPAIR, render(blocks), "Ayırıcı işaretleri onarıldı.")
@@ -204,6 +216,23 @@ class FuzzyPatchRepairEngine(
     }
 
     fun containsWindow(fileLines: List<String>, search: List<String>): Boolean = windowStart(fileLines, search) != null
+
+    /** [search] ile birebir (girinti normalize) eşleşen tüm pencere başlangıçları. */
+    fun exactWindowStarts(fileLines: List<String>, search: List<String>): List<Int> {
+        if (search.isEmpty() || search.size > fileLines.size) return emptyList()
+        val out = ArrayList<Int>()
+        for (start in 0..(fileLines.size - search.size)) {
+            var all = true
+            for (k in search.indices) {
+                if (norm(fileLines[start + k]) != norm(search[k])) {
+                    all = false
+                    break
+                }
+            }
+            if (all) out.add(start)
+        }
+        return out
+    }
 
     /** Girinti/satır sonu normalizasyonundan sonra eşleşen ilk pencere (yoksa null). */
     fun windowStart(fileLines: List<String>, search: List<String>): Int? {
