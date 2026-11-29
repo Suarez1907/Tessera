@@ -633,8 +633,22 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         var hasMap = false
         if (kind == "architect") repoMapFor(history, ui)?.let { parts += "REPO MAP (paths, types, signatures; bodies removed):\n$it"; hasMap = true }
         context.load()?.let { parts += it.text }
-        if (settings.docsLookup) runCatching { requestContext.dependencies() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
-            parts += "DEPENDENCIES (versions the project uses; write code for these, check unsure APIs with fetch_live_docs):\n" + it.joinToString(", ")
+        val deps = if (settings.docsLookup) runCatching { requestContext.dependencies() }.getOrNull().orEmpty() else emptyList()
+        if (deps.isNotEmpty()) {
+            parts += "DEPENDENCIES (versions the project uses; write code for these, check unsure APIs with fetch_live_docs):\n" + deps.joinToString(", ")
+        }
+        runCatching {
+            val allSkills = tools.skills?.all(tools.activeRepo()).orEmpty()
+            if (allSkills.isNotEmpty()) {
+                val top = com.suarez.coder.skills.SkillRanker.topForContext(
+                    skills = allSkills,
+                    repoName = context.repo,
+                    files = settings.contextFiles,
+                    dependencies = deps,
+                    limit = 8,
+                )
+                com.suarez.coder.skills.SkillRanker.formatPrioritizedCatalog(top, limit = 8)?.let { parts += it }
+            }
         }
         if (kind == "architect") architectHasMap = hasMap
         // No date in the prefix: an identical snapshot stays cacheable across days.
