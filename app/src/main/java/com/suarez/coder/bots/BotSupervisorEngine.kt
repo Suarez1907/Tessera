@@ -39,7 +39,12 @@ class BotSupervisorEngine(
     )
 
     /** Converts a raw user idea into a structured technical Worker brief using the bot profile. */
-    fun buildWorkerBrief(profile: BotProfile, userIdea: String, repoOverride: String? = null): String {
+    fun buildWorkerBrief(
+        profile: BotProfile,
+        userIdea: String,
+        repoOverride: String? = null,
+        freeOnlyMode: Boolean = false,
+    ): String {
         val safe = profile.sanitized()
         val repo = (repoOverride?.takeIf { it.isNotBlank() } ?: safe.defaultRepo).ifBlank { "(aktif repo)" }
         val skillsLine = if (safe.preferredSkillCategories.isEmpty()) {
@@ -47,12 +52,13 @@ class BotSupervisorEngine(
         } else {
             safe.preferredSkillCategories.joinToString(", ") { it.label }
         }
+        val effectivePolicy = if (freeOnlyMode) WorkerModelPolicy.FREE_ONLY else safe.workerModelPolicy
         return buildString {
             appendLine("[BOT GÖREV BRİFİ]")
             appendLine("Bot: ${safe.name}")
             appendLine("Repo: $repo")
             appendLine("Dal Ön Eki: ${safe.branchPrefix}")
-            appendLine("Worker Model Politikası: ${safe.workerModelPolicy.name}")
+            appendLine("Worker Model Politikası: ${effectivePolicy.name}")
             appendLine("Öncelikli Skill Kategorileri: $skillsLine")
             if (safe.roleInstruction.isNotBlank()) {
                 appendLine("Rol Talimatı: ${safe.roleInstruction}")
@@ -76,9 +82,11 @@ class BotSupervisorEngine(
         profile: BotProfile,
         mission: BotMission,
         snapshot: WorkerTurnSnapshot,
+        freeOnlyMode: Boolean = false,
     ): Pair<BotMission, SupervisorOutcome> {
         val safe = profile.sanitized()
-        val updatedCost = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) {
+        val effectiveFreeOnly = freeOnlyMode || safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
+        val updatedCost = if (effectiveFreeOnly) {
             0.0
         } else {
             mission.spentUsd + snapshot.turnCostUsd.coerceAtLeast(0.0)
@@ -153,7 +161,8 @@ class BotSupervisorEngine(
         }
 
         // 5. Escalate to locked Architect if enabled and ambiguity or consecutive failures hit threshold.
-        if (safe.autoAskArchitect &&
+        // Never escalate to a paid locked Architect when global freeOnlyMode is enabled.
+        if (!freeOnlyMode && safe.autoAskArchitect &&
             (snapshot.hasDesignAmbiguity || snapshot.consecutiveFailures >= safe.architectEscalationFailures)
         ) {
             val question = snapshot.ambiguityQuestion.ifBlank {

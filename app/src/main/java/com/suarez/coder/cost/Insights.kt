@@ -132,11 +132,30 @@ class OutputStats(private val file: File) {
     }.getOrDefault(emptyList())
 
     /** The learned cap: 1.5 × the 95th percentile, never above [configured], never below [floor]; null until enough samples. */
-    fun cap(role: String, configured: Int, floor: Int = 2_000): Int? = learned(samples(role), configured, floor)
+    fun cap(role: String, configured: Int, floor: Int = floorFor(role)): Int? = learned(samples(role), configured, floor)
 
     companion object {
         const val WINDOW = 60
         const val MIN_SAMPLES = 15
+        const val CODING_FLOOR = 8_192
+        const val CODING_THINKING_FLOOR = 12_288
+        const val RETRY_CAP_DEFAULT = 65_536
+        val CODING_ROLES = setOf("agent", "editor")
+
+        fun floorFor(role: String, thinkingEnabled: Boolean = false, defaultFloor: Int = 2_000): Int =
+            if (role in CODING_ROLES) {
+                if (thinkingEnabled) CODING_THINKING_FLOOR else CODING_FLOOR
+            } else {
+                defaultFloor
+            }
+
+        /** Computes the retry cap after a truncated response: 2x current, capped by model maxOutputTokens (or 65536). */
+        fun truncatedRetryCap(currentCap: Int, configured: Int?, modelMaxOutput: Int?): Int {
+            val ceiling = (modelMaxOutput?.takeIf { it > 0 } ?: RETRY_CAP_DEFAULT).coerceAtLeast(1)
+            val doubled = (currentCap.toLong() * 2L).coerceAtMost(ceiling.toLong()).toInt()
+            val base = maxOf(doubled, (configured ?: 0).coerceAtMost(ceiling))
+            return base.coerceIn(1, ceiling)
+        }
 
         fun learned(samples: List<Long>, configured: Int, floor: Int): Int? {
             if (samples.size < MIN_SAMPLES) return null

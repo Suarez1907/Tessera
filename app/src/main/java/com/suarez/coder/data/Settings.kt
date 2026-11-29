@@ -611,6 +611,11 @@ class Settings(context: Context) {
         get() = bool("adaptive_budget", true)
         set(v) = putBool("adaptive_budget", v)
 
+    /** Restricts all model selections and automatic escalations to free models (:free or $0). */
+    var freeOnlyMode: Boolean
+        get() = bool("free_only_mode", false)
+        set(v) = putBool("free_only_mode", v)
+
     /** Queue runs only between these local hours (start..end, may wrap midnight); -1 = any time. */
     var queueWindowStart: Int
         get() = prefs.getInt("queue_win_start", -1).coerceIn(-1, 23)
