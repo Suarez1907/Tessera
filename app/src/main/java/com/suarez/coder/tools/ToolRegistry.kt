@@ -48,6 +48,12 @@ class ToolRegistry(private val settings: Settings) {
     /** Edit loop for one run. Counts A-B-A oscillations; the trace copies [OscillationBreaker.escalations]. */
     val oscillation = com.suarez.coder.harness.OscillationBreaker()
 
+    /** Deterministic anti-loop: the same tool call repeated [AntiLoopCircuitBreaker.DEFAULT_LIMIT] times stops the run. */
+    val antiLoop = com.suarez.coder.harness.AntiLoopCircuitBreaker()
+
+    /** Deterministic read-before-write gate: a file never read this run cannot be written. */
+    val readGate = com.suarez.coder.agent.ReadBeforeWriteGate()
+
     /**
      * May append `.coder/NOTES.md` to a commit the caller is already making.
      * Null, or a function that returns [files] unchanged, means no extra file and no extra commit.
@@ -102,6 +108,15 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"), "message" to str("Commit mesajı"),
             "diff" to str("Bir veya daha çok SEARCH/REPLACE bloğu"), "base_branch" to str("Branch yoksa kaynağı"),
             required = listOf("repo", "branch", "message", "diff")))
+    private val replaceLines = ToolSpec("replace_lines",
+        "Bir dosyanın yalnızca belirli satır aralığını değiştirir (satır numaraları 1 tabanlı, end_line dahil). " +
+            "SEARCH/REPLACE bloğu yazmaktan daha ucuzdur; editörün hedefi şaşırması durumunda ilk seçenek budur. " +
+            "Değişiklik uygulamadan önce yerel parantez/JSON kontrolünden geçer; hata varsa hiçbir şey yazılmaz.",
+        obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"),
+            "path" to str("Dosya yolu"), "start_line" to int("İlk satır (1 tabanlı)"), "end_line" to int("Son satır (dahil)"),
+            "new_lines" to str("Yeni satırlar (çok satırlı metin; boşsa aralık silinir)"),
+            "message" to str("Commit mesajı"), "base_branch" to str("Branch yoksa kaynağı"),
+            required = listOf("repo", "branch", "path", "start_line", "end_line", "new_lines", "message")))
     private val writeFiles = ToolSpec("github_write_files",
         "Yalnızca YENİ dosya oluşturmak, dosyayı tamamen baştan yazmak veya silmek için. Mevcut dosyada değişiklik için github_apply_diff kullan.",
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "message" to str("Commit mesajı"),
@@ -247,7 +262,7 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "query" to str("Ne aradığın, doğal dilde"), "ref" to str("Branch (boşsa varsayılan)"),
             required = listOf("query")))
 
-    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, writeFiles,
+    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
