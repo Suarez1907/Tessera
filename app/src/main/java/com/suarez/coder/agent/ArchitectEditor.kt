@@ -347,8 +347,11 @@ class ArchitectEditor(private val agent: Agent) {
                 (0 until n).map { i ->
                     async {
                         runCatching {
+                            val candTemp = if (agent.settings.modelPresetsEnabled) {
+                                agent.settings.presetFor(step.ref.model).effectiveTemperature(step.role, Candidates.temperature(i))
+                            } else Candidates.temperature(i)
                             agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui, useCache = false,
-                                maxOut = agent.settings.maxOutEditor, thinking = thinking, temperature = Candidates.temperature(i))
+                                maxOut = agent.settings.maxOutEditor, thinking = thinking, temperature = candTemp)
                         }.getOrNull()
                     }
                 }.map { it.await() }
