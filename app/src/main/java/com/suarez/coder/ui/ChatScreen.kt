@@ -844,7 +844,7 @@ private fun UserBubble(text: String, images: List<String> = emptyList(), onRewin
                     onClick = { menu = false; onRewind() },
                 )
                 DropdownMenuItem(
-                    text = { Text("Buradan Dallan", style = Mono.small) },
+                    text = { Text("Buradan Çatalla (Fork)", style = Mono.small) },
                     leadingIcon = { Icon(Icons.Outlined.AccountTree, null) },
                     onClick = { menu = false; onFork() },
                 )

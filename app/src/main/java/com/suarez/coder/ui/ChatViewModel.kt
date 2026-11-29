@@ -9,6 +9,7 @@ import com.suarez.coder.ci.CiWatchService
 import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.Ledger
 import com.suarez.coder.cost.LedgerEntry
+import com.suarez.coder.data.CompactionJournal
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionMeta
 import com.suarez.coder.data.SessionStore
@@ -83,6 +84,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var agent = Agent(settings, app.filesDir)
         private set
     private val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
+    /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
+    private val compactionJournal = CompactionJournal(File(app.filesDir, "compaction_journal.jsonl"))
     private val botRateLimiter = FreeModelRateLimiter()
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool = BotRunnerPool(
@@ -214,6 +217,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentSessionId = latest?.id ?: sessionStore.newId()
         if (latest != null) messages.addAll(sessionStore.load(latest.id))
         messages.addAll(com.suarez.coder.security.Guard.closeDangling(messages))
+        val recovered = runCatching { compactionJournal.recoverOrphans() }.getOrDefault(emptySet())
+        compactionJournal.recoveryNotice(recovered)?.let { messages += ChatMessage.Notice(it) }
         sessions = sessionStore.list()
         profiles = settings.profiles()
         activePlan = planStore.recover(currentSessionId)
@@ -557,7 +562,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun start(override: Route?) = launchRun { work, agentUi -> agent.run(work, agentUi, override) }
+    /**
+     * Sıkıştırma kilidi: START yazılır, özet başarılıysa SUMMARY, her yolda (hata/durdurma dahil) END.
+     * Kilidin kendisi state değiştirmez; yalnızca defteri tutar.
+     */
+    private suspend fun withCompactionLock(sessionId: String, block: suspend () -> Unit) {
+        runCatching { compactionJournal.begin(sessionId) }
+        try {
+            block()
+            runCatching { compactionJournal.summary(sessionId, "özet üretildi") }
+        } finally {
+            runCatching { compactionJournal.end(sessionId) }
+        }
+    }
+
+    private fun start(override: Route?) = launchRun { work, agentUi ->
+        withCompactionLock(currentSessionId) { agent.run(work, agentUi, override) }
+    }
 
     private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit) {
         if (runs.size >= MAX_RUNS) {
@@ -706,6 +727,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             messages += ChatMessage.Notice("Bu noktadan dallanıldı: ${fork.branch}")
             save()
         }
+    }
+
+    /**
+     * Sohbeti verilen mesajdan (dahil) çatallar: 0..messageIndex kopyalanır, yeni oturum açılır.
+     * Geçersiz indekste null döner; istisna fırlatmaz.
+     */
+    suspend fun forkSessionAt(messageIndex: Int): String? {
+        val slice = forkSlice(messages.toList(), messageIndex) ?: return null
+        val sourceId = currentSessionId
+        val repo = runCatching {
+            sessions.firstOrNull { it.id == sourceId }?.repo?.takeIf { it.isNotBlank() } ?: repoNow()
+        }.getOrDefault("")
+        val cost = runCatching { agent.sessionCost(slice) }.getOrDefault(0.0)
+        val newId = sessionStore.newId()
+        val saved = runCatching { withContext(Dispatchers.IO) { sessionStore.save(newId, slice, repo, cost) } }
+        if (saved.isFailure) return null
+        withContext(Dispatchers.Main) {
+            save(now = true)
+            releaseForegroundAgent()
+            running = false
+            status = null
+            currentSessionId = newId
+            messages.clear()
+            messages.addAll(slice)
+            sessions = sessionStore.list()
+            preview = null
+            activePlan = null
+            pauseRequested = false
+            refreshBackground()
+        }
+        return newId
     }
 
     fun approveSpec(disabled: Set<String>, note: String) {
@@ -1918,5 +1970,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         saver.flushBlocking()
         super.onCleared()
+    }
+
+    companion object {
+        /** 0..messageIndex (dahil) mesajların saf kopyası; geçersiz indekste null. */
+        internal fun forkSlice(all: List<ChatMessage>, messageIndex: Int): List<ChatMessage>? =
+            if (messageIndex < 0 || messageIndex >= all.size) null else all.take(messageIndex + 1).toList()
     }
 }
