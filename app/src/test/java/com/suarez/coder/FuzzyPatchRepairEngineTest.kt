@@ -58,16 +58,16 @@ class Demo {
     @Test
     fun rejectsAmbiguousMultipleMatches() {
         val ambiguousFile = """class Dup {
-    val x = 1
-    val y = 2
-    val x = 1
-    val y = 2
+    val count = 100
+    val total = 200
+    val count = 100
+    val total = 200
 }
 """
         val patch = diff(
             "app/src/Dup.kt",
-            listOf("val x = 1", "val y = 2"),
-            listOf("val x = 3", "val y = 4"),
+            listOf("val cnt = 100", "val total = 200"),
+            listOf("val cnt = 300", "val total = 400"),
         )
         val result = engine.repair(patch, ambiguousFile)
         assertFalse(result.ok)
