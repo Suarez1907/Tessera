@@ -124,8 +124,12 @@ class FuzzyPatchRepairEngine(
         val repaired = ArrayList<Block>()
         val notes = ArrayList<String>()
         for (b in blocks) {
-            if (containsWindow(fileLines, b.search)) {
-                repaired.add(b)
+            val exactStart = windowStart(fileLines, b.search)
+            if (exactStart != null) {
+                repaired.add(
+                    if (b.search.isEmpty()) b
+                    else b.copy(search = fileLines.subList(exactStart, exactStart + b.search.size)),
+                )
                 continue
             }
             val hits = candidates(fileLines, b.search)
@@ -199,9 +203,12 @@ class FuzzyPatchRepairEngine(
         return delta
     }
 
-    fun containsWindow(fileLines: List<String>, search: List<String>): Boolean {
-        if (search.isEmpty()) return true
-        if (search.size > fileLines.size) return false
+    fun containsWindow(fileLines: List<String>, search: List<String>): Boolean = windowStart(fileLines, search) != null
+
+    /** Girinti/satır sonu normalizasyonundan sonra eşleşen ilk pencere (yoksa null). */
+    fun windowStart(fileLines: List<String>, search: List<String>): Int? {
+        if (search.isEmpty()) return 0
+        if (search.size > fileLines.size) return null
         for (start in 0..(fileLines.size - search.size)) {
             var all = true
             for (k in search.indices) {
@@ -210,9 +217,9 @@ class FuzzyPatchRepairEngine(
                     break
                 }
             }
-            if (all) return true
+            if (all) return start
         }
-        return false
+        return null
     }
 
     /** Yakın eşleşme adayları (satır başlangıçları). Ardışık pencereler tek aday sayılır. */
