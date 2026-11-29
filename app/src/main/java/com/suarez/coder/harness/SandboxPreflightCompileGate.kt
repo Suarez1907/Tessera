@@ -1,5 +1,7 @@
 package com.suarez.coder.harness
 
+import com.suarez.coder.tools.FuzzyPatchRepairEngine
+import com.suarez.coder.tools.RepairOutcome
 import com.suarez.coder.validate.CodeValidator
 
 /**
@@ -24,6 +26,33 @@ object SandboxPreflightCompileGate {
             CodeValidator.validate(path, before, after)?.let { out += "$path: $it" }
         }
         return Verdict(out.isNotEmpty(), out)
+    }
+
+    /**
+     * Onarma + ön-derleme: staged değişiklikte bozuk ayırıcı ('=======', '<<<<<<<', '>>>>>>>') veya CRLF varsa
+     * önce [FuzzyPatchRepairEngine.repair] denenir. Onarım reddedilirse 'onarma_reddedildi: <neden>' bulgusu
+     * eklenir ve kapı blocked=true döner. Diğer kurallar [check] ile aynı şekilde çalışmaya devam eder.
+     */
+    fun checkRepairThenCompile(changes: List<Triple<String, String?, String?>>): Verdict {
+        val out = ArrayList<String>()
+        var blocked = false
+        val repairMarkers = listOf("=======", "<<<<<<<", ">>>>>>>", "\r\n")
+        for ((path, before, after) in changes) {
+            if (after == null) continue
+            if (repairMarkers.any { after.contains(it) }) {
+                when (val outcome = FuzzyPatchRepairEngine.repair(after, before ?: "")) {
+                    is RepairOutcome.Rejected -> {
+                        out += "$path: onarma_reddedildi: ${outcome.reason}"
+                        blocked = true
+                    }
+                    is RepairOutcome.Repaired -> out += "$path: yama onarıldı (${outcome.stage}, ${outcome.candidates} aday)"
+                    RepairOutcome.AlreadyValid -> {}
+                }
+            }
+            for (f in PreFlightValidator.check(path, before, after)) out += "$path: ${f.rule} — ${f.detail}"
+            CodeValidator.validate(path, before, after)?.let { out += "$path: $it" }
+        }
+        return Verdict(blocked || out.isNotEmpty(), out)
     }
 
     /** Kum havuzuna gönderilecek staged dosyalar için tek satırlık özet; kapı temizse boş. */

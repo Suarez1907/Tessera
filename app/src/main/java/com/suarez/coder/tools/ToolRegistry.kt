@@ -566,8 +566,11 @@ class ToolRegistry(private val settings: Settings) {
             ?: throw ToolException("Dosya mevcut değil: $path (yeni dosya için github_write_files kullan).")
         readGate.block(path, exists = true)?.let { throw ToolException(it) }
         val lines = original.replace("\r\n", "\n").split("\n")
+        // Aralık kapısı: start>=1, end>=start, end<=satır sayısı. İhlalde CommitGuards kaydı bırakılır ve yazma reddedilir.
         if (start < 1 || end < start || end > lines.size) {
-            throw ToolException("Geçersiz satır aralığı $start-$end (dosya ${lines.size} satır).")
+            val reason = "Geçersiz satır aralığı $start-$end (dosya ${lines.size} satır; start>=1, start<=end<=${lines.size} olmalı)."
+            commitNotes += "CommitGuards: replace_lines aralık reddi — $reason"
+            throw ToolException(reason + " Dosyayı github_read_file ile okuyup doğru aralığı ver; yeni dosya için github_write_files kullan.")
         }
         val replacement = if (newLines.isEmpty()) emptyList() else newLines.replace("\r\n", "\n").split("\n")
         val content = (lines.subList(0, start - 1) + replacement + lines.subList(end, lines.size)).joinToString("\n")
