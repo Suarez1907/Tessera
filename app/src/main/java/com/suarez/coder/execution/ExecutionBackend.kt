@@ -89,6 +89,41 @@ class HotSandboxBackend(
             fallback.captureVisualSnapshots(repo, branch)
         }
 
+    /**
+     * Kısa VPS araması (uyandırma YOK, 4 sn bütçe): soğuk VPS'i uyandırmaya çalışmaz, erişilemezse null döner
+     * ki çağıran GitHub API'ye düşsün. [path] verilirse sembol sorgusu o dosyaya sınırlanır.
+     */
+    suspend fun searchCode(repo: String, query: String): ExecResult? =
+        shortRemote("/v1/search", """{"repo":${json(repo)},"query":${json(query)}}""")
+
+    /** Sıcak VPS sembol sorgusu (uyandırma YOK, 4 sn bütçe). Erişilemezse null. */
+    suspend fun querySymbols(repo: String, symbol: String, path: String? = null): ExecResult? =
+        shortRemote("/v1/symbols", """{"repo":${json(repo)},"symbol":${json(symbol)}""" +
+            (path?.let { ""","path":${json(it)}""" } ?: "") + "}")
+
+    /** Release APK derlemesi: uyandırma + 240 sn bütçe. Erişilemezse null (GitHub Actions fallback). */
+    suspend fun buildApk(repo: String, branch: String): ExecResult? =
+        longRemote("/v1/apk", """{"repo":${json(repo)},"branch":${json(branch)},"command":"gradlew assembleRelease"}""", APK_TIMEOUT_MS)
+
+    /** lint/codemod/mutation gibi araç işleri: uyandırma + uzun bütçe. Erişilemezse null. */
+    suspend fun runJob(kind: String, args: String): ExecResult? =
+        longRemote("/v1/jobs", """{"kind":${json(kind)},"args":${json(args)}}""", JOB_TIMEOUT_MS)
+
+    private suspend fun shortRemote(path: String, payload: String): ExecResult? {
+        if (!health().ok) return null
+        val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        return ExecResult(id, true, res.body.ifBlank { path }, elapsedMs = res.elapsedMs)
+    }
+
+    private suspend fun longRemote(path: String, payload: String, timeoutMs: Long): ExecResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val res = runCatching { http.request("POST", endpoint(path), token, payload, timeoutMs) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        return ExecResult(id, true, res.body.ifBlank { path }, elapsedMs = h.elapsedMs)
+    }
+
     private suspend fun ensureAwakeAndHealthy(): Health {
         var h = health()
         if (!h.ok && wakeUrl.isNotBlank()) {
@@ -132,6 +167,8 @@ class HotSandboxBackend(
 
     companion object {
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
+        const val SHORT_TIMEOUT_MS = 4_000L
+        const val APK_TIMEOUT_MS = 240_000L
         const val JOB_TIMEOUT_MS = 180_000L
         const val WAKE_TIMEOUT_MS = 15_000L
         const val WAKE_POLL_INTERVAL_MS = 3_000L
