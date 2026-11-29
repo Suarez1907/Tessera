@@ -789,6 +789,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val hot = com.suarez.coder.execution.HotSandboxBackend(
                 url, settings.sandboxToken, com.suarez.coder.execution.defaultSandboxHttp(),
                 com.suarez.coder.execution.GitHubActionsBackend(),
+                wakeUrl = settings.sandboxWakeUrl,
             )
             onResult(runCatching { hot.pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
         }

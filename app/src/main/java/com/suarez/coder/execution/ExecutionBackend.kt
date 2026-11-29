@@ -1,8 +1,10 @@
 package com.suarez.coder.execution
 
 import com.suarez.coder.llm.Http
+import kotlinx.coroutines.delay
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
@@ -53,8 +55,12 @@ class HotSandboxBackend(
     private val token: String,
     private val http: SandboxHttp,
     private val fallback: ExecutionBackend,
+    private val wakeUrl: String = "",
+    private val wakePollIntervalMs: Long = WAKE_POLL_INTERVAL_MS,
+    private val wakeMaxWaitMs: Long = WAKE_MAX_WAIT_MS,
 ) : ExecutionBackend {
     override val id = "sandbox"
+    private var activeBaseUrl: String = baseUrl
 
     data class Health(val ok: Boolean, val elapsedMs: Long)
 
@@ -84,12 +90,26 @@ class HotSandboxBackend(
         }
 
     private suspend fun remote(kind: String, payload: String, fallbackCall: suspend () -> ExecResult): ExecResult {
-        val h = health()
+        var h = health()
+        if (!h.ok && wakeUrl.isNotBlank()) {
+            val wakeRes = runCatching {
+                http.request("POST", wakeUrl.trim(), token, "{}", WAKE_TIMEOUT_MS)
+            }.getOrNull()
+            wakeRes?.body?.let(::parseWakeUrl)?.let { activeBaseUrl = it }
+            val deadline = System.currentTimeMillis() + wakeMaxWaitMs
+            while (!h.ok) {
+                h = health()
+                if (h.ok) break
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                delay(minOf(wakePollIntervalMs, remaining))
+            }
+        }
         if (!h.ok) {
             val fb = fallbackCall()
             return fb.copy(notice = FAILOVER)
         }
-        val res = runCatching { http.request("POST", endpoint("/v1/jobs"), token, payload, 10_000) }.getOrNull()
+        val res = runCatching { http.request("POST", endpoint("/v1/jobs"), token, payload, JOB_TIMEOUT_MS) }.getOrNull()
         if (res == null || res.code !in 200..299) {
             val fb = fallbackCall()
             return fb.copy(notice = FAILOVER)
@@ -97,12 +117,20 @@ class HotSandboxBackend(
         return ExecResult(id, true, res.body.ifBlank { kind }, elapsedMs = h.elapsedMs)
     }
 
-    private fun endpoint(path: String) = baseUrl.trimEnd('/') + path
+    private fun endpoint(path: String) = activeBaseUrl.trimEnd('/') + path
+
+    private fun parseWakeUrl(body: String): String? = runCatching {
+        JSONObject(body).optString("url", "").trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     private fun json(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     companion object {
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
+        const val JOB_TIMEOUT_MS = 180_000L
+        const val WAKE_TIMEOUT_MS = 15_000L
+        const val WAKE_POLL_INTERVAL_MS = 3_000L
+        const val WAKE_MAX_WAIT_MS = 50_000L
     }
 }
 
