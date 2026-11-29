@@ -251,6 +251,7 @@ data class BotMission(
     val userIdea: String,
     val status: BotMissionStatus = BotMissionStatus.QUEUED,
     val linkedChatId: String = "bot-" + UUID.randomUUID().toString().take(8),
+    val repo: String = "",
     val spentUsd: Double = 0.0,
     val supervisorTurnsUsed: Int = 0,
     val ciRetriesUsed: Int = 0,
@@ -269,6 +270,7 @@ data class BotMission(
         .put("userIdea", userIdea)
         .put("status", status.name)
         .put("linkedChatId", linkedChatId)
+        .put("repo", repo)
         .put("spentUsd", spentUsd)
         .put("supervisorTurnsUsed", supervisorTurnsUsed)
         .put("ciRetriesUsed", ciRetriesUsed)
@@ -308,6 +310,7 @@ data class BotMission(
                 status = runCatching { BotMissionStatus.valueOf(obj.optString("status")) }
                     .getOrDefault(BotMissionStatus.QUEUED),
                 linkedChatId = obj.optString("linkedChatId", ""),
+                repo = obj.optString("repo", ""),
                 spentUsd = obj.optDouble("spentUsd", 0.0),
                 supervisorTurnsUsed = obj.optInt("supervisorTurnsUsed", 0),
                 ciRetriesUsed = obj.optInt("ciRetriesUsed", 0),

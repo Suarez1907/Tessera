@@ -100,6 +100,11 @@ class Settings(context: Context) {
         get() = prefs.getInt("max_steps", 40)
         set(v) = prefs.edit().putInt("max_steps", v.coerceIn(1, 200)).apply()
 
+    /** Paralel otonom bot yuvası sayısı (1-8). Varsayılan 5. */
+    var maxConcurrentBots: Int
+        get() = prefs.getInt("max_concurrent_bots", 5)
+        set(v) = prefs.edit().putInt("max_concurrent_bots", v.coerceIn(1, 8)).apply()
+
     companion object {
         /** Gemini 4 long decode allows up to the 1M-token context window. */
         const val MAX_OUTPUT = 1_048_576
