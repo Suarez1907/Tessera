@@ -348,14 +348,27 @@ private fun ChatTopBar(vm: ChatViewModel, onOpenSettings: () -> Unit, onMenu: ()
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(onClick = onRepo).padding(horizontal = 4.dp),
             ) {
-                Text(
-                    (repo ?: "repo yok") + " ▾",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (repo != null) coder.editor else coder.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        (repo ?: "repo yok") + " ▾",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (repo != null) coder.editor else coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (s.freeOnlyMode) {
+                        Text(
+                            "FREE",
+                            style = Mono.tiny,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .border(1.dp, coder.border, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 Text(subtitle, style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { vm.newChat() }) { Icon(Icons.Rounded.Add, "Yeni sohbet", tint = coder.muted) }

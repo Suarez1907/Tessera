@@ -21,7 +21,11 @@ internal class AgentBilling(private val agent: Agent) {
     private var orMetaRaw: String? = null
     private var orMeta: Map<String, OpenRouterModel> = emptyMap()
 
-    fun client(ref: ModelRef): LlmClient = when (ref.provider) {
+    fun client(ref: ModelRef): LlmClient {
+        if (settings.freeOnlyMode && !Pricing.isFreeModel(ref.model)) {
+            throw IllegalStateException("Sadece Ücretsiz Modeller (\$0) modu aktif: paralı model engellendi (${ref.key})")
+        }
+        return when (ref.provider) {
         Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
         Provider.DEEPSEEK -> OpenAiCompatClient("DeepSeek", settings.deepseekBaseUrl, settings.deepseekKey, ref.model)
         Provider.OPENROUTER -> OpenAiCompatClient("OpenRouter", OpenRouterCatalog.BASE_URL, settings.openrouterKey, ref.model,
@@ -31,6 +35,7 @@ internal class AgentBilling(private val agent: Agent) {
             openRouter = true,
             cacheControl = OpenRouterCatalog.needsCacheControl(ref.model),
             extraHeaders = mapOf("X-Title" to "Coder"))
+        }
     }
 
     /** Prices and capabilities from the last OpenRouter model-list fetch (parsed once per change). */
@@ -72,7 +77,9 @@ internal class AgentBilling(private val agent: Agent) {
     fun escalationChain(): List<ModelRef> {
         if (agent.modelOverride != null) return emptyList()
         val chain = Escalation.parse(settings.escalationChain).mapNotNull { ModelRef.parse(it) }
-            .filter { settings.keyFor(it.provider).isNotBlank() }.distinctBy { it.key }
+            .filter { settings.keyFor(it.provider).isNotBlank() }
+            .filter { !settings.freeOnlyMode || Pricing.isFreeModel(it.model) }
+            .distinctBy { it.key }
         return chain.ifEmpty { listOfNotNull(escalationRef()) }
     }
 
@@ -83,7 +90,8 @@ internal class AgentBilling(private val agent: Agent) {
     fun escalationRef(): ModelRef? {
         if (agent.modelOverride != null) return null
         if (settings.escalationModel.equals("none", true)) return null
-        ModelRef.parse(settings.escalationModel)?.let { return it }
+        ModelRef.parse(settings.escalationModel)?.takeIf { !settings.freeOnlyMode || Pricing.isFreeModel(it.model) }?.let { return it }
+        if (settings.freeOnlyMode) return null
         val lo = Pricing.blended(price(agent.editorRef().model))
         val hi = Pricing.blended(price(agent.architectRef().model))
         val skip = Regex("tts|image|live|decision|embedding|transcribe|robotics|omni|banana", RegexOption.IGNORE_CASE)
@@ -100,7 +108,8 @@ internal class AgentBilling(private val agent: Agent) {
 
     /** Model for tier-2 routing: the configured one, else the cheapest catalog model whose thinking can be turned (nearly) off. */
     fun routerRef(): ModelRef? {
-        ModelRef.parse(settings.routerModel)?.let { return it }
+        ModelRef.parse(settings.routerModel)?.takeIf { !settings.freeOnlyMode || Pricing.isFreeModel(it.model) }?.let { return it }
+        if (settings.freeOnlyMode) return agent.freeModelRef(settings.freeEditorModel)
         val candidates = (settings.modelCatalog + listOf("gemini/gemini-2.5-flash-lite", "gemini/gemini-3.1-flash-lite", "deepseek/deepseek-chat"))
             .distinct().mapNotNull { ModelRef.parse(it) }
             .filter { settings.keyFor(it.provider).isNotBlank() }

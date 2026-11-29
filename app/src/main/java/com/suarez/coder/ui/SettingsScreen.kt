@@ -231,6 +231,21 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         Title("Varsayılan yapay zekâ", "Mimar Modu kapalıyken tek model ajanın sağlayıcısı.")
+        var freeOnly by remember { mutableStateOf(s.freeOnlyMode) }
+        SwitchSetting(
+            "Sadece Ücretsiz Modeller (\$0)",
+            "Paralı modelleri engeller; mevcut seçimler korunur",
+            freeOnly,
+            "Açıkken yalnızca ücretsiz (:free veya \$0) modeller listelenir ve kullanılır. Kapatıldığında eski paralı seçimleriniz geri döner.",
+        ) { freeOnly = it; s.freeOnlyMode = it; vm.refreshSettings() }
+        if (freeOnly) {
+            TextSetting("Ücretsiz Mimar modeli", s.freeArchitectModel, mono = true, placeholder = "openrouter/qwen/qwen3-coder:free") {
+                s.freeArchitectModel = it; vm.refreshSettings()
+            }
+            TextSetting("Ücretsiz Uygulayıcı modeli", s.freeEditorModel, mono = true, placeholder = "openrouter/qwen/qwen3-coder:free") {
+                s.freeEditorModel = it; vm.refreshSettings()
+            }
+        }
         Segmented(Provider.entries.map { it.name to it.label }, provider.name) {
             provider = Provider.valueOf(it); s.provider = provider; vm.refreshSettings()
         }
@@ -241,7 +256,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it }
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
         key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
-        ModelFetch(gModels, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
+        ModelFetch(gModels, freeOnly = s.freeOnlyMode, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
             scope.launch {
                 fetchStatus = "Gemini modelleri alınıyor…"
                 fetchStatus = runCatching { gModels = vm.fetchModels(Provider.GEMINI); vm.mergeCatalog(Provider.GEMINI, gModels); "${gModels.size} Gemini modeli" }
@@ -275,7 +290,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }; vm.refreshSettings()
             }
         }
-        ModelFetch(oModels, onPick = { s.openrouterModel = it; modelVersion++; vm.refreshSettings() }) {
+        ModelFetch(oModels, freeOnly = s.freeOnlyMode, onPick = { s.openrouterModel = it; modelVersion++; vm.refreshSettings() }) {
             scope.launch {
                 fetchStatus = "OpenRouter modelleri alınıyor…"
                 fetchStatus = runCatching { oModels = vm.fetchModels(Provider.OPENROUTER); vm.mergeCatalog(Provider.OPENROUTER, oModels); "${oModels.size} OpenRouter modeli (araç destekli)" }
@@ -293,13 +308,14 @@ private fun ProvidersPage(vm: ChatViewModel) {
 }
 
 @Composable
-private fun ModelFetch(models: List<String>, onPick: (String) -> Unit, onFetch: () -> Unit) {
+private fun ModelFetch(models: List<String>, freeOnly: Boolean = false, onPick: (String) -> Unit, onFetch: () -> Unit) {
     OutlinedButton(onClick = onFetch) { Text("Modelleri getir") }
     if (models.isNotEmpty()) {
         var q by remember { mutableStateOf("") }
         if (models.size > 20) OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Model ara (ör. claude, qwen)") },
             textStyle = Mono.small, modifier = Modifier.fillMaxWidth())
-        val shown = models.filter { q.isBlank() || it.contains(q.trim(), ignoreCase = true) }.take(40)
+        val base = if (freeOnly) models.filter { com.suarez.coder.cost.Pricing.isFreeModel(it) } else models
+        val shown = base.filter { q.isBlank() || it.contains(q.trim(), ignoreCase = true) }.take(40)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             shown.forEach { m -> AssistChip(onClick = { onPick(m) }, label = { Text(m, style = Mono.tiny) }) }
         }

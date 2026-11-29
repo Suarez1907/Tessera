@@ -322,15 +322,35 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Models ----
 
-    fun singleRef(p: Provider = settings.provider) = modelOverride ?: ModelRef(p, settings.modelFor(p))
+    fun singleRef(p: Provider = settings.provider) = modelOverride ?: run {
+        val base = ModelRef(p, settings.modelFor(p))
+        if (settings.freeOnlyMode && !Pricing.isFreeModel(base.model))
+            freeModelRef(settings.freeEditorModel.ifBlank { settings.freeArchitectModel }) ?: base
+        else base
+    }
     /** Per-request override chosen from Decision 1's difficulty score (cleared after each run). */
     private var architectOverride: ModelRef? = null
     private var architectThinkingOverride: String? = null
 
-    fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: ModelRef.parse(settings.architectModel) ?: singleRef()
-    fun lockedArchitectRef() = ModelRef.parse(settings.architectModel) ?: singleRef()
+    /** In free-only mode, returns the first free model from [preferred] then the catalog; null if none. */
+    internal fun freeModelRef(preferred: String): ModelRef? {
+        ModelRef.parse(preferred)?.takeIf { Pricing.isFreeModel(it.model) && settings.keyFor(it.provider).isNotBlank() }?.let { return it }
+        return settings.modelCatalog.asSequence()
+            .mapNotNull { ModelRef.parse(it) }
+            .firstOrNull { Pricing.isFreeModel(it.model) && settings.keyFor(it.provider).isNotBlank() }
+    }
+
+    // free-only resolution helpers
+    fun architectRef() = modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: run {
+        if (settings.freeOnlyMode) freeModelRef(settings.freeArchitectModel) ?: ModelRef.parse(settings.architectModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
+        else ModelRef.parse(settings.architectModel) ?: singleRef()
+    }
+    fun lockedArchitectRef() = if (settings.freeOnlyMode) architectRef() else ModelRef.parse(settings.architectModel) ?: singleRef()
     fun architectThinking() = architectThinkingOverride ?: settings.thinkingArchitect
-    fun editorRef() = modelOverride ?: roleOverrides["editor"] ?: ModelRef.parse(settings.editorModel) ?: singleRef()
+    fun editorRef() = modelOverride ?: roleOverrides["editor"] ?: run {
+        if (settings.freeOnlyMode) freeModelRef(settings.freeEditorModel) ?: ModelRef.parse(settings.editorModel)?.takeIf { Pricing.isFreeModel(it.model) } ?: singleRef()
+        else ModelRef.parse(settings.editorModel) ?: singleRef()
+    }
     fun mainRef() = if (settings.architectMode) architectRef() else singleRef()
 
     fun client(ref: ModelRef): LlmClient = billing.client(ref)
@@ -850,7 +870,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         local.route.name, local.route != Route.COMPLEX_ARCHITECT)
                 } else {
                     var decisionError: String? = null
-                    if (settings.useDecision1 && decisionProviders().isNotEmpty()) {
+                    if (settings.useDecision1 && !settings.freeOnlyMode && decisionProviders().isNotEmpty()) {
                         val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) }
                         val d = router.route(request.text, recentContext(history), repo, context.ref, context.hasManualFiles)
                         if (d.fallbackReason == null) {

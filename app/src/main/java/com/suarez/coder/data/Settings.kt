@@ -137,6 +137,21 @@ class Settings(context: Context) {
         get() = str("editor_model", "gemini/gemini-2.5-flash")
         set(v) = put("editor_model", v)
 
+    /** Kilit: yalnızca ücretsiz ($0) modeller kullanılabilir. Paralı seçimler silinmez. */
+    var freeOnlyMode: Boolean
+        get() = bool("free_only_mode", false)
+        set(v) = putBool("free_only_mode", v)
+
+    /** Mimar için ücretsiz karşılık; boşsa katalogdaki ilk ücretsiz model kullanılır. */
+    var freeArchitectModel: String
+        get() = str("free_architect_model")
+        set(v) = put("free_architect_model", v.trim())
+
+    /** Uygulayıcı için ücretsiz karşılık; boşsa katalogdaki ilk ücretsiz model kullanılır. */
+    var freeEditorModel: String
+        get() = str("free_editor_model")
+        set(v) = put("free_editor_model", v.trim())
+
     /** low | medium | high */
     var thinkingLevel: String
         get() = str("thinking_level", "low")
