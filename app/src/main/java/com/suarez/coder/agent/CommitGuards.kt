@@ -254,7 +254,7 @@ internal class CommitGuards(private val agent: Agent) {
             val r = try {
                 val hot = com.suarez.coder.execution.HotSandboxBackend(
                     settings.sandboxUrl, settings.sandboxToken,
-                    com.suarez.coder.execution.defaultSandboxHttp(),
+                    tools.sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
                     com.suarez.coder.execution.GitHubActionsBackend(),
                     wakeUrl = settings.sandboxWakeUrl,
                 )
