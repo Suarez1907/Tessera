@@ -4,9 +4,6 @@
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
 - [*] COMPLEX_ARCHITECT sessions with 0 turns and empty steps[] indicate the agent never executed despite routing; verify step execution before marking session complete
 - [*] Model escalation chain (gemini-4-hydrogen → deepseek-v4.1-flash-1017 → qwen/qwen3.8-flash) failed to resolve diff errors; upgraded=false confirms escalation did not produce a passing diff
-- [*] COMPLEX_ARCHITECT with nemotron-3-nano-omni-30b-a3b-reasoning as architect produced 0 turns and empty steps[] — the model cannot execute architectural tasks; avoid assigning it to architect role.
-- [*] Diff application required 4 model escalations (3 different models) and still had failing blocks; validate diff syntax locally with QuickCheck before each github_apply_diff attempt.
-- [*] Branch remained null throughout session; git operations (commit, push, PR) require explicit branch creation via `git checkout -b` before any edits.
 - [*] COMPLEX_ARCHITECT sessions with only ["submit_plan"] in steps and zero code modifications indicate the architect planned but never executed — treat as incomplete until a code-modifying step appears.
 - [*] nemotron-3.5-lightning as architect produces 0 turns and no execution; avoid assigning it to architect role for COMPLEX_ARCHITECT tasks.
 - [*] Session must be finalized with processed=true before ending; otherwise subsequent sessions repeat context-loading errors.
@@ -22,5 +19,10 @@
 - [*] Multi-component memory system (HybridMemoryStore, HybridMemorySearch, SessionMemoryCrystallizer, MemoryInspectorSheet + tests) requires COMPLEX route, not SIMPLE_EDIT
 - [*] Preflight failures (5×) indicate model edited files without reading them first — read all target files before each diff batch
 - [*] Existing context files (SemanticIndex, RepoDependencyGraph, Turn0ContextPacker, CrossSessionPrefixManager, NotesSync) must be read to understand integration points
-- [*] Repair ladder must not escalate to models with 0% CI success rate (qwen/qwen3.8-flash: 0/14); prefer deepseek-v4.1-flash (66% on COMPL…
+- [*] Repair ladder must not escalate to models with 0% CI success rate (qwen/qwen3.8-flash: 0/14); prefer deepseek-v4.1-flash (66% on COMPLEX) or gemini-4-neon (60%)
+- [*] Multi-provider API integration (orchestrator + pricing + presets + security) requires COMPLEX route; SIMPLE_EDIT with gemini models yields 0% CI first-pass
+- [*] Repo has secret scanning that blocks pushes containing API keys/secrets
+- [*] Android cleartext HTTP for sandbox requires `android:usesCleartextTraffic="true"` in `<application>` tag
+- [*] ToolRegistry.kt içindeki `ciWait` fonksiyonu `settings.executionBackend` ve `settings.sandboxUrl` kontrolleri ile VPS-first yönlendirme yapmalı
+- [*] Sohbet ek…
 <!-- /coder-scoped-rules -->
