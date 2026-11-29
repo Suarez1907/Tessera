@@ -18,6 +18,7 @@ object LocalRouter {
         "yeni özellik", "özellik ekle", "yeniden yapılandır", "mimari", "birden fazla dosya", "tüm dosya", "bütün dosya",
         "seviye", "level", "entegre", "entegrasyon", "veritabanı", "database", "migration", "kimlik doğrulama", "authentication",
         "yeni ekran", "ekran ekle", "modül", "feature", "architecture", "büyük refactor", "tüm projeyi",
+        "godot", "ci", "cd", "cicd", "ci/cd", "pipeline", "github actions", "gitlab ci", "gitlab-ci", "fontconfig", "shell", "script validation", "build script", "deploy", "deployment", "workflow fix", "pipeline fix", "ci fix", "cd fix",
     )
     /** A clearly scoped fix: the executor handles it (with tools) without a plan. */
     val FIX_WORDS = listOf("düzelt", "hatayı", "hata ver", "bug", "fix", "çöküyor", "crash", "yeniden adlandır", "rename")

@@ -3,39 +3,78 @@
   "cases": [
     {
       "id": "gradle_kotlin_unresolved",
-      "log": "Starting Gradle Daemon\n> Task :app:compileDebugKotlin\nDownloading https://example.invalid/foo.jar\nDownloading https://example.invalid/bar.jar\ne: app/src/main/java/Game.kt:12:8 Unresolved reference 'PlayerState'\nw: file:///tmp/Unused.kt:3:5 Parameter unused\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':app:compileDebugKotlin'.\nBUILD FAILED in 14s\n",
-      "mustContain": ["e: app/src/main/java/Game.kt:12:8 Unresolved reference 'PlayerState'"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "log": "Starting Gradle Daemon\n> Task :app:compileDebugKotlin\nDownloading https:\/\/example.invalid\/foo.jar\nDownloading https:\/\/example.invalid\/bar.jar\ne: app\/src\/main\/java\/Game.kt:12:8 Unresolved reference 'PlayerState'\nw: file:\/\/\/tmp\/Unused.kt:3:5 Parameter unused\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':app:compileDebugKotlin'.\nBUILD FAILED in 14s\n",
+      "mustContain": [
+        "e: app\/src\/main\/java\/Game.kt:12:8 Unresolved reference 'PlayerState'"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
     },
     {
       "id": "gradle_what_went_wrong",
       "log": "> Task :app:testDebugUnitTest\nSomeTest > sample FAILED\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':app:testDebugUnitTest'.\n> There were failing tests.\n",
-      "mustContain": ["What went wrong", "There were failing tests"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "mustContain": [
+        "What went wrong",
+        "There were failing tests"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
     },
     {
       "id": "gdscript_parse",
-      "log": "Godot Engine v4.3.stable\nSCRIPT ERROR: Parse Error: Identifier \"hp\" not found.\n   at: GDScript::reload (res://scripts/player.gd:42)\nERROR: Failed to load script \"res://scripts/player.gd\".\n",
-      "mustContain": ["SCRIPT ERROR: Parse Error: Identifier \"hp\" not found.", "res://scripts/player.gd:42"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "log": "Godot Engine v4.3.stable\nSCRIPT ERROR: Parse Error: Identifier \"hp\" not found.\n   at: GDScript::reload (res:\/\/scripts\/player.gd:42)\nERROR: Failed to load script \"res:\/\/scripts\/player.gd\".\n",
+      "mustContain": [
+        "SCRIPT ERROR: Parse Error: Identifier \"hp\" not found.",
+        "res:\/\/scripts\/player.gd:42"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
     },
     {
       "id": "godot_missing_function",
-      "log": "Godot Engine v4.3.stable\nERROR: Invalid call. Nonexistent function 'jump' in base 'Node'.\n   at: _ready (res://actors/enemy.gd:18)\n",
-      "mustContain": ["Nonexistent function 'jump'", "res://actors/enemy.gd:18"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "log": "Godot Engine v4.3.stable\nERROR: Invalid call. Nonexistent function 'jump' in base 'Node'.\n   at: _ready (res:\/\/actors\/enemy.gd:18)\n",
+      "mustContain": [
+        "Nonexistent function 'jump'",
+        "res:\/\/actors\/enemy.gd:18"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
     },
     {
       "id": "blender_python_traceback",
-      "log": "Blender 4.2.0\nTraceback (most recent call last):\n  File \"/blend/addon.py\", line 40, in execute\n    bpy.ops.object.add()\nAttributeError: 'BpyOps' object has no attribute 'add'\n",
-      "mustContain": ["File \"/blend/addon.py\", line 40, in execute", "AttributeError: 'BpyOps' object has no attribute 'add'"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "log": "Blender 4.2.0\nTraceback (most recent call last):\n  File \"\/blend\/addon.py\", line 40, in execute\n    bpy.ops.object.add()\nAttributeError: 'BpyOps' object has no attribute 'add'\n",
+      "mustContain": [
+        "File \"\/blend\/addon.py\", line 40, in execute",
+        "AttributeError: 'BpyOps' object has no attribute 'add'"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
     },
     {
       "id": "long_gradle_root_kept",
-      "log": "Configure project :app\nDownloading androidx.core\nDownloading androidx.compose\nDownloading kotlinx.coroutines\nDownloading junit\nDownloading robolectric\n> Task :app:preBuild\n> Task :app:compileDebugKotlin\ne: app/src/main/java/com/suarez/coder/ui/Hud.kt:88:5 Unresolved reference 'ScoreTable'\n> Task :app:compileDebugKotlin FAILED\n",
-      "mustContain": ["e: app/src/main/java/com/suarez/coder/ui/Hud.kt:88:5 Unresolved reference 'ScoreTable'"],
-      "mustNotContain": ["(Belirgin hata satırı bulunamadı"]
+      "log": "Configure project :app\nDownloading androidx.core\nDownloading androidx.compose\nDownloading kotlinx.coroutines\nDownloading junit\nDownloading robolectric\n> Task :app:preBuild\n> Task :app:compileDebugKotlin\ne: app\/src\/main\/java\/com\/suarez\/coder\/ui\/Hud.kt:88:5 Unresolved reference 'ScoreTable'\n> Task :app:compileDebugKotlin FAILED\n",
+      "mustContain": [
+        "e: app\/src\/main\/java\/com\/suarez\/coder\/ui\/Hud.kt:88:5 Unresolved reference 'ScoreTable'"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ]
+    },
+    {
+      "kind": "log_filter",
+      "log": "Commit f650156: - Web prototype: success (https:\/\/github.com\/Suarez1907\/dino\/actions\/runs\/46270235745) - Android debug APK: failure (https:\/\/github.com\/Suarez1907\/dino\/actions\/runs\/46270235785) Hatalar (Android debug APK, run_id 46270235785): ## Export debug APK (failure) Godot Engine v4.7.2.stable.official.ed1daf0bf - https:\/\/godotengine.org … ERROR: Unable to load fontconfig, system font support is disabled. at: get_system_font_path (platform\/linuxbsd\/os_linuxbsd.cpp:843) … [ 0% ] \u001b[90m\u001b[1mfirst_scan_filesystem\u001b[22m | Started Project initialization (5 steps)\u001b[39m\u001b[0m … \u001b[36;1mfail=0\u001b[0m \u001b[36;1mfor f in $(find scripts -name '*.gd'); do\u001b[0m \u001b[36;1m if ! godot --headless --check-only --script \"res:\/\/$f\" 2>&1 | tee -a \/tmp\/gdcheck.log | grep -qi \"error\"; then\u001b[0m \u001b[36;1m fail=1\u001b[0m \u001b[36;1m fi\u001b[0m … ##[endgroup] GDScript hatası var ##[error]Process completed with exit code 1. Post job cleanup. ##[command]\/usr\/bin\/docker exec a63a7775f6ea100ea9ce9663204d734d06697d72fea2a859690f3a446cd9336d sh -c \"cat \/etc\/*release | grep ^ID\"",
+      "mustContain": [
+        "- Android debug APK: failure (https:\/\/github.com\/Suarez1907\/dino\/actions\/runs\/46270235785)"
+      ],
+      "mustNotContain": [
+        "(Belirgin hata satırı bulunamadı"
+      ],
+      "id": "reg-ci-failure-godot-engine-v4-7-2-s"
     }
   ]
 }
