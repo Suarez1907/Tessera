@@ -421,6 +421,12 @@ class ToolRegistry(private val settings: Settings) {
             accessError(call.name, s("method"), readOnly, allowOps)?.let { throw ToolException(it) }
         }
 
+        antiLoop.observe(call.name, a.toString()).let { d ->
+            if (d.blocked) throw ToolException(antiLoop.blockMessage(call.name, d.repeats))
+        }
+        if (call.name == "github_read_file") readGate.markRead(s("path") ?: "")
+        if (call.name == "github_read_files") Args.stringList(a, "paths")?.forEach { readGate.markRead(it) }
+
         val result = when (call.name) {
             "web_search" -> web.search(req("query"))
             "web_fetch" -> web.fetch(req("url"), i("start") ?: 0, query = s("query"))
@@ -442,6 +448,8 @@ class ToolRegistry(private val settings: Settings) {
             "ci_wait" -> ciWait(repo(), s("ref"), (i("timeout_minutes") ?: 15).coerceIn(1, 30))
             "ci_errors" -> ciErrors(repo(), a.optLong("run_id").takeIf { it > 0 } ?: throw ToolException("'run_id' gerekli"))
             "github_apply_diff" -> applyDiff(repo(), req("branch"), req("message"), req("diff"), s("base_branch"))
+            "replace_lines" -> replaceLines(repo(), req("branch"), req("path"), i("start_line") ?: throw ToolException("'start_line' gerekli"),
+                i("end_line") ?: throw ToolException("'end_line' gerekli"), a.optString("new_lines"), req("message"), s("base_branch"))
             "github_write_files" -> {
                 val arr = a.optJSONArray("files") ?: throw ToolException("'files' dizisi gerekli")
                 val files = (0 until arr.length()).map {
