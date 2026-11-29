@@ -100,6 +100,12 @@ data class CallOptions(
     val watchdog: MidStreamWatchdog? = null,
     /** OpenRouter: ask the router to prefer the cheaper provider. Ignored when false. */
     val priceSort: Boolean = false,
+    /** Nucleus sampling top_p; null = omit (let provider use default). */
+    val topP: Double? = null,
+    /** Explicit reasoning/thinking token budget for models that accept max_tokens instead of effort. */
+    val reasoningMaxTokens: Int? = null,
+    /** Whether to allow parallel tool calls on OpenAI-compatible endpoints; null = omit. */
+    val parallelToolCalls: Boolean? = null,
 )
 
 data class LlmResponse(
