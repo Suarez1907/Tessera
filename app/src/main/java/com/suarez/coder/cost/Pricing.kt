@@ -37,6 +37,12 @@ object Pricing {
         "anthropic/claude-sonnet-4.6" to Price(3.00, 15.00, 0.30),
         "anthropic/claude-sonnet-4.5" to Price(3.00, 15.00, 0.30),
         "anthropic/claude-haiku-4.5" to Price(1.00, 5.00, 0.10),
+        // Direct Anthropic Messages API model IDs
+        "claude-opus-4-6" to Price(5.00, 25.00, 0.50),
+        "claude-opus-4-5" to Price(5.00, 25.00, 0.50),
+        "claude-sonnet-4-6" to Price(3.00, 15.00, 0.30),
+        "claude-sonnet-4-5" to Price(3.00, 15.00, 0.30),
+        "claude-haiku-4-5" to Price(1.00, 5.00, 0.10),
         "openai/gpt-5.4-pro" to Price(15.00, 60.00, 3.75),
         "openai/gpt-5.4" to Price(2.50, 10.00, 0.625),
         "openai/gpt-5.3-codex" to Price(1.50, 6.00, 0.375),
@@ -45,6 +51,13 @@ object Pricing {
         "openai/gpt-4.1" to Price(2.00, 8.00, 0.50),
         "qwen/qwen3.8-coder" to Price(0.30, 1.20, 0.06),
         "qwen/qwen3-coder" to Price(0.22, 0.95, 0.05),
+        // Direct Qwen (Alibaba DashScope) model IDs
+        "qwen3-coder-plus" to Price(1.00, 5.00, 0.20),
+        "qwen3-coder-flash" to Price(0.30, 1.50, 0.06),
+        "qwen3-coder" to Price(0.22, 0.95, 0.05),
+        "qwen3-max" to Price(1.20, 6.00, 0.24),
+        "qwen-plus" to Price(0.40, 1.20, 0.08),
+        "qwen-turbo" to Price(0.05, 0.20, 0.01),
         "z-ai/glm-5" to Price(0.60, 2.20, 0.15),
         "z-ai/glm-4.7" to Price(0.45, 1.80, 0.11),
         "minimax/minimax-m2.5" to Price(0.30, 1.20, 0.03),
@@ -111,6 +124,11 @@ object Pricing {
             // DeepSeek V4 standard rates as reported in November 2026 (V4-Pro / V4-Flash); override in Settings if they differ.
             m.contains("deepseek") && (m.contains("reason") || m.contains("pro")) -> Price(0.435, 0.87, 0.0036)
             m.contains("deepseek") -> Price(0.14, 0.28, 0.014)
+            m.contains("claude") && m.contains("opus") -> Price(5.00, 25.00, 0.50)
+            m.contains("claude") && m.contains("haiku") -> Price(1.00, 5.00, 0.10)
+            m.contains("claude") -> Price(3.00, 15.00, 0.30)
+            m.contains("qwen") && m.contains("coder") -> Price(0.30, 1.50, 0.06)
+            m.contains("qwen") -> Price(0.40, 1.20, 0.08)
             m.contains("flash-lite") -> Price(0.30, 2.50, 0.03, 1.0)
             m.contains("flash") -> Price(0.75, 3.75, 0.075, 0.50)
             m.contains("pro") -> Price(2.00, 12.00, 0.20, 4.50)

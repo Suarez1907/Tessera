@@ -754,7 +754,7 @@ object ModelPresetRegistry {
             id = "qwen/qwen3.8-coder",
             displayName = "Qwen 3.8 Coder / Flash",
             family = ModelFamily.QWEN,
-            aliases = listOf("qwen/qwen3.8-flash", "qwen3.8-flash", "qwen3.8-coder", "qwen/qwen3-coder-plus"),
+            aliases = listOf("qwen/qwen3.8-flash", "qwen3.8-flash", "qwen3.8-coder", "qwen/qwen3-coder-plus", "qwen3-coder-plus", "qwen3-coder-flash"),
             contextWindow = 262_144,
             maxOutputTokens = 65_536,
             defaultArchitectMaxOut = 16_384,
