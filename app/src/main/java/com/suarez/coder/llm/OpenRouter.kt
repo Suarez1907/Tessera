@@ -66,6 +66,7 @@ object OpenRouterCatalog {
         else -> null
     }
 
-    /** Anthropic models on OpenRouter cache only with explicit breakpoints; others cache automatically. */
-    fun needsCacheControl(model: String) = model.startsWith("anthropic/")
+    /** Anthropic and MiniMax M2+ on OpenRouter cache only with explicit breakpoints; others cache automatically. */
+    fun needsCacheControl(model: String): Boolean =
+        model.startsWith("anthropic/") || ModelPresetRegistry.resolve(model).needsExplicitCacheBreakpoints()
 }

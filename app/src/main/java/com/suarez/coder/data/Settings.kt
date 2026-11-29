@@ -442,6 +442,31 @@ class Settings(context: Context) {
         get() = bool("evo_wifi", false)
         set(v) = putBool("evo_wifi", v)
 
+    /** Evolution v2: failure genome tracker, compiled pre-commit guards, adaptive harness tuner & replay bench. */
+    var evoV2Enabled: Boolean
+        get() = bool("evo_v2_enabled", true)
+        set(v) = putBool("evo_v2_enabled", v)
+
+    var compiledGuardsEnabled: Boolean
+        get() = bool("evo_compiled_guards", true)
+        set(v) = putBool("evo_compiled_guards", v)
+
+    var adaptiveHarnessEnabled: Boolean
+        get() = bool("evo_adaptive_harness", true)
+        set(v) = putBool("evo_adaptive_harness", v)
+
+    /** Per-model optimal 22-parameter presets across 11 model families + optional JSON overrides. */
+    var modelPresetsEnabled: Boolean
+        get() = bool("model_presets_enabled", true)
+        set(v) = putBool("model_presets_enabled", v)
+
+    var modelPresetOverrides: String
+        get() = str("model_preset_overrides", "{}")
+        set(v) = put("model_preset_overrides", v.trim().ifBlank { "{}" })
+
+    fun presetFor(modelId: String): com.suarez.coder.llm.ModelPreset =
+        com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId, modelPresetOverrides.takeIf { modelPresetsEnabled })
+
     /** Distinct sessions required before a repeated failure may open a self-PR. */
     var clusterMinSessions: Int
         get() = prefs.getInt("cluster_min_sessions", 2).coerceIn(1, 20)

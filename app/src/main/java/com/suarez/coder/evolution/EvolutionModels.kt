@@ -102,7 +102,7 @@ data class SessionTrace(
 
 internal fun JSONObject.optNullableString(k: String): String? = if (has(k) && !isNull(k)) optString(k).ifBlank { null } else null
 
-enum class EvoTier(val label: String) { MEMORY("Hafıza"), ROUTING("Yönlendirme"), SELF_PR("Self-PR"), INFO("Bilgi"), EXAM("Sınav"), MODEL("Model"), POLICY("Politika") }
+enum class EvoTier(val label: String) { MEMORY("Hafıza"), ROUTING("Yönlendirme"), SELF_PR("Self-PR"), INFO("Bilgi"), EXAM("Sınav"), MODEL("Model"), POLICY("Politika"), GUARD("Derlenmiş Kural"), HARNESS("Koşum Ayarı") }
 
 data class EvolutionLogEntry(
     val id: String,

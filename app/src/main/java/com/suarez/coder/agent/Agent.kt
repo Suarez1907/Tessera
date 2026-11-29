@@ -95,6 +95,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
             guards.architecturalImmunity(changes)
+            guards.compiledGuards(repo, branch, changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
             guards.proofGate(repo, branch, changes)
@@ -352,16 +353,34 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         com.suarez.coder.cost.CacheTtlTracker.label(hitPercent, cacheTtl.view(cacheProviderKey(), now))
     fun mainRef() = if (settings.architectMode) architectRef() else singleRef()
 
-    fun client(ref: ModelRef): LlmClient = when (ref.provider) {
-        Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
-        Provider.DEEPSEEK -> OpenAiCompatClient("DeepSeek", settings.deepseekBaseUrl, settings.deepseekKey, ref.model)
-        Provider.OPENROUTER -> OpenAiCompatClient("OpenRouter", OpenRouterCatalog.BASE_URL, settings.openrouterKey, ref.model,
-            vision = openRouterModels()[ref.model]?.vision == true,
-            reasoning = openRouterModels()[ref.model]?.reasoning == true,
-            json = openRouterModels()[ref.model]?.json == true,
-            openRouter = true,
-            cacheControl = OpenRouterCatalog.needsCacheControl(ref.model),
-            extraHeaders = mapOf("X-Title" to "Coder"))
+    fun client(ref: ModelRef): LlmClient {
+        val preset = if (settings.modelPresetsEnabled) settings.presetFor(ref.model) else null
+        return when (ref.provider) {
+            Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
+            Provider.DEEPSEEK -> OpenAiCompatClient(
+                "DeepSeek",
+                settings.deepseekBaseUrl,
+                settings.deepseekKey,
+                ref.model,
+                reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
+                json = preset?.supportsStrictJson ?: true,
+            )
+            Provider.OPENROUTER -> {
+                val meta = openRouterModels()[ref.model]
+                OpenAiCompatClient(
+                    "OpenRouter",
+                    OpenRouterCatalog.BASE_URL,
+                    settings.openrouterKey,
+                    ref.model,
+                    vision = meta?.vision == true,
+                    reasoning = meta?.reasoning ?: (preset != null && preset.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE),
+                    json = meta?.json ?: (preset?.supportsStrictJson == true),
+                    openRouter = true,
+                    cacheControl = (preset?.needsExplicitCacheBreakpoints() == true) || OpenRouterCatalog.needsCacheControl(ref.model),
+                    extraHeaders = mapOf("X-Title" to "Coder"),
+                )
+            }
+        }
     }
 
     private var orMetaRaw: String? = null

@@ -95,6 +95,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var evoSentinel by mutableStateOf<List<com.suarez.coder.evolution.SentinelReport>>(emptyList())
         private set
+    var evoGenomes by mutableStateOf<List<com.suarez.coder.evolution.FailureGenomeRecord>>(emptyList())
+        private set
+    var evoCompiledGuards by mutableStateOf<List<com.suarez.coder.evolution.CompiledGuard>>(emptyList())
+        private set
+    var evoHarnessTunes by mutableStateOf<List<com.suarez.coder.evolution.HarnessTuneProposal>>(emptyList())
+        private set
+    var evoReplayReport by mutableStateOf<com.suarez.coder.evolution.ReplayBenchmarkReport?>(null)
+        private set
     var evoLog by mutableStateOf<List<EvolutionLogEntry>>(emptyList())
         private set
     var evoStatus by mutableStateOf<String?>(null)
@@ -1262,6 +1270,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (sid == currentSessionId) canRate = true
         viewModelScope.launch(Dispatchers.IO) {
             evoStore.addTrace(trace)
+            if (settings.evoV2Enabled) runCatching {
+                val (newGuards, newTunes, nextOverrides) = evoStore.runDeterministicV2(
+                    compiledGuardsOn = settings.compiledGuardsEnabled,
+                    adaptiveHarnessOn = settings.adaptiveHarnessEnabled,
+                    autoApplyHarness = settings.autonomyLevel >= 2,
+                    currentOverridesJson = settings.modelPresetOverrides,
+                )
+                if (nextOverrides != settings.modelPresetOverrides) settings.modelPresetOverrides = nextOverrides
+                newGuards.forEach { g -> evoStore.addLog(EvoTier.GUARD, "Derlenmiş kural eklendi (\$0): ${g.id} — ${g.message.take(120)}") }
+                newTunes.forEach { tp ->
+                    val tag = if (tp.applied) "uygulandı" else "önerildi"
+                    evoStore.addLog(EvoTier.HARNESS, "Koşum ayarı $tag (\$0): ${tp.modelId} · ${tp.parameter} ${tp.oldValue} → ${tp.newValue}")
+                }
+            }
             if (settings.abEnabled) runCatching {
                 val ab = com.suarez.coder.evolution.StrategyAbOptimizer(java.io.File(evoStore.dir, "ab.json"), settings.architectModel)
                 ab.record(sid, trace.totalCostUsd, trace.success)
@@ -1286,6 +1308,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val general = com.suarez.coder.evolution.CrossRepoKnowledge(java.io.File(evoStore.dir, "general_rules.json")).all()
             val ab = com.suarez.coder.evolution.StrategyAbOptimizer(java.io.File(evoStore.dir, "ab.json"), settings.architectModel).snapshot()
             val sentinel = com.suarez.coder.evolution.SentinelReports.read(evoStore.dir)
+            val genomes = evoStore.genomes.topHotspots(12)
+            val guards = evoStore.compiledGuards.all()
+            val tunes = evoStore.harnessTuner.all()
+            val replay = evoStore.replayBenchmark()
             withContext(Dispatchers.Main) {
                 evoPending = p
                 evoLog = log
@@ -1295,7 +1321,51 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 evoGeneral = general
                 evoAb = ab
                 evoSentinel = sentinel
+                evoGenomes = genomes
+                evoCompiledGuards = guards
+                evoHarnessTunes = tunes
+                evoReplayReport = replay
             }
+        }
+    }
+
+    fun evoToggleCompiledGuard(id: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            evoStore.compiledGuards.setEnabled(id, enabled)
+            refreshEvolution()
+        }
+    }
+
+    fun evoApplyHarnessTune(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = evoStore.harnessTuner.applyProposal(id, settings.modelPresetOverrides)
+            if (updated != null) {
+                settings.modelPresetOverrides = updated
+                evoStore.addLog(EvoTier.HARNESS, "Koşum ayarı onaylandı (\$0): $id")
+                withContext(Dispatchers.Main) { refreshSettings() }
+            }
+            refreshEvolution()
+        }
+    }
+
+    fun evoRunDeterministicNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            evoStore.traces().forEach { evoStore.genomes.ingest(it) }
+            val (newGuards, newTunes, nextOverrides) = evoStore.runDeterministicV2(
+                compiledGuardsOn = settings.compiledGuardsEnabled,
+                adaptiveHarnessOn = settings.adaptiveHarnessEnabled,
+                autoApplyHarness = settings.autonomyLevel >= 2,
+                currentOverridesJson = settings.modelPresetOverrides,
+            )
+            if (nextOverrides != settings.modelPresetOverrides) settings.modelPresetOverrides = nextOverrides
+            newGuards.forEach { g -> evoStore.addLog(EvoTier.GUARD, "Derlenmiş kural eklendi (\$0): ${g.id}") }
+            newTunes.forEach { tp -> evoStore.addLog(EvoTier.HARNESS, "Koşum ayarı sentezlendi (\$0): ${tp.modelId} · ${tp.parameter}") }
+            val rep = evoStore.replayBenchmark()
+            withContext(Dispatchers.Main) {
+                evoStatus = "\$0 Evrim v2: +${newGuards.size} kural, +${newTunes.size} koşum ayarı · Geri oynatma %${rep.interceptionRatePercent} yakalama (${rep.falsePositives} yanlış alarm)"
+                refreshSettings()
+            }
+            refreshEvolution()
         }
     }
 
@@ -1303,6 +1373,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         "İncelenen seans" to evoStore.counter("reviewed").toString(),
         "Öğrenilen kural" to evoStore.lessonCount().toString(),
         "Yönlendirme ayarı" to evoLog.count { it.tier == EvoTier.ROUTING && !it.undone }.toString(),
+        "Derlenmiş kural (\$0) / Genom" to "${evoCompiledGuards.count { it.enabled }} / ${evoGenomes.size}",
         "Açılan / merge edilen PR" to "${evoStore.counter("prs")} / ${evoStore.counter("merged")}",
         "Toplam evrim maliyeti" to Pricing.formatUsd(evoLog.sumOf { it.costUsd }),
         "Bugün" to Pricing.formatUsd(evoStore.spentToday()) + " / " + Pricing.formatUsd(settings.evoDailyBudget),
