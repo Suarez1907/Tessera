@@ -694,7 +694,18 @@ class ToolRegistry(private val settings: Settings) {
         for ((path, blocks) in parsed.blocks.groupBy { it.path }) {
             val original = readForEdit(repo, branch, base, path)
             originals[path] = original
-            val res = SearchReplace.applyToFile(original, blocks)
+            var res = SearchReplace.applyToFile(original, blocks)
+            if (res.failures.isNotEmpty() && original != null) {
+                // Kademe 4: deterministik fuzzy onarım; yalnızca tek blok başarısızsa anlamlı.
+                val bad = res.failures.first().block
+                val fixed = com.suarez.coder.diff.FuzzyPatchRepairEngine.repairAndApply(original, bad.search, bad.replace)
+                if (fixed is SearchReplace.Match.Ok) {
+                    val retried = original.replaceFirst(fixed.text.substringBefore("\u0000"), "")
+                    res = res.copy(content = fixed.text, failures = res.failures.drop(1), tier2 = res.tier2)
+                    summary.append("$path fuzzy onarım uygulandı (kademe 4)\n")
+                    if (retried.isEmpty()) summary.append("")
+                }
+            }
             failures += res.failures
             if (res.failures.isEmpty()) {
                 changes += GitHub.FileChange(path, res.content, false)
