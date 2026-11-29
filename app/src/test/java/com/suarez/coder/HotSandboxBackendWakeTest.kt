@@ -102,6 +102,38 @@ class HotSandboxBackendWakeTest {
     }
 
     @Test
+    fun pingLabelWakesVmAndReturnsMs() = runBlocking {
+        var healthAttempts = 0
+        val newBaseUrl = "http://34.56.78.90:8080"
+        val wakeEndpoint = "https://wake-sandbox-abc.a.run.app"
+        val http = SandboxHttp { method, url, _, _, _ ->
+            when {
+                url == wakeEndpoint && method == "POST" ->
+                    SandboxResponse(200, """{"status":"RUNNING","url":"$newBaseUrl"}""", 100)
+                url.endsWith("/health") -> {
+                    healthAttempts++
+                    if (healthAttempts == 1) throw IOException("VM asleep")
+                    SandboxResponse(200, """{"ok":true}""", 42)
+                }
+                else -> SandboxResponse(404, "unexpected", 1)
+            }
+        }
+        val hot = HotSandboxBackend(
+            baseUrl = "http://34.99.99.99:8080",
+            token = "secret-tok",
+            http = http,
+            fallback = CountingBackend(),
+            wakeUrl = wakeEndpoint,
+            wakePollIntervalMs = 10L,
+            wakeMaxWaitMs = 500L,
+        )
+
+        val label = hot.pingLabel()
+
+        assertEquals("Bağlantıyı Test Et · 42 ms", label)
+    }
+
+    @Test
     fun wakeTimeoutFallsBackSilentlyToGitHubActions() = runBlocking {
         val wakeEndpoint = "https://us-central1-proj.cloudfunctions.net/wake-sandbox"
         val http = SandboxHttp { method, url, _, _, _ ->

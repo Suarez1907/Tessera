@@ -70,7 +70,7 @@ class HotSandboxBackend(
     }.getOrDefault(Health(false, 2_000))
 
     suspend fun pingLabel(): String {
-        val h = health()
+        val h = ensureAwakeAndHealthy()
         return if (h.ok) "Bağlantıyı Test Et · ${h.elapsedMs} ms" else "Erişilemedi · GitHub Actions"
     }
 
@@ -89,7 +89,7 @@ class HotSandboxBackend(
             fallback.captureVisualSnapshots(repo, branch)
         }
 
-    private suspend fun remote(kind: String, payload: String, fallbackCall: suspend () -> ExecResult): ExecResult {
+    private suspend fun ensureAwakeAndHealthy(): Health {
         var h = health()
         if (!h.ok && wakeUrl.isNotBlank()) {
             val wakeRes = runCatching {
@@ -105,6 +105,11 @@ class HotSandboxBackend(
                 delay(minOf(wakePollIntervalMs, remaining))
             }
         }
+        return h
+    }
+
+    private suspend fun remote(kind: String, payload: String, fallbackCall: suspend () -> ExecResult): ExecResult {
+        val h = ensureAwakeAndHealthy()
         if (!h.ok) {
             val fb = fallbackCall()
             return fb.copy(notice = FAILOVER)

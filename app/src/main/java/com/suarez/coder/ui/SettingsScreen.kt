@@ -834,7 +834,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
             engine = it; s.executionBackend = it; vm.refreshSettings()
         }
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://100.x.y.z:8787") { s.sandboxUrl = it }
-        TextSetting("Uyandırma URL'si (Cloud Function)", s.sandboxWakeUrl, mono = true, placeholder = "https://region-project.cloudfunctions.net/wake-sandbox") { s.sandboxWakeUrl = it }
+        TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://region-project.cloudfunctions.net/wake-sandbox") { s.sandboxWakeUrl = it }
         TextSetting("Bearer token", s.sandboxToken, secret = true) { s.sandboxToken = it }
         OutlinedButton(onClick = { scope.launch { ping = "Ölçülüyor…"; vm.testSandbox { ping = it } } }) { Text("Bağlantıyı Test Et") }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
