@@ -109,6 +109,16 @@ class HotSandboxBackend(
     suspend fun runJob(kind: String, args: String): ExecResult? =
         longRemote("/v1/jobs", """{"kind":${json(kind)},"args":${json(args)}}""", JOB_TIMEOUT_MS)
 
+    /**
+     * Hızlı ön kontrol: değişen dosya içeriklerini ve derleme/test komutunu tek JSON gövdede /v1/jobs'a yollar.
+     * VPS yanıt verirse (geçti veya hata buldu) ExecResult döner; uyandırılamaz/erişilemezse null (GitHub Actions fallback).
+     */
+    suspend fun runQuickCheck(repo: String, branch: String, command: String, files: Map<String, String>): ExecResult? {
+        val filesJson = files.entries.joinToString(",") { (k, v) -> "${json(k)}:${json(v)}" }
+        val payload = """{"kind":"quickcheck","repo":${json(repo)},"branch":${json(branch)},"command":${json(command)},"files":{$filesJson}}"""
+        return longRemote("/v1/jobs", payload, JOB_TIMEOUT_MS)
+    }
+
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
         if (!health().ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null
