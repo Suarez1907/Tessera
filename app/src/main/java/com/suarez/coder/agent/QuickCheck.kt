@@ -24,6 +24,29 @@ class QuickCheck(private val gh: GitHub, private val runner: CloudToolRunner, pr
         }
     }
 
+    /**
+     * VPS-first yolu: değişen dosya içerikleri ve derleme/test komutu tek JSON gövdede /v1/jobs'a gider.
+     * VPS yanıt verirse (geçti veya hata buldu) Result döner; uyandırılamaz/erişilemezse null (çağıran GitHub Actions'a düşer).
+     */
+    suspend fun checkVps(hot: com.suarez.coder.execution.HotSandboxBackend, repo: String, branch: String,
+                         changes: List<Triple<String, String?, String?>>, tests: List<String> = emptyList()): Result? {
+        val files = changes.mapNotNull { (p, _, after) -> after?.let { p to it } }.toMap()
+        val classes = tests.map { it.substringAfterLast('/').substringBeforeLast('.') }.filter { it.isNotBlank() }.distinct()
+        val command = if (classes.isNotEmpty())
+            "./gradlew testDebugUnitTest " + classes.joinToString(" ") { "--tests $it" } + " --daemon"
+        else "./gradlew compileDebugUnitTestKotlin --daemon"
+        val t0 = System.currentTimeMillis()
+        val res = hot.runQuickCheck(repo, branch, command, files) ?: return null // FAILOVER
+        val secs = String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - t0) / 1000.0)
+        val out = res.output
+        val errorMarkers = listOf("e: file:", "error:", "FAILURE:", "BUILD FAILED", "Unresolved reference", "Compilation error", "FAILED")
+        return if (errorMarkers.any { out.contains(it) }) {
+            val mine = relevant(out, changes.map { it.first } + classes)
+            val excerpt = (if (mine.isNotEmpty()) mine else out.lines().filter { it.isNotBlank() }.take(20)).joinToString("\n")
+            Result(false, "Hızlı ön kontrol (VPS · ${secs}s) hata buldu, commit YAPILMADI:\n$excerpt")
+        } else Result(true, "Hızlı ön kontrol: geçti [VPS · ${secs}s]")
+    }
+
     suspend fun check(repo: String, branch: String, changes: List<Triple<String, String?, String?>>,
                       inputs: JSONObject = JSONObject(), tests: List<String> = emptyList()): Result {
         val source = gh.branchSha(repo, branch)?.let { branch } ?: gh.defaultBranch(repo)
