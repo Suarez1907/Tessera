@@ -271,6 +271,72 @@ private fun SummaryTab(vm: ChatViewModel) {
         }
 
         EvoCard {
+            CardTitle("Evrim v2 (\$0 Deterministik)")
+            var v2 by remember { mutableStateOf(s.evoV2Enabled) }
+            var cg by remember { mutableStateOf(s.compiledGuardsEnabled) }
+            var ah by remember { mutableStateOf(s.adaptiveHarnessEnabled) }
+            MonoSwitch("Evrim v2 motoru", "Hata genomu izleme, \$0 derlenmiş pre-commit kurallar ve adaptif model önayar uyarlaması.", v2) {
+                v2 = it; s.evoV2Enabled = it
+            }
+            MonoSwitch("Derlenmiş pre-commit kurallar (\$0)", "Dersleri ve tekrarlayan CI/diff hatalarını commit öncesi deterministik kontrole çevirir.", cg, v2) {
+                cg = it; s.compiledGuardsEnabled = it
+            }
+            MonoSwitch("Adaptif model koşum ayarı (\$0)", "Watchdog kesimi ve diff salınımlarına göre model önayarlarını sınırlar içinde iyileştirir.", ah, v2) {
+                ah = it; s.adaptiveHarnessEnabled = it
+            }
+            OutlinedButton(onClick = { vm.evoRunDeterministicNow() }, border = BorderStroke(1.dp, Mono2.line)) {
+                Text("\$0 Sentez & Geri Oynatma Tezgahı", color = Mono2.strong)
+            }
+            vm.evoReplayReport?.let { rep ->
+                Text(
+                    "Geri oynatma: ${rep.totalTraces} seans (${rep.troubledTraces} sorunlu, ${rep.cleanTraces} temiz) · " +
+                        "%${rep.interceptionRatePercent} yakalama (${rep.interceptedTroubled}/${rep.troubledTraces}) · " +
+                        "${rep.falsePositives} yanlış alarm · ~${Pricing.formatUsd(rep.estimatedSavedUsd)} tasarruf",
+                    style = Mono.tiny,
+                    color = Mono2.weak,
+                )
+            }
+            if (vm.evoGenomes.isNotEmpty()) {
+                HorizontalDivider(color = Mono2.line)
+                Text("Hata Genom Sıcak Noktaları (${vm.evoGenomes.size})", style = Mono.small, color = Mono2.strong)
+                vm.evoGenomes.take(5).forEach { g ->
+                    Text(
+                        "• [${g.axis.label}] ${g.family} (${g.occurrences}x, ${Pricing.formatUsd(g.wastedUsd)}) — ${g.signature.take(80)}",
+                        style = Mono.tiny,
+                        color = Mono2.weak,
+                    )
+                }
+            }
+            if (vm.evoCompiledGuards.isNotEmpty()) {
+                HorizontalDivider(color = Mono2.line)
+                Text("Derlenmiş Kurallar (${vm.evoCompiledGuards.size})", style = Mono.small, color = Mono2.strong)
+                vm.evoCompiledGuards.take(8).forEach { g ->
+                    MonoSwitch("${g.id} (${g.hits} yakalama)", g.message, g.enabled, v2 && cg) { on ->
+                        vm.evoToggleCompiledGuard(g.id, on)
+                    }
+                }
+            }
+            val pendingTunes = vm.evoHarnessTunes.filter { !it.applied }
+            if (pendingTunes.isNotEmpty()) {
+                HorizontalDivider(color = Mono2.line)
+                Text("Bekleyen Koşum Önerileri (${pendingTunes.size})", style = Mono.small, color = Mono2.strong)
+                pendingTunes.take(5).forEach { tp ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${tp.modelId}: ${tp.parameter} ${tp.oldValue}→${tp.newValue} (${tp.reason})",
+                            style = Mono.tiny,
+                            color = Mono2.weak,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { vm.evoApplyHarnessTune(tp.id) }) {
+                            Text("Uygula", color = Mono2.strong)
+                        }
+                    }
+                }
+            }
+        }
+
+        EvoCard {
             CardTitle("Özet")
             vm.evoSummary().forEach { (k, v) ->
                 Row {
