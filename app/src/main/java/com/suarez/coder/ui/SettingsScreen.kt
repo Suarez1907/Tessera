@@ -405,6 +405,10 @@ private fun ArchitectPage(vm: ChatViewModel) {
             info = "Mobil ağ ve hız sınırları için 2 önerilir.") { s.orchMaxParallel = it }
         NumberSetting("Tam mod: en fazla inceleme turu", s.orchMaxReviewRounds,
             info = "İnceleyici'nin açabileceği düzeltme turu; sınırda durup size sorar.") { s.orchMaxReviewRounds = it }
+        SwitchSetting("Başarısız alt görevi otomatik dene", "Devam Et beklemeden toparla", s.autoRetryFailedSubtask,
+            "Ön-kontrol veya derleme hatası alan alt görev önce uygulayıcıyla, yine düşerse kilitli Mimara danışılarak otomatik yeniden denenir.") { s.autoRetryFailedSubtask = it }
+        NumberSetting("Alt görev otomatik deneme (0-5)", s.maxSubtaskAutoRetries,
+            info = "1. deneme uygulayıcıya hata çıktısıyla, 2.+ deneme kilitli Mimara danışılarak yapılır; yalnızca sınırda veya bütçe tavanında durur.") { s.maxSubtaskAutoRetries = it }
     }
 
     Group {

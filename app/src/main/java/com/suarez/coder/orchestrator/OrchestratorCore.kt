@@ -195,6 +195,39 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         return editor.editFiles(local, ui, text, files, plan.repo, plan.branch, plan.base, originals, state, outputs)
     }
 
+    /** Consults the locked architect model (never changing architectModel) for a concise fix when a subtask fails twice. */
+    protected suspend fun consultLockedArchitect(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        t: SubTask,
+        errorLog: String,
+    ): String {
+        val archRef = agent.architectRef()
+        val prompt = buildString {
+            append("Alt görev ").append(t.id).append(" (").append(t.title).append(") iki kez başarısız oldu.\n")
+            if (t.description.isNotBlank()) append("Görev: ").append(t.description.take(1_000)).append('\n')
+            append("Dosyalar: ").append(t.ownedFiles.joinToString()).append('\n')
+            append("Hata çıktısı:\n").append(errorLog.take(3_000)).append("\n\n")
+            append("Uygulayıcıya bu hatayı kesin olarak çözecek kısa ve doğrudan düzeltme talimatı ver.")
+        }
+        return runCatching {
+            val reply = agent.callModel(
+                history = history,
+                messages = listOf(ChatMessage.User(prompt)),
+                ref = archRef,
+                role = "architect_retry",
+                system = "You are the locked architect advising the editor on a failed subtask. Give short, exact, actionable fix steps.",
+                toolSpecs = emptyList(),
+                ui = ui,
+                useCache = false,
+                maxOut = settings.maxOutArchitect,
+                thinking = "low",
+            )
+            reply.text.trim()
+        }.getOrDefault("")
+    }
+
     /** Waits for CI on the branch; returns (failed, report). */
     protected suspend fun waitCi(plan: OrchestratorPlan): Pair<Boolean, String> {
         val r = runCatching {

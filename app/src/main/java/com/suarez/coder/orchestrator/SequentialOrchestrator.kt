@@ -43,40 +43,72 @@ class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
             history += ChatMessage.Notice("▶️ Alt görev ${t.id}: ${t.title}")
             ui.update()
             val from = history.size
-            val handoffs = plan.tasks.mapNotNull { it.handoff } + listOfNotNull(t.error?.let { "Önceki deneme başarısız oldu: ${it.take(400)}" })
-            val originals = HashMap<String, String?>()
-            val state = HashMap<String, String?>()
-            var result = try {
-                agent.budgetDeferred = true
-                val out = StringBuilder()
-                val o = work(history, ui, plan, t, handoffs, originals, state, out)
-                if (!o.ok) t.copy(status = TaskStatus.FAILED, error = o.text.take(600))
-                else {
-                    // The previous subtask's CI must be green before this commit (and before it could be cancelled).
-                    if (!settle()) {
-                        plan = save(plan.withTask(t.copy(status = TaskStatus.PENDING)), ui)
-                        return plan
+            val baseHandoffs = plan.tasks.mapNotNull { it.handoff } + listOfNotNull(t.error?.let { "Önceki deneme başarısız oldu: ${it.take(400)}" })
+            val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
+            var result: SubTask = t
+            var lastError: String? = null
+            var pausedReason: String? = null
+
+            for (attempt in 0..maxRetries) {
+                val extraHandoffs = ArrayList<String>(baseHandoffs)
+                if (attempt == 1 && !lastError.isNullOrBlank()) {
+                    history += ChatMessage.Notice("🔄 ${t.id} otomatik yeniden deneniyor (1/$maxRetries — uygulayıcı)", lastError.take(300))
+                    ui.update()
+                    extraHandoffs += "Önceki deneme hatası (doğrudan düzelt ve tekrar uygula): ${lastError.take(1_500)}"
+                } else if (attempt >= 2 && !lastError.isNullOrBlank()) {
+                    val archKey = agent.architectRef().key
+                    history += ChatMessage.Notice("🧠 ${t.id} için kilitli Mimara danışılıyor ($attempt/$maxRetries — $archKey)")
+                    ui.update()
+                    val guidance = consultLockedArchitect(history, ui, plan, t, lastError)
+                    extraHandoffs += "Önceki deneme hatası: ${lastError.take(1_000)}"
+                    if (guidance.isNotBlank()) {
+                        extraHandoffs += "Kilitli Mimar ($archKey) çözümü:\n${guidance.take(2_000)}"
                     }
-                    commit(history, plan, t, originals, state)
                 }
-            } finally {
-                agent.budgetDeferred = false
-            }
-            if (result.status == TaskStatus.DONE && t.requiresCi) {
-                if (settings.pipelining) pending = t.id to scope.async { waitCi(plan) }
-                else {
-                    val (failed, report) = waitCi(plan)
-                    history += ChatMessage.Notice(if (failed) "❌ ${t.id}: CI başarısız" else "🟢 ${t.id}: CI", report, isError = failed)
-                    if (failed) {
-                        val sig = AutoHealer.signature(report).takeIf { it.isNotBlank() }?.let { "[$it]\n" } ?: ""
-                        result = result.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig" + report.takeLast(1_500))
+                val originals = HashMap<String, String?>()
+                val state = HashMap<String, String?>()
+                result = try {
+                    agent.budgetDeferred = true
+                    val out = StringBuilder()
+                    val o = work(history, ui, plan, t, extraHandoffs, originals, state, out)
+                    if (!o.ok) t.copy(status = TaskStatus.FAILED, error = o.text.take(600))
+                    else {
+                        // The previous subtask's CI must be green before this commit (and before it could be cancelled).
+                        if (!settle()) {
+                            plan = save(plan.withTask(t.copy(status = TaskStatus.PENDING)), ui)
+                            return plan
+                        }
+                        commit(history, plan, t, originals, state)
+                    }
+                } finally {
+                    agent.budgetDeferred = false
+                }
+                if (result.status == TaskStatus.DONE && t.requiresCi) {
+                    if (settings.pipelining) pending = t.id to scope.async { waitCi(plan) }
+                    else {
+                        val (failed, report) = waitCi(plan)
+                        history += ChatMessage.Notice(if (failed) "❌ ${t.id}: CI başarısız" else "🟢 ${t.id}: CI", report, isError = failed)
+                        if (failed) {
+                            val sig = AutoHealer.signature(report).takeIf { it.isNotBlank() }?.let { "[$it]\n" } ?: ""
+                            result = result.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig" + report.takeLast(1_500))
+                        }
+                    }
+                }
+                if (result.status != TaskStatus.FAILED) break
+                lastError = result.error
+                if (attempt < maxRetries) {
+                    val reason = stopReason(history)
+                    if (reason != null) {
+                        pausedReason = reason
+                        break
                     }
                 }
             }
             val cost = costSince(history, from)
             plan = save(plan.withTask(result.copy(costUsd = t.costUsd + cost)).addCost("Görev ${t.id}", cost), ui)
             if (result.status == TaskStatus.FAILED) {
-                return save(plan.copy(state = PlanState.PAUSED, note = "${t.id} başarısız oldu; Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."), ui)
+                val note = pausedReason ?: "${t.id} başarısız oldu ($maxRetries otomatik deneme tükendi); Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."
+                return save(plan.copy(state = PlanState.PAUSED, note = note), ui)
             }
         }
         if (!settle()) return plan
