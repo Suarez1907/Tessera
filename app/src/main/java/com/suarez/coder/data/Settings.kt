@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 
-enum class Provider(val label: String) { GEMINI("Gemini"), DEEPSEEK("DeepSeek"), OPENROUTER("OpenRouter") }
+enum class Provider(val label: String) { GEMINI("Gemini"), DEEPSEEK("DeepSeek"), OPENROUTER("OpenRouter"), ANTHROPIC("Claude"), QWEN("Qwen") }
 
 /** Stores API keys and preferences, encrypted on the device. */
 class Settings(context: Context) {
@@ -50,22 +50,52 @@ class Settings(context: Context) {
         get() = str("openrouter_meta")
         set(v) = put("openrouter_meta", v)
 
+    var anthropicKey: String
+        get() = str("anthropic_key")
+        set(v) = put("anthropic_key", v.trim())
+
+    var anthropicModel: String
+        get() = str("anthropic_model", "claude-sonnet-4-6")
+        set(v) = put("anthropic_model", v.trim())
+
+    var anthropicBaseUrl: String
+        get() = str("anthropic_base", "https://api.anthropic.com")
+        set(v) = put("anthropic_base", v.trim().trimEnd('/'))
+
+    var qwenKey: String
+        get() = str("qwen_key")
+        set(v) = put("qwen_key", v.trim())
+
+    var qwenModel: String
+        get() = str("qwen_model", "qwen3-coder-plus")
+        set(v) = put("qwen_model", v.trim())
+
+    var qwenBaseUrl: String
+        get() = str("qwen_base", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
+        set(v) = put("qwen_base", v.trim().trimEnd('/'))
+
     fun keyFor(p: Provider): String = when (p) {
         Provider.GEMINI -> geminiKey
         Provider.DEEPSEEK -> deepseekKey
         Provider.OPENROUTER -> openrouterKey
+        Provider.ANTHROPIC -> anthropicKey
+        Provider.QWEN -> qwenKey
     }
 
     fun modelFor(p: Provider): String = when (p) {
         Provider.GEMINI -> geminiModel
         Provider.DEEPSEEK -> deepseekModel
         Provider.OPENROUTER -> openrouterModel
+        Provider.ANTHROPIC -> anthropicModel
+        Provider.QWEN -> qwenModel
     }
 
     fun setModelFor(p: Provider, model: String) = when (p) {
         Provider.GEMINI -> geminiModel = model
         Provider.DEEPSEEK -> deepseekModel = model
         Provider.OPENROUTER -> openrouterModel = model
+        Provider.ANTHROPIC -> anthropicModel = model
+        Provider.QWEN -> qwenModel = model
     }
 
     var githubToken: String

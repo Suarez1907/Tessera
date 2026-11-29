@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun needsSetup() = vm.settings.geminiKey.isBlank() && vm.settings.deepseekKey.isBlank() && vm.settings.openrouterKey.isBlank()
+    private fun needsSetup() = vm.settings.geminiKey.isBlank() && vm.settings.deepseekKey.isBlank() &&
+        vm.settings.openrouterKey.isBlank() && vm.settings.anthropicKey.isBlank() && vm.settings.qwenKey.isBlank()
 
     /** Explicit theme decision: "light" -> false, "system" -> null (follow OS), "dark"/"oled" -> true. */
     private fun isDarkTheme(mode: String): Boolean? = when (mode) {
