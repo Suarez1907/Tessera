@@ -265,15 +265,18 @@ internal class CommitGuards(private val agent: Agent) {
             if (r != null) { finish(r); return }
             // FAILOVER: VPS uyandırılamadı/erişilemedi → GitHub Actions akışına düş
         }
+        val failoverPrefix = if (sandboxFirst) "[VPS erişilemedi → GitHub Actions] " else ""
         val t = com.suarez.coder.cloudtools.CloudWorkflowTemplates.QUICK
         if (!agent.cloudSkills.ensureWorkflow(repo, t, "Commit'ten önce derleme/tür denetimi ve değişen dosyaların testleri geçici bir dalda 1-5 dakikada çalışır.")) return
-        agent.liveUi?.status("Hızlı ön kontrol: derleme" + (if (selected.isNotEmpty()) " ve ${selected.size} test" else "") + " (GitHub Actions)")
+        agent.liveUi?.status("Hızlı ön kontrol: derleme" + (if (selected.isNotEmpty()) " ve ${selected.size} test" else "") +
+            (if (sandboxFirst) " [VPS erişilemedi → GitHub Actions]" else " (GitHub Actions)"))
         val t0 = System.currentTimeMillis()
         val r = try {
-            QuickCheck(tools.github, runner) { rp, id -> tools.ciErrors(rp, id) }.check(repo, branch, code, inputs, selected)
+            val gh = QuickCheck(tools.github, runner) { rp, id -> tools.ciErrors(rp, id) }.check(repo, branch, code, inputs, selected)
                 .also { agent.span(Span.CLOUD, "hızlı ön kontrol", t0, ok = it.ok) }
+            if (failoverPrefix.isNotBlank()) QuickCheck.Result(gh.ok, failoverPrefix + gh.report) else gh
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            QuickCheck.Result(true, "Hızlı ön kontrol çalıştırılamadı (${e.message?.take(120)}); commit'e devam edildi.")
+            QuickCheck.Result(true, failoverPrefix + "Hızlı ön kontrol çalıştırılamadı (${e.message?.take(120)}); commit'e devam edildi.")
         } finally { agent.liveUi?.status(null) }
         finish(r)
     }
