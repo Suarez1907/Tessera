@@ -67,6 +67,32 @@ class BotQueueStore(private val file: File) {
         return claimed
     }
 
+    /**
+     * Parallel-aware claim: returns the oldest QUEUED mission whose lock key ([keyOf], typically
+     * "repo@branch") is not held by another RUNNING mission, and atomically marks it RUNNING.
+     * At most [maxActive] missions may be RUNNING at once. Different repos run fully in parallel;
+     * missions targeting the same repo+branch are serialized to avoid commit conflicts.
+     */
+    @Synchronized
+    fun claimParallel(ownerId: String, maxActive: Int, keyOf: (BotMission) -> String): BotMission? {
+        val current = all().toMutableList()
+        val running = current.filter { it.status == BotMissionStatus.RUNNING }
+        if (running.size >= maxActive.coerceIn(1, 8)) return null
+        val runningKeys = running.map(keyOf).toSet()
+        val idx = current.indexOfFirst {
+            it.status == BotMissionStatus.QUEUED && it.ownerId == null && keyOf(it) !in runningKeys
+        }
+        if (idx < 0) return null
+        val claimed = current[idx].copy(
+            status = BotMissionStatus.RUNNING,
+            ownerId = ownerId,
+            updatedAt = System.currentTimeMillis(),
+        )
+        current[idx] = claimed
+        writeAll(current)
+        return claimed
+    }
+
     @Synchronized
     fun pause(missionId: String, reason: String = "Kullanıcı tarafından duraklatıldı."): BotMission? {
         val m = get(missionId) ?: return null
