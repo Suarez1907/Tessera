@@ -109,6 +109,16 @@ class ToolRegistry(private val settings: Settings) {
             "hata satırlarını da ekler. CI'ı github_api ile tekrar tekrar sorgulamak yerine bunu bir kez çağır.",
         obj("repo" to str(repoDesc), "ref" to str("Branch adı veya commit sha (boşsa varsayılan branch)"),
             "timeout_minutes" to int("En fazla bekleme (varsayılan 15)"), required = listOf("repo")))
+    private val lintSpec = ToolSpec("lint",
+        "Statik denetim (lint): önce sıcak VPS'te çalıştırır, erişilemezse GitHub Actions quick iş akışına düşer. " +
+            "command boşsa proje türüne göre otomatik seçilir.",
+        obj("repo" to str(repoDesc), "ref" to str("Branch/tag/commit (boşsa varsayılan)"),
+            "command" to str("Özel lint komutu (isteğe bağlı)"),
+            "timeout_minutes" to int("GitHub Actions için en fazla bekleme (varsayılan 15)"), required = listOf("repo")))
+    private val buildApkSpec = ToolSpec("build_apk",
+        "Release APK derler: önce sıcak VPS (gradlew assembleRelease), erişilemezse GitHub Actions build.yml'i başlatır.",
+        obj("repo" to str(repoDesc), "branch" to str("Hedef branch (boşsa varsayılan)"),
+            "ref" to str("Branch/tag/commit (boşsa varsayılan)"), required = listOf("repo")))
     private val ciErrors = ToolSpec("ci_errors",
         "Bir Actions çalıştırmasının başarısız işlerinin logundan yalnızca hata satırlarını (bağlamıyla) getirir.",
         obj("repo" to str(repoDesc), "run_id" to int("Çalıştırma kimliği"), required = listOf("repo", "run_id")))
@@ -275,7 +285,8 @@ class ToolRegistry(private val settings: Settings) {
             required = listOf("query")))
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
-        createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool) + extraSpecs(true)
+        createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
+        lintSpec, buildApkSpec) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
@@ -359,7 +370,7 @@ class ToolRegistry(private val settings: Settings) {
 
         /** Tools that change files, run things or change the repository. */
         val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
-            "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test",
+            "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test", "build_apk",
             "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file")
 
         /** Hard guard for planning roles: only read tools, and github_api only with GET. */
@@ -502,14 +513,16 @@ class ToolRegistry(private val settings: Settings) {
             "github_run_workflow" -> github.dispatchWorkflow(repo(), req("workflow"), s("ref"),
                 s("inputs_json")?.let { runCatching { JSONObject(it) }.getOrElse { throw ToolException("inputs_json geçerli bir JSON nesnesi değil") } })
             "github_releases" -> github.releases(repo(), i("limit") ?: 5)
-            "github_search_code" -> github.searchCode(req("query"))
+            "github_search_code" -> vpsFirstSearchCode(repo(), req("query")) ?: github.searchCode(req("query"))
+            "lint" -> lint(repo(), s("ref"), s("command"), (i("timeout_minutes") ?: 15).coerceIn(1, 30))
+            "build_apk" -> buildApk(repo(), s("ref"), s("branch"))
             "github_api" -> github.raw(s("method") ?: "GET", req("path"), s("body"))
             "load_skill" -> skills?.load(req("name"), activeRepo(), s("file")) ?: "Yetenek sistemi bu oturumda kullanılamıyor."
             "lookup_docs", "fetch_live_docs" -> liveDocs().fetch(req("library"), req("topic"), s("version"), settings.context7Key, settings.docsLlmsUrl.ifBlank { null })
             "github_list_symbols" -> listSymbols(repo(), s("ref"), req("path"))
             "github_find_impact" -> findImpact(repo(), s("ref"), req("path"), s("symbolName") ?: s("symbol"))
             "find_references" -> findReferences(repo(), s("ref"), req("symbol").trim())
-            "read_symbol" -> readSymbol(repo(), s("ref"), req("symbol").trim(), s("path"))
+            "read_symbol" -> vpsFirstSymbols(repo(), req("symbol").trim(), s("path")) ?: readSymbol(repo(), s("ref"), req("symbol").trim(), s("path"))
             "code_mod_rename_symbol" -> codeMod(repo(), req("branch"), s("base_branch"), s("message") ?: "code-mod rename") { engine ->
                 engine.rename(req("oldName"), req("newName"), Args.stringList(a, "scopePaths"), a.optBoolean("includeStrings", false))
             }
@@ -519,11 +532,14 @@ class ToolRegistry(private val settings: Settings) {
             "code_mod_move_file" -> codeMod(repo(), req("branch"), s("base_branch"), s("message") ?: "code-mod move") { engine ->
                 engine.move(req("fromPath"), req("toPath"), if (a.has("updateReferences")) a.optBoolean("updateReferences") else true)
             }
-            "codemod" -> (cloudOps ?: throw ToolException("Codemod bu oturumda kullanılamıyor.")).codemod(repo(), req("branch"), s("base_branch"), a)
-            "mutation_test" -> (cloudOps ?: throw ToolException("Mutasyon testi bu oturumda kullanılamıyor.")).mutation(repo(), req("branch"), req("path"),
-                i("start_line"), i("end_line"), Args.stringList(a, "tests"))
+            "codemod" -> vpsFirstJob("codemod", a.toString())
+                ?: (cloudOps ?: throw ToolException("Codemod bu oturumda kullanılamıyor.")).codemod(repo(), req("branch"), s("base_branch"), a)
+            "mutation_test" -> vpsFirstJob("mutation_test", a.toString())
+                ?: (cloudOps ?: throw ToolException("Mutasyon testi bu oturumda kullanılamıyor.")).mutation(repo(), req("branch"), req("path"),
+                    i("start_line"), i("end_line"), Args.stringList(a, "tests"))
             "update_todos" -> com.suarez.coder.agent.Todos.ack(com.suarez.coder.agent.Todos.parse(a))
-            "semantic_search" -> (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
+            "semantic_search" -> vpsFirstSearchCode(repo(), req("query"))
+                ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
@@ -933,6 +949,66 @@ class ToolRegistry(private val settings: Settings) {
             ciListener?.finished(repo, ok, if (ok) "VPS derlemesi geçti" else "VPS derlemesi başarısız", null)
             if (!ok) onVpsPhase?.invoke("GitHub Actions derlemesi bekleniyor")
         }
+    }
+
+    /** VPS seçili mi ve adresi dolu mu? */
+    private fun vpsSelected(): Boolean = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+
+    /** Yeni HotSandboxBackend; testlerde sandboxHttpFactory kullanılır. */
+    private fun hotBackend(): com.suarez.coder.execution.HotSandboxBackend =
+        com.suarez.coder.execution.HotSandboxBackend(
+            settings.sandboxUrl, settings.sandboxToken,
+            sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
+            com.suarez.coder.execution.GitHubActionsBackend(),
+            wakeUrl = settings.sandboxWakeUrl,
+        )
+
+    /** Kısa VPS araması; VPS yoksa/erişilemezse null (GitHub fallback). */
+    internal suspend fun vpsFirstSearchCode(repo: String, query: String): String? {
+        if (!vpsSelected()) return null
+        val res = runCatching { hotBackend().searchCode(repo, query) }.getOrNull() ?: return null
+        return "[VPS Sandbox · " + (res.elapsedMs ?: 0) + "ms]\n" + res.output
+    }
+
+    /** Kısa VPS sembol sorgusu; erişilemezse null. */
+    internal suspend fun vpsFirstSymbols(repo: String, symbol: String, path: String? = null): String? {
+        if (!vpsSelected()) return null
+        val res = runCatching { hotBackend().querySymbols(repo, symbol, path) }.getOrNull() ?: return null
+        return "[VPS Sandbox · " + (res.elapsedMs ?: 0) + "ms]\n" + res.output
+    }
+
+    /** Uzun VPS işi (lint/codemod/mutation); erişilemezse null. */
+    internal suspend fun vpsFirstJob(kind: String, args: String): String? {
+        if (!vpsSelected()) return null
+        val res = runCatching { hotBackend().runJob(kind, args) }.getOrNull() ?: return null
+        return "[VPS Sandbox · " + (res.elapsedMs ?: 0) + "ms]\n" + res.output
+    }
+
+    /** Release APK derlemesi; erişilemezse null. */
+    internal suspend fun vpsFirstApk(repo: String, branch: String): String? {
+        if (!vpsSelected()) return null
+        val res = runCatching { hotBackend().buildApk(repo, branch) }.getOrNull() ?: return null
+        return "[VPS Sandbox · " + (res.elapsedMs ?: 0) + "ms]\n" + res.output
+    }
+
+    /** VPS öncelikli statik denetim; VPS yoksa GitHub Actions quick iş akışına düşer. */
+    internal suspend fun lint(repo: String, ref: String?, command: String?, timeoutMinutes: Int): String {
+        val args = JSONObject().put("command", command ?: "").put("repo", repo).put("ref", ref ?: "").toString()
+        vpsFirstJob("lint", args)?.let { return it }
+        val dispatched = runCatching { github.dispatchWorkflow(repo, "coder-quick.yml", ref, null) }.getOrElse {
+            throw ToolException("VPS erişilemedi ve GitHub Actions lint iş akışı başlatılamadı: ${it.message}")
+        }
+        return "[GitHub Actions · VPS erişilemedi]\n" + dispatched + "\n" + ciWaitGitHub(repo, ref, timeoutMinutes)
+    }
+
+    /** Release APK: önce sıcak VPS, yoksa GitHub Actions build.yml. */
+    internal suspend fun buildApk(repo: String, ref: String?, branch: String?): String {
+        val b = branch ?: ref ?: github.defaultBranch(repo)
+        vpsFirstApk(repo, b)?.let { return it }
+        val dispatched = runCatching { github.dispatchWorkflow(repo, "build.yml", b, null) }.getOrElse {
+            throw ToolException("VPS erişilemedi ve GitHub Actions derlemesi başlatılamadı: ${it.message}")
+        }
+        return "[GitHub Actions · VPS erişilemedi]\n" + dispatched
     }
 
     private suspend fun ciWaitGitHub(repo: String, ref: String?, timeoutMinutes: Int): String {
