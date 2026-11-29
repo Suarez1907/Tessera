@@ -61,6 +61,11 @@ internal class CiController(private val agent: Agent) {
         )
         if (!agent.isEvolutionSession) history += ChatMessage.Notice(com.suarez.coder.ci.AutoHealer.notice(heal), sig)
         heal.hint?.let { h -> out = out.copy(content = out.content + "\n\n" + h) }
+        // Faz 9 Kademe 0 ($0): hatalar mekanikse model çağrısı yapmadan deterministik onarım tarifi ekle.
+        if (settings.tier0RepairHook) tier0Hint(text)?.let { h ->
+            out = out.copy(content = out.content + "\n\n" + h)
+            if (!agent.isEvolutionSession) history += ChatMessage.Notice("Kademe 0 ($0) onarım tarifi", h)
+        }
         var next: ModelRef? = cur
         if (settings.untilGreen && repeated && !agent.isEvolutionSession) {
             val up = Escalation.next(agent.escalationChain(), cur)
@@ -76,5 +81,24 @@ internal class CiController(private val agent: Agent) {
         ) next = null
         ui.update()
         return out to next
+    }
+
+    /** Kademe 0: `$0` mekanik onarım tarifi (dosya:satır → uygulanacak kural); model yalnızca uygular. */
+    private fun tier0Hint(ciText: String): String? {
+        val diags = com.suarez.coder.repair.CompilerQuickFixer.parseDiagnostics(ciText)
+        if (diags.isEmpty()) return null
+        val items = diags.mapNotNull { d ->
+            val rule = when (d.code) {
+                "UNRESOLVED_REFERENCE" -> d.missingSymbol?.let { "eksik import: '$it' (benzersiz aday varsa import ekle)" }
+                "MISSING_OPT_IN" -> "eksik @OptIn(...) anotasyonu"
+                "VAL_REASSIGN" -> "yeniden atanan yerel: val → var"
+                "DUPLICATE_IMPORT" -> "çift import satırını sil"
+                else -> null
+            }
+            rule?.let { "${d.filePath}:${d.line} — $it" }
+        }.distinct().take(8)
+        if (items.isEmpty()) return null
+        return "Kademe 0 ($0, model çağrısı yok): bu hatalar mekanik, tarifi doğrudan uygula:\n" +
+            items.joinToString("\n") { "- $it" } + "\nUyguladıktan sonra commit'le."
     }
 }

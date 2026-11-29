@@ -56,6 +56,39 @@ internal class CommitGuards(private val agent: Agent) {
         }
     }
 
+    private val invariantCache = HashMap<String, List<com.suarez.coder.proof.InvariantMiner.Invariant>>()
+
+    /**
+     * Faz 7A — Kanıt Taşıyan Yama Kapısı: commit'ten hemen önce `.coder/invariants.json` değişmezlerinin tamamı
+     * `$0` maliyetle doğrulanır. Tek bir değişmez kırılırsa commit fiziksel olarak bloke edilir.
+     * Dosya yoksa kapı sessizce atlanır (baseline henüz üretilmemiş demektir).
+     */
+    suspend fun proofGate(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        if (!settings.architecturalImmunityEnabled || changes.isEmpty() || agent.isEvolutionSession) return
+        val invariants = invariantsFor(repo, branch)
+        if (invariants.isEmpty()) return
+        val proof = com.suarez.coder.proof.ProofCarryingPatchGate.verifyChanges(changes, invariants)
+        if (!proof.blocked) {
+            tools.commitNotes += proof.prSummary()
+            return
+        }
+        val text = proof.blockMessage()
+        agent.liveHistory?.add(ChatMessage.Notice("Değişmez Kapısı commit'i durdurdu", text, isError = true))
+        throw com.suarez.coder.tools.ToolException(text)
+    }
+
+    private suspend fun invariantsFor(repo: String, branch: String): List<com.suarez.coder.proof.InvariantMiner.Invariant> {
+        val key = "${repo.lowercase()}@${branch.ifBlank { "-" }}"
+        invariantCache[key]?.let { return it }
+        val raw = runCatching { tools.github.readFileRaw(repo, ".coder/invariants.json", branch.ifBlank { null }) }
+            .getOrNull()
+            ?: runCatching { tools.github.readFileRaw(repo, ".coder/invariants.json", null) }.getOrNull()
+            ?: return emptyList()
+        val list = com.suarez.coder.proof.InvariantMiner.fromJson(raw)
+        if (list.isNotEmpty()) invariantCache[key] = list
+        return list
+    }
+
     /** The self-reviewer's yes/no for a change without blocking anything (null: could not ask). Judges candidates. */
     suspend fun reviewVerdict(changes: List<Triple<String, String?, String?>>): Boolean? {
         if (changes.isEmpty()) return true
