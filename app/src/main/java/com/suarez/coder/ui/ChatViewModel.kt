@@ -813,6 +813,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 url, settings.sandboxToken, com.suarez.coder.execution.defaultSandboxHttp(),
                 com.suarez.coder.execution.GitHubActionsBackend(),
                 wakeUrl = settings.sandboxWakeUrl,
+                onUrlUpdated = { settings.sandboxUrl = it },
             )
             onResult(runCatching { hot.pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
         }
