@@ -81,18 +81,46 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
     private suspend fun editNode(ui: AgentUi, plan: OrchestratorPlan, node: DagNode, locked: TaskContract, architectId: String): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
-        val local = ArrayList<ChatMessage>()
-        val originals = HashMap<String, String?>()
-        val state = HashMap<String, String?>()
-        val edited = try {
-            work(local, ui, plan, task, emptyList(), originals, state, StringBuilder())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return NodeResult.Fail(e.message ?: "alt görev hatası", conflict = e.message?.contains("çakış", true) == true)
+        val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
+        var lastError = ""
+        for (attempt in 0..maxRetries) {
+            val local = ArrayList<ChatMessage>()
+            val originals = HashMap<String, String?>()
+            val state = HashMap<String, String?>()
+            val handoffs = ArrayList<String>()
+            if (attempt == 1 && lastError.isNotBlank()) {
+                handoffs += "Önceki deneme hatası (doğrudan düzelt ve tekrar uygula): ${lastError.take(1_500)}"
+            } else if (attempt >= 2 && lastError.isNotBlank()) {
+                val guidance = consultLockedArchitect(local, ui, plan, task, lastError)
+                handoffs += "Önceki deneme hatası: ${lastError.take(1_000)}"
+                if (guidance.isNotBlank()) {
+                    handoffs += "Kilitli Mimar ($architectId) çözümü:\n${guidance.take(2_000)}"
+                }
+            }
+            val edited = try {
+                work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: "alt görev hatası"
+                if (msg.contains("çakış", true)) return NodeResult.Fail(msg, conflict = true)
+                lastError = msg
+                if (attempt < maxRetries && stopReason(local) == null) continue
+                return NodeResult.Fail(msg.take(300))
+            }
+            if (!edited.ok) {
+                lastError = edited.text.take(600)
+                if (attempt < maxRetries && stopReason(local) == null) continue
+                return NodeResult.Fail(lastError.take(300))
+            }
+            val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
+            val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
+            val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
+            if (preflightErrors.isEmpty()) return NodeResult.Ok(edits)
+            lastError = preflightErrors.joinToString("; ").take(600)
+            if (attempt < maxRetries && stopReason(local) == null) continue
+            return NodeResult.Fail(lastError.take(300))
         }
-        if (!edited.ok) return NodeResult.Fail(edited.text.take(300))
-        val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
-        return NodeResult.Ok(changes.map { FileEdit(it.path, originals[it.path], it.content) })
+        return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
     }
 }

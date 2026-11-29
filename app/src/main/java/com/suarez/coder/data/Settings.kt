@@ -864,6 +864,16 @@ class Settings(context: Context) {
         get() = prefs.getInt("orch_max_review_rounds", 2).coerceIn(0, 5)
         set(v) = prefs.edit().putInt("orch_max_review_rounds", v.coerceIn(0, 5)).apply()
 
+    /** Automatically retry a failed DAG / sequential subtask before pausing for user confirmation. */
+    var autoRetryFailedSubtask: Boolean
+        get() = bool("auto_retry_failed_subtask", true)
+        set(v) = putBool("auto_retry_failed_subtask", v)
+
+    /** Max automatic recovery retries per failed subtask (1: editor self-retry, 2+: consult locked architect). */
+    var maxSubtaskAutoRetries: Int
+        get() = prefs.getInt("max_subtask_auto_retries", 2).coerceIn(0, 5)
+        set(v) = prefs.edit().putInt("max_subtask_auto_retries", v.coerceIn(0, 5)).apply()
+
     /** "gemini", "openrouter" or "auto" (primary + backup). */
     var decisionProvider: String
         get() = str("decision_provider", "auto")
