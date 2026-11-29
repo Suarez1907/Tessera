@@ -610,6 +610,7 @@ class ToolRegistry(private val settings: Settings) {
         val hot = com.suarez.coder.execution.HotSandboxBackend(
             settings.sandboxUrl, settings.sandboxToken, com.suarez.coder.execution.defaultSandboxHttp(),
             com.suarez.coder.execution.GitHubActionsBackend(),
+            wakeUrl = settings.sandboxWakeUrl,
         )
         val res = hot.runCloudTool(tool, script, outputDir)
         return if (res.backendId == "sandbox" && res.notice == null) res.output else res.notice

@@ -869,6 +869,10 @@ class Settings(context: Context) {
         get() = str("sandbox_url")
         set(v) = put("sandbox_url", v.trim())
 
+    var sandboxWakeUrl: String
+        get() = str("sandbox_wake_url")
+        set(v) = put("sandbox_wake_url", v.trim())
+
     var sandboxToken: String
         get() = str("sandbox_token")
         set(v) = put("sandbox_token", v.trim())
