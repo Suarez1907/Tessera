@@ -118,6 +118,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -357,14 +358,29 @@ private fun ChatTopBar(vm: ChatViewModel, onOpenSettings: () -> Unit, onMenu: ()
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(onClick = onRepo).padding(horizontal = 4.dp),
             ) {
-                Text(
-                    (repo ?: "repo yok") + " ▾",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (repo != null) coder.editor else coder.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (repo ?: "repo yok") + " ▾",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (repo != null) coder.editor else coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    val backendBadge = if (s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()) "VPS" else "GH"
+                    Text(
+                        backendBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        color = coder.muted,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .border(BorderStroke(0.6.dp, coder.border), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 0.dp),
+                    )
+                }
                 Text(subtitle, style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = { vm.newChat() }) { Icon(Icons.Rounded.Add, "Yeni sohbet", tint = coder.muted) }
