@@ -48,6 +48,12 @@ class ToolRegistry(private val settings: Settings) {
     /** Edit loop for one run. Counts A-B-A oscillations; the trace copies [OscillationBreaker.escalations]. */
     val oscillation = com.suarez.coder.harness.OscillationBreaker()
 
+    /** Deterministic anti-loop: the same tool call repeated [AntiLoopCircuitBreaker.DEFAULT_LIMIT] times stops the run. */
+    val antiLoop = com.suarez.coder.harness.AntiLoopCircuitBreaker()
+
+    /** Deterministic read-before-write gate: a file never read this run cannot be written. */
+    val readGate = com.suarez.coder.agent.ReadBeforeWriteGate()
+
     /**
      * May append `.coder/NOTES.md` to a commit the caller is already making.
      * Null, or a function that returns [files] unchanged, means no extra file and no extra commit.
@@ -102,6 +108,15 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"), "message" to str("Commit mesajı"),
             "diff" to str("Bir veya daha çok SEARCH/REPLACE bloğu"), "base_branch" to str("Branch yoksa kaynağı"),
             required = listOf("repo", "branch", "message", "diff")))
+    private val replaceLines = ToolSpec("replace_lines",
+        "Bir dosyanın yalnızca belirli satır aralığını değiştirir (satır numaraları 1 tabanlı, end_line dahil). " +
+            "SEARCH/REPLACE bloğu yazmaktan daha ucuzdur; editörün hedefi şaşırması durumunda ilk seçenek budur. " +
+            "Değişiklik uygulamadan önce yerel parantez/JSON kontrolünden geçer; hata varsa hiçbir şey yazılmaz.",
+        obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"),
+            "path" to str("Dosya yolu"), "start_line" to int("İlk satır (1 tabanlı)"), "end_line" to int("Son satır (dahil)"),
+            "new_lines" to str("Yeni satırlar (çok satırlı metin; boşsa aralık silinir)"),
+            "message" to str("Commit mesajı"), "base_branch" to str("Branch yoksa kaynağı"),
+            required = listOf("repo", "branch", "path", "start_line", "end_line", "new_lines", "message")))
     private val writeFiles = ToolSpec("github_write_files",
         "Yalnızca YENİ dosya oluşturmak, dosyayı tamamen baştan yazmak veya silmek için. Mevcut dosyada değişiklik için github_apply_diff kullan.",
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "message" to str("Commit mesajı"),
@@ -247,7 +262,7 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "query" to str("Ne aradığın, doğal dilde"), "ref" to str("Branch (boşsa varsayılan)"),
             required = listOf("query")))
 
-    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, writeFiles,
+    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
@@ -331,7 +346,7 @@ class ToolRegistry(private val settings: Settings) {
         @Volatile var CI_POLL_MS = 15_000L
 
         /** Tools that change files, run things or change the repository. */
-        val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "github_create_branch", "github_create_pull_request",
+        val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test",
             "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file")
 
@@ -364,7 +379,8 @@ class ToolRegistry(private val settings: Settings) {
 
     fun needsApproval(call: ToolCall): Boolean = when {
         call.name.startsWith("mcp_") -> mcpRegistry().needsApproval(call.name)
-        call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "github_create_branch" ||
+        call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "replace_lines" ||
+            call.name == "github_create_branch" ||
             call.name == "github_create_pull_request" || call.name == "github_merge_pull_request" ||
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
             call.name == "mutation_test" || call.name == "code_mod_rename_symbol" ||
@@ -406,6 +422,12 @@ class ToolRegistry(private val settings: Settings) {
             accessError(call.name, s("method"), readOnly, allowOps)?.let { throw ToolException(it) }
         }
 
+        antiLoop.observe(call.name, a.toString()).let { d ->
+            if (d.blocked) throw ToolException(antiLoop.blockMessage(call.name, d.repeats))
+        }
+        if (call.name == "github_read_file") readGate.markRead(s("path") ?: "")
+        if (call.name == "github_read_files") Args.stringList(a, "paths")?.forEach { readGate.markRead(it) }
+
         val result = when (call.name) {
             "web_search" -> web.search(req("query"))
             "web_fetch" -> web.fetch(req("url"), i("start") ?: 0, query = s("query"))
@@ -427,6 +449,8 @@ class ToolRegistry(private val settings: Settings) {
             "ci_wait" -> ciWait(repo(), s("ref"), (i("timeout_minutes") ?: 15).coerceIn(1, 30))
             "ci_errors" -> ciErrors(repo(), a.optLong("run_id").takeIf { it > 0 } ?: throw ToolException("'run_id' gerekli"))
             "github_apply_diff" -> applyDiff(repo(), req("branch"), req("message"), req("diff"), s("base_branch"))
+            "replace_lines" -> replaceLines(repo(), req("branch"), req("path"), i("start_line") ?: throw ToolException("'start_line' gerekli"),
+                i("end_line") ?: throw ToolException("'end_line' gerekli"), a.optString("new_lines"), req("message"), s("base_branch"))
             "github_write_files" -> {
                 val arr = a.optJSONArray("files") ?: throw ToolException("'files' dizisi gerekli")
                 val files = (0 until arr.length()).map {
@@ -492,11 +516,47 @@ class ToolRegistry(private val settings: Settings) {
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
-        if (call.name in setOf("github_apply_diff", "github_write_files", "github_merge_pull_request",
+        if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
                 "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
         return result
+    }
+
+    /** Satır aralığı değişimi: okunmamış dosyada engellenir, yerel kontrol bozulursa hiç yazılmaz. */
+    private suspend fun replaceLines(
+        repo: String,
+        branch: String,
+        path: String,
+        start: Int,
+        end: Int,
+        newLines: String,
+        message: String,
+        base: String?,
+    ): String {
+        val original = readForEdit(repo, branch, base, path)
+            ?: throw ToolException("Dosya mevcut değil: $path (yeni dosya için github_write_files kullan).")
+        readGate.block(path, exists = true)?.let { throw ToolException(it) }
+        val lines = original.replace("\r\n", "\n").split("\n")
+        if (start < 1 || end < start || end > lines.size) {
+            throw ToolException("Geçersiz satır aralığı $start-$end (dosya ${lines.size} satır).")
+        }
+        val replacement = if (newLines.isEmpty()) emptyList() else newLines.replace("\r\n", "\n").split("\n")
+        val content = (lines.subList(0, start - 1) + replacement + lines.subList(end, lines.size)).joinToString("\n")
+        CodeValidator.validate(path, original, content)?.let { throw ToolException("Yerel kontrol başarısız, hiçbir şey yazılmadı:\n$it") }
+        val staged = listOf(Triple(path, original, content))
+        assertSignatures(staged)
+        assertSecurity(staged)
+        readGate.markRead(path)
+        commitNotes.clear()
+        preCommit?.invoke(repo, branch, staged)
+        beforeWrite?.invoke(repo, branch)
+        val changes = listOf(GitHub.FileChange(path, content, false))
+        val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
+        val (add, rem) = SearchReplace.lineDelta(original, content)
+        return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+            afterCommit?.invoke(repo, r, listOf(path), 0)
+        } + "\n$path +$add −$rem" + staleNote(listOf(path)) + notes()
     }
 
     private suspend fun codeMod(
@@ -634,7 +694,16 @@ class ToolRegistry(private val settings: Settings) {
         for ((path, blocks) in parsed.blocks.groupBy { it.path }) {
             val original = readForEdit(repo, branch, base, path)
             originals[path] = original
-            val res = SearchReplace.applyToFile(original, blocks)
+            var res = SearchReplace.applyToFile(original, blocks)
+            if (res.failures.isNotEmpty() && original != null) {
+                // Kademe 4: deterministik fuzzy onarım; yalnızca tek blok başarısızsa anlamlı.
+                val bad = res.failures.first().block
+                val fixed = com.suarez.coder.diff.FuzzyPatchRepairEngine.repairAndApply(original, bad.search, bad.replace)
+                if (fixed is SearchReplace.Match.Ok) {
+                    res = res.copy(content = fixed.text, failures = res.failures.drop(1))
+                    summary.append("$path fuzzy onarım uygulandı (kademe 4)\n")
+                }
+            }
             failures += res.failures
             if (res.failures.isEmpty()) {
                 changes += GitHub.FileChange(path, res.content, false)
