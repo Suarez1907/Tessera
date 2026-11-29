@@ -3,19 +3,18 @@ package com.suarez.coder.evolution
 /**
  * Sıcak VPS (sandbox) commit öncesi hızlı derleme kapısı.
  *
- * executionBackend sandbox, strictGuardMode true ve sandboxPreflightCompile true iken commit atılmadan
+ * executionBackend sandbox ve sandboxPreflightCompile true (varsayılan) iken commit atılmadan
  * gradlew compileDebugUnitTestKotlin --daemon çalıştırılır; derleme hatası varsa hatanın tam satırı modele döner
  * ve commit yapılmaz. Hiçbir adım model çağırmaz; kapı kapalıysa hiç koşmaz.
  */
 class SandboxPreflightGate(
     private val executionBackend: String = "",
-    private val strictGuardMode: Boolean = false,
     private val sandboxPreflightCompile: Boolean = true,
     private val runner: (suspend (String) -> String)? = null,
 ) {
     data class Result(val ran: Boolean, val ok: Boolean, val message: String)
 
-    fun shouldRun(): Boolean = sandboxPreflightCompile && strictGuardMode && executionBackend == "sandbox" && runner != null
+    fun shouldRun(): Boolean = sandboxPreflightCompile && executionBackend == "sandbox" && runner != null
 
     suspend fun check(): Result {
         if (!shouldRun()) return Result(false, true, "")
