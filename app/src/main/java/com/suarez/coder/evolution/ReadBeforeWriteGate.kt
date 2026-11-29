@@ -41,13 +41,43 @@ class ReadBeforeWriteGate(
 
     fun reset() = readFiles.clear()
 
+    data class SymbolCard(
+        val pkg: String,
+        val ctors: List<String>,
+        val funs: List<String>,
+    ) {
+        fun render(): String = buildString {
+            append("package ").append(pkg).append('\n')
+            ctors.take(5).forEach { append("ctor: ").append(it).append('\n') }
+            funs.take(8).forEach { append("fun: ").append(it).append('\n') }
+        }
+    }
+
+    /** Dosya içeriklerinden Sembol Kartı üretir; mainClassPath yoksa testPath'ten tahmin edilir. */
+    fun buildSymbolCard(repoRoot: String, mainClassPath: String?, testPath: String?): SymbolCard {
+        val target = mainClassPath ?: guessMainFromTest(testPath) ?: return SymbolCard("", emptyList(), emptyList())
+        val text = runCatching { fileReader(target) }.getOrNull() ?: return SymbolCard("", emptyList(), emptyList())
+        var pkg = ""
+        val ctors = ArrayList<String>()
+        val funs = ArrayList<String>()
+        for (raw in text.lines()) {
+            val t = raw.trim()
+            when {
+                t.startsWith("package ") -> pkg = t.substringAfter("package ").trim().trim(';')
+                classCtorRe.containsMatchIn(t) -> ctors.add(t.take(160))
+                funRe.containsMatchIn(t) -> funs.add(t.take(160))
+            }
+        }
+        return SymbolCard(pkg, ctors, funs)
+    }
+
     /** Mevcut ve okunmamış dosyaya yazma denemesi. existing true ise dosya repoda var demektir. */
     fun beforeWrite(path: String, existing: Boolean = true): Decision {
         if (!tier.isSmall || !existing || hasRead(path)) return Decision(false)
         val card = symbolCard(path)
         return Decision(
             blocked = true,
-            message = "Önce oku, sonra yaz: dosya bu oturumda hiç okunmadı (" + path + ", model tier = " + tier + "). " +
+            message = "[READ-BEFORE-WRITE] Önce oku, sonra yaz: dosya bu oturumda hiç okunmadı (" + path + ", model tier = " + tier + "). " +
                 "Dosyayı github_read_file ile oku; ardından sadece değiştirmen gereken satırları yaz. Sembol kartı:\n\n" + card,
             symbolCard = card,
         )
@@ -119,6 +149,16 @@ class ReadBeforeWriteGate(
         )
 
         private fun key(path: String): String = path.trim().trim('/')
+
+        private val classCtorRe = Regex("^(data )?class\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\(")
+        private val funRe = Regex("^(public |internal |private |suspend )?fun\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\(")
+
+        private fun guessMainFromTest(testPath: String?): String? {
+            if (testPath == null) return null
+            return testPath.replace("\\", "/")
+                .replace("/test/", "/main/")
+                .removeSuffix("Test.kt") + ".kt"
+        }
 
         private fun distance(a: String, b: String): Int {
             var prev = IntArray(b.length + 1) { it }
