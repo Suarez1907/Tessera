@@ -1,6 +1,7 @@
 package com.suarez.coder.context
 
 import com.suarez.coder.decision.RouterLogic
+import com.suarez.coder.memory.MemoryInjector
 
 /**
  * Deterministic Turn-0 context pack. Built before the coding model is called, so the search loop that
@@ -15,6 +16,9 @@ object Turn0ContextPacker {
     const val MIN_FILES = 3
     const val MAX_FILES = 6
     const val MAX_RULES = 5
+    /** Repo hafızası için Turn-0 bütçesi: en fazla 5 madde, 1800 karakter. Statik öneke ASLA girmez. */
+    const val MEMORY_CHAR_CAP = 1800
+    const val MEMORY_MAX_ITEMS = 5
 
     enum class TaskKind { QUESTION, WRITE }
 
@@ -28,6 +32,8 @@ object Turn0ContextPacker {
         /** Highest-first paths from Decision / Jev. Empty means the local $0 ranker decides. */
         val ranked: List<String> = emptyList(),
         val rules: List<String> = emptyList(),
+        /** Render edilmiş repo hafızası satırları (bkz. MemoryInjector.recall). Yalnızca ilk kullanıcı turuna girer. */
+        val memories: List<String> = emptyList(),
         val charCap: Int = DEFAULT_CHAR_CAP,
     )
 
@@ -47,7 +53,12 @@ object Turn0ContextPacker {
         }
         if (byPath.isEmpty()) return Pack(false, "", 0, emptyList())
         val selected = select(req.task, byPath.keys.toList(), req.ranked)
-        if (selected.isEmpty()) return Pack(false, "", 0, emptyList())
+        if (selected.isEmpty()) {
+            val memoryOnly = MemoryInjector.block(req.memories, minOf(MEMORY_CHAR_CAP, req.charCap))
+            if (memoryOnly.isBlank()) return Pack(false, "", 0, emptyList())
+            val only = "$HEADER\n$NOTE\n\n$memoryOnly"
+            return Pack(true, only, only.length, emptyList())
+        }
         val targets = selected.mapNotNull { byPath[it] }
         val symbols = StringBuilder()
         val calls = StringBuilder()
@@ -77,7 +88,11 @@ object Turn0ContextPacker {
             rules,
         )
         if (block.isBlank()) return Pack(false, "", 0, emptyList())
-        return Pack(true, block, block.length, usedPaths.distinct())
+        // Hafıza yalnızca dinamik görev bloğuna eklenir; statik sistem öneki bayt bazında sabit kalır.
+        val memoryCap = minOf(MEMORY_CHAR_CAP, req.charCap - block.length - 2)
+        val memory = if (req.memories.isEmpty() || memoryCap < 80) "" else MemoryInjector.block(req.memories, memoryCap)
+        val full = if (memory.isBlank()) block else block.trimEnd() + "\n\n" + memory
+        return Pack(true, full, full.length, usedPaths.distinct())
     }
 
     /**
