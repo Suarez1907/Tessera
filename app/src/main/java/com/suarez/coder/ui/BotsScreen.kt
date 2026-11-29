@@ -57,12 +57,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.suarez.coder.bots.BoardTaskStatus
 import com.suarez.coder.bots.BotMission
 import com.suarez.coder.bots.BotMissionStatus
 import com.suarez.coder.bots.BotProfile
 import com.suarez.coder.bots.BotProfileStore
 import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotSupervisorEngine
+import com.suarez.coder.bots.DurableMailbox
+import com.suarez.coder.bots.SharedTaskBoard
 import com.suarez.coder.bots.SupervisorDecision
 import com.suarez.coder.bots.SupervisorDecisionType
 import java.io.File
@@ -79,6 +82,8 @@ fun BotsScreen(
     val profileStore = remember(ctx) { BotProfileStore(File(ctx.filesDir, "bot_profiles.json")) }
     val queueStore = remember(ctx) { BotQueueStore(File(ctx.filesDir, "bot_queue.json")) }
     val engine = remember(profileStore) { BotSupervisorEngine(profileStore = profileStore) }
+    val taskBoard = remember(ctx) { SharedTaskBoard(File(ctx.filesDir, "bots/taskboard.json")) }
+    remember(ctx) { DurableMailbox(File(ctx.filesDir, "bots/mailbox.json")) }
 
     var bots by remember { mutableStateOf(profileStore.all()) }
     var missions by remember { mutableStateOf(queueStore.all()) }
@@ -237,6 +242,30 @@ fun BotsScreen(
                         refreshAll()
                     },
                 )
+            }
+
+            // 2b. Shared task board badges (multi-bot)
+            if (activeMissions.size > 1) {
+                item(key = "board-badges") {
+                    val summary = taskBoard.summary()
+                    val openCount = summary[BoardTaskStatus.OPEN] ?: 0
+                    val workingCount = (summary[BoardTaskStatus.CLAIMED] ?: 0) +
+                        (summary[BoardTaskStatus.IN_PROGRESS] ?: 0)
+                    val doneCount = summary[BoardTaskStatus.DONE] ?: 0
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, rule),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = dim,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
 
             // 3. Active / Live Missions
