@@ -346,6 +346,7 @@ private fun ChatTopBar(vm: ChatViewModel, onOpenSettings: () -> Unit, onMenu: ()
         append(" · ").append(Pricing.formatTry(cost * s.usdTry))
         if (warm != null) append(" · ").append(warm)
         else if (hit != null) append(" · Önbellek %").append((hit * 100).toInt())
+        vm.runBackend.value?.let { append(" · ").append(it) } // aktif ortam rozeti: VPS / GH
     }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         Row(

@@ -1710,7 +1710,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     }
 
     private suspend fun executeToolTimed(call: ToolCall, readOnly: Boolean, allowOps: Boolean, ui: AgentUi, role: String?): Pair<ChatMessage.ToolResult, Boolean> {
-        ui.status(if (call.name == "ci_wait") "GitHub Actions derlemesi bekleniyor" else "Araç çalışıyor: ${call.name}")
+        val vpsActive = (call.name == "ci_wait" || call.name == "run_cloud_tool") &&
+            settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+        if (vpsActive) tools.onVpsPhase = { m -> ui.status(m) } // VPS aşamaları canlı akar (uyandırılıyor → derleniyor)
+        ui.status(when {
+            call.name == "ci_wait" && vpsActive -> "Sıcak VPS uyandırılıyor..."
+            call.name == "ci_wait" -> "GitHub Actions derlemesi bekleniyor"
+            vpsActive -> "Sıcak VPS üzerinde çalıştırılıyor: ${call.name}"
+            else -> "Araç çalışıyor: ${call.name}"
+        })
         return try {
             val method = call.args.optString("method").ifBlank { null }
             if (unattended) unattendedDenied(call.name, method)?.let { return ChatMessage.ToolResult(call.id, call.name, it, true) to false }

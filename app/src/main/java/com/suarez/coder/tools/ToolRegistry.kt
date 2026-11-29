@@ -11,6 +11,9 @@ import com.suarez.coder.llm.ToolSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** ci_wait, sandbox seçiliyken VPS'e erişilemediğinde GitHub Actions'a düştüğünde sonuç satırına eklenen başlık. */
+internal const val CI_WAIT_GH_FAILOVER_NOTE = "[GitHub Actions · VPS erişilemedi]"
+
 private fun obj(vararg props: Pair<String, JSONObject>, required: List<String> = emptyList()): JSONObject {
     val p = JSONObject()
     props.forEach { (k, v) -> p.put(k, v) }
@@ -38,6 +41,15 @@ class ToolRegistry(private val settings: Settings) {
     }
 
     var ciListener: CiListener? = null
+
+    /** VPS-First: ci_wait'in VPS aşamalarını sohbet durum satırına canlı yazar ("Sıcak VPS uyandırılıyor..." vb.). */
+    var onVpsPhase: ((String) -> Unit)? = null
+
+    /** Test kancası: ayarlanırsa defaultSandboxHttp() yerine bu fabrika kullanılır. */
+    var sandboxHttpFactory: (() -> com.suarez.coder.execution.SandboxHttp)? = null
+
+    /** Test kancası: ayarlanırsa GitHub Actions bekleme akışı yerine bu blok çalışır. */
+    var ciWaitGithubRunner: (suspend (String, String?, Int) -> String)? = null
 
     /** Stops an automatic merge after Visual QA or the adversarial critic records a blocking verdict. */
     val shipGuard = com.suarez.coder.qa.ShipGuard()
@@ -658,7 +670,9 @@ class ToolRegistry(private val settings: Settings) {
         ciListener?.started(repo, "Bulut aracı: $tool")
         var ok = false
         try {
-            return ((sandboxNote?.let { it + "\n" } ?: "") + runner.run(repo, tool, script, outputDir, branch, blender, extra)).also { ok = !it.contains("BAŞARISIZ") }
+            val t0 = System.currentTimeMillis()
+            val ghOut = runner.run(repo, tool, script, outputDir, branch, blender, extra)
+            return ((sandboxNote?.let { it + "\n" } ?: "") + ghElapsed(System.currentTimeMillis() - t0) + "\n" + ghOut).also { ok = !it.contains("BAŞARISIZ") }
         } finally {
             ciListener?.finished(repo, ok, if (ok) "Bulut aracı bitti" else "Bulut aracı başarısız", null)
         }
@@ -668,12 +682,29 @@ class ToolRegistry(private val settings: Settings) {
     private suspend fun sandboxPrefix(tool: String, script: String, outputDir: String): String? {
         if (settings.executionBackend != "sandbox" || settings.sandboxUrl.isBlank()) return null
         val hot = com.suarez.coder.execution.HotSandboxBackend(
-            settings.sandboxUrl, settings.sandboxToken, com.suarez.coder.execution.defaultSandboxHttp(),
+            settings.sandboxUrl, settings.sandboxToken,
+            sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
             com.suarez.coder.execution.GitHubActionsBackend(),
             wakeUrl = settings.sandboxWakeUrl,
         )
-        val res = hot.runCloudTool(tool, script, outputDir)
-        return if (res.backendId == "sandbox" && res.notice == null) res.output else res.notice
+        onVpsPhase?.invoke("Sıcak VPS üzerinde çalıştırılıyor...")
+        ciListener?.started(tool, "VPS · $tool")
+        val t0 = System.currentTimeMillis()
+        var ok = false
+        try {
+            val res = hot.runCloudTool(tool, script, outputDir)
+            ok = res.backendId == "sandbox" && res.notice == null
+            return if (ok) "[VPS · " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - t0) / 1000.0) + "s]\n" + res.output else res.notice
+        } finally {
+            ciListener?.finished(tool, ok, if (ok) "VPS aracı bitti" else "VPS aracı başarısız", null)
+        }
+    }
+
+    /** "[GH · 3m 18s]" / "[GH · 12.4s]" biçiminde kaynak+süre etiketi. */
+    private fun ghElapsed(ms: Long): String {
+        val s = ms / 1000.0
+        return if (s >= 60) "[GH · ${(s / 60).toInt()}m ${(s % 60).toInt()}s]"
+        else "[GH · " + String.format(java.util.Locale.US, "%.1f", s) + "s]"
     }
 
     /** Reads a file from the branch, falling back to the base branch and the default branch. */
@@ -856,7 +887,55 @@ class ToolRegistry(private val settings: Settings) {
     /** Set by the Agent: tests that flipped before (per repo). */
     var flaky: com.suarez.coder.ci.Flaky.Store? = null
 
-    private suspend fun ciWait(repo: String, ref: String?, timeoutMinutes: Int): String {
+    /** VPS-First yönlendirme: sandbox seçiliyken önce sıcak VPS denenir; erişilemezse GitHub Actions'a düşülür. */
+    internal suspend fun ciWait(repo: String, ref: String?, timeoutMinutes: Int): String {
+        val gh: suspend (String, String?, Int) -> String =
+            ciWaitGithubRunner ?: { r, f, m -> ciWaitGitHub(r, f, m) }
+        if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            vpsFirstCiWait(repo, ref)?.let { return it }
+            val t0 = System.currentTimeMillis()
+            val out = gh(repo, ref, timeoutMinutes)
+            return CI_WAIT_GH_FAILOVER_NOTE + " · " + ghElapsed(System.currentTimeMillis() - t0) + "\n" + out
+        }
+        val t0 = System.currentTimeMillis()
+        return ghElapsed(System.currentTimeMillis() - t0) + "\n" + gh(repo, ref, timeoutMinutes)
+    }
+
+    /**
+     * ci_wait'in VPS ayağı: sıcak VPS'te `./gradlew testDebugUnitTest --daemon` çalıştırır.
+     * Sağlıklıysa sonucu "[VPS Sandbox · Xs]" başlığıyla döndürür; derleme/test hatasında [ToolException] fırlatır
+     * ki model hatayı görüp hızla düzeltsin. VPS uyandırılamazsa/erişilemezse null döner (GitHub Actions fallback).
+     */
+    internal suspend fun vpsFirstCiWait(repo: String, ref: String?): String? {
+        val baseHttp = sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp()
+        val phaseHttp = com.suarez.coder.execution.SandboxHttp { m, u, t, b, tm ->
+            if (u.contains("/v1/jobs")) onVpsPhase?.invoke("Sıcak VPS üzerinde derleniyor...")
+            baseHttp.request(m, u, t, b, tm)
+        }
+        onVpsPhase?.invoke("Sıcak VPS uyandırılıyor...")
+        ciListener?.started(repo, "VPS · ${ref ?: "varsayılan dal"}")
+        var ok = false
+        try {
+            val hot = com.suarez.coder.execution.HotSandboxBackend(
+                settings.sandboxUrl, settings.sandboxToken, phaseHttp,
+                com.suarez.coder.execution.GitHubActionsBackend(),
+                wakeUrl = settings.sandboxWakeUrl,
+            )
+            val t0 = System.currentTimeMillis()
+            val res = hot.runBuildAndTest(repo, ref ?: "", "./gradlew testDebugUnitTest --daemon")
+            if (res.backendId != "sandbox" || res.notice != null) return null // FAILOVER: GitHub Actions'a düş
+            val header = "[VPS Sandbox · " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - t0) / 1000.0) + "s]"
+            val errorMarkers = listOf("e: file:", "error:", "FAILURE:", "BUILD FAILED", "Unresolved reference", "Compilation error")
+            ok = !errorMarkers.any { res.output.contains(it) }
+            return if (ok) header + "\n" + res.output
+            else throw ToolException(header + "\n" + res.output + "\nVPS'te derleme/test başarısız; hatayı düzeltip tekrar dene.")
+        } finally {
+            ciListener?.finished(repo, ok, if (ok) "VPS derlemesi geçti" else "VPS derlemesi başarısız", null)
+            if (!ok) onVpsPhase?.invoke("GitHub Actions derlemesi bekleniyor")
+        }
+    }
+
+    private suspend fun ciWaitGitHub(repo: String, ref: String?, timeoutMinutes: Int): String {
         val isSha = ref != null && Regex("^[0-9a-f]{40}$").matches(ref)
         val sha = if (isSha) ref!! else github.headSha(repo, ref)
         val branch = if (isSha) null else ref
