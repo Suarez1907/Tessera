@@ -22,4 +22,15 @@
 - [*] Kotlin suspend function calls on nullable receivers require safe-call (`?.`) or non-null assertion (`!!`); the repair ladder's tier functions return nullable coroutine types that must be handled explicitly.
 - [*] Multi-file edits (delete + modify) in a single commit still need a local compile check (`./gradlew :app:compileDebugKotlin`) before pushing to avoid 3+ CI cycles.
 - [*] ProofCarry…
+## Zero-error küçük model motoru
+- [*] FuzzyPatchRepairEngine: 3 kademeli deterministik onarım (MARKER_REPAIR → LINE_ENDINGS → NEAR_MATCH); çoklu adayda REJECT, LLM çağrısı yok.
+- [*] ToolRegistry.replace_lines: satır aralığı yazımı; dengesiz parantez/truncation reddi, tam dosya yeniden yazımını azaltır.
+- [*] DeterministicKotlinAutoFixer: 0-token paket yolu uyuşmazlığı düzeltmesi + tek adaylı import ekleme; 2+ aday varsa dokunmaz.
+- [*] ReadBeforeWriteGate + Sembol Kartı: okunmamış mevcut dosyaya yazım engellenir; kart paket/ctor/fun imzalarını taşır.
+- [*] ErrorScopedContextSlicer: Gradle gürültüsünü atar, hata satırı ±15 pencere (31 satır) verir.
+- [*] SkeletonFirstWriter: >100 satır dosyalarda önce iskelet (imzalar), sonra gövde.
+- [*] AntiLoopCircuitBreaker: aynı (dosya,hata) 2. tekrarda strateji değiştir/REPLACE_LINES, 3. tekrarda kilitli architect 5 satırlık nudge; freeOnlyMode=true iken FREE_ALT.
+- [*] FreeBestOfNVerifier + CrossModelFreeVerifier: N<=3 aday içinden guard+autofix geçen kazanır; yazar modelin ailesinden farklı ücretsiz modelle denetim.
+- [*] Settings: freeBestOfN, crossModelFreeAudit, freeFamilies, freeOnlyMode alanları eklendi.
+- [*] Kırmızı çizgiler: kilitli architect modeli değişmez; freeOnlyMode=true iken ücretli modele çıkılmaz; ProofCarryingPatchGate kapatılamaz; statik system prompt prefix sabit kalır.
 <!-- /coder-scoped-rules -->

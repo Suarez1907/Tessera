@@ -70,4 +70,14 @@ class AntiLoopCircuitBreakerTest {
         val other = breaker.observe("app/src/A.kt", "e: file: app/src/A.kt:3:1 Expecting closing brace", fileLines = 900)
         assertFalse(other.isIntervention)
     }
+
+    @Test
+    fun differentFileStartsFresh() {
+        val breaker = AntiLoopCircuitBreaker()
+        val first = breaker.observe("app/src/A.kt", error, fileLines = 900)
+        val otherFile = breaker.observe("app/src/B.kt", error, fileLines = 900)
+        assertFalse(first.isIntervention)
+        assertFalse(otherFile.isIntervention)
+        assertEquals(AntiLoopCircuitBreaker.Action.NONE, otherFile.action)
+    }
 }

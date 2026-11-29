@@ -72,4 +72,13 @@ class DemoTest
         )
         assertFalse(decision.blocked)
     }
+
+    @Test
+    fun markReadIsIdempotent() {
+        val g = gate(ModelTier.FREE_AGENT)
+        g.markRead("app/Demo.kt")
+        g.markRead("app/Demo.kt")
+        assertTrue(g.hasRead("app/Demo.kt"))
+        assertFalse(g.beforeWrite("app/Demo.kt", existing = true).blocked)
+    }
 }
