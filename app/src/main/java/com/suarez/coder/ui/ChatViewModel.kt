@@ -46,6 +46,11 @@ import com.suarez.coder.orchestrator.OrchestratorMode
 import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
+import com.suarez.coder.bots.AgentBotWorker
+import com.suarez.coder.bots.BotProfileStore
+import com.suarez.coder.bots.BotQueueStore
+import com.suarez.coder.bots.BotRunnerPool
+import com.suarez.coder.bots.FreeModelRateLimiter
 import com.suarez.coder.llm.OpenAiCompatClient
 import com.suarez.coder.llm.OpenRouterCatalog
 import kotlinx.coroutines.CancellationException
@@ -78,6 +83,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var agent = Agent(settings, app.filesDir)
         private set
     private val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
+    private val botRateLimiter = FreeModelRateLimiter()
+    /** Parallel bot pool; normal chat keeps running independently of it. */
+    val botPool = BotRunnerPool(
+        scope = viewModelScope,
+        queueStore = BotQueueStore(File(app.filesDir, "bot_queue.json")),
+        profileStore = BotProfileStore(File(app.filesDir, "bot_profiles.json")),
+        sessionStore = sessionStore,
+        maxConcurrent = { settings.maxConcurrentBots },
+        rateLimiter = botRateLimiter,
+        onChatUpdated = { sessionId, msgs ->
+            if (sessionId == currentSessionId && runs[sessionId] == null) {
+                messages.clear()
+                messages.addAll(msgs)
+            }
+        },
+        worker = { mission, profile, chat -> AgentBotWorker(app, botRateLimiter).run(mission, profile, chat) },
+    )
     private val ledger = Ledger(File(app.filesDir, "ledger.jsonl"))
     private val loggedKeys = HashSet<String>()
     private val planStore = OrchestratorStore(File(app.filesDir, "orchestrator"))
@@ -1642,6 +1664,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         preview = null
         activePlan = null
         pauseRequested = false
+    }
+
+    /** Seeds (or reuses) the linked chat session of a bot mission; safe to call repeatedly. */
+    fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String) {
+        val existing = runCatching { sessionStore.load(linkedChatId) }.getOrDefault(emptyList())
+        if (existing.isEmpty()) {
+            sessionStore.save(
+                linkedChatId,
+                listOf(ChatMessage.User(userIdea), ChatMessage.Assistant(brief)),
+                repo,
+                0.0,
+            )
+        }
+        sessions = sessionStore.list()
     }
 
     fun openSession(id: String) {
