@@ -555,7 +555,7 @@ class ToolRegistry(private val settings: Settings) {
         val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
         val (add, rem) = SearchReplace.lineDelta(original, content)
         return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
-            afterCommit?.invoke(repo, r, listOf(path), false)
+            afterCommit?.invoke(repo, r, listOf(path), 0)
         } + "\n$path +$add −$rem" + staleNote(listOf(path)) + notes()
     }
 
