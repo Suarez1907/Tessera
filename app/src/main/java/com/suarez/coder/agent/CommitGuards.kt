@@ -223,8 +223,6 @@ internal class CommitGuards(private val agent: Agent) {
                 return
             }
         }
-        val t = com.suarez.coder.cloudtools.CloudWorkflowTemplates.QUICK
-        if (!agent.cloudSkills.ensureWorkflow(repo, t, "Commit'ten önce derleme/tür denetimi ve değişen dosyaların testleri geçici bir dalda 1-5 dakikada çalışır.")) return
         // Same change sent again after a quick-check stop: the agent judged the failure pre-existing.
         val key = code.joinToString("|") { "${it.first}:${it.third.hashCode()}" }.hashCode()
         if (key in quickBypass) {
@@ -240,6 +238,35 @@ internal class CommitGuards(private val agent: Agent) {
             TestSelector.gradle(selected)?.let { (m, c) -> if (c.isNotEmpty()) inputs.put("test_module", m).put("test_classes", c.joinToString(" ")) }
             TestSelector.files(selected).takeIf { it.isNotEmpty() }?.let { inputs.put("test_files", it.joinToString(" ")) }
         }
+        fun finish(r: QuickCheck.Result) {
+            agent.liveHistory?.add(ChatMessage.Notice(if (r.ok) "Hızlı ön kontrol: geçti" else "Hızlı ön kontrol: hata, commit durdu", r.report, isError = !r.ok))
+            agent.liveUi?.update()
+            if (!r.ok) {
+                quickBypass += key
+                throw com.suarez.coder.tools.ToolException(r.report + "\nHataları düzelt ve değişikliği tekrar gönder. Hata bu değişiklikten önce de varsa aynı değişikliği bir kez daha gönder.")
+            }
+        }
+        // VPS-first: sandbox seçiliyse önce sıcak VPS denenir; yanıt verirse GH Actions'a hiç gidilmez.
+        val sandboxFirst = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+        if (sandboxFirst) {
+            agent.liveUi?.status("Hızlı ön kontrol: derleme" + (if (selected.isNotEmpty()) " ve ${selected.size} test" else "") + " (VPS)")
+            val t0 = System.currentTimeMillis()
+            val r = try {
+                val hot = com.suarez.coder.execution.HotSandboxBackend(
+                    settings.sandboxUrl, settings.sandboxToken,
+                    com.suarez.coder.execution.defaultSandboxHttp(),
+                    com.suarez.coder.execution.GitHubActionsBackend(),
+                    wakeUrl = settings.sandboxWakeUrl,
+                )
+                QuickCheck(tools.github, runner) { rp, id -> tools.ciErrors(rp, id) }
+                    .checkVps(hot, repo, branch, code, selected)
+                    ?.also { agent.span(Span.CLOUD, "hızlı ön kontrol", t0, ok = it.ok) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { null } finally { agent.liveUi?.status(null) }
+            if (r != null) { finish(r); return }
+            // FAILOVER: VPS uyandırılamadı/erişilemedi → GitHub Actions akışına düş
+        }
+        val t = com.suarez.coder.cloudtools.CloudWorkflowTemplates.QUICK
+        if (!agent.cloudSkills.ensureWorkflow(repo, t, "Commit'ten önce derleme/tür denetimi ve değişen dosyaların testleri geçici bir dalda 1-5 dakikada çalışır.")) return
         agent.liveUi?.status("Hızlı ön kontrol: derleme" + (if (selected.isNotEmpty()) " ve ${selected.size} test" else "") + " (GitHub Actions)")
         val t0 = System.currentTimeMillis()
         val r = try {
@@ -248,12 +275,7 @@ internal class CommitGuards(private val agent: Agent) {
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             QuickCheck.Result(true, "Hızlı ön kontrol çalıştırılamadı (${e.message?.take(120)}); commit'e devam edildi.")
         } finally { agent.liveUi?.status(null) }
-        agent.liveHistory?.add(ChatMessage.Notice(if (r.ok) "Hızlı ön kontrol: geçti" else "Hızlı ön kontrol: hata, commit durdu", r.report, isError = !r.ok))
-        agent.liveUi?.update()
-        if (!r.ok) {
-            quickBypass += key
-            throw com.suarez.coder.tools.ToolException(r.report + "\nHataları düzelt ve değişikliği tekrar gönder. Hata bu değişiklikten önce de varsa aynı değişikliği bir kez daha gönder.")
-        }
+        finish(r)
     }
 
     internal suspend fun checkpoint(repo: String, branch: String) {
