@@ -129,6 +129,27 @@ fun ManagerSection(vm: ChatViewModel) {
         }
     }
 
+    var memoryOpen by remember { mutableStateOf(false) }
+    Card {
+        Heading("Hafıza Denetleyici")
+        Text(
+            "Yapay zekânın bu repo hakkında ne hatırladığını gör: kararlar, tuzaklar, kurallar. Tümü yereldir " +
+                "(0 API anahtarı); eski kararlar superseded olarak saklanır.",
+            style = MaterialTheme.typography.bodySmall,
+            color = dim,
+        )
+        OutlinedButton(onClick = { memoryOpen = true }, border = BorderStroke(1.dp, rule)) {
+            Text("Hafızayı incele", color = ink)
+        }
+    }
+    if (memoryOpen) {
+        MemoryInspectorSheet(
+            repoKey = vm.agent.tools.activeRepo(),
+            settings = vm.settings,
+            onDismiss = { memoryOpen = false },
+        )
+    }
+
     Card {
         Heading("Model karnesi (son 60 gün, kendi görevlerin)")
         if (vm.modelRows.isEmpty()) Text("Henüz yeterli görev yok.", style = MaterialTheme.typography.bodySmall, color = dim)
