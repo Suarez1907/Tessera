@@ -31,6 +31,8 @@ object HistoryPruner {
         /** Index in the full list where a new Summary would be inserted (the last mark). */
         val summaryInsertIndex: Int,
         val summary: String?,
+        /** One-line note about selective tool-result pruning, or null when nothing was pruned. */
+        val pruneNotice: String? = null,
     )
 
     private fun modelVisible(m: ChatMessage) =
@@ -48,12 +50,26 @@ object HistoryPruner {
         val mark = lastMarkIndex(all, s)
         val out = ArrayList<ChatMessage>()
         val old = ArrayList<ChatMessage>()
+        // Selective pruning touches only the already-compacted region (before the last checkpoint); the
+        // append-only tail and checkpoint-free prefixes stay byte-identical so implicit prompt caching holds.
+        val oldRaw = ArrayList<ChatMessage>()
+        var pruneNotice: String? = null
+        if (mark >= 0) {
+            for (i in s + 1 until mark) if (modelVisible(all[i])) oldRaw.add(all[i])
+            val report = ToolResultPruner.prune(oldRaw)
+            if (report.prunedCount > 0) {
+                pruneNotice = "Seçici budama: ${report.prunedCount} kayıt, ${report.savedChars} krk, ~${report.savedTokensEstimate} token"
+            }
+        }
+        var oldCursor = 0
         for (i in s + 1 until all.size) {
             val m = all[i]
             if (!modelVisible(m)) continue
             if (i < mark) {
+                val keep = if (oldCursor < oldRaw.size) oldRaw[oldCursor] else m
+                if (oldCursor < oldRaw.size) oldCursor++
                 old += m
-                out += compactOld(m)
+                out += compactOld(keep)
             } else {
                 out += if (m is ChatMessage.ToolResult) m.copy(content = truncate(m.content, TOOL_RESULT_HARD_CAP, "Gerekirse daha dar bir aralık oku.")) else m
             }
@@ -66,7 +82,7 @@ object HistoryPruner {
             val first = out[0] as ChatMessage.User
             out[0] = first.copy(text = prefix + first.text)
         }
-        return Prepared(out, old, if (mark >= 0) mark else s + 1, summary)
+        return Prepared(out, old, if (mark >= 0) mark else s + 1, summary, pruneNotice)
     }
 
     /**
