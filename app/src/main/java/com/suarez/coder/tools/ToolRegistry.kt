@@ -346,7 +346,7 @@ class ToolRegistry(private val settings: Settings) {
         @Volatile var CI_POLL_MS = 15_000L
 
         /** Tools that change files, run things or change the repository. */
-        val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "github_create_branch", "github_create_pull_request",
+        val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test",
             "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file")
 
@@ -379,7 +379,8 @@ class ToolRegistry(private val settings: Settings) {
 
     fun needsApproval(call: ToolCall): Boolean = when {
         call.name.startsWith("mcp_") -> mcpRegistry().needsApproval(call.name)
-        call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "github_create_branch" ||
+        call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "replace_lines" ||
+            call.name == "github_create_branch" ||
             call.name == "github_create_pull_request" || call.name == "github_merge_pull_request" ||
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
             call.name == "mutation_test" || call.name == "code_mod_rename_symbol" ||
@@ -515,11 +516,47 @@ class ToolRegistry(private val settings: Settings) {
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
-        if (call.name in setOf("github_apply_diff", "github_write_files", "github_merge_pull_request",
+        if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
                 "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
         return result
+    }
+
+    /** Satır aralığı değişimi: okunmamış dosyada engellenir, yerel kontrol bozulursa hiç yazılmaz. */
+    private suspend fun replaceLines(
+        repo: String,
+        branch: String,
+        path: String,
+        start: Int,
+        end: Int,
+        newLines: String,
+        message: String,
+        base: String?,
+    ): String {
+        val original = readForEdit(repo, branch, base, path)
+            ?: throw ToolException("Dosya mevcut değil: $path (yeni dosya için github_write_files kullan).")
+        readGate.block(path, exists = true)?.let { throw ToolException(it) }
+        val lines = original.replace("\r\n", "\n").split("\n")
+        if (start < 1 || end < start || end > lines.size) {
+            throw ToolException("Geçersiz satır aralığı $start-$end (dosya ${lines.size} satır).")
+        }
+        val replacement = if (newLines.isEmpty()) emptyList() else newLines.replace("\r\n", "\n").split("\n")
+        val content = (lines.subList(0, start - 1) + replacement + lines.subList(end, lines.size)).joinToString("\n")
+        CodeValidator.validate(path, original, content)?.let { throw ToolException("Yerel kontrol başarısız, hiçbir şey yazılmadı:\n$it") }
+        val staged = listOf(Triple(path, original, content))
+        assertSignatures(staged)
+        assertSecurity(staged)
+        readGate.markRead(path)
+        commitNotes.clear()
+        preCommit?.invoke(repo, branch, staged)
+        beforeWrite?.invoke(repo, branch)
+        val changes = listOf(GitHub.FileChange(path, content, false))
+        val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
+        val (add, rem) = SearchReplace.lineDelta(original, content)
+        return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+            afterCommit?.invoke(repo, r, listOf(path), false)
+        } + "\n$path +$add −$rem" + staleNote(listOf(path)) + notes()
     }
 
     private suspend fun codeMod(
