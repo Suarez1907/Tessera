@@ -1,5 +1,6 @@
 package com.suarez.coder
 
+import com.suarez.coder.data.Provider
 import com.suarez.coder.harness.OscillationBreaker
 import com.suarez.coder.llm.ModelRef
 import org.junit.Assert.assertEquals
@@ -9,7 +10,7 @@ import org.junit.Test
 
 class OscillationBreakerTest {
 
-    private val architect = ModelRef("deepseek", "deepseek-reasoner")
+    private val architect = ModelRef(Provider.DEEPSEEK, "deepseek-reasoner")
 
     @Test
     fun testConsecutiveRepeatEscalatesToArchitectOnly() {
