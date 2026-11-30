@@ -87,6 +87,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
     private val compactionJournal = CompactionJournal(File(app.filesDir, "compaction_journal.jsonl"))
     private val botRateLimiter = FreeModelRateLimiter()
+    private val prefetcher = com.suarez.coder.prefetch.SpeculativePrefetcher()
+    val sharedTaskBoard = com.suarez.coder.bots.SharedTaskBoard(File(app.filesDir, "bots/taskboard.json"))
+    val botMailbox = com.suarez.coder.bots.DurableMailbox(File(app.filesDir, "bots/mailbox.json"))
+    var botsVersion by mutableStateOf(0)
+        private set
+
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool = BotRunnerPool(
         scope = viewModelScope,
@@ -97,9 +103,39 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         rateLimiter = botRateLimiter,
         onChatUpdated = { sessionId, msgs ->
             if (sessionId == currentSessionId && runs[sessionId] == null) {
-                messages.clear()
-                messages.addAll(msgs)
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (sessionId == currentSessionId && runs[sessionId] == null) {
+                        messages.clear()
+                        messages.addAll(msgs)
+                    }
+                }
             }
+        },
+        taskBoard = sharedTaskBoard,
+        mailbox = botMailbox,
+        onMissionChanged = {
+            viewModelScope.launch(Dispatchers.Main.immediate) { botsVersion++ }
+        },
+        architectResponder = { mission, _, question ->
+            val silentUi = object : AgentUi {
+                override fun update() = Unit
+                override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+            }
+            val archAgent = Agent(settings, app.filesDir)
+            val tmpHistory = ArrayList<ChatMessage>()
+            val reply = archAgent.callModel(
+                history = tmpHistory,
+                messages = listOf(ChatMessage.User("Görev: ${mission.userIdea}\nRepo: ${mission.repo}\nSoru: $question")),
+                ref = archAgent.architectRef(),
+                role = "architect",
+                system = "Sen kilitli Mimar'sın. En fazla 5 satırlık net teknik çözüm ver; dosya/sembol uydurma.",
+                toolSpecs = emptyList(),
+                ui = silentUi,
+                useCache = false,
+                maxOut = 400,
+                thinking = "low",
+            )
+            reply.text
         },
         worker = { mission, profile, chat -> AgentBotWorker(app, botRateLimiter).run(mission, profile, chat) },
     )
@@ -186,6 +222,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var statusSince by mutableStateOf(0L)
         private set
+    var streamingText by mutableStateOf<String?>(null)
+        private set
     /** Bumped whenever settings shown on the chat screen change. */
     var settingsVersion by mutableStateOf(0)
         private set
@@ -195,7 +233,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         var job: Job? = null
         var base: Pair<String, String>? = null
     }
-    private val runs = HashMap<String, Run>()
+    private val runs = java.util.concurrent.ConcurrentHashMap<String, Run>()
     /** Chats whose run continues in the background. */
     var backgroundRuns by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -212,29 +250,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun notificationPermissionAsked() { askNotificationPermission = false }
 
     init {
-        // Resume the most recent chat; older ones stay in the history drawer.
-        val latest = sessionStore.list().firstOrNull()
-        currentSessionId = latest?.id ?: sessionStore.newId()
-        if (latest != null) messages.addAll(sessionStore.load(latest.id))
-        messages.addAll(com.suarez.coder.security.Guard.closeDangling(messages))
-        // Yarım kalan sıkıştırma (orphan START) bu oturumda kurtarıldıysa mevcut notice kanalıyla bildir.
-        val recovered = runCatching { compactionJournal.recoverOrphans() }.getOrDefault(emptySet())
-        compactionJournal.recoveryNotice(recovered)?.let { messages += ChatMessage.Notice(it) }
-        sessions = sessionStore.list()
-        profiles = settings.profiles()
-        activePlan = planStore.recover(currentSessionId)
+        // Yarım kalan sıkıştırma (orphan START) kurtarma dahil başlatma IO'su Dispatchers.IO üzerinde çalışır.
+        currentSessionId = sessionStore.newId()
         wire(agent)
-        if (settings.evoEnabled) com.suarez.coder.evolution.WeeklyWorker.schedule(app, settings.evoWifiOnly)
-        if (settings.sentinelEnabled) com.suarez.coder.evolution.RepoSentinelWorker.schedule(app, settings.sentinelHours)
         com.suarez.coder.qa.CrashLoopRecorder.screen = { "sohbet" }
         com.suarez.coder.qa.CrashLoopRecorder.repo = { repoNow() }
         com.suarez.coder.qa.CrashLoopRecorder.version = {
             runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty()
         }
-        com.suarez.coder.qa.CrashLoopRecorder.install(app.filesDir)
-        crashBanner = com.suarez.coder.qa.CrashLoopRecorder.pending(app.filesDir)
         com.suarez.coder.notifications.MissionBus.stop = { stop() }
         viewModelScope.launch(Dispatchers.IO) {
+            val allSessions = sessionStore.list()
+            val latest = allSessions.firstOrNull()
+            val loadedMsgs = if (latest != null) sessionStore.load(latest.id) else emptyList()
+            val dangling = com.suarez.coder.security.Guard.closeDangling(loadedMsgs)
+            val recovered = runCatching { compactionJournal.recoverOrphans() }.getOrDefault(emptySet())
+            val recoveryMsg = compactionJournal.recoveryNotice(recovered)?.let { ChatMessage.Notice(it) }
+            val loadedProfiles = settings.profiles()
+            val targetSid = latest?.id ?: currentSessionId
+            val recoveredPlan = planStore.recover(targetSid)
+            com.suarez.coder.qa.CrashLoopRecorder.install(app.filesDir)
+            val crashRec = com.suarez.coder.qa.CrashLoopRecorder.pending(app.filesDir)
+            if (settings.evoEnabled) com.suarez.coder.evolution.WeeklyWorker.schedule(app, settings.evoWifiOnly)
+            if (settings.sentinelEnabled) com.suarez.coder.evolution.RepoSentinelWorker.schedule(app, settings.sentinelHours)
+            withContext(Dispatchers.Main) {
+                sessions = allSessions
+                profiles = loadedProfiles
+                crashBanner = crashRec
+                if (!running && messages.isEmpty()) {
+                    if (latest != null) currentSessionId = latest.id
+                    messages.addAll(loadedMsgs)
+                    messages.addAll(dangling)
+                    if (recoveryMsg != null) messages += recoveryMsg
+                    activePlan = recoveredPlan
+                }
+            }
+            initLedger()
             // New crashes and, after a self-update, a crash spike (rolled back at level 3).
             val cycle = com.suarez.coder.evolution.WeeklyCycle(app, settings, evoStore)
             cycle.watchCrashes()
@@ -242,13 +293,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) { crashNotice = msg }
         }
         refreshEvolution()
-        viewModelScope.launch(Dispatchers.IO) { initLedger() }
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".
         if (System.currentTimeMillis() - settings.catalogAt > 24 * 3_600_000L) refreshCatalog(quiet = true)
     }
 
     /** Connects an agent to the app: memory, learned choices, plans, CI notifications, similar tasks. */
     private fun wire(a: Agent): Agent {
+        a.memoryStore = com.suarez.coder.memory.MemoryRuntime.store(getApplication())
         a.lessonsFor = { repo -> if (settings.evoEnabled && settings.evoMemory) evoStore.lessons(repo) else null }
         a.context.ruleStore = evoStore.scopedRules
         a.context.rulesEnabled = { settings.evoEnabled && settings.evoMemory }
@@ -270,14 +321,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         a.onSpan = { span ->
             val sid = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
-            spanStore.add(sid, span)
-            if (sid == currentSessionId) viewModelScope.launch(Dispatchers.Main) { timeline = timeline + span }
+            viewModelScope.launch(Dispatchers.IO) {
+                spanStore.add(sid, span)
+                withContext(Dispatchers.Main) { if (sid == currentSessionId) timeline = timeline + span }
+            }
         }
         a.orchestratorHooks = object : OrchestratorHooks {
             override fun save(plan: OrchestratorPlan) {
                 val session = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
-                planStore.save(session, plan)
-                if (session == currentSessionId) activePlan = plan
+                viewModelScope.launch(Dispatchers.IO) { planStore.save(session, plan) }
+                viewModelScope.launch(Dispatchers.Main.immediate) { if (session == currentSessionId) activePlan = plan }
             }
             override fun pauseRequested() = pauseRequested
             override fun clearPause() { pauseRequested = false }
@@ -431,6 +484,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun doSend(text: String) {
         previewJob?.cancel(); preview = null
+        agent.prefetchedPaths = if (settings.speculativePrefetchEnabled) {
+            prefetcher.consumeIfFresh()?.candidatePaths.orEmpty()
+        } else emptyList()
+        prefetcher.clear()
         val images = attachments.toList()
         attachments.clear()
         val docBlocks = docs.mapNotNull { d -> d.text?.let { com.suarez.coder.docs.DocumentReader.block(d.name, it) } }
@@ -614,6 +671,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val agentUi = object : AgentUi {
                 override fun update() { if (sid == currentSessionId) { sync(work); save() } else saveSession(sid, work) }
                 override fun status(text: String?) { if (sid == currentSessionId) ui.status(text) }
+                override fun streamText(text: String?) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) streamingText = text
+                    }
+                }
                 override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) =
                     ui.confirm(if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
             }
@@ -633,6 +695,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     sync(work)
                     pending = null
                     status = null
+                    streamingText = null
                     running = false
                     save(now = true)
                     com.suarez.coder.notifications.CoderMissionService.stop(getApplication())
@@ -831,11 +894,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private fun recordCheckpoint() {
-        checkpoints().record(
-            currentSessionId, messages.count { it is ChatMessage.User }, repoNow(),
-            settings.defaultBranch.ifBlank { "main" }, null, messages.size,
-            agent.sessionCost(messages.toList()), System.currentTimeMillis(),
-        )
+        val sid = currentSessionId
+        val snap = messages.toList()
+        val turns = snap.count { it is ChatMessage.User }
+        val repo = repoNow()
+        val branch = settings.defaultBranch.ifBlank { "main" }
+        val msgCount = snap.size
+        val cost = agent.sessionCost(snap)
+        val at = System.currentTimeMillis()
+        val dir = getApplication<Application>().filesDir
+        viewModelScope.launch(Dispatchers.IO) {
+            com.suarez.coder.session.CheckpointManager(java.io.File(dir, "checkpoints/$sid.json"))
+                .record(sid, turns, repo, branch, null, msgCount, cost, at)
+        }
     }
 
     private fun offline(): Boolean = runCatching {
@@ -1394,10 +1465,39 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (report.promoted) evoStore.addLog(com.suarez.coder.evolution.EvoTier.INFO, "Strateji A/B terfi etti: ${report.note}")
             }
             manager.learn(trace)
+            if (!a.isEvolutionSession && trace.repo.isNotBlank()) {
+                runCatching {
+                    val turns = run.mapNotNull { m ->
+                        when (m) {
+                            is ChatMessage.User -> if (m.isHarnessInternal) null else com.suarez.coder.memory.SessionMemoryCrystallizer.Turn("user", m.text)
+                            is ChatMessage.Assistant -> com.suarez.coder.memory.SessionMemoryCrystallizer.Turn("assistant", m.text)
+                            else -> null
+                        }
+                    }
+                    val edited = run.filterIsInstance<ChatMessage.Assistant>()
+                        .flatMap { it.toolCalls }
+                        .mapNotNull { it.args.optString("path").takeIf { p -> p.isNotBlank() } }
+                        .distinct()
+                        .take(4)
+                    com.suarez.coder.memory.SessionMemoryCrystallizer(com.suarez.coder.memory.MemoryRuntime.store(getApplication())).crystallize(
+                        com.suarez.coder.memory.SessionMemoryCrystallizer.Session(
+                            sessionId = sid,
+                            repoKey = trace.repo,
+                            task = request,
+                            messages = turns,
+                            files = edited,
+                            rootCause = trace.ciSignatures.firstOrNull()?.takeIf { trace.success },
+                            succeeded = trace.success,
+                        ),
+                    )
+                }
+            }
             lastTraceId = trace.id
             if (settings.evoEnabled) EvolutionWorker.schedule(getApplication(), settings.evoWifiOnly)
         }
     }
+
+    private var evoSummaryCache by mutableStateOf<Map<String, String>>(emptyMap())
 
     fun refreshEvolution() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1414,6 +1514,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val guards = evoStore.compiledGuards.all()
             val tunes = evoStore.harnessTuner.all()
             val replay = evoStore.replayBenchmark()
+            val summary = mapOf(
+                "İncelenen seans" to evoStore.counter("reviewed").toString(),
+                "Öğrenilen kural" to evoStore.lessonCount().toString(),
+                "Yönlendirme ayarı" to log.count { it.tier == EvoTier.ROUTING && !it.undone }.toString(),
+                "Derlenmiş kural (\$0) / Genom" to "${guards.count { it.enabled }} / ${genomes.size}",
+                "Açılan / merge edilen PR" to "${evoStore.counter("prs")} / ${evoStore.counter("merged")}",
+                "Toplam evrim maliyeti" to Pricing.formatUsd(log.sumOf { it.costUsd }),
+                "Bugün" to Pricing.formatUsd(evoStore.spentToday()) + " / " + Pricing.formatUsd(settings.evoDailyBudget),
+            )
             withContext(Dispatchers.Main) {
                 evoPending = p
                 evoLog = log
@@ -1427,6 +1536,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 evoCompiledGuards = guards
                 evoHarnessTunes = tunes
                 evoReplayReport = replay
+                evoSummaryCache = summary
             }
         }
     }
@@ -1471,15 +1581,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun evoSummary(): Map<String, String> = mapOf(
-        "İncelenen seans" to evoStore.counter("reviewed").toString(),
-        "Öğrenilen kural" to evoStore.lessonCount().toString(),
-        "Yönlendirme ayarı" to evoLog.count { it.tier == EvoTier.ROUTING && !it.undone }.toString(),
-        "Derlenmiş kural (\$0) / Genom" to "${evoCompiledGuards.count { it.enabled }} / ${evoGenomes.size}",
-        "Açılan / merge edilen PR" to "${evoStore.counter("prs")} / ${evoStore.counter("merged")}",
-        "Toplam evrim maliyeti" to Pricing.formatUsd(evoLog.sumOf { it.costUsd }),
-        "Bugün" to Pricing.formatUsd(evoStore.spentToday()) + " / " + Pricing.formatUsd(settings.evoDailyBudget),
-    )
+    fun evoSummary(): Map<String, String> = evoSummaryCache.ifEmpty {
+        mapOf(
+            "İncelenen seans" to "0",
+            "Öğrenilen kural" to "0",
+            "Yönlendirme ayarı" to "0",
+            "Derlenmiş kural (\$0) / Genom" to "${evoCompiledGuards.count { it.enabled }} / ${evoGenomes.size}",
+            "Açılan / merge edilen PR" to "0 / 0",
+            "Toplam evrim maliyeti" to Pricing.formatUsd(0.0),
+            "Bugün" to Pricing.formatUsd(0.0) + " / " + Pricing.formatUsd(settings.evoDailyBudget),
+        )
+    }
 
     /** "Son seansı şimdi değerlendir": ignores the switch and the cooldown, never the budget. */
     fun evoRunNow() {
@@ -1737,7 +1849,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         timeline = emptyList()
         save(now = true)
         releaseForegroundAgent()
-        running = false; status = null
+        running = false; status = null; streamingText = null
         currentSessionId = sessionStore.newId()
         messages.clear()
         refreshBackground()
@@ -1767,20 +1879,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         releaseForegroundAgent()
         currentSessionId = id
         messages.clear()
+        streamingText = null
         val live = runs[id]
         if (live != null) {
             // Back to a chat that is still running: show its live messages and give it back its agent.
             agent = live.agent
             messages.addAll(live.work)
             running = true
+            viewModelScope.launch(Dispatchers.IO) {
+                val p = planStore.recover(id)
+                withContext(Dispatchers.Main) { if (currentSessionId == id) activePlan = p }
+            }
         } else {
-            messages.addAll(sessionStore.load(id))
-            messages.addAll(com.suarez.coder.security.Guard.closeDangling(messages))
             running = false; status = null
+            activePlan = null
+            viewModelScope.launch(Dispatchers.IO) {
+                val loaded = sessionStore.load(id)
+                val closed = com.suarez.coder.security.Guard.closeDangling(loaded)
+                val p = planStore.recover(id)
+                withContext(Dispatchers.Main) {
+                    if (currentSessionId == id && runs[id] == null) {
+                        messages.clear()
+                        messages.addAll(loaded)
+                        messages.addAll(closed)
+                        activePlan = p
+                    }
+                }
+            }
         }
         refreshBackground()
         preview = null
-        activePlan = planStore.recover(id)
         pauseRequested = false
     }
 
@@ -1855,10 +1983,56 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         input = r.usage.input, cached = r.usage.cached, output = r.usage.output + r.usage.thoughts, usd = agent.costOf(r),
     )
 
+    private fun isMeteredNetwork(): Boolean = runCatching {
+        val cm = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        cm?.isActiveNetworkMetered == true
+    }.getOrDefault(false)
+
+    private fun isPowerSaveMode(): Boolean = runCatching {
+        val pm = getApplication<Application>().getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+        pm?.isPowerSaveMode == true
+    }.getOrDefault(false)
+
     /** Debounced, free countTokens preview of what the next request would cost. */
     fun onInputChanged(text: String) {
         previewJob?.cancel()
-        if (!settings.tokenPreview || text.isBlank() || running) { preview = null; return }
+        if (text.isBlank() || running) {
+            preview = null
+            prefetcher.clear()
+            return
+        }
+        if (settings.speculativePrefetchEnabled) {
+            val env = com.suarez.coder.prefetch.SpeculativePrefetcher.EnvironmentState(
+                enabled = true,
+                isMetered = isMeteredNetwork(),
+                isPowerSaveMode = isPowerSaveMode(),
+            )
+            val canWarmVps = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+            val warmFn: (suspend () -> Boolean)? = if (canWarmVps) {
+                suspend {
+                    val hot = com.suarez.coder.execution.HotSandboxBackend(
+                        settings.sandboxUrl, settings.sandboxToken,
+                        com.suarez.coder.execution.defaultSandboxHttp(),
+                        com.suarez.coder.execution.GitHubActionsBackend(),
+                        wakeUrl = settings.sandboxWakeUrl,
+                    )
+                    hot.warm(agent.tools.activeRepo())
+                }
+            } else null
+            prefetcher.onDraftChanged(
+                scope = viewModelScope,
+                draftText = text,
+                env = env,
+                resolveLocalCandidates = { draft ->
+                    com.suarez.coder.decision.RouterLogic.rank(
+                        draft,
+                        agent.tools.dependencyGraph.sources().keys.toList(),
+                    ).take(5)
+                },
+                remoteWarm = warmFn,
+            )
+        }
+        if (!settings.tokenPreview) { preview = null; return }
         previewJob = viewModelScope.launch {
             delay(1200)
             preview = try {

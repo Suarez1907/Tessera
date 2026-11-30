@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -101,10 +102,14 @@ private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color):
 fun MarkdownText(md: String, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     val codeColor = MaterialTheme.colorScheme.secondary
+    val blocks = remember(md) { splitBlocks(md) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (b in splitBlocks(md)) {
+        for (b in blocks) {
             when (b) {
-                is Block.Text -> SelectionContainer { Text(inline(b.text, codeColor), style = MaterialTheme.typography.bodyMedium) }
+                is Block.Text -> {
+                    val annotated = remember(b.text, codeColor) { inline(b.text, codeColor) }
+                    SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyMedium) }
+                }
                 is Block.Code -> Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))

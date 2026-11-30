@@ -82,25 +82,41 @@ fun BotsScreen(
     val profileStore = remember(ctx) { BotProfileStore(File(ctx.filesDir, "bot_profiles.json")) }
     val queueStore = remember(ctx) { BotQueueStore(File(ctx.filesDir, "bot_queue.json")) }
     val engine = remember(profileStore) { BotSupervisorEngine(profileStore = profileStore) }
-    val taskBoard = remember(ctx) { SharedTaskBoard(File(ctx.filesDir, "bots/taskboard.json")) }
-    remember(ctx) { DurableMailbox(File(ctx.filesDir, "bots/mailbox.json")) }
+    val taskBoard = vm.sharedTaskBoard
+    val mailbox = vm.botMailbox
 
-    var bots by remember { mutableStateOf(profileStore.all()) }
-    var missions by remember { mutableStateOf(queueStore.all()) }
-    var boardSummary by remember { mutableStateOf(taskBoard.summary()) }
+    var bots by remember { mutableStateOf<List<BotProfile>>(emptyList()) }
+    var missions by remember { mutableStateOf<List<BotMission>>(emptyList()) }
+    var boardSummary by remember { mutableStateOf<Map<BoardTaskStatus, Int>>(emptyMap()) }
+    var unreadMailCount by remember { mutableStateOf(0) }
     var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id.orEmpty()) }
     var ideaText by remember { mutableStateOf("") }
     var editingBot by remember { mutableStateOf<Pair<BotProfile, Boolean>?>(null) }
     var reassignMission by remember { mutableStateOf<BotMission?>(null) }
+    var manualRefresh by remember { mutableStateOf(0) }
 
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
 
-    fun refreshAll() {
-        bots = profileStore.all()
-        missions = queueStore.all()
-        boardSummary = taskBoard.summary()
+    fun refreshAll() { manualRefresh++ }
+
+    LaunchedEffect(vm.botsVersion, manualRefresh) {
+        val (pList, mList, bSum, mCount) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOf(
+                profileStore.all(),
+                queueStore.all(),
+                taskBoard.summary(),
+                mailbox.all().count { !it.acked },
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        bots = pList as List<BotProfile>
+        @Suppress("UNCHECKED_CAST")
+        missions = mList as List<BotMission>
+        @Suppress("UNCHECKED_CAST")
+        boardSummary = bSum as Map<BoardTaskStatus, Int>
+        unreadMailCount = mCount as Int
         if (bots.none { it.id == selectedBotId }) {
             selectedBotId = bots.firstOrNull()?.id.orEmpty()
         }
@@ -246,14 +262,13 @@ fun BotsScreen(
                 )
             }
 
-            // 2b. Shared task board badges (multi-bot)
-            if (activeMissions.size > 1) {
+            // 2b. Shared task board & mailbox summary
+            if (activeMissions.isNotEmpty() || boardSummary.values.sum() > 0) {
                 item(key = "board-badges") {
-                    val summary = boardSummary
-                    val openCount = summary[BoardTaskStatus.OPEN] ?: 0
-                    val workingCount = (summary[BoardTaskStatus.CLAIMED] ?: 0) +
-                        (summary[BoardTaskStatus.IN_PROGRESS] ?: 0)
-                    val doneCount = summary[BoardTaskStatus.DONE] ?: 0
+                    val openCount = boardSummary[BoardTaskStatus.OPEN] ?: 0
+                    val workingCount = (boardSummary[BoardTaskStatus.CLAIMED] ?: 0) +
+                        (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
+                    val doneCount = boardSummary[BoardTaskStatus.DONE] ?: 0
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -261,7 +276,7 @@ fun BotsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            "Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount",
+                            "Pano: Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount · Posta $unreadMailCount",
                             style = MaterialTheme.typography.labelSmall,
                             color = dim,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

@@ -6,6 +6,7 @@ import com.suarez.coder.harness.PreFlightValidator
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.tools.GitHub
 import kotlinx.coroutines.CancellationException
+import java.util.Collections
 
 /**
  * Runs a contract DAG on the real editor ladder. The architect id captured at the start is never replaced.
@@ -26,13 +27,32 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             ui.update()
             return SequentialOrchestrator(agent, hooks).run(history, ui, start)
         }
+        val serial = SerialUi(ui)
+        val nodeLocals: MutableMap<String, MutableList<ChatMessage>> = Collections.synchronizedMap(LinkedHashMap())
+        val nodeCosts: MutableMap<String, Double> = Collections.synchronizedMap(HashMap())
         var plan = save(start.copy(state = PlanState.RUNNING, note = "Kontrat kilitli. Mimar: $architectId"), ui)
-        val run = orch.execute(nodes, worker = { node, locked -> editNode(ui, plan, node, locked, architectId) }, validate = { tx ->
-            val local = tx.edits().flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
-            val gate = PreFlightValidator.signatureGate(agent.tools.dependencyGraph, tx)
-            local + if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()
-        })
-        if (!run.committed || run.fellBack) {
+        val run = try {
+            agent.budgetDeferred = true
+            orch.execute(nodes, worker = { node, locked ->
+                editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts)
+            }, validate = { tx ->
+                val local = tx.edits().flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
+                val gate = PreFlightValidator.signatureGate(agent.tools.dependencyGraph, tx)
+                local + if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()
+            })
+        } finally {
+            agent.budgetDeferred = false
+        }
+        synchronized(nodeLocals) {
+            nodeLocals.values.forEach { history.addAll(it) }
+        }
+        for (t in plan.tasks) {
+            val spent = nodeCosts[t.id] ?: 0.0
+            if (spent > 0.0) {
+                plan = plan.withTask(t.copy(costUsd = t.costUsd + spent)).addCost("DAG ${t.id}", spent)
+            }
+        }
+        if (!run.committed) {
             history += ChatMessage.Notice(
                 "Kontratlı DAG atomik commit atmadı. Sıralı moda geçildi. Mimar: $architectId" +
                     run.errors.take(3).joinToString("; ").let { if (it.isBlank()) "" else "\n$it" },
@@ -78,11 +98,20 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         return plan
     }
 
-    private suspend fun editNode(ui: AgentUi, plan: OrchestratorPlan, node: DagNode, locked: TaskContract, architectId: String): NodeResult {
+    private suspend fun editNode(
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        node: DagNode,
+        locked: TaskContract,
+        architectId: String,
+        nodeLocals: MutableMap<String, MutableList<ChatMessage>>,
+        nodeCosts: MutableMap<String, Double>,
+    ): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
         val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
         var lastError = ""
+        val nodeMsgs = nodeLocals.getOrPut(node.id) { Collections.synchronizedList(ArrayList()) }
         for (attempt in 0..maxRetries) {
             val local = ArrayList<ChatMessage>()
             val originals = HashMap<String, String?>()
@@ -103,11 +132,17 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
                 throw e
             } catch (e: Exception) {
                 val msg = e.message ?: "alt görev hatası"
+                nodeMsgs.addAll(local)
+                val c = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
+                synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + c }
                 if (msg.contains("çakış", true)) return NodeResult.Fail(msg, conflict = true)
                 lastError = msg
                 if (attempt < maxRetries && stopReason(local) == null) continue
                 return NodeResult.Fail(msg.take(300))
             }
+            nodeMsgs.addAll(local)
+            val attemptCost = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
+            synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + attemptCost }
             if (!edited.ok) {
                 lastError = edited.text.take(600)
                 if (attempt < maxRetries && stopReason(local) == null) continue

@@ -1,6 +1,6 @@
 package com.suarez.coder
 
-import com.suarez.coder.evolution.FuzzyPatchRepairEngine
+import com.suarez.coder.diff.FuzzyPatchRepairEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

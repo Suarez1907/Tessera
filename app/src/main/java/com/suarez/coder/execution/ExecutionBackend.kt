@@ -76,17 +76,17 @@ class HotSandboxBackend(
     }
 
     override suspend fun runBuildAndTest(repo: String, branch: String, command: String): ExecResult =
-        remote("build", """{"repo":"$repo","branch":"$branch","command":${json(command)}}""") {
+        remote("build", """{"repo":${json(repo)},"branch":${json(branch)},"command":${json(command)},"wait":true}""") {
             fallback.runBuildAndTest(repo, branch, command)
         }
 
     override suspend fun runCloudTool(tool: String, scriptPath: String, outputDir: String): ExecResult =
-        remote("tool", """{"tool":${json(tool)},"script":${json(scriptPath)},"output":${json(outputDir)}}""") {
+        remote("tool", """{"tool":${json(tool)},"script":${json(scriptPath)},"output":${json(outputDir)},"wait":true}""") {
             fallback.runCloudTool(tool, scriptPath, outputDir)
         }
 
     override suspend fun captureVisualSnapshots(repo: String, branch: String): ExecResult =
-        remote("snapshots", """{"repo":"$repo","branch":"$branch","kind":"snapshots"}""") {
+        remote("snapshots", """{"repo":${json(repo)},"branch":${json(branch)},"kind":"snapshots","wait":true}""") {
             fallback.captureVisualSnapshots(repo, branch)
         }
 
@@ -104,11 +104,20 @@ class HotSandboxBackend(
 
     /** Release APK derlemesi: uyandırma + 240 sn bütçe. Erişilemezse null (GitHub Actions fallback). */
     suspend fun buildApk(repo: String, branch: String): ExecResult? =
-        longRemote("/v1/apk", """{"repo":${json(repo)},"branch":${json(branch)},"command":"gradlew assembleRelease"}""", APK_TIMEOUT_MS)
+        longRemote("/v1/apk", """{"repo":${json(repo)},"branch":${json(branch)},"command":"./gradlew assembleRelease --no-daemon","wait":true}""", APK_TIMEOUT_MS)
 
     /** lint/codemod/mutation gibi araç işleri: uyandırma + uzun bütçe. Erişilemezse null. */
     suspend fun runJob(kind: String, args: String): ExecResult? =
-        longRemote("/v1/jobs", """{"kind":${json(kind)},"args":${json(args)}}""", JOB_TIMEOUT_MS)
+        longRemote("/v1/jobs", """{"kind":${json(kind)},"args":${json(args)},"wait":true}""", JOB_TIMEOUT_MS)
+
+    /** Opsiyonel depo ön-ısıtma (POST /v1/warm). Erişilemezse sessizce false döner. */
+    suspend fun warm(repo: String = "", branch: String = ""): Boolean {
+        if (!health().ok) return false
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/warm"), token, """{"repo":${json(repo)},"branch":${json(branch)}}""", SHORT_TIMEOUT_MS)
+        }.getOrNull() ?: return false
+        return res.code in 200..299
+    }
 
     /**
      * Hızlı ön kontrol: değişen dosya içeriklerini ve derleme/test komutunu tek JSON gövdede /v1/jobs'a yollar.
@@ -116,7 +125,7 @@ class HotSandboxBackend(
      */
     suspend fun runQuickCheck(repo: String, branch: String, command: String, files: Map<String, String>): ExecResult? {
         val filesJson = files.entries.joinToString(",") { (k, v) -> "${json(k)}:${json(v)}" }
-        val payload = """{"kind":"quickcheck","repo":${json(repo)},"branch":${json(branch)},"command":${json(command)},"files":{$filesJson}}"""
+        val payload = """{"kind":"quickcheck","repo":${json(repo)},"branch":${json(branch)},"command":${json(command)},"files":{$filesJson},"wait":true}"""
         return longRemote("/v1/jobs", payload, JOB_TIMEOUT_MS)
     }
 
@@ -132,8 +141,68 @@ class HotSandboxBackend(
         if (!h.ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, timeoutMs) }.getOrNull() ?: return null
         if (res.code !in 200..299) return null
-        return ExecResult(id, true, res.body.ifBlank { path }, elapsedMs = h.elapsedMs)
+        return resolveJobResult(path, res.body, timeoutMs, h.elapsedMs)
     }
+
+    private suspend fun resolveJobResult(fallbackLabel: String, rawBody: String, timeoutMs: Long, healthElapsedMs: Long): ExecResult? {
+        val obj = runCatching { JSONObject(rawBody.trim()) }.getOrNull()
+        if (obj == null) {
+            val out = rawBody.ifBlank { fallbackLabel }
+            return ExecResult(id, ok = !looksFailed(out), output = out, elapsedMs = healthElapsedMs)
+        }
+        val status = obj.optString("status", "").lowercase()
+        val jobId = obj.optString("id", "")
+        if (status in setOf("queued", "running")) {
+            if (jobId.isBlank()) return null
+            return awaitStream(jobId, timeoutMs, healthElapsedMs)
+        }
+        if (status.isNotBlank()) {
+            val code = if (obj.has("code") && !obj.isNull("code")) obj.optInt("code", 0) else 0
+            val log = obj.optString("log", "").ifBlank { obj.optString("output", rawBody) }
+            val ok = status == "ok" && code == 0
+            return ExecResult(id, ok = ok, output = log.ifBlank { status }, elapsedMs = healthElapsedMs)
+        }
+        return ExecResult(id, ok = true, output = rawBody.ifBlank { fallbackLabel }, elapsedMs = healthElapsedMs)
+    }
+
+    private suspend fun awaitStream(jobId: String, timeoutMs: Long, healthElapsedMs: Long): ExecResult? {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtMost(JOB_TIMEOUT_MS)
+        while (System.currentTimeMillis() < deadline) {
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L)
+            val streamRes = runCatching {
+                http.request("GET", endpoint("/v1/jobs/$jobId/stream"), token, null, minOf(remaining, 30_000L))
+            }.getOrNull() ?: return null
+            if (streamRes.code !in 200..299) return null
+            val parsed = parseSseJobPayload(streamRes.body) ?: return null
+            if (parsed.status !in setOf("queued", "running")) {
+                val ok = parsed.status == "ok" && (parsed.code == null || parsed.code == 0)
+                return ExecResult(id, ok = ok, output = parsed.log.ifBlank { parsed.status }, elapsedMs = healthElapsedMs)
+            }
+            delay(1_000L)
+        }
+        return null
+    }
+
+    private data class SseJobSnapshot(val status: String, val code: Int?, val log: String)
+
+    private fun parseSseJobPayload(raw: String): SseJobSnapshot? {
+        val lastData = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("data:") }
+            .map { it.removePrefix("data:").trim() }
+            .lastOrNull { it.startsWith("{") }
+            ?: raw.trim().takeIf { it.startsWith("{") }
+            ?: return null
+        val obj = runCatching { JSONObject(lastData) }.getOrNull() ?: return null
+        val status = obj.optString("status", "").lowercase()
+        if (status.isBlank()) return null
+        val code = if (obj.has("code") && !obj.isNull("code")) obj.optInt("code") else null
+        val log = obj.optString("log", "")
+        return SseJobSnapshot(status, code, log)
+    }
+
+    private fun looksFailed(out: String): Boolean =
+        out.contains("[BASARISIZ") || out.contains("BUILD FAILED") || out.contains("FAILURE:")
 
     private suspend fun ensureAwakeAndHealthy(): Health {
         var h = health()
@@ -168,7 +237,12 @@ class HotSandboxBackend(
             val fb = fallbackCall()
             return fb.copy(notice = FAILOVER)
         }
-        return ExecResult(id, true, res.body.ifBlank { kind }, elapsedMs = h.elapsedMs)
+        val resolved = resolveJobResult(kind, res.body, JOB_TIMEOUT_MS, h.elapsedMs)
+        if (resolved == null) {
+            val fb = fallbackCall()
+            return fb.copy(notice = FAILOVER)
+        }
+        return resolved
     }
 
     private fun endpoint(path: String) = activeBaseUrl.trimEnd('/') + path

@@ -51,7 +51,12 @@ object Turn0ContextPacker {
             val key = s.path.trim().removePrefix("./")
             if (key.isNotBlank() && s.text.isNotEmpty()) byPath.putIfAbsent(key, s.copy(path = key))
         }
-        if (byPath.isEmpty()) return Pack(false, "", 0, emptyList())
+        if (byPath.isEmpty()) {
+            val memoryOnly = MemoryInjector.block(req.memories, minOf(MEMORY_CHAR_CAP, req.charCap))
+            if (memoryOnly.isBlank()) return Pack(false, "", 0, emptyList())
+            val only = "$HEADER\n$NOTE\n\n$memoryOnly"
+            return Pack(true, only, only.length, emptyList())
+        }
         val selected = select(req.task, byPath.keys.toList(), req.ranked)
         if (selected.isEmpty()) {
             val memoryOnly = MemoryInjector.block(req.memories, minOf(MEMORY_CHAR_CAP, req.charCap))

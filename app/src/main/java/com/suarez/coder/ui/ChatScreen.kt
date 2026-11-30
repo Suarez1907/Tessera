@@ -110,6 +110,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -184,8 +185,18 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
     val listState = rememberLazyListState()
     @Suppress("UNUSED_VARIABLE") val version = vm.settingsVersion // recompose when settings change
 
-    val items = buildItems(vm.messages)
-    val lastRoute = vm.messages.lastOrNull { it is ChatMessage.RouteInfo }
+    val items by remember { derivedStateOf { buildItems(vm.messages) } }
+    val userTurnByMsg by remember {
+        derivedStateOf {
+            val map = java.util.IdentityHashMap<ChatMessage, Int>()
+            var turn = 0
+            for (msg in vm.messages) {
+                if (msg is ChatMessage.User) map[msg] = turn++
+            }
+            map
+        }
+    }
+    val lastRoute by remember { derivedStateOf { vm.messages.lastOrNull { it is ChatMessage.RouteInfo } } }
     val lastToolsKey = items.lastOrNull { it is DItem.Tools }?.key
     // APK links already shown on an assistant bubble; the tool-output card must not repeat them.
     val shownApkUrls = remember(items) {
@@ -193,8 +204,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             .flatMap { ApkLinks.find(it) }.map { it.first }.toSet()
     }
 
-    LaunchedEffect(vm.messages.size, vm.running) {
-        val count = items.size + if (vm.running) 1 else 0
+    val hasLiveStream = vm.running && !vm.streamingText.isNullOrBlank()
+    LaunchedEffect(vm.messages.size, vm.running, hasLiveStream) {
+        val count = items.size + (if (hasLiveStream) 1 else 0) + if (vm.running) 1 else 0
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
@@ -230,9 +242,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                         }
                         is DItem.Msg -> when (val m = item.m) {
                             is ChatMessage.User -> {
-                                val turn = vm.messages.indexOfFirst { it === m }.let { idx ->
-                                    if (idx < 0) 0 else vm.messages.take(idx + 1).count { it is ChatMessage.User } - 1
-                                }
+                                val turn = userTurnByMsg[m] ?: 0
                                 UserBubble(m.text, m.images, { vm.rewindToTurn(turn) }, { vm.forkFromTurn(turn) })
                             }
                             is ChatMessage.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -248,6 +258,10 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                     }
                 }
                 vm.activePlan?.let { plan -> item(key = "plan-${plan.id}") { PlanCard(vm, plan) } }
+                val liveStream = vm.streamingText
+                if (vm.running && !liveStream.isNullOrBlank()) {
+                    item(key = "streaming-assistant") { MarkdownText(liveStream) }
+                }
                 if (vm.running) item(key = "running") { RunningRow(vm) }
             }
             vm.preview?.let {

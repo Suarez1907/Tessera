@@ -1,6 +1,6 @@
 package com.suarez.coder.tools
 
-import com.suarez.coder.evolution.FuzzyPatchRepairEngine
+import com.suarez.coder.diff.FuzzyPatchRepairEngine
 import com.suarez.coder.llm.ToolSpec
 import org.json.JSONArray
 import org.json.JSONObject

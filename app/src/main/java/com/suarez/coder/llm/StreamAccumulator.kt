@@ -4,7 +4,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Live progress of a streamed answer. */
-data class StreamProgress(val thoughtChars: Int, val textChars: Int, val toolCalls: Int, val lastThought: String)
+data class StreamProgress(
+    val thoughtChars: Int,
+    val textChars: Int,
+    val toolCalls: Int,
+    val lastThought: String,
+    val previewText: String = "",
+)
 
 /**
  * Collects the chunks of a Gemini `streamGenerateContent` (SSE) response into the same JSON shape as a
@@ -22,6 +28,7 @@ class StreamAccumulator {
     private var textChars = 0
     private var calls = 0
     private var lastThought = ""
+    private val previewBuf = StringBuilder()
 
     /** @return answer text added by this chunk (thoughts are not included). */
     fun add(chunk: JSONObject): String {
@@ -47,6 +54,10 @@ class StreamAccumulator {
                     val t = p.optString("text")
                     textChars += t.length
                     delta.append(t)
+                    if (t.isNotEmpty()) {
+                        previewBuf.append(t)
+                        if (previewBuf.length > 4_000) previewBuf.delete(0, previewBuf.length - 4_000)
+                    }
                     appendText(p, thought = false)
                 }
                 else -> parts.put(JSONObject(p.toString()))
@@ -69,7 +80,7 @@ class StreamAccumulator {
         }
     }
 
-    fun progress() = StreamProgress(thoughtChars, textChars, calls, lastThought)
+    fun progress() = StreamProgress(thoughtChars, textChars, calls, lastThought, previewBuf.toString())
 
     fun result(): JSONObject {
         val cand = JSONObject().put("content", JSONObject().put("role", "model").put("parts", parts))

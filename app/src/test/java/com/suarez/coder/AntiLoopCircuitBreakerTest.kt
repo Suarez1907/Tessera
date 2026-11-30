@@ -1,6 +1,6 @@
 package com.suarez.coder
 
-import com.suarez.coder.evolution.AntiLoopCircuitBreaker
+import com.suarez.coder.harness.AntiLoopCircuitBreaker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

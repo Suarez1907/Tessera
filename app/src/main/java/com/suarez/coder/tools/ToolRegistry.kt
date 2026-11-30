@@ -484,6 +484,11 @@ class ToolRegistry(private val settings: Settings) {
                 }
                 val repo = repo(); val branch = req("branch"); val base = s("base_branch")
                 val befores = files.associate { f -> f.path to runCatching { readForEdit(repo, branch, base, f.path) }.getOrNull() }
+                files.forEach { f ->
+                    if (!f.delete) {
+                        readGate.block(f.path, exists = befores[f.path] != null)?.let { throw ToolException(it) }
+                    }
+                }
                 val problems = files.filter { !it.delete && it.content != null }.mapNotNull { f ->
                     CodeValidator.validate(f.path, befores[f.path], f.content!!)?.let { "${f.path}: $it" }
                 }
@@ -502,6 +507,7 @@ class ToolRegistry(private val settings: Settings) {
                 beforeWrite?.invoke(repo, branch)
                 val withNotes = attachNotes?.invoke(repo, branch, files) ?: files
                 github.commitFiles(repo, branch, req("message"), withNotes, base).also { r ->
+                    files.forEach { f -> if (!f.delete) readGate.markRead(f.path) }
                     afterCommit?.invoke(repo, r, files.map { it.path }, files.count { !it.delete && befores[it.path] == null })
                 } + staleNote(files.map { it.path }) + notes()
             }
@@ -524,7 +530,10 @@ class ToolRegistry(private val settings: Settings) {
             "github_list_symbols" -> listSymbols(repo(), s("ref"), req("path"))
             "github_find_impact" -> findImpact(repo(), s("ref"), req("path"), s("symbolName") ?: s("symbol"))
             "find_references" -> findReferences(repo(), s("ref"), req("symbol").trim())
-            "read_symbol" -> vpsFirstSymbols(repo(), req("symbol").trim(), s("path")) ?: readSymbol(repo(), s("ref"), req("symbol").trim(), s("path"))
+            "read_symbol" -> {
+                s("path")?.let { readGate.markRead(it) }
+                vpsFirstSymbols(repo(), req("symbol").trim(), s("path")) ?: readSymbol(repo(), s("ref"), req("symbol").trim(), s("path"))
+            }
             "code_mod_rename_symbol" -> codeMod(repo(), req("branch"), s("base_branch"), s("message") ?: "code-mod rename") { engine ->
                 engine.rename(req("oldName"), req("newName"), Args.stringList(a, "scopePaths"), a.optBoolean("includeStrings", false))
             }
@@ -735,6 +744,12 @@ class ToolRegistry(private val settings: Settings) {
             ?: base?.let { github.readFileRaw(repo, path, it) }
             ?: github.readFileRaw(repo, path, null)
 
+    private fun readGateDiffEnabled(): Boolean {
+        if (settings.freeOnlyMode) return true
+        val model = (if (settings.architectMode) settings.editorModel else settings.modelFor(settings.provider)).lowercase()
+        return model.contains(":free") || model.contains("flash-lite") || model.contains("mini") || model.contains("nano") || model.contains("haiku")
+    }
+
     private suspend fun applyDiff(repo: String, branch: String, message: String, diff: String, base: String?): String {
         val parsed = SearchReplace.parse(diff)
         if (parsed.blocks.isEmpty()) {
@@ -746,6 +761,7 @@ class ToolRegistry(private val settings: Settings) {
         val summary = StringBuilder()
         for ((path, blocks) in parsed.blocks.groupBy { it.path }) {
             val original = readForEdit(repo, branch, base, path)
+            readGate.block(path, exists = original != null, enabled = readGateDiffEnabled())?.let { throw ToolException(it) }
             originals[path] = original
             var res = SearchReplace.applyToFile(original, blocks)
             if (res.failures.isNotEmpty() && original != null) {
@@ -791,6 +807,7 @@ class ToolRegistry(private val settings: Settings) {
         beforeWrite?.invoke(repo, branch)
         val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
         return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+            changes.forEach { readGate.markRead(it.path) }
             afterCommit?.invoke(repo, r, changes.map { it.path }, changes.count { originals[it.path] == null })
         } + "\n" + summary + staleNote(changes.map { it.path }) + notes()
     }
@@ -937,6 +954,7 @@ class ToolRegistry(private val settings: Settings) {
         onVpsPhase?.invoke("Sıcak VPS uyandırılıyor...")
         ciListener?.started(repo, "VPS · ${ref ?: "varsayılan dal"}")
         var ok = false
+        var failingOver = false
         try {
             val hot = com.suarez.coder.execution.HotSandboxBackend(
                 settings.sandboxUrl, settings.sandboxToken, phaseHttp,
@@ -945,16 +963,24 @@ class ToolRegistry(private val settings: Settings) {
                 onUrlUpdated = { settings.sandboxUrl = it },
             )
             val t0 = System.currentTimeMillis()
-            val res = hot.runBuildAndTest(repo, ref ?: "", "./gradlew testDebugUnitTest --daemon")
-            if (res.backendId != "sandbox" || res.notice != null) return null // FAILOVER: GitHub Actions'a düş
+            val command = if (dependencyGraph.sources().keys.any { it.endsWith(".py", true) } &&
+                dependencyGraph.sources().keys.none { it.endsWith(".kt", true) || it.endsWith(".kts", true) || it.endsWith(".java", true) }
+            ) "pytest || python3 -m unittest" else "./gradlew testDebugUnitTest --daemon"
+            val res = hot.runBuildAndTest(repo, ref ?: "", command)
+            if (res.backendId != "sandbox" || res.notice != null ||
+                res.output.contains("\"status\":\"queued\"") || res.output.contains("\"status\":\"running\"")
+            ) {
+                failingOver = true
+                return null // FAILOVER: GitHub Actions'a düş
+            }
             val header = "[VPS Sandbox · " + String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - t0) / 1000.0) + "s]"
             val errorMarkers = listOf("e: file:", "error:", "FAILURE:", "BUILD FAILED", "Unresolved reference", "Compilation error")
-            ok = !errorMarkers.any { res.output.contains(it) }
+            ok = res.ok && !errorMarkers.any { res.output.contains(it) }
             return if (ok) header + "\n" + res.output
             else throw ToolException(header + "\n" + res.output + "\nVPS'te derleme/test başarısız; hatayı düzeltip tekrar dene.")
         } finally {
             ciListener?.finished(repo, ok, if (ok) "VPS derlemesi geçti" else "VPS derlemesi başarısız", null)
-            if (!ok) onVpsPhase?.invoke("GitHub Actions derlemesi bekleniyor")
+            if (failingOver) onVpsPhase?.invoke("GitHub Actions derlemesi bekleniyor")
         }
     }
 

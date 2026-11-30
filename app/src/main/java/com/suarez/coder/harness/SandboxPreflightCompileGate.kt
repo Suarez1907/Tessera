@@ -1,7 +1,7 @@
 package com.suarez.coder.harness
 
-import com.suarez.coder.tools.FuzzyPatchRepairEngine
-import com.suarez.coder.tools.RepairOutcome
+import com.suarez.coder.diff.FuzzyPatchRepairEngine
+import com.suarez.coder.diff.RepairOutcome
 import com.suarez.coder.validate.CodeValidator
 
 /**
@@ -40,7 +40,7 @@ object SandboxPreflightCompileGate {
         for ((path, before, after) in changes) {
             if (after == null) continue
             if (repairMarkers.any { after.contains(it) }) {
-                when (val outcome = FuzzyPatchRepairEngine.repair(after, before ?: "")) {
+                when (val outcome = FuzzyPatchRepairEngine.repairSyntax(after, before ?: "")) {
                     is RepairOutcome.Rejected -> {
                         out += "$path: onarma_reddedildi: ${outcome.reason}"
                         blocked = true
