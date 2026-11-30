@@ -21,9 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -46,10 +49,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.suarez.coder.bots.BoardTask
 import com.suarez.coder.bots.BoardTaskStatus
 import com.suarez.coder.bots.BotMission
 import com.suarez.coder.bots.BotMissionStatus
@@ -65,9 +71,13 @@ import com.suarez.coder.bots.BotProfileStore
 import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotSupervisorEngine
 import com.suarez.coder.bots.DurableMailbox
+import com.suarez.coder.bots.MailMessage
 import com.suarez.coder.bots.SharedTaskBoard
 import com.suarez.coder.bots.SupervisorDecision
 import com.suarez.coder.bots.SupervisorDecisionType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -87,8 +97,9 @@ fun BotsScreen(
 
     var bots by remember { mutableStateOf<List<BotProfile>>(emptyList()) }
     var missions by remember { mutableStateOf<List<BotMission>>(emptyList()) }
-    var boardSummary by remember { mutableStateOf<Map<BoardTaskStatus, Int>>(emptyMap()) }
-    var unreadMailCount by remember { mutableStateOf(0) }
+    val boardTasks by taskBoard.stream.collectAsState()
+    val roomMessages by mailbox.stream.collectAsState()
+    val ioScope = rememberCoroutineScope()
     var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id.orEmpty()) }
     var ideaText by remember { mutableStateOf("") }
     var editingBot by remember { mutableStateOf<Pair<BotProfile, Boolean>?>(null) }
@@ -99,24 +110,17 @@ fun BotsScreen(
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
 
+    val boardSummary = remember(boardTasks) { boardTasks.groupingBy { it.status }.eachCount() }
+    val unreadMailCount = remember(roomMessages) { roomMessages.count { !it.acked } }
+
     fun refreshAll() { manualRefresh++ }
 
     LaunchedEffect(vm.botsVersion, manualRefresh) {
-        val (pList, mList, bSum, mCount) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            listOf(
-                profileStore.all(),
-                queueStore.all(),
-                taskBoard.summary(),
-                mailbox.all().count { !it.acked },
-            )
+        val (pList, mList) = withContext(Dispatchers.IO) {
+            profileStore.all() to queueStore.all()
         }
-        @Suppress("UNCHECKED_CAST")
-        bots = pList as List<BotProfile>
-        @Suppress("UNCHECKED_CAST")
-        missions = mList as List<BotMission>
-        @Suppress("UNCHECKED_CAST")
-        boardSummary = bSum as Map<BoardTaskStatus, Int>
-        unreadMailCount = mCount as Int
+        bots = pList
+        missions = mList
         if (bots.none { it.id == selectedBotId }) {
             selectedBotId = bots.firstOrNull()?.id.orEmpty()
         }
@@ -212,26 +216,37 @@ fun BotsScreen(
                                 enabled = ideaText.isNotBlank() && selectedBotId.isNotBlank(),
                                 onClick = {
                                     val bot = bots.firstOrNull { it.id == selectedBotId } ?: return@Button
+                                    val idea = ideaText.trim()
                                     val repo = vm.settings.defaultRepo
-                                    val brief = engine.buildWorkerBrief(bot, ideaText, repo)
-                                    val mission = BotMission(
-                                        botId = bot.id,
-                                        userIdea = ideaText.trim(),
-                                        status = BotMissionStatus.QUEUED,
-                                        branchName = "${bot.branchPrefix}mission-${System.currentTimeMillis() % 10000}",
-                                        repo = repo,
-                                        decisionLog = listOf(
-                                            SupervisorDecision(
-                                                type = SupervisorDecisionType.CONTINUE,
-                                                summary = "Görev brifi hazırlandı (${brief.length} karakter).",
-                                            ),
-                                        ),
-                                    )
-                                    vm.createBotChatSession(mission.linkedChatId, mission.userIdea, brief, repo)
-                                    queueStore.enqueue(mission)
-                                    vm.botPool.kick()
                                     ideaText = ""
-                                    refreshAll()
+                                    ioScope.launch(Dispatchers.IO) {
+                                        val brief = engine.buildWorkerBrief(bot, idea, repo)
+                                        val mission = BotMission(
+                                            botId = bot.id,
+                                            userIdea = idea,
+                                            status = BotMissionStatus.QUEUED,
+                                            branchName = "${bot.branchPrefix}mission-${System.currentTimeMillis() % 10000}",
+                                            repo = repo,
+                                            decisionLog = listOf(
+                                                SupervisorDecision(
+                                                    type = SupervisorDecisionType.CONTINUE,
+                                                    summary = "Görev brifi hazırlandı (${brief.length} karakter).",
+                                                ),
+                                            ),
+                                        )
+                                        queueStore.enqueue(mission)
+                                        mailbox.post(
+                                            toBotId = bot.id,
+                                            fromBotId = "user",
+                                            body = "Yeni görev atandı: ${idea.take(120)}",
+                                            missionId = mission.missionId,
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            vm.createBotChatSession(mission.linkedChatId, mission.userIdea, brief, repo)
+                                            refreshAll()
+                                        }
+                                        vm.botPool.kick()
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.inverseSurface,
@@ -256,32 +271,29 @@ fun BotsScreen(
                     bot = bot,
                     onEdit = { editingBot = bot to false },
                     onDuplicate = {
-                        profileStore.duplicate(bot.id)
-                        refreshAll()
+                        ioScope.launch(Dispatchers.IO) {
+                            profileStore.duplicate(bot.id)
+                            withContext(Dispatchers.Main) { refreshAll() }
+                        }
                     },
                 )
             }
 
-            // 2b. Shared task board & mailbox summary
-            if (activeMissions.isNotEmpty() || boardSummary.values.sum() > 0) {
+            // 2b. Live Bot Group Room (SharedTaskBoard + DurableMailbox StateFlow stream)
+            if (activeMissions.isNotEmpty() || boardTasks.isNotEmpty() || roomMessages.isNotEmpty()) {
                 item(key = "board-badges") {
-                    val openCount = boardSummary[BoardTaskStatus.OPEN] ?: 0
-                    val workingCount = (boardSummary[BoardTaskStatus.CLAIMED] ?: 0) +
-                        (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
-                    val doneCount = boardSummary[BoardTaskStatus.DONE] ?: 0
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, rule),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            "Pano: Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount · Posta $unreadMailCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = dim,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
+                    BotGroupRoomCard(
+                        boardSummary = boardSummary,
+                        boardTasks = boardTasks,
+                        roomMessages = roomMessages,
+                        unreadMailCount = unreadMailCount,
+                        bots = bots,
+                        onMarkAllRead = {
+                            ioScope.launch(Dispatchers.IO) {
+                                roomMessages.filter { !it.acked }.forEach { mailbox.ack(it.id) }
+                            }
+                        },
+                    )
                 }
             }
 
@@ -295,9 +307,73 @@ fun BotsScreen(
                     LiveMissionCard(
                         mission = mission,
                         bot = bot,
-                        onPause = { queueStore.pause(mission.missionId); refreshAll() },
-                        onResume = { queueStore.resume(mission.missionId); refreshAll() },
-                        onStop = { queueStore.stop(mission.missionId); refreshAll() },
+                        onPause = {
+                            ioScope.launch(Dispatchers.IO) {
+                                queueStore.pause(mission.missionId)
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        },
+                        onResume = {
+                            ioScope.launch(Dispatchers.IO) {
+                                queueStore.resume(mission.missionId)
+                                vm.botPool.kick()
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        },
+                        onApprove = {
+                            ioScope.launch(Dispatchers.IO) {
+                                queueStore.resume(mission.missionId)
+                                mailbox.post(
+                                    toBotId = mission.botId,
+                                    fromBotId = "user",
+                                    body = "Onaylandı: kullanıcı devam izni verdi.",
+                                    missionId = mission.missionId,
+                                )
+                                vm.botPool.kick()
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        },
+                        onReject = {
+                            ioScope.launch(Dispatchers.IO) {
+                                queueStore.stop(mission.missionId)
+                                mailbox.post(
+                                    toBotId = mission.botId,
+                                    fromBotId = "user",
+                                    body = "Reddedildi: görev kullanıcı tarafından durduruldu.",
+                                    missionId = mission.missionId,
+                                )
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        },
+                        onAskArchitect = {
+                            ioScope.launch(Dispatchers.IO) {
+                                val reason = mission.pauseReason ?: mission.userIdea
+                                mailbox.post(
+                                    toBotId = "architect",
+                                    fromBotId = mission.botId,
+                                    body = "Kilitli Mimar sorusu: ${reason.take(180)}",
+                                    missionId = mission.missionId,
+                                )
+                                queueStore.update(
+                                    mission.copy(
+                                        decisionLog = mission.decisionLog + SupervisorDecision(
+                                            type = SupervisorDecisionType.ASK_LOCKED_ARCHITECT,
+                                            summary = "Satır içi onay kartından kilitli mimara soruldu.",
+                                        ),
+                                    ),
+                                )
+                                withContext(Dispatchers.Main) {
+                                    refreshAll()
+                                    onOpenChatSession(mission.linkedChatId)
+                                }
+                            }
+                        },
+                        onStop = {
+                            ioScope.launch(Dispatchers.IO) {
+                                queueStore.stop(mission.missionId)
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        },
                         onReassign = { reassignMission = mission },
                         onOpenChat = { onOpenChatSession(mission.linkedChatId) },
                     )
@@ -333,15 +409,19 @@ fun BotsScreen(
                 initial = bot,
                 isNew = isNew,
                 onSave = { updated ->
-                    profileStore.save(updated)
                     editingBot = null
-                    refreshAll()
+                    ioScope.launch(Dispatchers.IO) {
+                        profileStore.save(updated)
+                        withContext(Dispatchers.Main) { refreshAll() }
+                    }
                 },
                 onDelete = if (!isNew) {
                     {
-                        profileStore.delete(bot.id)
                         editingBot = null
-                        refreshAll()
+                        ioScope.launch(Dispatchers.IO) {
+                            profileStore.delete(bot.id)
+                            withContext(Dispatchers.Main) { refreshAll() }
+                        }
                     }
                 } else null,
                 onDismiss = { editingBot = null },
@@ -359,9 +439,12 @@ fun BotsScreen(
                     bots.forEach { bot ->
                         OutlinedButton(
                             onClick = {
-                                queueStore.reassign(mission.missionId, bot.id)
                                 reassignMission = null
-                                refreshAll()
+                                ioScope.launch(Dispatchers.IO) {
+                                    queueStore.reassign(mission.missionId, bot.id)
+                                    vm.botPool.kick()
+                                    withContext(Dispatchers.Main) { refreshAll() }
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             border = BorderStroke(1.dp, rule),
@@ -432,11 +515,94 @@ private fun BotProfileCard(
 }
 
 @Composable
+private fun BotGroupRoomCard(
+    boardSummary: Map<BoardTaskStatus, Int>,
+    boardTasks: List<BoardTask>,
+    roomMessages: List<MailMessage>,
+    unreadMailCount: Int,
+    bots: List<BotProfile>,
+    onMarkAllRead: () -> Unit,
+) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val rule = MaterialTheme.colorScheme.outlineVariant
+    val openCount = boardSummary[BoardTaskStatus.OPEN] ?: 0
+    val workingCount = (boardSummary[BoardTaskStatus.CLAIMED] ?: 0) +
+        (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
+    val doneCount = boardSummary[BoardTaskStatus.DONE] ?: 0
+    val blockedCount = boardSummary[BoardTaskStatus.BLOCKED] ?: 0
+
+    fun botLabel(id: String?): String = when (id) {
+        null, "" -> "atanmadı"
+        "user" -> "Kullanıcı"
+        "architect" -> "Kilitli Mimar"
+        "supervisor" -> "Supervisor"
+        else -> bots.firstOrNull { it.id == id }?.name ?: id.take(10)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, rule),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Bot Grup Odası", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                if (unreadMailCount > 0) {
+                    TextButton(onClick = onMarkAllRead, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("Okundu ($unreadMailCount)", style = Mono.micro)
+                    }
+                }
+            }
+            Text(
+                "Pano: Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount · Blokeli $blockedCount · Posta ${roomMessages.size}",
+                style = Mono.tiny,
+                color = dim,
+            )
+            val recentTasks = boardTasks.sortedByDescending { it.updatedAt }.take(4)
+            if (recentTasks.isNotEmpty()) {
+                HorizontalDivider(color = rule)
+                recentTasks.forEach { task ->
+                    Text(
+                        "[${task.status.name}] ${botLabel(task.ownerBotId)}: ${task.title}",
+                        style = Mono.micro,
+                        color = if (task.status == BoardTaskStatus.BLOCKED) MaterialTheme.colorScheme.error else ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val recentMail = roomMessages.takeLast(5).reversed()
+            if (recentMail.isNotEmpty()) {
+                HorizontalDivider(color = rule)
+                recentMail.forEach { msg ->
+                    Text(
+                        "${botLabel(msg.fromBotId)} -> ${botLabel(msg.toBotId)}: ${msg.body}",
+                        style = Mono.micro,
+                        color = if (msg.acked) dim else ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveMissionCard(
     mission: BotMission,
     bot: BotProfile?,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+    onAskArchitect: () -> Unit,
     onStop: () -> Unit,
     onReassign: () -> Unit,
     onOpenChat: () -> Unit,
@@ -449,7 +615,10 @@ private fun LiveMissionCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, rule),
+        border = BorderStroke(
+            1.dp,
+            if (mission.status == BotMissionStatus.PAUSED_FOR_USER) MaterialTheme.colorScheme.tertiary else rule,
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -475,6 +644,40 @@ private fun LiveMissionCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (mission.status == BotMissionStatus.PAUSED_FOR_USER) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Satır İçi Onay Gerekli",
+                            style = Mono.tiny,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        Text(
+                            mission.pauseReason ?: "Devam etmeden önce kullanıcı onayı veya kilitli mimar yönlendirmesi gerekiyor.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ink,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ActionChipButton(Icons.Outlined.Check, "Onayla", onApprove)
+                            ActionChipButton(Icons.Outlined.Close, "Reddet", onReject)
+                            ActionChipButton(Icons.Outlined.Psychology, "Mimara Sor", onAskArchitect)
+                        }
+                    }
+                }
             }
             Row(
                 modifier = Modifier

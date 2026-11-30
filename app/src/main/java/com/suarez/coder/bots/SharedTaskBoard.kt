@@ -1,5 +1,8 @@
 package com.suarez.coder.bots
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.Locale
 
@@ -193,6 +196,9 @@ internal object BotJson {
  */
 class SharedTaskBoard(private val file: File) {
 
+    private val _stream = MutableStateFlow(read())
+    val stream: StateFlow<List<BoardTask>> = _stream.asStateFlow()
+
     @Synchronized
     fun all(): List<BoardTask> = read().toList()
 
@@ -315,5 +321,6 @@ class SharedTaskBoard(private val file: File) {
             file.parentFile?.mkdirs()
             file.writeText(BotJson.encode(payload))
         }
+        _stream.value = tasks
     }
 }

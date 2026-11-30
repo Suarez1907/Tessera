@@ -131,7 +131,7 @@ class AnthropicClient(
                 JSONObject()
                     .put("type", "text")
                     .put("text", system)
-                    .put("cache_control", JSONObject().put("type", "ephemeral")),
+                    .put("cache_control", cacheControlJson(options.cacheTtl)),
             )
             root.put("system", sysBlocks)
         }
@@ -144,16 +144,21 @@ class AnthropicClient(
                     .put("description", spec.description)
                     .put("input_schema", spec.parameters)
                 if (idx == tools.lastIndex) {
-                    toolObj.put("cache_control", JSONObject().put("type", "ephemeral"))
+                    toolObj.put("cache_control", cacheControlJson(options.cacheTtl))
                 }
                 toolsArr.put(toolObj)
             }
             root.put("tools", toolsArr)
         }
 
-        root.put("messages", convertMessages(history))
+        root.put("messages", convertMessages(history, options.cacheTtl))
         return root
     }
+
+    private fun cacheControlJson(ttl: String?): JSONObject =
+        JSONObject().put("type", "ephemeral").apply {
+            if (ttl == "1h") put("ttl", "1h")
+        }
 
     private fun resolveThinkingBudget(options: CallOptions, maxTokens: Int): Int {
         if (options.minimalThinking) return 0
@@ -169,7 +174,7 @@ class AnthropicClient(
         return min(requested, maxTokens - 1024).coerceAtLeast(1024)
     }
 
-    internal fun convertMessages(history: List<ChatMessage>): JSONArray {
+    internal fun convertMessages(history: List<ChatMessage>, cacheTtl: String? = null): JSONArray {
         val out = JSONArray()
         var i = 0
         while (i < history.size) {
@@ -270,7 +275,7 @@ class AnthropicClient(
             if (m.optString("role") == "user") {
                 val content = m.optJSONArray("content") ?: break
                 val lastBlock = content.optJSONObject(content.length() - 1) ?: break
-                lastBlock.put("cache_control", JSONObject().put("type", "ephemeral"))
+                lastBlock.put("cache_control", cacheControlJson(cacheTtl))
                 break
             }
         }

@@ -375,6 +375,35 @@ class HotSandboxBackend(
         return ExecResult(id, ok = true, output = res.body, elapsedMs = obj.optLong("elapsed_ms", res.elapsedMs))
     }
 
+    /** Harici URL'yi SSRF korumalı VPS proxy üzerinden temiz Markdown'a dönüştürür (`POST /v1/fetch_md`). */
+    suspend fun fetchMarkdown(url: String): ExecResult? {
+        if (!health().ok) return null
+        val payload = JSONObject().put("url", url).toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/fetch_md"), token, payload, SHORT_TIMEOUT_MS * 4) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        if (!obj.optBoolean("ok", false)) return null
+        val md = obj.optString("markdown", "")
+        if (md.isBlank()) return null
+        return ExecResult(id, ok = true, output = md, elapsedMs = res.elapsedMs)
+    }
+
+    /** HTML/TXT/PDF/DOCX içeriğini VPS üzerinde Markdown'a dönüştürür (`POST /v1/convert_md`). */
+    suspend fun convertToMarkdown(filename: String, contentBase64OrText: String, isBase64: Boolean = false): ExecResult? {
+        if (!health().ok) return null
+        val payload = JSONObject()
+            .put("filename", filename)
+            .put("content", contentBase64OrText)
+            .put("is_base64", isBase64)
+            .toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/convert_md"), token, payload, SHORT_TIMEOUT_MS * 4) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        val md = obj.optString("markdown", "")
+        if (!obj.optBoolean("ok", false) || md.isBlank()) return null
+        return ExecResult(id, ok = true, output = md, elapsedMs = res.elapsedMs)
+    }
+
     data class WorkflowResult(
         val ok: Boolean,
         val stdout: String,

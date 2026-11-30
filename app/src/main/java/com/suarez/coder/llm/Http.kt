@@ -1,6 +1,7 @@
 package com.suarez.coder.llm
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -10,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.SocketException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -20,6 +22,8 @@ object Http {
         // A non-streaming Gemini hop may take up to 10 minutes (long decode).
         .readTimeout(11, TimeUnit.MINUTES)
         .writeTimeout(120, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     val JSON = "application/json; charset=utf-8".toMediaType()
@@ -27,8 +31,21 @@ object Http {
     data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
                       val etag: String? = null, val mcpSessionId: String? = null)
 
-    /** Executes a request; cancelling the coroutine cancels the HTTP call. */
-    suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
+    /** Executes a request; retries once after 2s on transient SocketException (5G network handoff); cancelling cancels the call. */
+    suspend fun execute(request: Request, client: OkHttpClient = this.client): Result {
+        var lastErr: IOException? = null
+        for (attempt in 0..1) {
+            try {
+                return executeOnce(request, client)
+            } catch (e: SocketException) {
+                lastErr = e
+                if (attempt == 0) delay(2_000L) else throw e
+            }
+        }
+        throw lastErr ?: IOException("HTTP error")
+    }
+
+    private suspend fun executeOnce(request: Request, client: OkHttpClient): Result =
         withContext(Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = client.newCall(request)

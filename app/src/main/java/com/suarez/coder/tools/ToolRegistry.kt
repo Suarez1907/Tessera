@@ -321,6 +321,12 @@ class ToolRegistry(private val settings: Settings) {
         "VPS sıcak Gradle üzerinde Compose/Roborazzi ekran testlerini (<20 sn) koşturur ve görsel kalite denetimi (VisualQaGate) döndürür.",
         obj("repo" to str(repoDesc), "branch" to str("Branch"), "test_filter" to str("Örn. *ScreenshotTest*"),
             required = emptyList()))
+    private val fetchMdSpec = ToolSpec("fetch_md",
+        "Verilen URL'yi önce Sıcak VPS (/v1/fetch_md) üzerinden SSRF korumalı temiz Markdown'a çevirir, VPS kapalıysa yerel HTTP fallback kullanır.",
+        obj("url" to str("Tam http(s) URL"), required = listOf("url")))
+    private val storeComplianceAuditSpec = ToolSpec("store_compliance_audit",
+        "Repodaki AndroidManifest, Gradle, ağ güvenliği ve iOS Info.plist dosyalarını Play Store / App Store ret kurallarına göre BLOCKER/WARN/PASS olarak denetler.",
+        obj("repo" to str(repoDesc), "ref" to str("Branch"), required = emptyList()))
     private val parallelSubagentsSpec = ToolSpec("parallel_subagents",
         "En fazla 3 bağımsız araştırma/analiz alt görevini salt okunur paralel alt-ajanlarla eşzamanlı koşturur.",
         obj("tasks" to JSONObject().put("type", "array").put("description", "Her biri {role, goal, paths} içeren görev listesi")
@@ -349,7 +355,8 @@ class ToolRegistry(private val settings: Settings) {
         if (Regex("\\b(pr|pull request|merge|branch|release|sürüm|workflow|apk|lint|derle|ci)\\b").containsMatchIn(q)) unlockedToolGroups += "ops"
         if (Regex("\\b(rename|taşı|move|refactor|codemod|mutasyon|mutation|import)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
         if (Regex("\\b(sembol|symbol|referans|reference|impact|etki|semantic|nerede)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
-        if (Regex("\\b(docs|doküman|kütüphane|api|sdk)\\b").containsMatchIn(q)) unlockedToolGroups += "docs"
+        if (Regex("\\b(docs|doküman|kütüphane|api|sdk|markdown|fetch_md|pdf)\\b").containsMatchIn(q)) unlockedToolGroups += "docs"
+        if (Regex("\\b(store|play store|app store|compliance|mağaza|denetle|yayın)\\b").containsMatchIn(q)) unlockedToolGroups += "ops"
         if (Regex("\\b(blender|manim|remotion|video|emülatör|emulator|screenshot|cloud)\\b").containsMatchIn(q)) unlockedToolGroups += "cloud"
         if (Regex("\\b(browser|tarayıcı|playwright|tıkla|sayfa|form|login|dom)\\b").containsMatchIn(q)) unlockedToolGroups += "browser"
         if (Regex("\\b(batch|toplu|tüm dosyalar|migration|betik|script)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
@@ -385,12 +392,12 @@ class ToolRegistry(private val settings: Settings) {
     private fun groupOfTool(name: String): String = when {
         name.startsWith("mcp_") -> "mcp"
         name in setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request",
-            "github_releases", "github_run_workflow", "github_api", "lint", "build_apk") -> "ops"
+            "github_releases", "github_run_workflow", "github_api", "lint", "build_apk", "store_compliance_audit") -> "ops"
         name in setOf("code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file",
             "codemod", "mutation_test", "run_batch_script", "parallel_swarm") -> "refactor"
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
             "read_symbol", "semantic_search", "lsp_query", "parallel_subagents") -> "intel"
-        name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
+        name in setOf("fetch_live_docs", "lookup_docs", "fetch_md") -> "docs"
         name in setOf("run_cloud_tool", "vps_visual_qa") -> "cloud"
         name == "browser_action" -> "browser"
         else -> "core"
@@ -406,6 +413,8 @@ class ToolRegistry(private val settings: Settings) {
 
     /** Optional tools, in a fixed order so the tool list (part of the cached prefix) only changes with the settings. */
     private fun extraSpecs(writer: Boolean): List<ToolSpec> = buildList {
+        add(fetchMdSpec)
+        add(storeComplianceAuditSpec)
         if (settings.docsLookup) add(fetchLiveDocs)
         add(listSymbols)
         add(findImpact)
@@ -500,8 +509,8 @@ class ToolRegistry(private val settings: Settings) {
         val OPS_TOOLS = setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request", "github_run_workflow", "ci_wait", "github_api")
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
-            "lookup_docs", "fetch_live_docs", "semantic_search", "update_todos", "find_references", "read_symbol", "github_find_impact", "github_list_symbols",
-            "discover_tools", "lsp_query", "parallel_subagents")
+            "lookup_docs", "fetch_live_docs", "fetch_md", "store_compliance_audit", "semantic_search", "update_todos", "find_references",
+            "read_symbol", "github_find_impact", "github_list_symbols", "discover_tools", "lsp_query", "parallel_subagents")
 
         /**
          * Access rule. Full access: everything. readOnly: read tools and GET requests only. readOnly + allowOps (architect):
@@ -582,8 +591,8 @@ class ToolRegistry(private val settings: Settings) {
         if (call.name == "github_read_files") Args.stringList(a, "paths")?.forEach { readGate.markRead(it) }
 
         val result = when (call.name) {
-            "web_search" -> web.search(req("query"))
-            "web_fetch" -> web.fetch(req("url"), i("start") ?: 0, query = s("query"))
+            "web_search" -> com.suarez.coder.security.UntrustedDataBoundary.wrap("web_search", web.search(req("query")))
+            "web_fetch" -> com.suarez.coder.security.UntrustedDataBoundary.wrap("web_fetch", web.fetch(req("url"), i("start") ?: 0, query = s("query")))
             "github_list_repos" -> github.listRepos()
             "github_get_tree" -> {
                 val repo = repo(); val ref = s("ref")
@@ -655,6 +664,12 @@ class ToolRegistry(private val settings: Settings) {
             "github_create_pull_request" -> github.createPullRequest(repo(), req("title"), req("head"), s("base"), s("body"))
             "github_merge_pull_request" -> {
                 shipGuard.hold(settings.autoShip, settings.visualQa, settings.adversarialCritic)?.let { throw ToolException(it) }
+                if (settings.storeComplianceGate) {
+                    val report = auditStoreCompliance(repo(), s("ref"))
+                    if (report.blocksPublish) {
+                        throw ToolException("Mağaza Uyumluluk Kapısı merge işlemini durdurdu:\n${report.summary()}")
+                    }
+                }
                 github.mergePullRequest(repo(), i("number") ?: throw ToolException("'number' gerekli"),
                     (s("method") ?: "merge").lowercase(), s("commit_title"))
             }
@@ -664,9 +679,20 @@ class ToolRegistry(private val settings: Settings) {
             "github_search_code" -> vpsFirstSearchCode(repo(), req("query")) ?: github.searchCode(req("query"))
             "lint" -> lint(repo(), s("ref"), s("command"), (i("timeout_minutes") ?: 15).coerceIn(1, 30))
             "build_apk" -> buildApk(repo(), s("ref"), s("branch"))
-            "github_api" -> github.raw(s("method") ?: "GET", req("path"), s("body"))
+            "github_api" -> {
+                val apiPath = req("path")
+                val rawOut = github.raw(s("method") ?: "GET", apiPath, s("body"))
+                if (apiPath.contains("/issues") || apiPath.contains("/pulls") || apiPath.contains("/comments")) {
+                    com.suarez.coder.security.UntrustedDataBoundary.wrap("github_api:$apiPath", rawOut)
+                } else rawOut
+            }
             "load_skill" -> skills?.load(req("name"), activeRepo(), s("file")) ?: "Yetenek sistemi bu oturumda kullanılamıyor."
-            "lookup_docs", "fetch_live_docs" -> liveDocs().fetch(req("library"), req("topic"), s("version"), settings.context7Key, settings.docsLlmsUrl.ifBlank { null })
+            "lookup_docs", "fetch_live_docs" -> com.suarez.coder.security.UntrustedDataBoundary.wrap(
+                "docs:${req("library")}",
+                liveDocs().fetch(req("library"), req("topic"), s("version"), settings.context7Key, settings.docsLlmsUrl.ifBlank { null }),
+            )
+            "fetch_md" -> runFetchMd(req("url"))
+            "store_compliance_audit" -> auditStoreCompliance(repo(), s("ref")).summary()
             "github_list_symbols" -> listSymbols(repo(), s("ref"), req("path"))
             "github_find_impact" -> findImpact(repo(), s("ref"), req("path"), s("symbolName") ?: s("symbol"))
             "find_references" -> findReferences(repo(), s("ref"), req("symbol").trim())
@@ -919,7 +945,8 @@ class ToolRegistry(private val settings: Settings) {
     private suspend fun mcpCall(qualified: String, argumentsJson: String?): String {
         val bound = mcpRegistry().find(qualified) ?: throw ToolException("MCP aracı yok: $qualified")
         val args = runCatching { org.json.JSONObject(argumentsJson ?: "{}") }.getOrElse { throw ToolException("arguments_json geçerli bir JSON nesnesi değil") }
-        return mcpClient().callTool(bound.server, bound.tool, args)
+        val rawMcp = mcpClient().callTool(bound.server, bound.tool, args)
+        return com.suarez.coder.security.UntrustedDataBoundary.wrap("mcp:${bound.qualifiedName}", rawMcp)
     }
 
     private suspend fun runBrowserAction(
@@ -1016,6 +1043,38 @@ class ToolRegistry(private val settings: Settings) {
         }
         if (parsed.isEmpty()) throw ToolException("En az 1 geçerli alt-ajan görevi belirtilmeli.")
         return parsed
+    }
+
+    private suspend fun runFetchMd(url: String): String {
+        val vpsMd = if (vpsSelected()) runCatching { hotBackend().fetchMarkdown(url) }.getOrNull() else null
+        val content = if (vpsMd != null && vpsMd.ok) {
+            "[VPS fetch_md · ${vpsMd.elapsedMs ?: 0}ms]\n${vpsMd.output}"
+        } else {
+            "[Yerel fallback] " + web.fetch(url, start = 0)
+        }
+        return com.suarez.coder.security.UntrustedDataBoundary.wrap("fetch_md:$url", content)
+    }
+
+    internal suspend fun auditStoreCompliance(repo: String, ref: String?): com.suarez.coder.qa.StoreComplianceAuditor.AuditReport {
+        val tree = runCatching { filteredTree(repo, ref).map { it.path } }.getOrDefault(emptyList())
+        val targets = tree.filter { p ->
+            p.endsWith("AndroidManifest.xml", true) ||
+                p.endsWith("build.gradle.kts", true) ||
+                p.endsWith("build.gradle", true) ||
+                p.endsWith("network_security_config.xml", true) ||
+                p.endsWith("Info.plist", true) ||
+                p.contains("/ui/", true)
+        }.take(16)
+        val loaded = LinkedHashMap<String, String>()
+        if (vpsSelected() && targets.isNotEmpty()) {
+            runCatching { hotBackend().readRepoFiles(repo, ref ?: "", targets) }.getOrNull()?.let { loaded.putAll(it) }
+        }
+        for (p in targets) {
+            if (!loaded.containsKey(p)) {
+                runCatching { github.readFileRaw(repo, p, ref) }.getOrNull()?.let { loaded[p] = it }
+            }
+        }
+        return com.suarez.coder.qa.StoreComplianceAuditor.audit(loaded)
     }
 
     private suspend fun runParallelSubagents(args: JSONObject): String {
@@ -1405,9 +1464,8 @@ class ToolRegistry(private val settings: Settings) {
                 onUrlUpdated = { settings.sandboxUrl = it },
             )
             val t0 = System.currentTimeMillis()
-            val command = if (dependencyGraph.sources().keys.any { it.endsWith(".py", true) } &&
-                dependencyGraph.sources().keys.none { it.endsWith(".kt", true) || it.endsWith(".kts", true) || it.endsWith(".java", true) }
-            ) "pytest || python3 -m unittest" else "./gradlew testDebugUnitTest --daemon"
+            val treePaths = runCatching { filteredTree(repo, ref).map { it.path } }.getOrDefault(emptyList())
+            val command = detectProjectVerifyCommand(treePaths, dependencyGraph.sources().keys)
             val res = hot.runBuildAndTest(repo, ref ?: "", command)
             if (res.backendId != "sandbox" || res.notice != null ||
                 res.output.contains("\"status\":\"queued\"") || res.output.contains("\"status\":\"running\"")
@@ -1423,6 +1481,24 @@ class ToolRegistry(private val settings: Settings) {
         } finally {
             ciListener?.finished(repo, ok, if (ok) "VPS derlemesi geçti" else "VPS derlemesi başarısız", null)
             if (failingOver) onVpsPhase?.invoke("GitHub Actions derlemesi bekleniyor")
+        }
+    }
+
+    /** Depo dosya ağacına göre uygun doğrulama/test komutunu deterministik seçer. */
+    internal fun detectProjectVerifyCommand(treePaths: List<String>, cachedPaths: Collection<String> = emptyList()): String {
+        val all = (treePaths + cachedPaths).map { it.lowercase() }
+        return when {
+            all.any { it.endsWith("gradlew") || it.endsWith("build.gradle.kts") || it.endsWith("build.gradle") } ->
+                "./gradlew testDebugUnitTest --daemon"
+            all.any { it.endsWith("pyproject.toml") || it.endsWith("pytest.ini") || it.endsWith("requirements.txt") || it.endsWith(".py") } ->
+                "pytest -q || python3 -m unittest"
+            all.any { it.endsWith("package.json") } ->
+                "npm test --silent"
+            all.any { it.endsWith("cargo.toml") } ->
+                "cargo test --quiet"
+            all.any { it.endsWith("project.godot") } ->
+                "godot --headless --quit"
+            else -> "./gradlew testDebugUnitTest --daemon"
         }
     }
 

@@ -389,7 +389,8 @@ class AdvancedUpgradesRegressionTest {
             }
         }
         val out = registry.execute(ToolCall("c1", "mcp_fs_read_file", JSONObject().put("arguments_json", """{"path":"a.txt"}""")))
-        assertEquals("stdio-ok", out)
+        assertTrue(out.contains("<untrusted_data source=\"mcp:mcp_fs_read_file\" trust=\"external\">"))
+        assertTrue(out.contains("stdio-ok"))
         val sent = JSONObject(payloads.single())
         assertEquals("npx", sent.optString("command"))
         assertEquals("@modelcontextprotocol/server-filesystem", sent.getJSONArray("args").getString(1))

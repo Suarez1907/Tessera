@@ -2029,6 +2029,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .formatScorecard()
     }
 
+    /** OpenRouter / DeepSeek canlı kredi bakiyesi + diğerleri için yerel defter kullanımı (5dk TTL önbellekli). */
+    fun fetchProviderBalances(
+        forceRefresh: Boolean = false,
+        onResult: (List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) { ledger.readAll() }
+            val byProv = entries.groupBy { e ->
+                val m = e.model.lowercase()
+                when {
+                    m.startsWith("gemini/") || (m.contains("gemini") && !m.contains("/")) -> com.suarez.coder.data.Provider.GEMINI
+                    m.startsWith("deepseek/") || (m.contains("deepseek") && !m.contains("/")) -> com.suarez.coder.data.Provider.DEEPSEEK
+                    m.startsWith("anthropic/") || m.startsWith("claude") -> com.suarez.coder.data.Provider.ANTHROPIC
+                    m.startsWith("qwen/") || m.startsWith("qwen") -> com.suarez.coder.data.Provider.QWEN
+                    else -> com.suarez.coder.data.Provider.OPENROUTER
+                }
+            }
+            val list = com.suarez.coder.data.Provider.entries.map { p ->
+                val spent = byProv[p]?.sumOf { it.usd } ?: 0.0
+                com.suarez.coder.cost.ProviderBalanceClient.fetchBalance(
+                    provider = p,
+                    apiKey = settings.keyFor(p),
+                    localSpentUsd = spent,
+                    forceRefresh = forceRefresh,
+                )
+            }
+            onResult(list)
+        }
+    }
+
     /** Cloud Run GitHub webhook tarafından VPS'e iletilen son tetikleme olaylarını getirir. */
     suspend fun fetchWebhookEvents(limit: Int = 20): List<String> = withContext(Dispatchers.IO) {
         agent.tools.hotBackend().fetchWebhookEvents(limit)

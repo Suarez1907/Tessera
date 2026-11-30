@@ -306,6 +306,38 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
+    var balances by remember { mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList()) }
+    var balLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        balLoading = true
+        vm.fetchProviderBalances(forceRefresh = false) { balances = it; balLoading = false }
+    }
+
+    Group {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Title("Canlı API Bakiyeleri & Anahtar Havuzu", "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti (5 dk önbellek). Virgül/yeni satırla çoklu anahtar girebilirsiniz (429'da otomatik döner).")
+            TextButton(onClick = {
+                balLoading = true
+                vm.fetchProviderBalances(forceRefresh = true) { balances = it; balLoading = false }
+            }) { Text(if (balLoading) "…" else "Yenile", style = Mono.tiny) }
+        }
+        balances.forEach { b ->
+            val poolCount = com.suarez.coder.llm.CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size
+            val badge = when {
+                b.lowBalance -> coder.warn
+                b.live -> coder.cacheGood
+                else -> coder.muted
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
+                    Text(b.provider.label + if (poolCount > 1) " ($poolCount× havuz)" else "", style = Mono.small)
+                }
+                Text(b.label, style = Mono.tiny, color = if (b.lowBalance) coder.warn else coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
 
     Group {
         Title("Varsayılan yapay zekâ", "Mimar Modu kapalıyken tek model ajanın sağlayıcısı.")
@@ -1044,6 +1076,9 @@ private fun ExecutionPage(vm: ChatViewModel) {
         }
         SwitchSetting("Görsel QA", "Önizleme artifact'larını denetler", s.visualQa) { s.visualQa = it }
         SwitchSetting("Karşıt eleştirmen", "Merge öncesi farklı model ailesi", s.adversarialCritic) { s.adversarialCritic = it }
+        SwitchSetting("Mağaza Uyumluluk Kapısı", "Merge öncesi Play Store / App Store BLOCKER denetimi", s.storeComplianceGate) {
+            s.storeComplianceGate = it; vm.refreshSettings()
+        }
     }
 }
 

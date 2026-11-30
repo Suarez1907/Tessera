@@ -293,6 +293,11 @@ class Settings(context: Context) {
         get() = str("last_webhook_event")
         set(v) = put("last_webhook_event", v)
 
+    /** Mağaza Uyumluluk Kapısı: Play Store / App Store denetimi BLOCKER verirse merge/yayını durdurur. */
+    var storeComplianceGate: Boolean
+        get() = bool("store_compliance_gate", false)
+        set(v) = putBool("store_compliance_gate", v)
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

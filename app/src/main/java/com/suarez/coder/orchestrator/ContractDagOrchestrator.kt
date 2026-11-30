@@ -20,6 +20,7 @@ class ContractDagOrchestrator(
     /** Set by the runner. Null means the cache has not been measured and steps keep their normal pace. */
     var cacheTracker: com.suarez.coder.cost.CacheTtlTracker? = null
     var cacheProvider: String = "gemini"
+    var repairLadder: com.suarez.coder.repair.SelfHealingLadder? = null
     val maxConcurrency: Int = maxConcurrency.coerceIn(1, 3)
 
     /** Refuses every attempt to point the run at another architect. */
@@ -145,7 +146,17 @@ class ContractDagOrchestrator(
                 errors += "sıralı moda düşüldü"
             }
         }
-        val validation = if (pending.isEmpty()) validate(tx) else listOf("tamamlanmadı")
+        var validation = if (pending.isEmpty()) validate(tx) else listOf("tamamlanmadı")
+        if (validation.isNotEmpty() && pending.isEmpty() && repairLadder != null) {
+            val fileMap = tx.edits().associate { it.path to (it.after ?: it.before.orEmpty()) }
+            val healed = runCatching {
+                repairLadder?.heal(validation.joinToString("\n"), fileMap, architectModelId)
+            }.getOrNull()
+            if (healed != null && healed.resolved) {
+                healed.staged.edits().forEach { e -> tx.stage(e.path, e.before, e.after) }
+                validation = validate(tx)
+            }
+        }
         if (validation.isNotEmpty()) errors += validation
         val committed = pending.isEmpty() && validation.isEmpty() && errors.none { it.startsWith("durdu") }
         if (!committed) tx.clear()

@@ -29,14 +29,19 @@ POST   /v1/browser
 The container is the isolation boundary. GRADLE_USER_HOME stays on a volume so the
 Gradle daemon outlives a single job. Persistent worktrees preserve incremental build caches.
 """
+import base64
+import html
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -325,7 +330,7 @@ def health(authorization: str | None = Header(default=None)):
             "lsp_active": lsp_active,
             "webhook_events": ev_count,
             "autofix_active": sum(1 for v in AUTO_FIX_JOBS.values() if v.get("status") == "running"),
-            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix"],
+            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix", "fetch_md"],
         })
     return base
 
@@ -1370,6 +1375,96 @@ def _run_autofix_worker(fix_id: str, payload: dict) -> None:
     finally:
         if wt_path:
             destroy_worktree(wt_id)
+
+
+def _is_unsafe_fetch_url(url: str) -> str | None:
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except Exception:
+        return "geçersiz URL"
+    if parsed.scheme not in ("http", "https"):
+        return "yalnızca http/https URL'leri desteklenir"
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "metadata.google.internal") or host.endswith(".local"):
+        return f"yerel/metadata hedef engellendi: {host}"
+    try:
+        ip_str = socket.gethostbyname(host)
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            return f"özel/yerel IP adresine erişim engellendi: {ip_str}"
+    except Exception:
+        pass
+    return None
+
+
+def _html_to_markdown(raw_html: str) -> str:
+    try:
+        import html2text  # type: ignore
+        h = html2text.HTML2Text()
+        h.ignore_links = False
+        h.body_width = 0
+        return h.handle(raw_html).strip()
+    except Exception:
+        pass
+    cleaned = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", "", raw_html)
+    cleaned = re.sub(r"(?i)<h([1-4])[^>]*>(.*?)</h\1>", lambda m: f"\n{'#' * int(m.group(1))} {m.group(2)}\n", cleaned)
+    cleaned = re.sub(r"(?i)<li[^>]*>\s*", "\n- ", cleaned)
+    cleaned = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>", "\n", cleaned)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = html.unescape(cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+@app.post("/v1/fetch_md")
+def fetch_markdown(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    url = str(payload.get("url") or "").strip()
+    err = _is_unsafe_fetch_url(url)
+    if err:
+        raise HTTPException(status_code=400, detail=f"SSRF koruması: {err}")
+    max_bytes = 2 * 1024 * 1024
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Coder-FetchMD/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            raw = r.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raw = raw[:max_bytes]
+        text = raw.decode("utf-8", errors="replace")
+        md = _html_to_markdown(text) if ("html" in ctype or "<html" in text[:400].lower()) else text
+        return {"ok": True, "url": url, "markdown": md[:30_000]}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"fetch_md hatası: {str(exc)[:200]}")
+
+
+@app.post("/v1/convert_md")
+def convert_markdown(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    filename = str(payload.get("filename") or "doc.txt").strip()
+    content = str(payload.get("content") or "")
+    is_b64 = bool(payload.get("is_base64", False))
+    raw_bytes = base64.b64decode(content) if is_b64 else content.encode("utf-8", errors="replace")
+    if len(raw_bytes) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="dosya sınırı (4MB) aşıldı")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in (".html", ".htm"):
+        md = _html_to_markdown(raw_bytes.decode("utf-8", errors="replace"))
+    elif ext == ".pdf" and shutil.which("pdftotext"):
+        tmp_pdf = os.path.join(WORK, f"conv-{uuid.uuid4().hex[:8]}.pdf")
+        try:
+            with open(tmp_pdf, "wb") as fh:
+                fh.write(raw_bytes)
+            p = subprocess.run(["pdftotext", tmp_pdf, "-"], capture_output=True, text=True, timeout=20)
+            md = p.stdout.strip()
+        finally:
+            if os.path.exists(tmp_pdf):
+                os.remove(tmp_pdf)
+    else:
+        md = raw_bytes.decode("utf-8", errors="replace")
+    return {"ok": True, "filename": filename, "markdown": md[:30_000]}
 
 
 @app.post("/v1/autonomous/fix")

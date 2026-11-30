@@ -119,6 +119,26 @@ internal class CommitGuards(private val agent: Agent) {
         }
     }
 
+    /** Küçük/hızlı modellerin test assertion'larını zayıflatmasını veya silmesini commit öncesi engeller ($0). */
+    internal fun testIntegrity(changes: List<Triple<String, String?, String?>>) {
+        if (agent.isEvolutionSession || changes.isEmpty()) return
+        val explicitTestEdit = agent.activeUserGoal.contains("test", ignoreCase = true) ||
+            agent.activeUserGoal.contains("assertion", ignoreCase = true)
+        val res = com.suarez.coder.evolution.TestIntegrityGuard(userExplicitlyRequested = explicitTestEdit).check(changes)
+        if (!res.blocked) return
+        agent.liveHistory?.add(ChatMessage.Notice("Test Bütünlüğü Koruyucusu commit'i durdurdu", res.message, isError = true))
+        throw com.suarez.coder.tools.ToolException(res.message)
+    }
+
+    /** İmza/yapıcı değişikliklerinde varsayılan değer yoksa güncellenmemiş çağrı noktalarını yakalar ($0). */
+    internal fun impactRadius(changes: List<Triple<String, String?, String?>>) {
+        if (agent.isEvolutionSession || changes.isEmpty()) return
+        val res = com.suarez.coder.evolution.ImpactRadiusGuard(tools.symbolIndex, tools.dependencyGraph).check(changes)
+        if (!res.blocked) return
+        agent.liveHistory?.add(ChatMessage.Notice("Etki Yarıçapı Koruyucusu commit'i durdurdu", res.message, isError = true))
+        throw com.suarez.coder.tools.ToolException(res.message)
+    }
+
     /** Evolution v2: executes $0 deterministic compiled guards synthesized from failure genomes & lessons. */
     internal suspend fun compiledGuards(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (!settings.evoV2Enabled || !settings.compiledGuardsEnabled || agent.isEvolutionSession) return

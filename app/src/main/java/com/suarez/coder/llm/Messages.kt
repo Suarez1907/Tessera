@@ -106,6 +106,8 @@ data class CallOptions(
     val reasoningMaxTokens: Int? = null,
     /** Whether to allow parallel tool calls on OpenAI-compatible endpoints; null = omit. */
     val parallelToolCalls: Boolean? = null,
+    /** Anthropic prompt cache TTL ("5m" or "1h"); null defaults to "5m" ephemeral. */
+    val cacheTtl: String? = null,
 )
 
 data class LlmResponse(

@@ -26,6 +26,7 @@ internal class AgentPrompts(private val agent: Agent) {
             (context.refOverride ?: settings.defaultBranch).takeIf { it.isNotBlank() }?.let { appendLine("Default branch: $it.") }
             if (settings.customInstructions.isNotBlank()) appendLine("User instructions: ${settings.customInstructions}")
             appendLine(com.suarez.coder.security.Guard.INJECTION_RULE)
+            appendLine(com.suarez.coder.security.UntrustedDataBoundary.TRUST_RULE)
             // Rules the self-improvement manager adopted after they won an exam (rarely changes: stays cacheable).
             agent.policyText?.invoke()?.takeIf { it.isNotBlank() }?.let { appendLine("Learned working rules:\n$it") }
             // Progressive disclosure: only one line per skill here; the body comes from load_skill.
@@ -46,18 +47,29 @@ internal class AgentPrompts(private val agent: Agent) {
         "build/test commands, pitfalls). If it is missing and you make a substantial change, create it; when a change alters " +
         "architecture, conventions or build steps, update it in the same commit."
 
+    /** Frontier sınıfı güçlü modellerde tekrar eden el-tutma metnini kısaltarak girdi tokenından tasarruf eder (oturum boyu sabit). */
+    internal fun isFrontierProfile(): Boolean {
+        val model = (if (settings.architectMode) settings.architectModel else settings.modelFor(settings.provider)).lowercase()
+        val preset = com.suarez.coder.llm.ModelPresetRegistry.resolve(model)
+        val highCap = preset.contextWindow >= 180_000 && !model.contains("flash-lite") && !model.contains("mini") && !model.contains("nano")
+        return highCap && !settings.freeOnlyMode
+    }
+
     fun agentSystem() = buildString {
-        append(header()).append('\n').append(tokenRules).append('\n')
+        append(header()).append('\n')
+        if (isFrontierProfile()) {
+            // Yalın Frontier Profili: gereksiz el-tutma metni olmadan düşük token maliyeti
+            appendLine("Mode: Frontier concise. Use SEARCH/REPLACE diffs for edits, batch parallel reads, verify callers before signature changes, and cite only verified outputs.")
+        } else {
+            append(tokenRules).append('\n')
+            appendLine(section(PromptSections.WORKFLOW))
+        }
         if (settings.terseMode) appendLine(terseCode)
-        appendLine(section(PromptSections.WORKFLOW))
-        if (settings.projectNotes) appendLine(notesRule)
-        if (settings.todoList) appendLine("Task list: for work with 3 or more steps, call update_todos first with the steps, keep exactly one " +
-            "item in_progress, and send the full updated list as you finish each step. Skip it for one-step work.")
-        appendLine("Impact: before changing a function/class signature, name or behavior, call find_references and update every caller in the same commit.")
-        if (settings.docsLookup) appendLine("Library APIs: when you are not sure an API exists in the version the project uses (see DEPENDENCIES), " +
-            "or a build error points at a library call, call fetch_live_docs before writing the code. " +
-            "Fetched documentation stays in the tool result, not in this prefix.")
-        if (settings.semanticSearch && tools.semantic != null && settings.geminiKey.isNotBlank()) appendLine("Finding code: if you do not know which file holds something, use semantic_search (by meaning) before reading files one by one.")
+        if (settings.projectNotes && !isFrontierProfile()) appendLine(notesRule)
+        if (settings.todoList) appendLine("Task list: for 3+ step work, update_todos keeps one active item in_progress.")
+        appendLine("Impact: before changing a public signature or name, call find_references and update all callers in the same commit.")
+        if (settings.docsLookup) appendLine("Library APIs: call fetch_live_docs before using unfamiliar library APIs.")
+        if (settings.semanticSearch && tools.semantic != null && settings.geminiKey.isNotBlank()) appendLine("Finding code: use semantic_search when location is unknown.")
         agent.implementerTactic?.let { appendLine(it) }
     }
 

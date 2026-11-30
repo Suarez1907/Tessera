@@ -86,7 +86,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     }
     /** Faz 7A — Refleks kataloğu sağlayıcısı (aktif refleksleri $0 LLM-öncesi çalıştırır). */
     var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
-    /** Çalışma anında kullanıcıdan gelen canlı yönlendirme kuyruğu (Mid-Run Steering). */
+    /** Ana sohbet kullanıcısının mevcut görev özeti (PinnedGoalAnchor ve TestIntegrityGuard için). */
+    internal var activeUserGoal: String = ""
+    private val runCompletedSteps = ArrayList<String>()
+    private val goalAnchor = com.suarez.coder.evolution.PinnedGoalAnchor()
+    internal val speculativeStack by lazy {
+        filesDir?.let { com.suarez.coder.evolution.SpeculativeCheckpointStack(java.io.File(it, "speculative"), tools) }
+    }
+    private var successfulTurnCount = 0
+    private val lastCheckpointByBranch = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val steerQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
     init {
@@ -136,13 +144,23 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.preCommit = { repo, branch, changes ->
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
+            guards.testIntegrity(changes)
+            guards.impactRadius(changes)
             guards.architecturalImmunity(changes)
             guards.compiledGuards(repo, branch, changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
             guards.proofGate(repo, branch, changes)
         }
-        tools.beforeWrite = { repo, branch -> guards.checkpoint(repo, branch) }
+        tools.beforeWrite = { repo, branch ->
+            guards.checkpoint(repo, branch)
+            speculativeStack?.let { st ->
+                val activePaths = tools.readGate.readPaths().toList().take(8)
+                if (activePaths.isNotEmpty()) {
+                    lastCheckpointByBranch["$repo@$branch"] = st.push(activePaths, errorsBefore = 0)
+                }
+            }
+        }
         tools.afterCommit = { repo, result, paths, newFiles ->
             runCatching { foresight.recordCommit(repo, result, paths, newFiles) }
             // SkillsSync: a committed .coder/skills/* file makes the repo skill cache stale and tells the agent how to
@@ -428,14 +446,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         com.suarez.coder.cost.CacheTtlTracker.label(hitPercent, cacheTtl.view(cacheProviderKey(), now))
     fun mainRef() = if (settings.architectMode) architectRef() else singleRef()
 
-    fun client(ref: ModelRef): LlmClient {
+    private fun activeKeyFor(provider: Provider): String =
+        com.suarez.coder.llm.CredentialPoolManager.pickKey(provider, settings.keyFor(provider))
+
+    fun client(ref: ModelRef, explicitKey: String? = null): LlmClient {
         val preset = if (settings.modelPresetsEnabled) settings.presetFor(ref.model) else null
+        val key = explicitKey ?: activeKeyFor(ref.provider)
         return when (ref.provider) {
-            Provider.GEMINI -> GeminiClient(settings.geminiKey, ref.model)
+            Provider.GEMINI -> GeminiClient(key, ref.model)
             Provider.DEEPSEEK -> OpenAiCompatClient(
                 "DeepSeek",
                 settings.deepseekBaseUrl,
-                settings.deepseekKey,
+                key,
                 ref.model,
                 reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
                 json = preset?.supportsStrictJson ?: true,
@@ -445,7 +467,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 OpenAiCompatClient(
                     "OpenRouter",
                     OpenRouterCatalog.BASE_URL,
-                    settings.openrouterKey,
+                    key,
                     ref.model,
                     vision = meta?.vision == true,
                     reasoning = meta?.reasoning ?: (preset != null && preset.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE),
@@ -456,14 +478,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 )
             }
             Provider.ANTHROPIC -> AnthropicClient(
-                apiKey = settings.anthropicKey,
+                apiKey = key,
                 model = ref.model,
                 baseUrl = settings.anthropicBaseUrl,
             )
             Provider.QWEN -> OpenAiCompatClient(
                 "Qwen",
                 settings.qwenBaseUrl,
-                settings.qwenKey,
+                key,
                 ref.model,
                 reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
                 json = preset?.supportsStrictJson ?: true,
@@ -750,8 +772,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runCatching {
             val allSkills = tools.skills?.all(tools.activeRepo()).orEmpty()
             if (allSkills.isNotEmpty()) {
-                val top = com.suarez.coder.skills.SkillRanker.topForContext(
+                val pruned = com.suarez.coder.skills.ProactiveSkillNudger.pruneRedundantSkills(
                     skills = allSkills,
+                    repoName = context.repo,
+                    files = settings.contextFiles,
+                    dependencies = deps,
+                    maxCount = 20,
+                )
+                val top = com.suarez.coder.skills.SkillRanker.topForContext(
+                    skills = pruned,
                     repoName = context.repo,
                     files = settings.contextFiles,
                     dependencies = deps,
@@ -912,9 +941,25 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         } else learned
         beforeCall?.invoke()
         checkBudget(history, ui)
-        val client = client(ref)
+        val chosenKey = activeKeyFor(ref.provider)
+        var client = client(ref, chosenKey)
         val prefix = stable?.let { listOf(ChatMessage.User(it), ChatMessage.Assistant(STABLE_ACK)) } ?: emptyList()
         val full = prefix + messages
+        val dynamicThinking = thinking ?: com.suarez.coder.cost.FrontierHarnessOptimizer.selectPerTurnEffort(
+            provider = ref.provider,
+            modelId = ref.model,
+            userConfiguredThinking = settings.thinkingLevel,
+            isEscalation = role == "escalation",
+            complexityScore = lastComplexity,
+            readOnlyStep = role in setOf("router", "decision", "summary", "review"),
+        )
+        val chosenTtl = if (ref.provider == Provider.ANTHROPIC) {
+            com.suarez.coder.cost.FrontierHarnessOptimizer.chooseAnthropicCacheTtl(
+                prefixTokens = ((system.length + (stable?.length ?: 0)) / 4).toLong(),
+                expectedMinutesIdleBetweenTurns = if (unattended || isEvolutionSession) 6.0 else 2.0,
+                expectedRemainingHits = settings.maxSteps.coerceAtMost(8),
+            )
+        } else null
         // Background work (self-improvement, queue) may wait: it uses Flex (half price) when enabled.
         val background = (isEvolutionSession || unattended)
         val flex = (settings.economyMode || (settings.backgroundFlex && background)) && ref.provider == Provider.GEMINI && role != "router" && !flexDisabledForRun
@@ -938,14 +983,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             )
         } else null
         var opts = CallOptions(
-            thinkingLevel = thinking?.takeIf { it != "minimal" },
+            thinkingLevel = dynamicThinking.takeIf { it != "minimal" },
             maxOutputTokens = maxOut,
-            minimalThinking = thinking == "minimal",
+            minimalThinking = dynamicThinking == "minimal",
             serviceTier = tier,
             jsonMode = jsonMode,
             temperature = temperature,
             watchdog = dog,
             priceSort = economic.supported && economic.priceSort,
+            cacheTtl = chosenTtl,
         )
         var send = full
         if (useCache && client is GeminiClient) {
@@ -967,6 +1013,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         suspend fun once(o: CallOptions): com.suarez.coder.llm.LlmResponse {
             return try {
                 client.complete(system, if (o.cachedContent != null) send else full, toolSpecs, o)
+            } catch (e: com.suarez.coder.llm.LlmException) {
+                val msg = e.message.orEmpty()
+                val code = when { "429" in msg -> 429; "402" in msg -> 402; else -> 0 }
+                val rawKeys = settings.keyFor(ref.provider)
+                if (code != 0 && com.suarez.coder.llm.CredentialPoolManager.parseKeys(rawKeys).size > 1) {
+                    com.suarez.coder.llm.CredentialPoolManager.reportQuotaOrRateLimit(ref.provider, chosenKey, code)
+                    val nextKey = activeKeyFor(ref.provider)
+                    if (nextKey.isNotBlank() && nextKey != chosenKey) {
+                        client = client(ref, nextKey)
+                        return client.complete(system, if (o.cachedContent != null) send else full, toolSpecs, o)
+                    }
+                }
+                throw e
             } catch (e: CacheRejectedException) {
                 cache.invalidate()
                 client.complete(system, full, toolSpecs, o.copy(cachedContent = null))
@@ -1179,6 +1238,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.readGate.reset()
         tools.resetDiscoveredGroups()
         steerQueue.clear()
+        runCompletedSteps.clear()
+        activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
+            ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
         tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
@@ -1355,6 +1417,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             }
         } finally {
             warm?.cancel()
+            if (!isEvolutionSession) {
+                successfulTurnCount++
+                val nudge = com.suarez.coder.skills.ProactiveSkillNudger.evaluateTurn(
+                    totalSuccessfulTurns = successfulTurnCount,
+                    resolvedCriticalFailure = runCompletedSteps.any { it.contains("CI geçti") },
+                    requestSummary = activeUserGoal,
+                )
+                if (nudge.shouldSuggest) {
+                    history += ChatMessage.Notice("💡 Beceri Önerisi (${nudge.reason})", nudge.promptHint)
+                }
+            }
             liveHistory = null
             liveUi = null
             usageSummary(history, start)?.let { history += it }
@@ -1758,15 +1831,48 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val pace = com.suarez.coder.cost.FinOpsArbitrageEngine.pace(cacheTtl, cacheProviderKey())
             val tail = if (pace.preferCompactAndTurn0) minOf(settings.compactTailChars, 24_000) else settings.compactTailChars
             HistoryPruner.checkpointIndex(history, settings.keepTurns, tail)?.let { idx ->
-                history.add(idx, ChatMessage.CompactMark)
-                snapshots.clear()
-                history += ChatMessage.Notice("🗜 Geçmiş toplu sıkıştırıldı; önbellek bu adımda bir kez yenilenecek.")
-                maybeSummarize(history, ui)
-                ui.update()
+                val curChars = HistoryPruner.charSize(history)
+                val econ = com.suarez.coder.cost.FrontierHarnessOptimizer.evaluatePruneEconomics(
+                    prefixTokens = ((system.length + (snapshots[stableKind]?.length ?: 0)) / 4).toLong(),
+                    evictableTokens = ((curChars - tail).coerceAtLeast(0) / 4).toLong(),
+                    remainingTurns = (settings.maxSteps - step).coerceAtLeast(1),
+                    inputPricePerMillionUsd = price(cur.model).input,
+                    hardCapReached = curChars >= tail * 2,
+                )
+                if (econ.shouldPrune) {
+                    history.add(idx, ChatMessage.CompactMark)
+                    snapshots.clear()
+                    history += ChatMessage.Notice("🗜 Geçmiş toplu sıkıştırıldı (${econ.reason}); önbellek bu adımda bir kez yenilenecek.")
+                    maybeSummarize(history, ui)
+                    ui.update()
+                }
             }
             val stable = stableKind?.let { stableContext(it, history, ui) }
             val prepared = HistoryPruner.prepare(history, settings.keepTurns)
-            val compressed = if (settings.forensicDiffEnabled) com.suarez.coder.context.TokenBudgetCompressor.compress(prepared.messages) else prepared.messages
+            val compressedRaw = if (settings.forensicDiffEnabled) com.suarez.coder.context.TokenBudgetCompressor.compress(prepared.messages) else prepared.messages
+            val smallMode = when {
+                settings.freeOnlyMode || cur.model.contains(":free") -> com.suarez.coder.evolution.PinnedGoalAnchor.Mode.FREE_AGENT
+                cur.model.contains("flash-lite") || cur.model.contains("mini") || cur.model.contains("nano") -> com.suarez.coder.evolution.PinnedGoalAnchor.Mode.FAST_SMALL
+                else -> com.suarez.coder.evolution.PinnedGoalAnchor.Mode.OTHER
+            }
+            val compressed = if (goalAnchor.applies(smallMode) && activeUserGoal.isNotBlank()) {
+                val lastIdx = compressedRaw.indexOfLast { it is ChatMessage.User }
+                if (lastIdx >= 0) {
+                    compressedRaw.mapIndexed { idx, m ->
+                        if (idx == lastIdx && m is ChatMessage.User) {
+                            m.copy(
+                                text = goalAnchor.apply(
+                                    m.text,
+                                    smallMode,
+                                    activeUserGoal,
+                                    runCompletedSteps.takeLast(3).joinToString("; ").ifBlank { "Başlangıç" },
+                                    "Mevcut hatayı çöz ve doğrula",
+                                ),
+                            )
+                        } else m
+                    }
+                } else compressedRaw
+            } else compressedRaw
             val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
             val reply = try {
                 callModel(history, compressed, cur, role, system, stepSpecs, ui, maxOut = maxOut, thinking = think, stable = stable)
@@ -1838,7 +1944,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 if (call.name == "ci_wait" && !result.isError) {
                     val (r2, next) = ciController.afterCi(call, result, ci, cur, history, ui)
                     result = r2
-                    if (ci.lastFailed) raiseThinking("kırmızı CI")
+                    if (ci.lastFailed) {
+                        raiseThinking("kırmızı CI")
+                        val key = "${tools.activeRepo()}@${context.ref ?: settings.defaultBranch}"
+                        lastCheckpointByBranch[key]?.let { cpId ->
+                            val rb = speculativeStack?.checkAndRollback(cpId, errorsAfter = 1)
+                            if (rb != null && rb.rolledBack) {
+                                history += ChatMessage.Notice("⏪ SpeculativeCheckpointStack: ${rb.message}")
+                            }
+                        }
+                    } else {
+                        runCompletedSteps += "CI geçti"
+                    }
                     if (next == null) {
                         history += result
                         calls.drop(i + 1).forEach { history += ChatMessage.ToolResult(it.id, it.name, "İptal edildi: kullanıcı durdurdu.", true) }
@@ -1846,6 +1963,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         return null
                     }
                     cur = next
+                } else if (!result.isError && call.name in setOf("github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
+                    runCompletedSteps += "${call.name} uygulandı"
                 }
                 if (ci.pendingSig != null && !result.isError && call.name in setOf("github_apply_diff", "github_write_files")) {
                     ci.fixes += (call.args.optString("message").ifBlank { "değişiklik" }) + " [" +
@@ -1865,6 +1984,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 consecutiveFailures = if (result.isError && !rejected) consecutiveFailures + 1 else 0
                 if (consecutiveFailures >= 2) raiseThinking("üst üste hata")
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && !isEvolutionSession) {
+                    // Önce SelfHealingLadder ile kademeli onarım + gerekirse Kilitli Mimar devralması (EscalationPacket + high-think)
+                    if (filesDir != null) {
+                        val packetErr = "Hedef: $activeUserGoal\nSon hata:\n${result.content.take(1_500)}"
+                        val healed = runCatching { healWithLadder(packetErr, emptyMap(), history, ui) }.getOrNull()
+                        if (healed != null && healed.resolved) {
+                            history += ChatMessage.Notice("🪜 ${healed.timelineNotice()}")
+                            consecutiveFailures = 0
+                            ui.update()
+                        }
+                    }
                     // Climb the user's model chain before asking.
                     Escalation.next(escalationChain(), cur)?.let { up ->
                         history += ChatMessage.Notice("$MAX_CONSECUTIVE_FAILURES başarısız deneme: daha güçlü modele geçiliyor (${up.model})")
@@ -2183,6 +2312,60 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val commitRes = tools.verifyAndCommitBatch(repo, branch, base, message, staged, mergedBefores)
         return "[Paralel Swarm · ${workerOuts.size} işçi · ${staged.size} dosya birleştirildi]\n" +
             workerSummaries.joinToString("\n") + "\n$commitRes"
+    }
+
+    /**
+     * SelfHealingLadder canlı bağlantısı: Kademe 0 ($0 deterministik) → Kademe 1 (ücretsiz aday) →
+     * Kademe 2 (uygulayıcı) → Kademe 3 (kesinlikle kullanıcının kilitli Mimar'ı + EscalationPacket + `high` düşünme).
+     */
+    suspend fun healWithLadder(
+        errorLog: String,
+        files: Map<String, String>,
+        history: MutableList<ChatMessage> = liveHistory ?: ArrayList(),
+        ui: AgentUi = liveUi ?: NoUi,
+    ): com.suarez.coder.repair.SelfHealingLadder.HealingResult {
+        val arch = architectRef()
+        val ladder = com.suarez.coder.repair.SelfHealingLadder(
+            tier3LockedArchitect = { lockedId, err, targetFiles ->
+                val lockedRef = ModelRef.parse(lockedId) ?: arch
+                val packet = buildString {
+                    appendLine("[ESCALATION PACKET]")
+                    appendLine("Asıl Hedef: ${activeUserGoal.ifBlank { "-" }}")
+                    appendLine("Hata / Stderr:\n${err.take(2_500)}")
+                    if (targetFiles.isNotEmpty()) {
+                        appendLine("Dosyalar:")
+                        targetFiles.entries.take(4).forEach { (p, body) ->
+                            appendLine("### $p\n${body.take(1_500)}")
+                        }
+                    }
+                }
+                val scratch = ArrayList<ChatMessage>()
+                val reply = runCatching {
+                    callModel(
+                        history = history,
+                        messages = scratch + ChatMessage.User(packet),
+                        ref = lockedRef,
+                        role = "architect",
+                        system = "Kilitli Mimar olarak hata kök nedenini teşhis et. Yalnızca {\"path\":\"updated content\"} JSON nesnesi veya net çözüm üret.",
+                        toolSpecs = emptyList(),
+                        ui = ui,
+                        useCache = false,
+                        maxOut = settings.maxOutEditor,
+                        thinking = "high",
+                    )
+                }.getOrNull()
+                val raw = reply?.text?.trim().orEmpty()
+                val updated = runCatching {
+                    val obj = JSONObject(raw.substringAfter('{', "").let { "{$it" }.substringBeforeLast('}', "") + "}")
+                    buildMap<String, String> { obj.keys().forEach { k -> put(k, obj.optString(k)) } }
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                updated to 0.0
+            },
+        )
+        val repo = tools.activeRepo()
+        val branch = context.ref ?: settings.defaultBranch
+        val invariants = runCatching { guards.invariantsForRepo(repo, branch) }.getOrDefault(emptyList())
+        return ladder.heal(errorLog, files, lockedArchitectModelId = arch.key, invariants = invariants)
     }
 
     /** Sends a tiny request to a model and reports latency or the error, to diagnose hangs and wrong settings. */

@@ -1,5 +1,8 @@
 package com.suarez.coder.bots
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.UUID
 
@@ -21,6 +24,9 @@ data class MailMessage(
  * [ack] idempotent and lets [inbox] return only the messages that are still unacked.
  */
 class DurableMailbox(private val file: File) {
+
+    private val _stream = MutableStateFlow(fold())
+    val stream: StateFlow<List<MailMessage>> = _stream.asStateFlow()
 
     @Synchronized
     fun post(toBotId: String, fromBotId: String, body: String, missionId: String = ""): MailMessage {
@@ -108,5 +114,6 @@ class DurableMailbox(private val file: File) {
             file.parentFile?.mkdirs()
             file.appendText(BotJson.encode(record) + "\n")
         }
+        _stream.value = fold()
     }
 }
