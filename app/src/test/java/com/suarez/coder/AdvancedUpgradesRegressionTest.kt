@@ -469,4 +469,217 @@ class AdvancedUpgradesRegressionTest {
         assertTrue(refOut.contains("VPS SSD"))
         assertTrue(refOut.contains("src/Main.kt:1"))
     }
+
+    @Test
+    fun lspQueryAndVpsVisualQaRouteThroughHotSandbox() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            defaultRepo = "me/app"
+            lazyToolSchemas = true
+        }
+        val pathsSeen = mutableListOf<String>()
+        val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            sandboxHttpFactory = {
+                SandboxHttp { _, url, _, _, _ ->
+                    pathsSeen += url.substringAfter("sandbox.example")
+                    when {
+                        url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                        url.endsWith("/v1/lsp/query") -> SandboxResponse(
+                            200,
+                            """{"ok":true,"action":"definition","language":"kotlin","output":"app/Main.kt:12:5 fun greet()"}""",
+                            18,
+                        )
+                        url.endsWith("/v1/qa/visual") -> SandboxResponse(
+                            200,
+                            """{"ok":true,"elapsed_ms":420,"log":"1 screenshot verified","screenshots":[{"name":"home.png","bytes":2048,"artifact":"/v1/artifacts/qa/home.png"}]}""",
+                            420,
+                        )
+                        else -> SandboxResponse(404, "{}")
+                    }
+                }
+            }
+        }
+        registry.execute(ToolCall("d1", "discover_tools", JSONObject().put("query", "lsp")))
+        assertTrue("lsp_query" in registry.activeSpecs(writer = true).map { it.name })
+        val lspOut = registry.execute(
+            ToolCall(
+                "l1",
+                "lsp_query",
+                JSONObject().put("repo", "me/app").put("path", "app/Main.kt").put("line", 4).put("character", 2).put("action", "definition"),
+            ),
+        )
+        assertTrue(lspOut.contains("VPS LSP"))
+        assertTrue(lspOut.contains("app/Main.kt:12:5"))
+
+        val qaOut = registry.execute(ToolCall("q1", "vps_visual_qa", JSONObject().put("repo", "me/app").put("test_filter", "HomeScreenTest")))
+        assertTrue(qaOut.contains("VPS Visual QA"))
+        assertTrue(qaOut.contains("home.png"))
+        assertTrue(pathsSeen.any { it.endsWith("/v1/lsp/query") })
+        assertTrue(pathsSeen.any { it.endsWith("/v1/qa/visual") })
+    }
+
+    @Test
+    fun batchWorkflowScriptValidatesBeforeAtomicCommitAndBlocksBrokenSyntax() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            githubToken = "ghp_test"
+            defaultRepo = "me/app"
+            defaultBranch = "main"
+        }
+        val badScriptRegistry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            sandboxHttpFactory = {
+                SandboxHttp { _, url, _, _, _ ->
+                    when {
+                        url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                        url.endsWith("/v1/files") -> SandboxResponse(200, """{"ok":true,"files":{"src/A.kt":"fun a() = 1"}}""", 3)
+                        url.endsWith("/v1/workflow") -> SandboxResponse(
+                            200,
+                            """{"ok":true,"elapsed_ms":35,"stdout":"edited 1 file","modified_files":{"src/A.kt":"fun a() { broken"}}""",
+                            35,
+                        )
+                        else -> SandboxResponse(404, "{}")
+                    }
+                }
+            }
+        }
+        var caughtBlocked = false
+        try {
+            badScriptRegistry.execute(
+                ToolCall(
+                    "w1",
+                    "run_batch_script",
+                    JSONObject().put("repo", "me/app").put("branch", "main").put("message", "refactor").put("script", "pass"),
+                ),
+            )
+        } catch (e: ToolException) {
+            caughtBlocked = e.message.orEmpty().contains("yerel kontrolden geçemedi")
+        }
+        assertTrue("Balanced-brace validator must block broken batch edit before GitHub commit", caughtBlocked)
+    }
+
+    @Test
+    fun worktreeTournamentSelectsPassingMinimalConsensusPatchAndCleansWorktrees() = runBlocking {
+        val cleaned = mutableListOf<String>()
+        val outcome = com.suarez.coder.agent.WorktreeTournament.evaluateAndSelect(
+            candidates = listOf(
+                com.suarez.coder.agent.WorktreeTournament.PatchCandidate(
+                    "broken-brace",
+                    mapOf("src/App.kt" to "package p\nfun f() {\n"),
+                ),
+                com.suarez.coder.agent.WorktreeTournament.PatchCandidate(
+                    "verbose-pass",
+                    mapOf("src/App.kt" to "package p\nfun f() = 1\nfun extra1() = 2\nfun extra2() = 3\n"),
+                ),
+                com.suarez.coder.agent.WorktreeTournament.PatchCandidate(
+                    "minimal-pass-a",
+                    mapOf("src/App.kt" to "package p\nfun f() = 1\n"),
+                ),
+                com.suarez.coder.agent.WorktreeTournament.PatchCandidate(
+                    "minimal-pass-b",
+                    mapOf("src/App.kt" to "package p\nfun f()=1\n"),
+                ),
+            ),
+            beforeFiles = mapOf("src/App.kt" to "package p\nfun f() = 0\n"),
+            vpsVerifier = { suffix, _ ->
+                cleaned += suffix
+                true
+            },
+        )
+        assertTrue(outcome.winner.passes)
+        assertEquals(2, outcome.winner.votes)
+        assertTrue(outcome.winner.label.startsWith("minimal-pass"))
+        assertEquals(3, cleaned.size) // broken-brace failed local validation so VPS check was skipped
+        assertFalse(outcome.ranked.last().passes)
+    }
+
+    @Test
+    fun midRunSteeringQueueInjectsLiveInstructionAndWebhookEventsParseCleanly() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+        }
+        val agent = Agent(settings, tmp.newFolder("agent-steer"))
+        agent.steer("Mevcut testi bozma")
+        agent.steer("Sadece Compose katmanını güncelle")
+        val drained = agent.drainSteers()
+        assertEquals(listOf("Mevcut testi bozma", "Sadece Compose katmanını güncelle"), drained)
+        assertTrue(agent.drainSteers().isEmpty())
+
+        val backend = HotSandboxBackend(
+            baseUrl = "https://sandbox.example",
+            token = "tok",
+            http = SandboxHttp { _, url, _, _, _ ->
+                when {
+                    url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                    url.contains("/v1/events") -> SandboxResponse(
+                        200,
+                        """{"ok":true,"events":[{"summary":"CI failed on me/app (main): Build #42"}]}""",
+                        5,
+                    )
+                    else -> SandboxResponse(404, "{}")
+                }
+            },
+            fallback = com.suarez.coder.execution.GitHubActionsBackend(),
+        )
+        val events = backend.fetchWebhookEvents(10)
+        assertEquals(listOf("CI failed on me/app (main): Build #42"), events)
+    }
+
+    @Test
+    fun goldenEvalHarnessComputesCostToGreenAndDetectsRegressions() {
+        fun trace(
+            id: String,
+            req: String,
+            cost: Double,
+            turns: Int,
+            firstTurn: Boolean = true,
+            ciFail: Int = 0,
+            diffErr: Int = 0,
+        ) = SessionTrace(
+            id = id,
+            sessionId = "s-$id",
+            repo = "me/app",
+            at = 1_700_000_000_000L,
+            request = req,
+            modelsUsed = listOf("gemini-2.5-flash"),
+            turnCount = turns,
+            cacheHitPercent = 80,
+            totalCostUsd = cost,
+            diffErrorCount = diffErr,
+            diffErrorSamples = emptyList(),
+            ciFailureCount = ciFail,
+            ciSignatures = emptyList(),
+            escalations = emptyList(),
+            routing = null,
+            upgradedToArchitect = false,
+            stopped = false,
+            firstTurnEditSuccess = firstTurn,
+        )
+
+        val baseline = listOf(
+            trace("b1", "Fix login crash", cost = 0.04, turns = 4, firstTurn = false, ciFail = 1),
+            trace("b2", "Add dark mode toggle", cost = 0.02, turns = 2, firstTurn = true, ciFail = 0),
+        )
+        val improvedCandidate = listOf(
+            trace("c1", "Fix login crash", cost = 0.01, turns = 1, firstTurn = true, ciFail = 0),
+            trace("c2", "Add dark mode toggle", cost = 0.01, turns = 1, firstTurn = true, ciFail = 0),
+        )
+        val cases = com.suarez.coder.evolution.GoldenEvalHarness.fromTraces(baseline)
+        assertEquals(2, cases.size)
+
+        val cmp = com.suarez.coder.evolution.GoldenEvalHarness.compareSuites(
+            "baz", baseline, "aday", improvedCandidate,
+        )
+        assertEquals(0.5, cmp.baseline.passRate, 1e-6)
+        assertEquals(1.0, cmp.candidate.passRate, 1e-6)
+        assertEquals(0.01, cmp.candidate.avgCostToGreenUsd, 1e-6)
+        assertEquals(0, cmp.regressionCount)
+        assertTrue(cmp.improved)
+        assertTrue(cmp.formatScorecard().contains("GELİŞME VAR"))
+    }
 }

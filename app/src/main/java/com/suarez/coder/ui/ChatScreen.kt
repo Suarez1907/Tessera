@@ -513,6 +513,12 @@ private fun InputRow(
         }
         Spacer(Modifier.width(2.dp))
         if (running) {
+            if (text.isNotBlank()) {
+                FilledIconButton(onClick = onSend, shape = RoundedCornerShape(24.dp), modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             FilledIconButton(onClick = onStop, shape = RoundedCornerShape(24.dp), modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(20.dp))
             }

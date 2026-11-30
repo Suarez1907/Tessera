@@ -283,6 +283,11 @@ class Settings(context: Context) {
         get() = bool("lazy_tool_schemas", true)
         set(v) = putBool("lazy_tool_schemas", v)
 
+    /** Best-of-N Worktree Turnuvası: birden çok adayı paralel doğrulayıp en temiz yamayı seç. */
+    var tournamentEnabled: Boolean
+        get() = bool("tournament_enabled", false)
+        set(v) = putBool("tournament_enabled", v)
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

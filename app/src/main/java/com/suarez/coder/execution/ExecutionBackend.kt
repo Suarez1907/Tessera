@@ -314,6 +314,113 @@ class HotSandboxBackend(
         return ExecResult(id, ok = true, output = res.body, elapsedMs = res.elapsedMs)
     }
 
+    /** Kalıcı arka plan LSP daemon sorgusu (<100ms definition / hover / diagnostics; `POST /v1/lsp/query`). */
+    suspend fun queryLsp(
+        repo: String,
+        branch: String = "",
+        path: String,
+        line: Int,
+        character: Int,
+        action: String = "definition",
+        content: String? = null,
+    ): ExecResult? {
+        if (!health().ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("path", path)
+            .put("line", line)
+            .put("character", character)
+            .put("action", action)
+        content?.let { payload.put("content", it) }
+        val res = runCatching { http.request("POST", endpoint("/v1/lsp/query"), token, payload.toString(), SHORT_TIMEOUT_MS * 2) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        if (!obj.optBoolean("ok", false)) return null
+        return ExecResult(id, ok = true, output = res.body, elapsedMs = obj.optLong("elapsed_ms", res.elapsedMs))
+    }
+
+    data class WorkflowResult(
+        val ok: Boolean,
+        val stdout: String,
+        val modifiedFiles: Map<String, String>,
+        val elapsedMs: Long,
+    )
+
+    /** Programatik çok-dosyalı Python toplu işlem akışı (`POST /v1/workflow`). */
+    suspend fun runWorkflowScript(
+        repo: String,
+        branch: String = "",
+        script: String,
+        worktreeId: String? = null,
+    ): WorkflowResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("script", script)
+        if (!worktreeId.isNullOrBlank()) payload.put("worktree_id", worktreeId)
+        val res = runCatching { http.request("POST", endpoint("/v1/workflow"), token, payload.toString(), JOB_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        val modsObj = obj.optJSONObject("modified_files")
+        val modified = LinkedHashMap<String, String>()
+        modsObj?.keys()?.forEach { k -> modified[k] = modsObj.optString(k) }
+        return WorkflowResult(
+            ok = obj.optBoolean("ok", false),
+            stdout = obj.optString("stdout", ""),
+            modifiedFiles = modified,
+            elapsedMs = obj.optLong("elapsed_ms", res.elapsedMs),
+        )
+    }
+
+    data class VisualShotSummary(val name: String, val bytes: Int, val artifact: String)
+    data class VisualQaResult(val ok: Boolean, val elapsedMs: Long, val screenshots: List<VisualShotSummary>, val log: String)
+
+    /** VPS üzerinde hızlı Compose/Roborazzi görsel QA (`POST /v1/qa/visual`). */
+    suspend fun runVisualQa(
+        repo: String,
+        branch: String = "",
+        testFilter: String = "*ScreenshotTest*",
+        worktreeId: String? = null,
+    ): VisualQaResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject().put("repo", repo).put("branch", branch).put("test_filter", testFilter)
+        if (!worktreeId.isNullOrBlank()) payload.put("worktree_id", worktreeId)
+        val res = runCatching { http.request("POST", endpoint("/v1/qa/visual"), token, payload.toString(), JOB_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        val arr = obj.optJSONArray("screenshots")
+        val shots = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(VisualShotSummary(o.optString("name"), o.optInt("bytes", 0), o.optString("artifact")))
+                }
+            }
+        }
+        return VisualQaResult(
+            ok = obj.optBoolean("ok", false),
+            elapsedMs = obj.optLong("elapsed_ms", res.elapsedMs),
+            screenshots = shots,
+            log = obj.optString("log", ""),
+        )
+    }
+
+    /** GitHub Webhook tarafından VPS'e bırakılan arka plan olaylarını çeker (`GET /v1/events`). */
+    suspend fun fetchWebhookEvents(limit: Int = 20): List<String> {
+        if (!health().ok) return emptyList()
+        val res = runCatching { http.request("GET", endpoint("/v1/events?limit=$limit"), token, null, SHORT_TIMEOUT_MS) }.getOrNull() ?: return emptyList()
+        if (res.code !in 200..299) return emptyList()
+        val arr = runCatching { JSONObject(res.body).optJSONArray("events") }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            o.optString("summary").takeIf { it.isNotBlank() }
+        }
+    }
+
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
         if (!health().ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null

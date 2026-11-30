@@ -470,7 +470,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send(text: String) {
-        if ((text.isBlank() && attachments.isEmpty() && docs.none { it.text != null }) || running) return
+        if (running) {
+            if (text.isNotBlank()) steerRun(text)
+            return
+        }
+        if (text.isBlank() && attachments.isEmpty() && docs.none { it.text != null }) return
         if (docs.any { it.busy != null }) { docStatus = "Belge hâlâ okunuyor; bitince gönder."; return }
         if (attachments.isNotEmpty() && !visionSupported()) {
             pendingSendText = text
@@ -479,6 +483,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         doSend(text)
+    }
+
+    fun steerRun(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank() || !running) return
+        agent.steer(clean)
+        messages += ChatMessage.Notice("↪️ Canlı yönlendirme sıraya alındı", clean)
+        save(now = true)
     }
 
     fun answerVisionWarning(send: Boolean) {
@@ -1975,6 +1987,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun finOpsSummary(): com.suarez.coder.cost.FinOpsReport.Summary = withContext(Dispatchers.IO) {
         com.suarez.coder.cost.FinOpsReport.summarize(evoStore.traces())
+    }
+
+    /** Altın değerlendirme + Cost-to-Green karnesi: son oturumları önceki yarısıyla kıyaslar ($0 yerel). */
+    suspend fun goldenEvalScorecard(): String = withContext(Dispatchers.IO) {
+        val all = evoStore.traces()
+        if (all.size < 2) {
+            val single = com.suarez.coder.evolution.GoldenEvalHarness.evaluateSuite("güncel", all)
+            return@withContext "Altın Değerlendirme: ${single.passed}/${single.total} başarılı, " +
+                "ort. Cost-to-Green=$${String.format(java.util.Locale.US, "%.4f", single.avgCostToGreenUsd)}"
+        }
+        val mid = all.size / 2
+        com.suarez.coder.evolution.GoldenEvalHarness
+            .compareSuites("önceki-${mid}", all.take(mid), "son-${all.size - mid}", all.drop(mid))
+            .formatScorecard()
+    }
+
+    /** Cloud Run GitHub webhook tarafından VPS'e iletilen son tetikleme olaylarını getirir. */
+    suspend fun fetchWebhookEvents(limit: Int = 20): List<String> = withContext(Dispatchers.IO) {
+        agent.tools.hotBackend().fetchWebhookEvents(limit)
     }
 
     suspend fun costBreakdown(): CostBreakdown = withContext(Dispatchers.IO) {

@@ -2,25 +2,31 @@
 """Cloud Run wake/sleep controller for the Compute Engine Coder + Antigravity VM.
 
 Endpoints:
-  GET  /health  -> Cloud Run health probe
-  POST /        -> Starts/resumes VM and returns {"status":"started","url":"https://<ip>.sslip.io"}
-  POST /wake    -> Alias of POST /
-  POST /sleep   -> Stops VM cleanly (Compute Engine stop)
+  GET  /health         -> Cloud Run health probe
+  GET  /               -> Phone web console (Wake/Sleep)
+  POST /               -> Starts/resumes VM and returns {"status":"started","url":"https://<ip>.sslip.io"}
+  POST /wake           -> Alias of POST /
+  POST /sleep          -> Stops VM cleanly (Compute Engine stop)
+  POST /webhook/github -> GitHub Actions / Issue webhook: wakes VM, queues repair event, optional notify
 """
+import hashlib
 import hmac
+import json
 import os
 import time
 
 import google.auth
 import google.auth.transport.requests
 import requests
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 PROJECT = os.environ.get("GCP_PROJECT", "").strip()
 ZONE = os.environ.get("GCP_ZONE", "").strip()
 INSTANCE = os.environ.get("GCP_INSTANCE", "").strip()
 SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "").strip()
+GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
+NOTIFY_WEBHOOK_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
 STATIC_URL = os.environ.get("STATIC_SANDBOX_URL", "").strip()
 WAIT_SEC = int(os.environ.get("WAKE_WAIT_SEC", "45"))
 DOMAIN_SUFFIX = os.environ.get("SANDBOX_DOMAIN_SUFFIX", "sslip.io").strip()
@@ -116,10 +122,7 @@ async function act(p){
 </script></body></html>"""
 
 
-@app.post("/")
-@app.post("/wake")
-def wake_vm(authorization: str | None = Header(default=None)):
-    _check_auth(authorization)
+def _wake_and_wait() -> dict:
     hdrs = _compute_headers()
     project = hdrs.pop("_project")
     base = _instance_url(project)
@@ -157,6 +160,72 @@ def wake_vm(authorization: str | None = Header(default=None)):
         "url": url,
         "ssh": f"gcloud compute ssh {INSTANCE} --zone={ZONE} --project={project}",
     }
+
+
+@app.post("/")
+@app.post("/wake")
+def wake_vm(authorization: str | None = Header(default=None)):
+    _check_auth(authorization)
+    return _wake_and_wait()
+
+
+@app.post("/webhook/github")
+async def github_webhook(
+    request: Request,
+    x_github_event: str = Header(default=""),
+    x_hub_signature_256: str = Header(default=""),
+):
+    raw = await request.body()
+    if not GITHUB_WEBHOOK_SECRET:
+        raise HTTPException(status_code=500, detail="GITHUB_WEBHOOK_SECRET not configured")
+    expected = "sha256=" + hmac.new(GITHUB_WEBHOOK_SECRET.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+    if not x_hub_signature_256 or not hmac.compare_digest(x_hub_signature_256.strip(), expected):
+        raise HTTPException(status_code=401, detail="invalid webhook signature")
+
+    payload = json.loads(raw.decode("utf-8") or "{}")
+    repo = ((payload.get("repository") or {}).get("full_name") or "").strip()
+    trigger = False
+    summary = ""
+
+    if x_github_event == "workflow_run":
+        wr = payload.get("workflow_run") or {}
+        if payload.get("action") == "completed" and wr.get("conclusion") in ("failure", "timed_out"):
+            trigger = True
+            summary = f"CI {wr.get('conclusion')}: {wr.get('name')} @ {wr.get('head_branch')} ({repo})"
+    elif x_github_event in ("issues", "issue_comment"):
+        body = ((payload.get("comment") or payload.get("issue") or {}).get("body") or "")
+        title = ((payload.get("issue") or {}).get("title") or "")
+        if "@coder" in body.lower() or "@coder" in title.lower():
+            trigger = True
+            summary = f"Issue/Comment tetiklendi: {title[:80]} ({repo})"
+
+    if not trigger:
+        return {"ok": True, "ignored": True, "event": x_github_event}
+
+    wake_res = _wake_and_wait()
+    base_url = wake_res.get("url") or ""
+    if base_url and SANDBOX_TOKEN:
+        # Poll briefly until uvicorn is up on the freshly started VM, then push event
+        for _ in range(12):
+            try:
+                ev_r = requests.post(
+                    f"{base_url}/v1/events",
+                    headers={"Authorization": f"Bearer {SANDBOX_TOKEN}"},
+                    json={"event": x_github_event, "repo": repo, "summary": summary},
+                    timeout=4,
+                )
+                if ev_r.status_code in (200, 201):
+                    break
+            except Exception:
+                time.sleep(2.0)
+
+    if NOTIFY_WEBHOOK_URL:
+        try:
+            requests.post(NOTIFY_WEBHOOK_URL, data=summary.encode("utf-8"), timeout=5)
+        except Exception:
+            pass
+
+    return {"ok": True, "woke": wake_res, "summary": summary}
 
 
 @app.post("/sleep")

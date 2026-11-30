@@ -298,6 +298,21 @@ class ToolRegistry(private val settings: Settings) {
             "submit" to bool("type sonrası Enter'a bas"),
             "full_page" to bool("screenshot için tam sayfa"),
             required = listOf("action")))
+    private val lspQuerySpec = ToolSpec("lsp_query",
+        "VPS arka plan LSP daemonunda <100ms kesin tip/tanım/tanılama sorgular (pyright, kotlin-ls, typescript-ls).",
+        obj("repo" to str(repoDesc), "path" to str("Dosya yolu"),
+            "line" to int("0-tabanlı satır"), "character" to int("0-tabanlı sütun"),
+            "action" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("definition", "hover", "diagnostics"))).put("description", "Sorgu türü"),
+            "branch" to str("Branch"), required = listOf("path", "line")))
+    private val runBatchScriptSpec = ToolSpec("run_batch_script",
+        "Çoklu dosyada mekanik dönüşümleri TEK turda Python betiğiyle VPS worktree'sinde uygular (list_files/read_file/write_file hazır gelir), doğrulayıp tek commit yapar.",
+        obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "base_branch" to str("Kaynak branch"),
+            "message" to str("Commit mesajı"), "script" to str("Çalıştırılacak Python kodu (list_files, read_file, write_file yardımcılarını kullan)"),
+            required = listOf("branch", "script")))
+    private val vpsVisualQaSpec = ToolSpec("vps_visual_qa",
+        "VPS sıcak Gradle üzerinde Compose/Roborazzi ekran testlerini (<20 sn) koşturur ve görsel kalite denetimi (VisualQaGate) döndürür.",
+        obj("repo" to str(repoDesc), "branch" to str("Branch"), "test_filter" to str("Örn. *ScreenshotTest*"),
+            required = emptyList()))
 
     /** Oturum boyunca talep üzerine açılan ikincil araç grupları (lazy tool schema loading). */
     val unlockedToolGroups = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -315,6 +330,8 @@ class ToolRegistry(private val settings: Settings) {
         if (Regex("\\b(docs|doküman|kütüphane|api|sdk)\\b").containsMatchIn(q)) unlockedToolGroups += "docs"
         if (Regex("\\b(blender|manim|remotion|video|emülatör|emulator|screenshot|cloud)\\b").containsMatchIn(q)) unlockedToolGroups += "cloud"
         if (Regex("\\b(browser|tarayıcı|playwright|tıkla|sayfa|form|login|dom)\\b").containsMatchIn(q)) unlockedToolGroups += "browser"
+        if (Regex("\\b(batch|toplu|tüm dosyalar|migration|betik|script)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
+        if (Regex("\\b(lsp|definition|hover|tip)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
         if (q.contains("mcp")) unlockedToolGroups += "mcp"
     }
 
@@ -346,18 +363,18 @@ class ToolRegistry(private val settings: Settings) {
         name in setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request",
             "github_releases", "github_run_workflow", "github_api", "lint", "build_apk") -> "ops"
         name in setOf("code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file",
-            "codemod", "mutation_test") -> "refactor"
+            "codemod", "mutation_test", "run_batch_script") -> "refactor"
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
-            "read_symbol", "semantic_search") -> "intel"
+            "read_symbol", "semantic_search", "lsp_query") -> "intel"
         name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
-        name == "run_cloud_tool" -> "cloud"
+        name in setOf("run_cloud_tool", "vps_visual_qa") -> "cloud"
         name == "browser_action" -> "browser"
         else -> "core"
     }
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec, discoverTools, browserActionSpec) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
@@ -370,6 +387,7 @@ class ToolRegistry(private val settings: Settings) {
         add(findImpact)
         add(findReferences)
         add(readSymbol)
+        add(lspQuerySpec)
         if (writer) {
             add(codeModRename)
             add(codeModImports)
@@ -444,7 +462,7 @@ class ToolRegistry(private val settings: Settings) {
         /** Tools that change files, run things or change the repository. */
         val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test", "build_apk",
-            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file")
+            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa")
 
         /** Hard guard for planning roles: only read tools, and github_api only with GET. */
         fun architectDenied(name: String, method: String?): String? {
@@ -457,7 +475,7 @@ class ToolRegistry(private val settings: Settings) {
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
             "lookup_docs", "fetch_live_docs", "semantic_search", "update_todos", "find_references", "read_symbol", "github_find_impact", "github_list_symbols",
-            "discover_tools")
+            "discover_tools", "lsp_query")
 
         /**
          * Access rule. Full access: everything. readOnly: read tools and GET requests only. readOnly + allowOps (architect):
@@ -482,7 +500,8 @@ class ToolRegistry(private val settings: Settings) {
             call.name == "github_create_pull_request" || call.name == "github_merge_pull_request" ||
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
             call.name == "mutation_test" || call.name == "code_mod_rename_symbol" ||
-            call.name == "code_mod_update_imports" || call.name == "code_mod_move_file" -> true
+            call.name == "code_mod_update_imports" || call.name == "code_mod_move_file" ||
+            call.name == "run_batch_script" -> true
         call.name == "github_api" -> call.args.optString("method", "GET").uppercase() != "GET"
         else -> false
     }
@@ -659,10 +678,13 @@ class ToolRegistry(private val settings: Settings) {
                 fullPage = a.optBoolean("full_page", false),
             )
             "discover_tools" -> discoverToolsGroup(req("query"), !readOnly)
+            "lsp_query" -> runLspQuery(repo(), s("branch") ?: s("ref") ?: "", req("path"), i("line") ?: 0, i("character") ?: 0, s("action") ?: "definition")
+            "run_batch_script" -> runBatchScript(repo(), req("branch"), s("base_branch"), s("message") ?: "batch script transform", req("script"))
+            "vps_visual_qa" -> runVpsVisualQa(repo(), s("branch") ?: s("ref") ?: "", s("test_filter") ?: "*ScreenshotTest*")
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
         if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
-                "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file") ||
+                "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
         return result
@@ -889,6 +911,56 @@ class ToolRegistry(private val settings: Settings) {
             ?: throw ToolException("VPS tarayıcı servisine (/v1/browser) ulaşılamadı.")
         if (!res.ok) throw ToolException("Tarayıcı hatası: ${res.output}")
         return "[VPS Tarayıcı · ${res.elapsedMs ?: 0}ms]\n" + res.output
+    }
+
+    private suspend fun runLspQuery(repo: String, branch: String, path: String, line: Int, character: Int, action: String): String {
+        if (!vpsSelected()) return "LSP daemon sorgusu yalnızca Sıcak VPS Sandbox etkinse kullanılabilir."
+        val res = hotBackend().queryLsp(repo, branch, path, line, character, action)
+            ?: return "LSP daemon yanıt veremedi; read_symbol veya find_references kullan."
+        return "[VPS LSP · ${res.elapsedMs ?: 0}ms]\n" + res.output
+    }
+
+    private suspend fun runBatchScript(repo: String, branch: String, base: String?, message: String, script: String): String {
+        if (!vpsSelected()) throw ToolException("Programatik toplu betik (run_batch_script) için Sıcak VPS Sandbox etkin olmalıdır.")
+        val wf = hotBackend().runWorkflowScript(repo, base ?: branch, script)
+            ?: throw ToolException("VPS workflow motoruna (/v1/workflow) ulaşılamadı.")
+        if (!wf.ok) throw ToolException("Toplu betik başarısız (${wf.elapsedMs}ms):\n${wf.stdout.take(2_500)}")
+        if (wf.modifiedFiles.isEmpty()) return "[VPS Workflow · ${wf.elapsedMs}ms] Dosya değişikliği yok.\n${wf.stdout}"
+
+        val befores = wf.modifiedFiles.keys.associateWith { p -> runCatching { readForEdit(repo, branch, base, p) }.getOrNull() }
+        val problems = wf.modifiedFiles.entries.mapNotNull { (p, content) ->
+            CodeValidator.validate(p, befores[p], content)?.let { "$p: $it" }
+        }
+        if (problems.isNotEmpty()) {
+            throw ToolException("Toplu betik yerel kontrolden geçemedi, hiçbir şey commit edilmedi:\n" + problems.joinToString("\n"))
+        }
+        val staged = wf.modifiedFiles.entries.map { (p, after) -> Triple(p, befores[p], after) }
+        commitNotes.clear()
+        assertSignatures(staged)
+        assertSecurity(staged)
+        assertVpsDiagnostics(repo, branch, staged)
+        preCommit?.invoke(repo, branch, staged)
+        beforeWrite?.invoke(repo, branch)
+        val changes = wf.modifiedFiles.entries.map { (p, after) -> GitHub.FileChange(p, after, false) }
+        val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
+        val commitRes = github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+            changes.forEach { readGate.markRead(it.path) }
+            afterCommit?.invoke(repo, r, changes.map { it.path }, changes.count { befores[it.path] == null })
+            onCommittedDiffs?.invoke(repo, branch, staged)
+        }
+        return "[VPS Workflow · ${wf.elapsedMs}ms · ${changes.size} dosya]\n$commitRes\n${wf.stdout.take(1_000)}" + notes()
+    }
+
+    private suspend fun runVpsVisualQa(repo: String, branch: String, testFilter: String): String {
+        if (!vpsSelected()) throw ToolException("VPS görsel QA için Sıcak VPS Sandbox etkin olmalıdır.")
+        val qa = hotBackend().runVisualQa(repo, branch, testFilter)
+            ?: throw ToolException("VPS görsel QA servisine (/v1/qa/visual) ulaşılamadı.")
+        val header = "[VPS Visual QA · ${qa.elapsedMs}ms · ${qa.screenshots.size} görüntü]"
+        if (!qa.ok) {
+            throw ToolException("$header testler başarısız:\n${qa.log.take(2_500)}")
+        }
+        val list = qa.screenshots.joinToString("\n") { "- ${it.name} (${it.bytes} B): ${it.artifact}" }
+        return "$header\n$list"
     }
 
     private suspend fun runCloud(repo: String, tool: String, script: String, outputDir: String?, branch: String?, blender: String?, extra: Map<String, String>): String {

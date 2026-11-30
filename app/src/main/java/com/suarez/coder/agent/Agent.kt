@@ -86,6 +86,20 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     }
     /** Faz 7A — Refleks kataloğu sağlayıcısı (aktif refleksleri $0 LLM-öncesi çalıştırır). */
     var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
+    /** Çalışma anında kullanıcıdan gelen canlı yönlendirme kuyruğu (Mid-Run Steering). */
+    private val steerQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    fun steer(instruction: String) {
+        val clean = instruction.trim()
+        if (clean.isNotBlank()) steerQueue.offer(clean)
+    }
+    internal fun drainSteers(): List<String> {
+        val out = ArrayList<String>()
+        while (true) {
+            val next = steerQueue.poll() ?: break
+            out += next
+        }
+        return out
+    }
     private fun loadReflexCatalog(): List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram> =
         reflexCatalogProvider?.invoke()
             ?: filesDir?.let { com.suarez.coder.reflex.ReflexCompiler.loadCatalog(java.io.File(it, "evolution/reflexes.json")) }.orEmpty()
@@ -1158,6 +1172,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.antiLoop.reset()
         tools.readGate.reset()
         tools.resetDiscoveredGroups()
+        steerQueue.clear()
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
         tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
@@ -1726,6 +1741,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         try {
         for (step in 1..settings.maxSteps) {
+            val steers = drainSteers()
+            if (steers.isNotEmpty()) {
+                val combined = steers.joinToString("\n- ")
+                history += ChatMessage.User("[KULLANICI CANLI YÖNLENDİRMESİ — HEMEN UYGULA]:\n- $combined", isHarnessInternal = true)
+                history += ChatMessage.Notice("↪️ Canlı yönlendirme uygulandı", combined)
+                ui.update()
+            }
             // Rare bulk compaction instead of re-shortening every step: the prefix changes once, then stays cacheable.
             val pace = com.suarez.coder.cost.FinOpsArbitrageEngine.pace(cacheTtl, cacheProviderKey())
             val tail = if (pace.preferCompactAndTurn0) minOf(settings.compactTailChars, 24_000) else settings.compactTailChars
@@ -1983,6 +2005,31 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         } finally {
             ui.status(null)
         }
+    }
+
+    /**
+     * Best-of-N Worktree Turnuvası: verilen aday yamaları (isteğe bağlı olarak VPS izole `git worktree`
+     * + canlı derleyici tanılaması ile) paralel doğrular ve kazanan yamayı döndürür.
+     */
+    suspend fun runCandidateTournament(
+        repo: String,
+        branch: String,
+        candidates: List<WorktreeTournament.PatchCandidate>,
+        beforeFiles: Map<String, String?> = emptyMap(),
+        useVpsWorktrees: Boolean = settings.tournamentEnabled,
+        immunityStore: com.suarez.coder.security.ArchitecturalImmunity.Store? = null,
+    ): WorktreeTournament.TournamentOutcome {
+        val invariants = runCatching { guards.invariantsForRepo(repo, branch) }.getOrDefault(emptyList())
+        val verifier = if (useVpsWorktrees) {
+            WorktreeTournament.hotSandboxVerifier(tools.hotBackend(), repo, branch)
+        } else null
+        return WorktreeTournament.evaluateAndSelect(
+            candidates = candidates,
+            beforeFiles = beforeFiles,
+            invariants = invariants,
+            immunityStore = immunityStore,
+            vpsVerifier = verifier,
+        )
     }
 
     /** Sends a tiny request to a model and reports latency or the error, to diagnose hangs and wrong settings. */

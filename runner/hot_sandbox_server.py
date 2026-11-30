@@ -13,6 +13,11 @@ POST   /v1/warm
 POST   /v1/worktree
 DELETE /v1/worktree/{worktree_id}
 POST   /v1/lsp/check
+POST   /v1/lsp/query
+POST   /v1/workflow
+POST   /v1/qa/visual
+POST   /v1/events
+GET    /v1/events
 POST   /v1/files
 POST   /v1/mcp/stdio
 GET    /v1/mcp/stdio
@@ -51,12 +56,15 @@ JOBS = {}
 WORKTREES = {}
 STDIO_PROCS = {}
 BROWSER_SESSIONS = {}
+LSP_DAEMONS = {}
 LOCK = threading.Lock()
 REPO_LOCK = threading.Lock()
 STDIO_LOCK = threading.Lock()
 BROWSER_LOCK = threading.Lock()
+LSP_LOCK = threading.Lock()
 LAST_ACTIVITY = time.time()
 ACTIVITY_FILE = os.path.join(WORK, ".last_activity")
+EVENTS_FILE = os.path.join(WORK, "webhook_events.jsonl")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 WT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 ALLOWED_STDIO_BINS = {"npx", "uvx", "node", "python", "python3"}
@@ -867,6 +875,317 @@ def browser_action(payload: dict, authorization: str | None = Header(default=Non
         return {"ok": True, "session_id": sid, "mode": "playwright", **dom}
 
     return ex.submit(_run_step).result(timeout=45)
+
+
+def _lsp_lang_for_path(path: str) -> tuple[str, list[str]] | None:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".py" and shutil.which("pyright-langserver"):
+        return "python", ["pyright-langserver", "--stdio"]
+    if ext in (".kt", ".kts") and shutil.which("kotlin-language-server"):
+        return "kotlin", ["kotlin-language-server"]
+    if ext in (".ts", ".tsx", ".js", ".jsx") and shutil.which("typescript-language-server"):
+        return "typescript", ["typescript-language-server", "--stdio"]
+    return None
+
+
+def _lsp_send(proc, payload: dict) -> None:
+    raw = json.dumps(payload).encode("utf-8")
+    header = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii")
+    proc.stdin.write(header + raw)
+    proc.stdin.flush()
+
+
+def _lsp_read_msg(proc, timeout_sec: float = 8.0) -> dict | None:
+    import select
+    deadline = time.time() + timeout_sec
+    buf = b""
+    while time.time() < deadline:
+        r, _, _ = select.select([proc.stdout], [], [], max(0.05, min(0.5, deadline - time.time())))
+        if not r:
+            continue
+        chunk = proc.stdout.read(1)
+        if not chunk:
+            return None
+        buf += chunk
+        if buf.endswith(b"\r\n\r\n"):
+            m = re.search(rb"Content-Length:\s*(\d+)", buf, re.I)
+            if not m:
+                return None
+            length = int(m.group(1))
+            body = proc.stdout.read(length)
+            return json.loads(body.decode("utf-8", errors="replace"))
+    return None
+
+
+def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
+    key = f"{root}::{lang}"
+    with LSP_LOCK:
+        entry = LSP_DAEMONS.get(key)
+        if entry and entry["proc"].poll() is None:
+            return entry
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=root,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+            init_req = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"processId": os.getpid(), "rootUri": f"file://{root}", "capabilities": {}},
+            }
+            _lsp_send(proc, init_req)
+            for _ in range(10):
+                msg = _lsp_read_msg(proc, timeout_sec=6.0)
+                if msg and msg.get("id") == 1:
+                    break
+            _lsp_send(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
+            entry = {"proc": proc, "io_lock": threading.Lock(), "next_id": 2}
+            LSP_DAEMONS[key] = entry
+            return entry
+        except Exception:
+            return None
+
+
+@app.post("/v1/lsp/query")
+def lsp_query(payload: dict, authorization: str | None = Header(default=None)):
+    """Persistent background LSP query (<100ms definition / hover / live diagnostics)."""
+    require_token(authorization)
+    t0 = time.time()
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    rel_path = str(payload.get("path") or "").strip().lstrip("/")
+    action = str(payload.get("action") or "definition").strip().lower()
+    line = max(0, int(payload.get("line") or 0))
+    character = max(0, int(payload.get("character") or 0))
+
+    root = sync_repo_cache(repo, branch)
+    if not root or not rel_path:
+        raise HTTPException(status_code=404, detail="repo or path missing")
+    spec = _lsp_lang_for_path(rel_path)
+    if not spec:
+        return {"ok": False, "tool": "none", "elapsed_ms": int((time.time() - t0) * 1000), "note": "LSP daemon binary not installed for this extension"}
+    lang, cmd = spec
+    full = _safe_join(root, rel_path)
+    if not full or not os.path.isfile(full):
+        raise HTTPException(status_code=404, detail="file missing")
+    daemon = _get_lsp_daemon(root, lang, cmd)
+    if not daemon:
+        return {"ok": False, "tool": cmd[0], "elapsed_ms": int((time.time() - t0) * 1000), "note": "LSP daemon init failed"}
+
+    uri = f"file://{full}"
+    text = payload.get("content")
+    if text is None:
+        with open(full, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    with daemon["io_lock"]:
+        req_id = daemon["next_id"]
+        daemon["next_id"] += 1
+        _lsp_send(daemon["proc"], {
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {"uri": uri, "languageId": lang, "version": req_id, "text": str(text)}},
+        })
+        method = "textDocument/hover" if action == "hover" else "textDocument/definition"
+        _lsp_send(daemon["proc"], {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}},
+        })
+        diags = []
+        result = None
+        for _ in range(12):
+            msg = _lsp_read_msg(daemon["proc"], timeout_sec=3.0)
+            if not msg:
+                break
+            if msg.get("method") == "textDocument/publishDiagnostics":
+                diags = msg.get("params", {}).get("diagnostics", [])[:30]
+                if action == "diagnostics":
+                    break
+            if msg.get("id") == req_id:
+                result = msg.get("result")
+                if action != "diagnostics":
+                    break
+    return {
+        "ok": True,
+        "tool": cmd[0],
+        "action": action,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "result": result,
+        "diagnostics": diags,
+    }
+
+
+@app.post("/v1/workflow")
+def run_workflow_script(payload: dict, authorization: str | None = Header(default=None)):
+    """Programmatic multi-file batch workflow runner in an isolated worktree without per-file LLM turns."""
+    require_token(authorization)
+    t0 = time.time()
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    script = str(payload.get("script") or "")
+    if not script.strip():
+        raise HTTPException(status_code=400, detail="empty script")
+    wt_id = str(payload.get("worktree_id") or "").strip()
+    ephemeral = not wt_id
+    if ephemeral:
+        wt_id = "wf-" + uuid.uuid4().hex[:10]
+    workspace = ensure_worktree(repo, branch, wt_id) if repo else os.path.join(WORK, wt_id)
+    if not workspace:
+        raise HTTPException(status_code=400, detail="workspace init failed")
+    os.makedirs(workspace, exist_ok=True)
+    helper_path = os.path.join(workspace, "_coder_wf_runner.py")
+    try:
+        before_hashes = {}
+        for dirpath, dirnames, filenames in os.walk(workspace):
+            dirnames[:] = [d for d in dirnames if d not in (".git", ".gradle", "build", "node_modules")]
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                rel = os.path.relpath(fp, workspace)
+                try:
+                    before_hashes[rel] = os.path.getsize(fp), os.path.getmtime(fp)
+                except OSError:
+                    pass
+        harness = (
+            "import os, re, json, pathlib\n"
+            "WS = os.getcwd()\n"
+            "def list_files(ext=None):\n"
+            "    out = []\n"
+            "    for r, ds, fs in os.walk(WS):\n"
+            "        ds[:] = [d for d in ds if d not in ('.git','.gradle','build','node_modules')]\n"
+            "        for f in fs:\n"
+            "            if f.startswith('_coder_wf_'): continue\n"
+            "            rel = os.path.relpath(os.path.join(r, f), WS)\n"
+            "            if not ext or rel.endswith(ext): out.append(rel)\n"
+            "    return sorted(out)\n"
+            "def read_file(p):\n"
+            "    return pathlib.Path(WS, p.lstrip('/')).read_text(encoding='utf-8', errors='replace')\n"
+            "def write_file(p, text):\n"
+            "    t = pathlib.Path(WS, p.lstrip('/'))\n"
+            "    t.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    t.write_text(text, encoding='utf-8')\n"
+            "\n" + script + "\n"
+        )
+        with open(helper_path, "w", encoding="utf-8") as handle:
+            handle.write(harness)
+        proc = subprocess.run(
+            ["python3", helper_path],
+            cwd=workspace,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        modified = {}
+        for dirpath, dirnames, filenames in os.walk(workspace):
+            dirnames[:] = [d for d in dirnames if d not in (".git", ".gradle", "build", "node_modules")]
+            for fn in filenames:
+                if fn.startswith("_coder_wf_"):
+                    continue
+                fp = os.path.join(dirpath, fn)
+                rel = os.path.relpath(fp, workspace)
+                try:
+                    sig = os.path.getsize(fp), os.path.getmtime(fp)
+                except OSError:
+                    continue
+                if before_hashes.get(rel) != sig and sig[0] <= 250_000 and len(modified) < 40:
+                    with open(fp, encoding="utf-8", errors="replace") as handle:
+                        modified[rel] = handle.read()
+        return {
+            "ok": proc.returncode == 0,
+            "code": proc.returncode,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "stdout": proc.stdout[:8000],
+            "modified_files": modified,
+        }
+    finally:
+        try:
+            os.remove(helper_path)
+        except OSError:
+            pass
+        if ephemeral:
+            destroy_worktree(wt_id)
+
+
+@app.post("/v1/qa/visual")
+def run_visual_qa(payload: dict, authorization: str | None = Header(default=None)):
+    """Runs UI screenshot / Roborazzi checks in an isolated worktree and returns PNG summaries."""
+    require_token(authorization)
+    t0 = time.time()
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    test_filter = re.sub(r"[^A-Za-z0-9_.*]", "", str(payload.get("test_filter") or "*ScreenshotTest*")) or "*ScreenshotTest*"
+    wt_id = str(payload.get("worktree_id") or "").strip()
+    ephemeral = not wt_id
+    if ephemeral:
+        wt_id = "vis-" + uuid.uuid4().hex[:10]
+    workspace = ensure_worktree(repo, branch, wt_id)
+    if not workspace:
+        raise HTTPException(status_code=404, detail="repo not available")
+    env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
+    try:
+        cmd = f"chmod +x gradlew && (./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --offline || ./gradlew testDebugUnitTest --tests '{test_filter}' --daemon)"
+        proc = subprocess.run(["sh", "-c", cmd], cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180, check=False, env=env)
+        shots = []
+        shot_dir = os.path.join(WORK, f"qa-{wt_id}")
+        os.makedirs(shot_dir, exist_ok=True)
+        for dirpath, _, filenames in os.walk(workspace):
+            if "roborazzi" not in dirpath.lower() and "outputs" not in dirpath.lower() and "screenshots" not in dirpath.lower():
+                continue
+            for fn in sorted(filenames):
+                if not fn.lower().endswith(".png"):
+                    continue
+                src = os.path.join(dirpath, fn)
+                dst = os.path.join(shot_dir, fn)
+                shutil.copy2(src, dst)
+                shots.append({
+                    "name": fn,
+                    "bytes": os.path.getsize(dst),
+                    "artifact": f"/v1/jobs/qa-{wt_id}/artifacts/{fn}",
+                })
+                if len(shots) >= 8:
+                    break
+        return {
+            "ok": proc.returncode == 0,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "count": len(shots),
+            "screenshots": shots,
+            "log": proc.stdout[-6000:],
+        }
+    finally:
+        if ephemeral:
+            destroy_worktree(wt_id)
+
+
+@app.post("/v1/events")
+def push_event(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    ev = {"at": time.time(), **payload}
+    with open(EVENTS_FILE, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(ev) + "\n")
+    return {"ok": True}
+
+
+@app.get("/v1/events")
+def list_events(limit: int = 20, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    if not os.path.isfile(EVENTS_FILE):
+        return {"events": []}
+    with open(EVENTS_FILE, encoding="utf-8", errors="replace") as handle:
+        lines = [l.strip() for l in handle.read().splitlines() if l.strip()]
+    out = []
+    for l in lines[-min(100, max(1, limit)):]:
+        try:
+            out.append(json.loads(l))
+        except Exception:
+            pass
+    return {"events": out}
 
 
 @app.get("/v1/jobs/{job_id}/artifacts/{name}")

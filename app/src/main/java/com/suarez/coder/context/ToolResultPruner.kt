@@ -81,9 +81,10 @@ object ToolResultPruner {
     }.getOrElse { Report(0, 0, 0, emptyList()) }
 
     private fun hintOf(content: String): String {
-        val path = pathRegex.find(content)?.value
+        val head = if (content.length <= 2_048) content else content.take(2_048)
+        val path = if ('.' in head) pathRegex.find(head)?.value else null
         if (path != null) return clip(path)
-        val firstLine = content.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        val firstLine = head.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
         return clip(firstLine ?: "-")
     }
 
