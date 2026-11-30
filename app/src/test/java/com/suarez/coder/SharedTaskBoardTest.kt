@@ -131,6 +131,7 @@ class SharedTaskBoardTest {
 
         assertTrue(box.ack(msg.id))
         assertTrue(box.inbox("bot-2").isEmpty())
+        assertEquals(1, box.inbox("bot-2", unackedOnly = false).size)
 
         // Idempotent: a second ack does not write another record.
         assertTrue(box.ack(msg.id))

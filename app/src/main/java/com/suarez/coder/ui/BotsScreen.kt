@@ -87,6 +87,7 @@ fun BotsScreen(
 
     var bots by remember { mutableStateOf(profileStore.all()) }
     var missions by remember { mutableStateOf(queueStore.all()) }
+    var boardSummary by remember { mutableStateOf(taskBoard.summary()) }
     var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id.orEmpty()) }
     var ideaText by remember { mutableStateOf("") }
     var editingBot by remember { mutableStateOf<Pair<BotProfile, Boolean>?>(null) }
@@ -99,6 +100,7 @@ fun BotsScreen(
     fun refreshAll() {
         bots = profileStore.all()
         missions = queueStore.all()
+        boardSummary = taskBoard.summary()
         if (bots.none { it.id == selectedBotId }) {
             selectedBotId = bots.firstOrNull()?.id.orEmpty()
         }
@@ -247,7 +249,7 @@ fun BotsScreen(
             // 2b. Shared task board badges (multi-bot)
             if (activeMissions.size > 1) {
                 item(key = "board-badges") {
-                    val summary = taskBoard.summary()
+                    val summary = boardSummary
                     val openCount = summary[BoardTaskStatus.OPEN] ?: 0
                     val workingCount = (summary[BoardTaskStatus.CLAIMED] ?: 0) +
                         (summary[BoardTaskStatus.IN_PROGRESS] ?: 0)

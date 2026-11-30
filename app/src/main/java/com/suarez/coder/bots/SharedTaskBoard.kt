@@ -185,6 +185,11 @@ internal object BotJson {
 /**
  * Append-only JSON-backed board of tasks shared between bots.
  * Persistence is a single JSON array file; corrupt lines are tolerated.
+ *
+ * Claiming follows a conflict rule: an OPEN task is skipped when its non-empty
+ * [BoardTask.targetFiles] set intersects the target files of a different bot's
+ * CLAIMED or IN_PROGRESS task. Empty file sets never clash and a bot's own active
+ * tasks never block it.
  */
 class SharedTaskBoard(private val file: File) {
 

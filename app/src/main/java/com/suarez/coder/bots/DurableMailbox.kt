@@ -15,7 +15,10 @@ data class MailMessage(
 
 /**
  * Durable, append-only bot-to-bot mailbox backed by JSON-lines.
- * Acks are written as new records; the current state is folded on read.
+ *
+ * Posts and acks are both written as new records; nothing is ever mutated in place.
+ * Reading folds the log so the latest ack state for each message id wins, which keeps
+ * [ack] idempotent and lets [inbox] return only the messages that are still unacked.
  */
 class DurableMailbox(private val file: File) {
 
