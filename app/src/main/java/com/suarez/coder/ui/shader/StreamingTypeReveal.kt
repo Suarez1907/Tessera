@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 
 object StreamingTypeReveal {
@@ -67,7 +68,9 @@ fun Modifier.streamingTypeReveal(
     val shader = remember { StreamingTypeReveal.runtimeShader() }
     val effect = remember(shader) {
         if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { RenderEffect.createRuntimeShaderEffect(shader, "content") }.getOrNull()
+            runCatching {
+                RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+            }.getOrNull()
         } else {
             null
         }
