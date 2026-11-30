@@ -4,8 +4,11 @@ import android.content.Context
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.StopException
+import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.ModelRef
+import com.suarez.coder.memory.MemoryRuntime
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -23,17 +26,49 @@ class AgentBotWorker(
         val repo = mission.repo.ifBlank { safe.defaultRepo }
         val agent = Agent(settings, context.filesDir)
         agent.unattended = true
+        agent.memoryStore = MemoryRuntime.store(context)
         agent.tools.repoOverride = repo
         agent.context.repoOverride = repo
         agent.tools.github.writeGuard = { _, branch ->
             if (branch != null && !branch.startsWith(safe.branchPrefix))
                 "Bot yalnızca '${safe.branchPrefix}*' dallarına yazabilir." else null
         }
+
         val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
+        val activeModelId: String
+        if (freeOnly) {
+            val freeRef = agent.freeCandidates().firstOrNull()
+                ?: agent.editorRef().takeIf { agent.isFreeModel(it) }
+                ?: safe.supervisorModelId.takeIf { it.contains(":free", true) && settings.openrouterKey.isNotBlank() }
+                    ?.let { ModelRef(Provider.OPENROUTER, it) }
+            if (freeRef == null) {
+                chat.append(
+                    ChatMessage.Notice(
+                        "FREE_ONLY bot politikası için kullanılabilir :free veya \$0 model anahtarı bulunamadı.",
+                        isError = true,
+                    ),
+                )
+                return
+            }
+            agent.modelOverride = freeRef
+            agent.roleOverrides = mapOf("agent" to freeRef, "editor" to freeRef)
+            activeModelId = freeRef.model
+        } else {
+            if (safe.workerModelPolicy == WorkerModelPolicy.BALANCED) {
+                val cheapRef = agent.freeCandidates().firstOrNull() ?: agent.editorRef()
+                agent.roleOverrides = mapOf("agent" to cheapRef, "editor" to cheapRef)
+                activeModelId = cheapRef.model
+            } else {
+                activeModelId = agent.editorRef().model
+            }
+        }
+
         var spent = 0.0
         agent.onUsage = { spent += it }
         agent.beforeCall = {
-            if (freeOnly) rateLimiter.acquireBlocking("openrouter/free")
+            if (freeOnly || rateLimiter.isFreeModel(activeModelId)) {
+                rateLimiter.acquireBlocking(if (freeOnly) "openrouter/free" else activeModelId)
+            }
             if (spent >= safe.maxBudgetUsd) throw StopException("Bot bütçesi (\$%.2f) doldu.".format(safe.maxBudgetUsd))
         }
 

@@ -665,8 +665,8 @@ private fun MotorTab(vm: ChatViewModel) {
             vm.setSentinelHours(when (it) { 0 -> 6; 2 -> 24; else -> 12 })
         }
         MonoSwitch("Taslak düzeltme hazırla", "İzole sentinel dalında taslak PR. Merge edilmez.", s.sentinelDraft, s.sentinelEnabled) { vm.setSentinelDraft(it) }
-        var repos by remember { mutableStateOf(s.sentinelRepos) }
-        var budget by remember { mutableStateOf(s.sentinelBudget.toString()) }
+        var repos by remember(s.sentinelRepos) { mutableStateOf(s.sentinelRepos) }
+        var budget by remember(s.sentinelBudget) { mutableStateOf(s.sentinelBudget.toString()) }
         OutlinedTextField(repos, { repos = it; vm.setSentinelRepos(it) }, textStyle = Mono.body, label = { Text("İzlenen repolar (en fazla 5)") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(budget, {
             budget = it

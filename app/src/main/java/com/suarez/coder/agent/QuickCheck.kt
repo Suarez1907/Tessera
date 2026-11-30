@@ -32,25 +32,36 @@ class QuickCheck(private val gh: GitHub, private val runner: CloudToolRunner, pr
                          changes: List<Triple<String, String?, String?>>, tests: List<String> = emptyList()): Result? {
         val files = changes.mapNotNull { (p, _, after) -> after?.let { p to it } }.toMap()
         val classes = tests.map { it.substringAfterLast('/').substringBeforeLast('.') }.filter { it.isNotBlank() }.distinct()
-        val command = if (classes.isNotEmpty())
-            "./gradlew testDebugUnitTest " + classes.joinToString(" ") { "--tests $it" } + " --daemon"
-        else "./gradlew compileDebugUnitTestKotlin --daemon"
+        val paths = changes.map { it.first }
+        val isPythonOnly = paths.isNotEmpty() && paths.all { it.endsWith(".py", true) } && classes.isEmpty()
+        val command = when {
+            isPythonOnly -> "python3 -m py_compile " + paths.joinToString(" ") { "'${it.replace("'", "'\\''")}'" }
+            classes.isNotEmpty() -> "./gradlew testDebugUnitTest " + classes.joinToString(" ") { "--tests $it" } + " --daemon"
+            else -> "./gradlew compileDebugUnitTestKotlin --daemon"
+        }
         val t0 = System.currentTimeMillis()
         val res = hot.runQuickCheck(repo, branch, command, files) ?: return null // FAILOVER
         val secs = String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - t0) / 1000.0)
         val out = res.output
+        // Tamamlanmamış kuyruk/çalışıyor yanıtı asla "geçti" sayılmaz; GitHub Actions'a devredilir.
+        if (out.contains("\"status\":\"queued\"") || out.contains("\"status\":\"running\"")) return null
+        if (!res.ok) {
+            val mine = relevant(out, paths + classes)
+            val excerpt = (if (mine.isNotEmpty()) mine else out.lines().filter { it.isNotBlank() }.take(20)).joinToString("\n")
+            return Result(false, "[VPS] Hızlı ön kontrol (${secs}s) başarısız, commit YAPILMADI:\n$excerpt")
+        }
         // VPS açıkça [BASARISIZ ...] / [BASARILI ...] işaretiyle yanıtladıysa GitHub Actions'a düşülmeden karar verilir.
         if (out.contains("[BASARISIZ")) {
-            val mine = relevant(out, changes.map { it.first } + classes)
+            val mine = relevant(out, paths + classes)
             val excerpt = (if (mine.isNotEmpty()) mine else out.lines().filter { it.isNotBlank() }.take(20)).joinToString("\n")
             return Result(false, "[VPS] Hızlı ön kontrol hata buldu, commit YAPILMADI:\n$excerpt")
         }
         if (out.contains("[BASARILI")) {
             return Result(true, "Hızlı ön kontrol geçti [VPS]")
         }
-        val errorMarkers = listOf("e: file:", "error:", "FAILURE:", "BUILD FAILED", "Unresolved reference", "Compilation error", "FAILED")
+        val errorMarkers = listOf("e: file:", "error:", "FAILURE:", "BUILD FAILED", "Unresolved reference", "Compilation error", "FAILED", "SyntaxError:")
         return if (errorMarkers.any { out.contains(it) }) {
-            val mine = relevant(out, changes.map { it.first } + classes)
+            val mine = relevant(out, paths + classes)
             val excerpt = (if (mine.isNotEmpty()) mine else out.lines().filter { it.isNotBlank() }.take(20)).joinToString("\n")
             Result(false, "Hızlı ön kontrol (VPS · ${secs}s) hata buldu, commit YAPILMADI:\n$excerpt")
         } else Result(true, "Hızlı ön kontrol: geçti [VPS · ${secs}s]")

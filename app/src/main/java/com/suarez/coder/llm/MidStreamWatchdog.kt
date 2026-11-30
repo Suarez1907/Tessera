@@ -27,6 +27,17 @@ class MidStreamWatchdog(
     private var codeStarted = false
     private var toolSeen = false
 
+    private class IndexedSource(val lines: List<String>, val windows: Map<Int, List<Int>>)
+
+    /** Precompute line lists and 80-line hash windows once per watchdog instance (never per delta). */
+    private val indexedSources: List<IndexedSource> by lazy {
+        largeFiles.values.mapNotNull { src ->
+            val lines = src.lines()
+            if (lines.size <= LARGE_FILE_LINES) null
+            else IndexedSource(lines, indexWindows(lines, REWRITE_LINES))
+        }
+    }
+
     fun captured(): String = full.toString()
 
     fun observe(delta: String, sawToolCall: Boolean = false): Verdict {
@@ -59,12 +70,16 @@ class MidStreamWatchdog(
 
     private fun rewrite(text: String): Boolean {
         if (!diffToolAvailable || largeFiles.isEmpty() || text.length < 400) return false
-        val regions = codeRegions(text) + text
-        for (src in largeFiles.values) {
-            val lines = src.lines()
-            if (lines.size <= LARGE_FILE_LINES) continue
-            for (region in regions) {
-                if (unchangedRun(lines, region.lines(), REWRITE_LINES)) return true
+        if (text.count { it == '\n' } < REWRITE_LINES - 1) return false
+        val sources = indexedSources
+        if (sources.isEmpty()) return false
+        val regions = (codeRegions(text) + text).mapNotNull { region ->
+            if (region.count { it == '\n' } < REWRITE_LINES - 1) null else region.lines()
+        }
+        if (regions.isEmpty()) return false
+        for (src in sources) {
+            for (emitted in regions) {
+                if (unchangedRunIndexed(src.lines, src.windows, emitted, REWRITE_LINES)) return true
             }
         }
         return false
@@ -98,23 +113,37 @@ class MidStreamWatchdog(
             var len = REPEAT_CHARS
             while (len <= maxL) {
                 val start = n - REPEAT_TIMES * len
-                if (start >= 0) {
-                    val a = window.substring(start, start + len)
-                    val b = window.substring(start + len, start + 2 * len)
-                    val c = window.substring(start + 2 * len, start + 3 * len)
-                    if (a == b && b == c) return true
+                if (start >= 0 &&
+                    window.regionMatches(start, window, start + len, len) &&
+                    window.regionMatches(start + len, window, start + 2 * len, len)
+                ) {
+                    return true
                 }
                 len++
             }
             return false
         }
 
-        fun unchangedRun(source: List<String>, emitted: List<String>, minLines: Int): Boolean {
-            if (source.size <= LARGE_FILE_LINES || emitted.size < minLines) return false
+        private fun indexWindows(source: List<String>, minLines: Int): Map<Int, List<Int>> {
             val want = HashMap<Int, MutableList<Int>>()
             for (i in 0..source.size - minLines) {
                 want.getOrPut(hashLines(source, i, minLines)) { ArrayList() }.add(i)
             }
+            return want
+        }
+
+        fun unchangedRun(source: List<String>, emitted: List<String>, minLines: Int): Boolean {
+            if (source.size <= LARGE_FILE_LINES || emitted.size < minLines) return false
+            return unchangedRunIndexed(source, indexWindows(source, minLines), emitted, minLines)
+        }
+
+        private fun unchangedRunIndexed(
+            source: List<String>,
+            want: Map<Int, List<Int>>,
+            emitted: List<String>,
+            minLines: Int,
+        ): Boolean {
+            if (source.size <= LARGE_FILE_LINES || emitted.size < minLines) return false
             for (i in 0..emitted.size - minLines) {
                 val hits = want[hashLines(emitted, i, minLines)] ?: continue
                 for (at in hits) {

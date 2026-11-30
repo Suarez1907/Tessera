@@ -1,12 +1,20 @@
 package com.suarez.coder.llm
 
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -47,8 +55,8 @@ class AnthropicClient(
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        executeWithRetry(req) { responseBody ->
-            parseSseStream(responseBody, options.onProgress, options.watchdog)
+        executeWithRetry(req) { responseBody, cancel ->
+            parseSseStream(responseBody, options.onProgress, options.watchdog, cancel)
         }
     }
 
@@ -59,18 +67,36 @@ class AnthropicClient(
             .header("anthropic-version", ANTHROPIC_VERSION)
             .get()
             .build()
-        http.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw LlmException("Anthropic /v1/models HTTP ${resp.code}: ${raw.take(300)}")
-            }
-            val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val id = arr.optJSONObject(i)?.optString("id").orEmpty()
-                    if (id.isNotBlank()) add(id)
+        suspendCancellableCoroutine { cont ->
+            val call = http.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(LlmException("Anthropic /v1/models network error: ${e.message}"))
                 }
-            }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        try {
+                            val raw = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                if (cont.isActive) cont.resumeWithException(LlmException("Anthropic /v1/models HTTP ${resp.code}: ${raw.take(300)}"))
+                                return
+                            }
+                            val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+                            val ids = buildList {
+                                for (i in 0 until arr.length()) {
+                                    val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                                    if (id.isNotBlank()) add(id)
+                                }
+                            }
+                            if (cont.isActive) cont.resume(ids)
+                        } catch (e: Exception) {
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                    }
+                }
+            })
         }
     }
 
@@ -189,6 +215,14 @@ class AnthropicClient(
                 }
                 is ChatMessage.Assistant -> {
                     val blocks = JSONArray()
+                    if (!msg.reasoning.isNullOrBlank() && !msg.textSignature.isNullOrBlank()) {
+                        blocks.put(
+                            JSONObject()
+                                .put("type", "thinking")
+                                .put("thinking", msg.reasoning)
+                                .put("signature", msg.textSignature),
+                        )
+                    }
                     if (msg.text.isNotEmpty()) {
                         blocks.put(JSONObject().put("type", "text").put("text", msg.text))
                     }
@@ -255,42 +289,66 @@ class AnthropicClient(
         out.put(JSONObject().put("role", role).put("content", blocks))
     }
 
+    private class RetryResponseException(val waitMs: Long, val err: LlmException) : Exception(err.message)
+
     private suspend fun <T> executeWithRetry(
         request: Request,
-        onSuccess: (okhttp3.ResponseBody) -> T,
+        onSuccess: (ResponseBody, () -> Unit) -> T,
     ): T {
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < MAX_RETRIES) {
             attempt++
             try {
-                var retryWaitMs: Long? = null
-                var result: T? = null
-                http.newCall(request).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body ?: throw LlmException("Empty response body from Anthropic")
-                        result = onSuccess(body)
-                    } else {
-                        val code = resp.code
-                        val errText = resp.body?.string().orEmpty()
-                        if ((code == 429 || code == 529 || code >= 500) && attempt < MAX_RETRIES) {
-                            val retryAfterSec = resp.header("retry-after")?.toLongOrNull()
-                            retryWaitMs = if (retryAfterSec != null && retryAfterSec > 0) {
-                                min(retryAfterSec * 1000L, MAX_BACKOFF_MS)
-                            } else {
-                                min(BASE_BACKOFF_MS * (1L shl (attempt - 1)), MAX_BACKOFF_MS)
-                            }
-                            lastError = LlmException("Anthropic HTTP $code: ${errText.take(400)}")
-                        } else {
-                            throw LlmException("Anthropic HTTP $code: ${errText.take(400)}")
+                return suspendCancellableCoroutine { cont ->
+                    val call = http.newCall(request)
+                    cont.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (cont.isActive) cont.resumeWithException(e)
                         }
-                    }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            response.use { resp ->
+                                try {
+                                    if (resp.isSuccessful) {
+                                        val body = resp.body ?: throw LlmException("Empty response body from Anthropic")
+                                        val out = onSuccess(body) { call.cancel() }
+                                        if (cont.isActive) cont.resume(out)
+                                    } else {
+                                        val code = resp.code
+                                        val errText = resp.body?.string().orEmpty()
+                                        val err = LlmException("Anthropic HTTP $code: ${errText.take(400)}")
+                                        if ((code == 429 || code == 529 || code >= 500) && attempt < MAX_RETRIES) {
+                                            val retryAfterSec = resp.header("retry-after")?.toLongOrNull()
+                                            val waitMs = if (retryAfterSec != null && retryAfterSec > 0) {
+                                                min(retryAfterSec * 1000L, MAX_BACKOFF_MS)
+                                            } else {
+                                                min(BASE_BACKOFF_MS * (1L shl (attempt - 1)), MAX_BACKOFF_MS)
+                                            }
+                                            if (cont.isActive) cont.resumeWithException(RetryResponseException(waitMs, err))
+                                        } else {
+                                            if (cont.isActive) cont.resumeWithException(err)
+                                        }
+                                    }
+                                } catch (e: WatchdogCut) {
+                                    if (cont.isActive) cont.resumeWithException(e)
+                                } catch (e: IOException) {
+                                    if (cont.isActive) cont.resumeWithException(e)
+                                } catch (e: Exception) {
+                                    if (cont.isActive) cont.resumeWithException(e)
+                                }
+                            }
+                        }
+                    })
                 }
-                if (result != null) return result!!
-                if (retryWaitMs != null) {
-                    delay(retryWaitMs!!)
-                    continue
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: WatchdogCut) {
+                throw e
+            } catch (e: RetryResponseException) {
+                lastError = e.err
+                delay(e.waitMs)
             } catch (e: IOException) {
                 lastError = LlmException("Anthropic network error: ${e.message}")
                 if (attempt >= MAX_RETRIES) throw lastError!!
@@ -302,18 +360,39 @@ class AnthropicClient(
     }
 
     internal fun parseSseStream(
-        body: okhttp3.ResponseBody,
+        body: ResponseBody,
         onProgress: ((StreamProgress) -> Unit)?,
         watchdog: MidStreamWatchdog?,
+        onCancel: (() -> Unit)? = null,
     ): LlmResponse {
         val textBuf = StringBuilder()
         val thoughtBuf = StringBuilder()
+        val thoughtSigBuf = StringBuilder()
         val toolBlocks = linkedMapOf<Int, ToolBuilder>()
         var inputTokens = 0L
         var outputTokens = 0L
         var cachedTokens = 0L
         var stopReason: String? = null
         var cutByWatchdog = false
+        var lastProgressAt = 0L
+        var lastToolCount = 0
+
+        fun emitProgress(force: Boolean = false) {
+            val cb = onProgress ?: return
+            val now = System.currentTimeMillis()
+            if (!force && now - lastProgressAt < 200L && toolBlocks.size == lastToolCount) return
+            lastProgressAt = now
+            lastToolCount = toolBlocks.size
+            cb.invoke(
+                StreamProgress(
+                    thoughtChars = thoughtBuf.length,
+                    textChars = textBuf.length,
+                    toolCalls = toolBlocks.size,
+                    lastThought = thoughtBuf.takeLast(120).toString(),
+                    previewText = textBuf.takeLast(4_000).toString(),
+                ),
+            )
+        }
 
         val source = body.source()
         while (!source.exhausted() && !cutByWatchdog) {
@@ -342,6 +421,7 @@ class AnthropicClient(
                             id = block.optString("id"),
                             name = block.optString("name"),
                         )
+                        emitProgress(force = true)
                     }
                 }
                 "content_block_delta" -> {
@@ -355,31 +435,27 @@ class AnthropicClient(
                                 val verdict = watchdog?.observe(chunk, sawToolCall = toolBlocks.isNotEmpty())
                                 if (verdict != null && verdict.cut) {
                                     cutByWatchdog = true
-                                } else {
-                                    onProgress?.invoke(
-                                        StreamProgress(
-                                            thoughtChars = thoughtBuf.length,
-                                            textChars = textBuf.length,
-                                            toolCalls = toolBlocks.size,
-                                            lastThought = thoughtBuf.takeLast(120).toString(),
-                                        ),
+                                    onCancel?.invoke()
+                                    throw WatchdogCut(
+                                        verdict.reason!!,
+                                        verdict.consumedChars,
+                                        watchdog.captured().ifBlank { textBuf.toString() },
+                                        Usage(input = inputTokens, output = outputTokens, cached = cachedTokens),
                                     )
                                 }
+                                emitProgress()
                             }
                         }
                         "thinking_delta" -> {
                             val chunk = delta.optString("thinking")
                             if (chunk.isNotEmpty()) {
                                 thoughtBuf.append(chunk)
-                                onProgress?.invoke(
-                                    StreamProgress(
-                                        thoughtChars = thoughtBuf.length,
-                                        textChars = textBuf.length,
-                                        toolCalls = toolBlocks.size,
-                                        lastThought = thoughtBuf.takeLast(120).toString(),
-                                    ),
-                                )
+                                emitProgress()
                             }
+                        }
+                        "signature_delta" -> {
+                            val sig = delta.optString("signature")
+                            if (sig.isNotEmpty()) thoughtSigBuf.append(sig)
                         }
                         "input_json_delta" -> {
                             val partial = delta.optString("partial_json")
@@ -423,6 +499,7 @@ class AnthropicClient(
             text = textBuf.toString(),
             toolCalls = calls,
             reasoning = thoughtBuf.toString().ifBlank { null },
+            textSignature = thoughtSigBuf.toString().ifBlank { null },
             model = model,
         )
         val usage = Usage(

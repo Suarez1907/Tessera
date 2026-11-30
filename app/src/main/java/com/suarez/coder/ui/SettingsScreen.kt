@@ -148,7 +148,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
 @Composable
 private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val s = vm.settings
-    var theme by remember { mutableStateOf(s.themeMode) }
+    var theme by remember(s.themeMode) { mutableStateOf(s.themeMode) }
     ViewSelector(
         options = listOf("dark" to "Koyu", "oled" to "OLED", "light" to "Açık", "system" to "Sistem"),
         selected = theme,
@@ -228,7 +228,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
     val s = vm.settings
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
-    var provider by remember { mutableStateOf(s.provider) }
+    var provider by remember(s.provider) { mutableStateOf(s.provider) }
     var gModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var dModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var oModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -360,7 +360,7 @@ private fun ArchitectPage(vm: ChatViewModel) {
 
     Group {
         Title("Ücretsiz Mod", "Tüm model seçimleri ve otomatik yükseltmeler yalnızca ücretsiz (:free veya \$0) modellerle sınırlanır.")
-        var freeOnly by remember { mutableStateOf(s.freeOnlyMode) }
+        var freeOnly by remember(s.freeOnlyMode) { mutableStateOf(s.freeOnlyMode) }
         SwitchSetting(
             "Yalnızca Ücretsiz Modeller (Free-Only)",
             "Ücretli modele otomatik yükseltme yapılmaz; kapatınca kilitli Mimar korunur",
@@ -370,8 +370,8 @@ private fun ArchitectPage(vm: ChatViewModel) {
 
     Group {
         Title("Düşünme seviyesi", "Düşünme tokenları çıktı fiyatından ödenir. 'minimal' yalnızca bazı Flash modellerinde vardır; diğerlerinde 'low' kullanılır. Tek model ajanın seviyesi sohbet ekranındaki kontrol çubuğundan seçilir.")
-        var arch by remember { mutableStateOf(s.thinkingArchitect) }
-        var editor by remember { mutableStateOf(s.thinkingEditor) }
+        var arch by remember(s.thinkingArchitect) { mutableStateOf(s.thinkingArchitect) }
+        var editor by remember(s.thinkingEditor) { mutableStateOf(s.thinkingEditor) }
         Label("Mimar", coder.architect)
         Segmented(levels, arch) { arch = it; s.thinkingArchitect = it }
         Label("Uygulayıcı", coder.editor)
@@ -380,7 +380,7 @@ private fun ArchitectPage(vm: ChatViewModel) {
 
     Group {
         Title("Çıktı sınırları (token)", "Gemini'de düşünme tokenları da dahildir. Kesilen yanıt bir kez iki katıyla yeniden denenir. En fazla 1.048.576; Gemini 4'te uzun yanıtlar parça parça (devam ettirme ile) alınır. Uzun yanıtlar pahalıdır (Carbon'da 100k çıktı ≈ \$1).")
-        var adaptive by remember { mutableStateOf(s.adaptiveBudget) }
+        var adaptive by remember(s.adaptiveBudget) { mutableStateOf(s.adaptiveBudget) }
         SwitchSetting(
             "Uyarlanabilir çıktı bütçesi",
             "Gerçek yanıtlardan öğrenilen tavan; kod rollerinde en az 8192 token",
@@ -435,7 +435,7 @@ private fun ArchitectPage(vm: ChatViewModel) {
         Title("Orkestratör", "Yalnızca Mimar'a giden (çok dosyalı) işlerde kullanılır. Kapalı: normal akış, ek çağrı yok. " +
             "Hafif Sıralı: plan → alt görevler sırayla, her biri ayrı commit. Tam: plan → dosyaları çakışmayan işçiler paralel → " +
             "İnceleyici → tek commit. Sohbet ekranındaki kontrol panelinden görev başına değiştirilebilir.")
-        var orch by remember { mutableStateOf(s.orchestratorMode) }
+        var orch by remember(s.orchestratorMode) { mutableStateOf(s.orchestratorMode) }
         Segmented(com.suarez.coder.orchestrator.OrchestratorMode.entries.map { it.name to it.label }, orch) {
             orch = it; s.orchestratorMode = it; vm.refreshSettings()
         }
@@ -451,7 +451,7 @@ private fun ArchitectPage(vm: ChatViewModel) {
 
     Group {
         Title("Model önayarları (22 parametre)", "Claude, GPT, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, Kimi, GLM ve MiniMax için sıcaklık, düşünme modu, JSON şeması, önbellek ve watchdog sınırlarını otomatik ayarlar.")
-        var presetsOn by remember { mutableStateOf(s.modelPresetsEnabled) }
+        var presetsOn by remember(s.modelPresetsEnabled) { mutableStateOf(s.modelPresetsEnabled) }
         var overrideVer by remember { mutableIntStateOf(0) }
         SwitchSetting("Otomatik model önayarları", "${com.suarez.coder.llm.ModelPresetRegistry.PRESETS.size} yerleşik profil", presetsOn) {
             presetsOn = it; s.modelPresetsEnabled = it; vm.refreshSettings()
@@ -494,7 +494,7 @@ private fun ArchitectPage(vm: ChatViewModel) {
         SwitchSetting("Akıllı Yönlendirme", "Görevi otomatik sınıflandır", s.smartRouting) { s.smartRouting = it; vm.refreshSettings() }
         SwitchSetting("Decision 1 kullan", "Sınıflandırma + dosya seçimi + zorluk", s.useDecision1,
             "Kapalıysa yalnızca yerel kural ve ucuz model kullanılır.") { s.useDecision1 = it }
-        var dp by remember { mutableStateOf(s.decisionProvider) }
+        var dp by remember(s.decisionProvider) { mutableStateOf(s.decisionProvider) }
         Label("Karar sağlayıcısı", coder.muted)
         Segmented(listOf("gemini" to "Google", "openrouter" to "OpenRouter", "auto" to "Yedekli"), dp) { dp = it; s.decisionProvider = it }
         Text(when (dp) {
@@ -705,7 +705,7 @@ private fun Segmented(options: List<Pair<String, String>>, selected: String, onS
 /** Saved immediately on toggle. */
 @Composable
 private fun SwitchSetting(title: String, subtitle: String, initial: Boolean, info: String? = null, onChange: (Boolean) -> Unit) {
-    var value by remember { mutableStateOf(initial) }
+    var value by remember(initial) { mutableStateOf(initial) }
     Row(Modifier.fillMaxWidth().clickable { value = !value; onChange(value) }, verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -733,8 +733,8 @@ private fun TextSetting(
     info: String? = null,
     onSave: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf(initial) }
-    var saved by remember { mutableStateOf(initial) }
+    var text by remember(initial) { mutableStateOf(initial) }
+    var saved by remember(initial) { mutableStateOf(initial) }
     var justSaved by remember { mutableStateOf(false) }
     var show by remember { mutableStateOf(false) }
     LaunchedEffect(text) {
@@ -829,7 +829,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
     }
     Group {
         Title("Yürütme motoru", "GitHub Actions varsayılandır. Sıcak sandbox kapalıysa uygulama aynı hatta kalır. Yayın APK yine Actions ile imzalanır.")
-        var engine by remember { mutableStateOf(s.executionBackend) }
+        var engine by remember(s.executionBackend) { mutableStateOf(s.executionBackend) }
         Segmented(listOf("github" to "GitHub Actions", "sandbox" to "Sıcak VPS Sandbox"), engine) {
             engine = it; s.executionBackend = it; vm.refreshSettings()
         }

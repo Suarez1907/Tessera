@@ -25,4 +25,9 @@
 - [*] Android cleartext HTTP for sandbox requires `android:usesCleartextTraffic="true"` in `<application>` tag
 - [*] ToolRegistry.kt içindeki `ciWait` fonksiyonu `settings.executionBackend` ve `settings.sandboxUrl` kontrolleri ile VPS-first yönlendirme yapmalı
 - [*] Sohbet ek…
+- [*] Yeni modüller: ToolResultPruner (seçici araç çıktısı budama), CompactionJournal + forkSessionAt (çökme korumalı sıkıştırma kilidi + sohbet çatallama), HookPipeline (Notification vs Interception kanca hattı)
+- [*] Yeni modüller: WorkspaceExecutionSeam/VpsFirstExecutionSeam (tek yürütme dikişi), SharedTaskBoard + DurableMailbox (5 bot için ortak görev panosu + kalıcı posta kutusu)
+- [*] Gözlemci hook'ları asla döngüyü durdurmaz; engelleyici hook sırası: CompiledGuardEngine → BotPolicyGateway → TestIntegrityGuard → ProofCarryingPatchGate
+- [*] Tüm yürütme çağrıları WorkspaceExecutionSeam üzerinden yapılmalı; backend'e doğrudan çağrı yok
+- [*] Kırmızı çizgiler: architectModel kilidi, allowAutoMerge=false, ProofCarryingPatchGate ve static prompt prefix değişmez; hot-swap yok
 <!-- /coder-scoped-rules -->

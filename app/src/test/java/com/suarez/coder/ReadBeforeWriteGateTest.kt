@@ -1,7 +1,7 @@
 package com.suarez.coder
 
-import com.suarez.coder.evolution.ModelTier
-import com.suarez.coder.evolution.ReadBeforeWriteGate
+import com.suarez.coder.agent.ModelTier
+import com.suarez.coder.agent.ReadBeforeWriteGate
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

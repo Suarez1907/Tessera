@@ -410,6 +410,19 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
                     val arr = pendingResponses ?: JSONArray().also { pendingResponses = it }
                     arr.put(JSONObject().put("functionResponse", fr))
                 }
+                is ChatMessage.ContextBlock -> {
+                    flush()
+                    val last = if (contents.length() > 0) contents.optJSONObject(contents.length() - 1) else null
+                    if (last != null && last.optString("role") == "user") {
+                        last.optJSONArray("parts")?.put(JSONObject().put("text", m.text))
+                    } else {
+                        contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", m.text))))
+                    }
+                }
+                is ChatMessage.Summary -> {
+                    flush()
+                    contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "[Özet]\n${m.text}"))))
+                }
                 else -> Unit
             }
         }

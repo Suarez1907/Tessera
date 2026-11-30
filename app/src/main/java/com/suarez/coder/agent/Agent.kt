@@ -51,6 +51,8 @@ interface AgentUi {
     suspend fun confirm(title: String, body: String, okText: String = "Onayla", cancelText: String = "Reddet"): Boolean
     /** What the agent is waiting for right now (shown with a running timer); null clears it. */
     fun status(text: String?) {}
+    /** Live streamed assistant text preview; null clears it when the turn finishes. */
+    fun streamText(text: String?) {}
 }
 
 class StopException(message: String) : Exception(message)
@@ -71,6 +73,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     val context = ContextProvider(settings, tools.github)
     /** Provider cache lifetime for the chat indicator and the DAG pacer. */
     val cacheTtl = com.suarez.coder.cost.CacheTtlTracker()
+    /** Sıfır-maliyet şelale ve 429 soğutma yönlendiricisi (Mimar kilidine asla dokunmaz). */
+    val waterfall = com.suarez.coder.cost.ZeroCostWaterfallRouter()
+    /** Yazım sırasında ön-ısıtılan aday dosya yolları (Turn-0 sıralamasına eklenir). */
+    @Volatile var prefetchedPaths: List<String> = emptyList()
+    /** Depo bazlı hibrit hafıza deposu (app içinde MemoryRuntime ile paylaşılır). */
+    var memoryStore: com.suarez.coder.memory.HybridMemoryStore? =
+        filesDir?.let { com.suarez.coder.memory.HybridMemoryStore(java.io.File(it, "memory")) }
     private val costToGreen = filesDir?.let { com.suarez.coder.evolution.CostToGreenScorer(java.io.File(it, "cost-to-green.json")) }
     private var watchdogProse = false
     val repoMaps = com.suarez.coder.repomap.RepoMapService(tools.github, filesDir)
@@ -92,6 +101,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             tools.semantic = com.suarez.coder.context.SemanticIndex(tools.github, { r, ref -> tools.filteredTree(r, ref) },
                 java.io.File(filesDir, "semantic"), { settings.geminiKey })
         }
+        // Engelleyici (interception) kanca sırası sabittir ve bu sıra korunur:
+        // CompiledGuardEngine → BotPolicyGateway → TestIntegrityGuard → ProofCarryingPatchGate.
+        // Gözlemci (notification) kancaları asla ajan döngüsünü durdurmaz; hataları yutulur.
+        // Tüm yürütme çağrıları WorkspaceExecutionSeam (VpsFirstExecutionSeam) üzerinden akar.
         tools.preCommit = { repo, branch, changes ->
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
@@ -764,6 +777,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val tried = HashSet<String>()
         while (true) {
             tried += cur.key
+            if (settings.zeroCostWaterfallEnabled && role != "architect") {
+                waterfall.recordRequest(cur.key)
+            }
             val t0 = System.currentTimeMillis()
             val mark = history.size
             fun spent() = history.drop(mark).filterIsInstance<ChatMessage.UsageRecord>().sumOf { costOf(it) }
@@ -772,10 +788,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     .also { span(Span.MODEL, "${cur.model} ($role)", t0, spent()) }
             } catch (e: com.suarez.coder.llm.LlmException) {
                 span(Span.MODEL, "${cur.model} ($role)", t0, spent(), ok = false)
+                if (settings.zeroCostWaterfallEnabled && (e.message?.contains("429") == true || e.message?.contains("rate", true) == true || e.message?.contains("quota", true) == true)) {
+                    waterfall.record429(cur.key)
+                }
                 // Provider failover: an overloaded or failing model hands the same call to the next model in the user's chain.
-                val next = if (settings.failover && isTransient(e) && !isEvolutionSession && modelOverride == null && role !in setOf("router", "decision"))
-                    (escalationChain() + listOfNotNull(escalationRef())).firstOrNull { it.key !in tried && settings.keyFor(it.provider).isNotBlank() }
-                else null
+                val next = if (settings.failover && isTransient(e) && !isEvolutionSession && modelOverride == null && role !in setOf("router", "decision")) {
+                    waterfallNext(cur, tried, preferFree = role != "architect")
+                        ?: (escalationChain() + listOfNotNull(escalationRef())).firstOrNull { it.key !in tried && settings.keyFor(it.provider).isNotBlank() }
+                } else null
                 if (next == null || tried.size > MAX_FAILOVERS) throw e
                 history += ChatMessage.Notice("${cur.model} yanıt vermedi; aynı istek ${next.model} ile tekrarlanıyor", e.message?.take(300))
                 ui.update()
@@ -829,7 +849,26 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         jsonMode: Boolean,
         temperature: Double? = null,
     ): ChatMessage.Assistant {
-        val maxOut = learnedMaxOut(role, maxOutConfigured, thinking)
+        val learned = learnedMaxOut(role, maxOutConfigured, thinking)
+        val maxOut = if (settings.outputDietEnabled && learned != null && role in setOf("agent", "editor", "escalation")) {
+            val thinkingOn = !thinking.isNullOrBlank() && thinking != "minimal" && thinking != "none"
+            val floor = maxOf(com.suarez.coder.cost.OutputStats.floorFor(role, thinkingOn), sessionFloorByRole[role] ?: 0)
+            val difficulty = when {
+                role == "escalation" -> com.suarez.coder.llm.OutputDietController.Difficulty.MODERATE
+                lastComplexity != null && lastComplexity!! < 1.2 -> com.suarez.coder.llm.OutputDietController.Difficulty.SIMPLE
+                else -> com.suarez.coder.llm.OutputDietController.Difficulty.MODERATE
+            }
+            val diet = com.suarez.coder.llm.OutputDietController.plan(
+                difficulty = difficulty,
+                targetLines = 250,
+                defaultMaxTokens = learned,
+                manualThinkingOverride = thinking,
+                isReadWriteToolTurn = toolSpecs.isNotEmpty(),
+                reasoningHeadroom = if (thinkingOn) 2.5 else 1.0,
+                minOutputFloor = floor,
+            )
+            minOf(learned, diet.maxOutputTokens).coerceAtLeast(floor)
+        } else learned
         beforeCall?.invoke()
         checkBudget(history, ui)
         val client = client(ref)
@@ -848,7 +887,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             economic.supported && economic.serviceTier == "flex" && ref.provider != Provider.GEMINI -> "flex"
             else -> null
         }
-        val large = if (settings.streamWatchdog) tools.dependencyGraph.sources().filterValues { it.lines().size > 200 }.entries
+        val large = if (settings.streamWatchdog) tools.dependencyGraph.sources().filterValues { it.count { ch -> ch == '\n' } >= 200 }.entries
             .sortedByDescending { it.value.length }.take(8).associate { it.key to it.value } else emptyMap()
         val dog = if (settings.streamWatchdog && role !in setOf("router", "decision", "summary", "critic", "review")) {
             com.suarez.coder.llm.MidStreamWatchdog(
@@ -949,6 +988,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     if (p.textChars > 0) parts += "yazıyor ~${Pricing.formatTokens((p.textChars / 4).toLong())} token"
                     if (p.toolCalls > 0) parts += "${p.toolCalls} araç çağrısı"
                     ui.status("$base · " + parts.joinToString(" · "))
+                    if (p.previewText.isNotEmpty() && role in setOf("agent", "editor", "architect", "escalation")) {
+                        ui.streamText(p.previewText)
+                    }
                 },
             )
             return try {
@@ -964,6 +1006,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 throw com.suarez.coder.llm.LlmException("${ref.model}: tek parça 20 dakikayı aştı; istek durduruldu.")
             } finally {
                 ui.status(null)
+                ui.streamText(null)
             }
         }
 
@@ -993,6 +1036,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         lastArm = null
         lastRoute = null
         tools.oscillation.reset()
+        tools.antiLoop.reset()
+        tools.readGate.reset()
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
         tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
@@ -1072,6 +1117,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                             }
                             if (d.selected.isNotEmpty() && d.repo != null) {
                                 autoPaths = d.selected.map { it.path }
+                                autoPaths.forEach { tools.readGate.markRead(it) }
                                 auto = context.loadAuto(d.repo, d.ref, autoPaths)
                             }
                             history += routeInfo(d)
@@ -1193,7 +1239,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     ext in setOf("kt", "kts", "java", "py", "gd") && e.size in 1..250_000
                 }
                 val paths = code.map { it.path }
-                val order = (ranked + com.suarez.coder.decision.RouterLogic.rank(request.text, paths))
+                val order = (ranked + prefetchedPaths + com.suarez.coder.decision.RouterLogic.rank(request.text, paths))
                     .map { it.trim().removePrefix("./") }.distinct()
                 val targets = order.filter { p ->
                     val ext = p.substringAfterLast('.', "").lowercase()
@@ -1211,6 +1257,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     if (!tools.dependencyGraph.needs(path, sha)) continue
                     val text = runCatching { tools.github.readFileRaw(repo, path, context.ref) }.getOrNull() ?: continue
                     tools.dependencyGraph.update(path, sha, text)
+                    tools.readGate.markRead(path)
                 }
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
@@ -1221,7 +1268,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             // A missing tree must not block the task.
         }
         val sources = tools.dependencyGraph.sources().map { com.suarez.coder.context.Turn0ContextPacker.Source(it.key, it.value) }
-        if (sources.isEmpty()) return false
+        val memories = if (settings.autoInjectMemoryOnTurn0) {
+            memoryStore?.let { store ->
+                com.suarez.coder.memory.MemoryInjector.recall(
+                    store = store,
+                    repoKey = repo,
+                    task = request.text,
+                    graph = tools.dependencyGraph,
+                    activePaths = ranked,
+                    maxChars = com.suarez.coder.context.Turn0ContextPacker.MEMORY_CHAR_CAP,
+                )
+            }.orEmpty()
+        } else emptyList()
+        if (sources.isEmpty() && memories.isEmpty()) return false
         val ruleLines = rules?.lines()?.map { it.removePrefix("-").trim() }?.filter { line ->
             line.isNotBlank() && !line.startsWith("[")
         }.orEmpty()
@@ -1233,6 +1292,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 graph = tools.dependencyGraph,
                 ranked = ranked,
                 rules = ruleLines,
+                memories = memories,
                 charCap = settings.turn0CharCap,
             ),
         )
@@ -1480,6 +1540,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /**
      * Tool-use loop. Returns the [stopTool] call when the model makes it (its result is left to the caller),
      * or null when the model answered without tools.
+     *
+     * Kanca hattı: gözlemci (notification) kancaları bu döngüyü asla durdurmaz; yalnızca engelleyici
+     * (interception) kancalar CompiledGuardEngine → BotPolicyGateway → TestIntegrityGuard →
+     * ProofCarryingPatchGate sırasıyla çalışır. Tüm yürütme çağrıları WorkspaceExecutionSeam üzerinden akar.
      */
     suspend fun agentLoop(
         history: MutableList<ChatMessage>,
@@ -1676,12 +1740,56 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
     }
 
+    /** Sıfır-maliyet şelalesi etkinse önce ücretsiz kotalardan, yoksa verimli ücretli adaydan seçer (Mimar kilitli kalır). */
+    private fun waterfallNext(current: ModelRef, excluded: Set<String>, preferFree: Boolean = true): ModelRef? {
+        if (!settings.zeroCostWaterfallEnabled) return null
+        val architect = architectRef()
+        val domain = com.suarez.coder.evolution.CostToGreenScorer.classify(emptyList(), "")
+        val ctgMap = costToGreen?.scores(domain).orEmpty().associateBy { it.modelId.lowercase() }
+        val configuredFree = settings.freeQuotaFallbackModels
+            .split(',', '\n', ';')
+            .mapNotNull { ModelRef.parse(it.trim()) }
+        val poolRefs = (configuredFree + freeCandidates() + escalationChain() + listOfNotNull(escalationRef()))
+            .distinctBy { it.key }
+            .filter {
+                it.key !in excluded &&
+                    it.key != current.key &&
+                    it.key != architect.key &&
+                    settings.keyFor(it.provider).isNotBlank() &&
+                    (!settings.freeOnlyMode || isFreeModel(it))
+            }
+        if (poolRefs.isEmpty()) return null
+        val buckets = poolRefs.map { ref ->
+            val score = ctgMap[ref.key.lowercase()]?.let { costToGreen?.selectionScore(it) }
+                ?: ctgMap[ref.model.lowercase()]?.let { costToGreen?.selectionScore(it) }
+                ?: 0.5
+            val tier = if (isFreeModel(ref)) com.suarez.coder.cost.ZeroCostWaterfallRouter.BucketTier.CLOUD_FREE_QUOTA
+            else com.suarez.coder.cost.ZeroCostWaterfallRouter.BucketTier.PAID_IMPLEMENTER
+            com.suarez.coder.cost.ZeroCostWaterfallRouter.EndpointBucket(
+                id = ref.key,
+                modelId = ref.key,
+                tier = tier,
+                costToGreenScore = score,
+            )
+        }
+        val kind = if (preferFree) com.suarez.coder.cost.ZeroCostWaterfallRouter.TaskKind.SIMPLE_CODE
+        else com.suarez.coder.cost.ZeroCostWaterfallRouter.TaskKind.HIGH_RISK_COMPLEX
+        val chosen = waterfall.selectNext(
+            taskKind = kind,
+            waterfallEnabled = settings.zeroCostWaterfallEnabled,
+            lockedArchitectModelId = architect.key,
+            buckets = buckets,
+        ).bucket?.modelId ?: return null
+        return ModelRef.parse(chosen)?.takeIf { it.key != architect.key }
+    }
+
     /**
      * Another implementer from the cost-to-green window, else the user's escalation model.
      * The locked architect id is never returned.
      */
     private fun backupImplementer(current: ModelRef): ModelRef? {
         val architect = architectRef()
+        waterfallNext(current, setOf(current.key), preferFree = settings.freeOnlyMode)?.let { return it }
         val domain = com.suarez.coder.evolution.CostToGreenScorer.classify(emptyList(), "")
         val ranked = costToGreen?.scores(domain).orEmpty().filter {
             !it.modelId.equals(current.model, true) && !it.modelId.equals(architect.model, true) &&

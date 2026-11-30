@@ -3,11 +3,13 @@ package com.suarez.coder.bots
 import com.suarez.coder.data.SessionStore
 import com.suarez.coder.llm.ChatMessage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -88,8 +90,12 @@ class BotRunnerPool(
     private val engine: BotSupervisorEngine = BotSupervisorEngine(profileStore = profileStore),
     private val maxConcurrent: () -> Int = { 5 },
     val rateLimiter: FreeModelRateLimiter = FreeModelRateLimiter(),
-    private val ownerId: String = "pool-" + java.util.UUID.randomUUID().toString().take(8),
+    private val ownerId: String = "pool-" + UUID.randomUUID().toString().take(8),
     private val onChatUpdated: ((String, List<ChatMessage>) -> Unit)? = null,
+    private val taskBoard: SharedTaskBoard? = null,
+    private val mailbox: DurableMailbox? = null,
+    private val onMissionChanged: (() -> Unit)? = null,
+    private val architectResponder: (suspend (BotMission, BotProfile, String) -> String)? = null,
     private val worker: suspend (BotMission, BotProfile, MissionChat) -> Unit,
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -103,7 +109,7 @@ class BotRunnerPool(
 
     /** Kick the drain loop; safe to call repeatedly (enqueue, app start, completion). */
     fun kick() {
-        scope.launch { drain() }
+        scope.launch(Dispatchers.IO) { drain() }
     }
 
     /** Claim and start as many missions as slots and repo locks allow. */
@@ -113,21 +119,22 @@ class BotRunnerPool(
             val mission = queueStore.claimParallel(ownerId, limit, ::keyOf) ?: break
             startMission(mission)
         }
+        onMissionChanged?.invoke()
     }
 
     private fun startMission(mission: BotMission) {
-        val job = scope.launch {
+        val job = scope.launch(Dispatchers.IO) {
             val profile = profileStore.all().firstOrNull { it.id == mission.botId }
             if (profile == null) {
                 queueStore.update(mission.copy(status = BotMissionStatus.FAILED, ownerId = null, pauseReason = "Bot profili bulunamadı: ${mission.botId}"))
                 jobs.remove(mission.missionId)
+                onMissionChanged?.invoke()
                 drain()
                 return@launch
             }
             val safe = profile.sanitized()
             val repo = mission.repo.ifBlank { safe.defaultRepo }
             val brief = engine.buildWorkerBrief(safe, mission.userIdea, repo)
-            // Reuse the seeded session if the UI already created one, otherwise create it now.
             val existing = runCatching { sessionStore.load(mission.linkedChatId) }.getOrDefault(emptyList())
             val seed = existing.ifEmpty {
                 listOf(ChatMessage.User(mission.userIdea), ChatMessage.Assistant(brief))
@@ -142,40 +149,165 @@ class BotRunnerPool(
                 seed = seed,
                 onUpdate = onChatUpdated,
             )
-            val stamped = mission.copy(repo = repo)
-            queueStore.update(stamped)
+            var latest = mission.copy(repo = repo)
+            queueStore.update(latest)
+            var boardTask = taskBoard?.let { board ->
+                val created = BoardTask(
+                    id = "task-" + latest.missionId.take(8),
+                    title = latest.userIdea.take(120),
+                    status = BoardTaskStatus.OPEN,
+                    missionId = latest.missionId,
+                )
+                board.add(created)
+                (board.claim(safe.id) ?: created).let { claimed ->
+                    board.update(claimed.copy(status = BoardTaskStatus.IN_PROGRESS, ownerBotId = safe.id))
+                }
+            }
+            onMissionChanged?.invoke()
+
             try {
-                worker(stamped, safe, chat)
-                // If the worker did not settle the mission, let the Supervisor close it out.
-                val latest = queueStore.get(mission.missionId)
-                if (latest != null && latest.status == BotMissionStatus.RUNNING) {
-                    val (done, outcome) = engine.decideNextStep(
+                var consecutiveFailures = 0
+                val maxSupervisorLoop = safe.maxSupervisorTurns.coerceIn(1, 20)
+                val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
+
+                for (turnIdx in 0 until maxSupervisorLoop) {
+                    val inboxMsgs = mailbox?.inbox(safe.id, unackedOnly = true).orEmpty()
+                    if (inboxMsgs.isNotEmpty()) {
+                        val notes = inboxMsgs.joinToString("\n") { "- [${it.fromBotId}]: ${it.body}" }
+                        chat.append(ChatMessage.User("[Bot Posta Kutusu]\n$notes", isHarnessInternal = true))
+                        inboxMsgs.forEach { mailbox?.ack(it.id) }
+                    }
+
+                    val turnStart = chat.messages.size
+                    worker(latest, safe, chat)
+
+                    val refreshed = queueStore.get(mission.missionId)
+                    if (refreshed == null || refreshed.status != BotMissionStatus.RUNNING) {
+                        if (refreshed != null && refreshed.ownerId != null) {
+                            queueStore.update(refreshed.copy(ownerId = null))
+                        }
+                        boardTask = boardTask?.let {
+                            taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED))
+                        }
+                        onMissionChanged?.invoke()
+                        break
+                    }
+                    latest = refreshed
+
+                    val delta = chat.messages.drop(turnStart)
+                    val snapshot = buildSnapshot(delta, consecutiveFailures)
+                    consecutiveFailures = if (snapshot.ciFailed) consecutiveFailures + 1 else 0
+
+                    val (nextMission, outcome) = engine.decideNextStep(
                         safe,
                         latest,
-                        BotSupervisorEngine.WorkerTurnSnapshot(
-                            workerOutput = chat.messages.filterIsInstance<ChatMessage.Assistant>().lastOrNull()?.text.orEmpty(),
-                            isWorkFinished = true,
-                            ciGreen = true,
-                        ),
-                        freeOnlyMode = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY,
+                        snapshot,
+                        freeOnlyMode = freeOnly,
                     )
+                    latest = nextMission
                     chat.append(ChatMessage.Notice("Supervisor kararı: ${outcome::class.simpleName}"))
-                    queueStore.update(done.copy(ownerId = null))
-                } else if (latest != null && latest.ownerId != null) {
-                    queueStore.update(latest.copy(ownerId = null))
+
+                    when (outcome) {
+                        is BotSupervisorEngine.SupervisorOutcome.CompleteWithReport -> {
+                            queueStore.update(latest.copy(ownerId = null))
+                            boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.DONE)) }
+                            mailbox?.post("supervisor", safe.id, outcome.report.summary.take(240), latest.missionId)
+                            onMissionChanged?.invoke()
+                            break
+                        }
+                        is BotSupervisorEngine.SupervisorOutcome.PauseForUser -> {
+                            queueStore.update(latest.copy(ownerId = null))
+                            boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                            onMissionChanged?.invoke()
+                            break
+                        }
+                        is BotSupervisorEngine.SupervisorOutcome.Continue -> {
+                            queueStore.update(latest)
+                            chat.append(ChatMessage.User(outcome.nextPrompt, isHarnessInternal = true))
+                            onMissionChanged?.invoke()
+                        }
+                        is BotSupervisorEngine.SupervisorOutcome.RetryWithHint -> {
+                            queueStore.update(latest)
+                            chat.append(
+                                ChatMessage.User(
+                                    "CI hatası tespit edildi; yalnızca şu hatayı düzeltip tekrar doğrula:\n${outcome.ciErrorSummary}",
+                                    isHarnessInternal = true,
+                                ),
+                            )
+                            onMissionChanged?.invoke()
+                        }
+                        is BotSupervisorEngine.SupervisorOutcome.AskLockedArchitect -> {
+                            mailbox?.post("architect", safe.id, outcome.question, latest.missionId)
+                            val guidance = runCatching { architectResponder?.invoke(latest, safe, outcome.question) }.getOrNull().orEmpty().trim()
+                            if (guidance.isNotBlank()) {
+                                latest = latest.copy(status = BotMissionStatus.RUNNING)
+                                queueStore.update(latest)
+                                chat.append(ChatMessage.User("Kilitli Mimar yönlendirmesi:\n$guidance", isHarnessInternal = true))
+                                onMissionChanged?.invoke()
+                            } else {
+                                val paused = latest.copy(
+                                    status = BotMissionStatus.PAUSED_FOR_USER,
+                                    ownerId = null,
+                                    pauseReason = "Kilitli Mimar yanıtı bekleniyor: ${outcome.question}",
+                                    pauseOptions = listOf("Devam Et", "Sohbeti Aç", "Durdur"),
+                                )
+                                queueStore.update(paused)
+                                boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                                onMissionChanged?.invoke()
+                                break
+                            }
+                        }
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 queueStore.stop(mission.missionId)
+                boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                onMissionChanged?.invoke()
                 throw e
             } catch (e: Exception) {
                 chat.append(ChatMessage.Notice("Bot hatası: ${e.message ?: e::class.java.simpleName}", isError = true))
                 queueStore.update(mission.copy(status = BotMissionStatus.FAILED, ownerId = null, pauseReason = e.message))
+                boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                onMissionChanged?.invoke()
             } finally {
                 jobs.remove(mission.missionId)
                 drain()
             }
         }
         jobs[mission.missionId] = job
+    }
+
+    private fun buildSnapshot(delta: List<ChatMessage>, prevFailures: Int): BotSupervisorEngine.WorkerTurnSnapshot {
+        val lastAnswer = delta.filterIsInstance<ChatMessage.Assistant>().lastOrNull()?.text.orEmpty()
+        val notices = delta.filterIsInstance<ChatMessage.Notice>()
+        val toolTexts = delta.filterIsInstance<ChatMessage.ToolResult>().map { it.content }
+        val combined = (listOf(lastAnswer) + notices.map { it.text + "\n" + (it.detail ?: "") } + toolTexts).joinToString("\n")
+        val prUrl = Regex("https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+").findAll(combined).lastOrNull()?.value
+        val budgetOrFatal = notices.firstOrNull {
+            it.isError && (it.text.contains("bütçe", true) || it.text.contains("Zaman aşımı", true) || it.text.contains("FREE_ONLY", true))
+        }
+        val ciFailNotice = notices.firstOrNull {
+            it.isError && (it.text.contains("CI", true) || it.text.contains("derleme", true) || it.text.contains("hata", true))
+        }
+        val hasToolOrCompileFail = ciFailNotice != null ||
+            combined.contains("BUILD FAILED") ||
+            combined.contains("Unresolved reference") ||
+            combined.contains("[BASARISIZ")
+        val needsMoreSteps = notices.any { it.text.contains("Adım sınırına", true) }
+        val ciErrorLog = listOfNotNull(ciFailNotice?.text, ciFailNotice?.detail).joinToString("\n")
+            .ifBlank { combined.lines().filter { it.contains("error:", true) || it.contains("FAILED") }.take(6).joinToString("\n") }
+
+        val finishedCleanly = !hasToolOrCompileFail && !needsMoreSteps && budgetOrFatal == null
+        return BotSupervisorEngine.WorkerTurnSnapshot(
+            workerOutput = lastAnswer,
+            isWorkFinished = finishedCleanly,
+            consecutiveFailures = if (hasToolOrCompileFail) prevFailures + 1 else 0,
+            ciFailed = hasToolOrCompileFail,
+            ciErrorLog = ciErrorLog,
+            ciGreen = finishedCleanly,
+            prUrl = prUrl,
+            needsUserProductDecision = budgetOrFatal?.text,
+        )
     }
 
     /** Running job count (for diagnostics/tests). */

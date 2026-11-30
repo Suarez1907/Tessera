@@ -100,8 +100,8 @@ class OpenAiCompatClient(
         }
         if (options.priceSort && openRouter) body.put("provider", JSONObject().put("sort", "price"))
         if (options.serviceTier == "flex" && !name.equals("DeepSeek", true)) body.put("service_tier", "flex")
-        options.watchdog?.let { dog ->
-            observe(JSONObject(body.toString()), dog)?.let { return it }
+        if (options.watchdog != null || options.onProgress != null) {
+            observe(JSONObject(body.toString()), options.watchdog, options.onProgress)?.let { return it }
         }
         val req = Request.Builder()
             .url("$baseUrl/chat/completions")
@@ -163,7 +163,7 @@ class OpenAiCompatClient(
      */
     private class StreamTransientRetry(val waitMs: Long, val code: Int, val msg: String) : Exception(msg)
 
-    private suspend fun observe(body: JSONObject, dog: MidStreamWatchdog): LlmResponse? {
+    private suspend fun observe(body: JSONObject, dog: MidStreamWatchdog?, onProgress: ((StreamProgress) -> Unit)?): LlmResponse? {
         body.put("stream", true)
         body.put("stream_options", JSONObject().put("include_usage", true))
         val req = Request.Builder().url("$baseUrl/chat/completions").withHeaders()
@@ -171,7 +171,7 @@ class OpenAiCompatClient(
         var attempt = 0
         while (true) {
             try {
-                return observeOnce(req, dog, attempt)
+                return observeOnce(req, dog, onProgress, attempt)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: StreamTransientRetry) {
@@ -184,7 +184,7 @@ class OpenAiCompatClient(
         }
     }
 
-    private suspend fun observeOnce(req: Request, dog: MidStreamWatchdog, attempt: Int): LlmResponse? {
+    private suspend fun observeOnce(req: Request, dog: MidStreamWatchdog?, onProgress: ((StreamProgress) -> Unit)?, attempt: Int): LlmResponse? {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = Http.client.newCall(req)
@@ -217,15 +217,20 @@ class OpenAiCompatClient(
                                 }
                                 val prefix = src.peek().readByte()
                                 if (prefix == '{'.code.toByte() || prefix == '['.code.toByte()) {
-                                    val watched = JsonBodyWatch.read(src, dog, cancel = { call.cancel() })
-                                    if (watched.cut != null) {
-                                        throw WatchdogCut(
-                                            watched.cut.reason!!,
-                                            watched.cut.consumedChars,
-                                            dog.captured().ifBlank { watched.text },
-                                        )
+                                    val raw = if (dog != null) {
+                                        val watched = JsonBodyWatch.read(src, dog, cancel = { call.cancel() })
+                                        if (watched.cut != null) {
+                                            throw WatchdogCut(
+                                                watched.cut.reason!!,
+                                                watched.cut.consumedChars,
+                                                dog.captured().ifBlank { watched.text },
+                                            )
+                                        }
+                                        watched.raw
+                                    } else {
+                                        src.readUtf8()
                                     }
-                                    val json = JSONObject(watched.raw)
+                                    val json = JSONObject(raw)
                                     val message = parse(json)
                                     if (cont.isActive) cont.resume(responseOf(json, message))
                                     return
@@ -237,6 +242,8 @@ class OpenAiCompatClient(
                                 var costUsd: Double? = null
                                 var finishReason = ""
                                 var cut: MidStreamWatchdog.Verdict? = null
+                                var lastProgressAt = 0L
+                                var lastToolCount = 0
                                 while (true) {
                                     val line = src.readUtf8Line() ?: break
                                     if (!line.startsWith("data:")) continue
@@ -272,14 +279,34 @@ class OpenAiCompatClient(
                                         }
                                     }
                                     if (piece.isNotEmpty()) acc.append(piece)
-                                    val verdict = dog.observe(piece, calls.isNotEmpty())
-                                    if (verdict.cut) {
-                                        cut = verdict
-                                        call.cancel()
-                                        break
+                                    if (dog != null) {
+                                        val verdict = dog.observe(piece, calls.isNotEmpty())
+                                        if (verdict.cut) {
+                                            cut = verdict
+                                            call.cancel()
+                                            break
+                                        }
+                                    }
+                                    if (onProgress != null && (piece.isNotEmpty() || !rPiece.isNullOrEmpty() || calls.size != lastToolCount)) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastProgressAt >= 200L || calls.size != lastToolCount) {
+                                            lastProgressAt = now
+                                            lastToolCount = calls.size
+                                            onProgress.invoke(
+                                                StreamProgress(
+                                                    thoughtChars = reasoningAcc.length,
+                                                    textChars = acc.length,
+                                                    toolCalls = calls.size,
+                                                    lastThought = reasoningAcc.takeLast(120).toString(),
+                                                    previewText = acc.takeLast(4_000).toString(),
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
-                                if (cut != null) throw WatchdogCut(cut.reason!!, cut.consumedChars, dog.captured().ifBlank { acc.toString() }, usage)
+                                if (cut != null && dog != null) {
+                                    throw WatchdogCut(cut.reason!!, cut.consumedChars, dog.captured().ifBlank { acc.toString() }, usage)
+                                }
                                 val tools = calls.values.filter { it.name.isNotBlank() }.map { slot ->
                                     val raw = slot.args.toString().ifBlank { "{}" }
                                     val args = runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("_raw", raw) }
@@ -381,10 +408,24 @@ class OpenAiCompatClient(
                     JSONObject().put("role", "tool").put("tool_call_id", m.callId)
                         .put("content", if (m.isError) "ERROR: ${m.content}" else m.content)
                 )
+                is ChatMessage.ContextBlock -> appendUserText(out, m.text, cacheControl && index == lastUser)
+                is ChatMessage.Summary -> appendUserText(out, "[Özet]\n${m.text}", breakpoint = false)
                 else -> Unit
             }
         }
         return out
+    }
+
+    private fun appendUserText(out: JSONArray, text: String, breakpoint: Boolean) {
+        val last = if (out.length() > 0) out.optJSONObject(out.length() - 1) else null
+        if (last != null && last.optString("role") == "user") {
+            when (val content = last.opt("content")) {
+                is String -> last.put("content", "$content\n\n$text")
+                is JSONArray -> content.put(JSONObject().put("type", "text").put("text", text))
+            }
+            return
+        }
+        out.put(JSONObject().put("role", "user").put("content", if (breakpoint) cachedText(text) else text))
     }
 
     private fun parse(json: JSONObject): ChatMessage.Assistant {

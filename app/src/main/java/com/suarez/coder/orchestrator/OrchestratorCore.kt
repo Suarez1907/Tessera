@@ -26,6 +26,7 @@ class SerialUi(private val ui: AgentUi) : AgentUi {
     private val lock = Mutex()
     override fun update() = ui.update()
     override fun status(text: String?) = ui.status(text)
+    override fun streamText(text: String?) = ui.streamText(text)
     override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean =
         lock.withLock { ui.confirm(title, body, okText, cancelText) }
 }
