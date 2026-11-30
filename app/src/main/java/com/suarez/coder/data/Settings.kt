@@ -288,6 +288,11 @@ class Settings(context: Context) {
         get() = bool("tournament_enabled", false)
         set(v) = putBool("tournament_enabled", v)
 
+    /** Bildirilen son webhook olayı özeti (aynı olay için tekrar bildirim atmamak için). */
+    var lastWebhookEvent: String
+        get() = str("last_webhook_event")
+        set(v) = put("last_webhook_event", v)
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

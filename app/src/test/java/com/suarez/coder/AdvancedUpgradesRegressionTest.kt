@@ -770,4 +770,59 @@ class AdvancedUpgradesRegressionTest {
         assertTrue(out.contains("UI:Check Compose:ChatScreen.kt"))
         assertTrue(out.contains("Backend:Check API:Agent.kt"))
     }
+
+    @Test
+    fun parallelSwarmRejectsOverlappingPathsAndAutofixEndpointsParse() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            defaultRepo = "me/app"
+            defaultBranch = "main"
+        }
+        val agent = Agent(settings, tmp.newFolder("agent-swarm"))
+        val swarmCall = ToolCall(
+            "sw1",
+            "parallel_swarm",
+            JSONObject()
+                .put("repo", "me/app")
+                .put("branch", "main")
+                .put(
+                    "tasks",
+                    org.json.JSONArray()
+                        .put(JSONObject().put("role", "UI").put("goal", "Edit A").put("paths", org.json.JSONArray(listOf("src/Shared.kt"))))
+                        .put(JSONObject().put("role", "API").put("goal", "Also edit Shared").put("paths", org.json.JSONArray(listOf("src/Shared.kt")))),
+                ),
+        )
+        assertTrue(agent.tools.needsApproval(swarmCall))
+
+        var overlapCaught = false
+        try {
+            agent.tools.execute(swarmCall, readOnly = false, allowOps = true)
+        } catch (e: ToolException) {
+            overlapCaught = e.message.orEmpty().contains("çakışan dosya yolu")
+        }
+        assertTrue("parallel_swarm must reject overlapping paths across workers", overlapCaught)
+
+        val autoBackend = HotSandboxBackend(
+            baseUrl = "https://sandbox.example",
+            token = "tok",
+            http = SandboxHttp { method, url, _, _, _ ->
+                when {
+                    url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                    method == "POST" && url.endsWith("/v1/autonomous/fix") ->
+                        SandboxResponse(200, """{"ok":true,"id":"fx01","status":"running"}""", 4)
+                    method == "GET" && url.endsWith("/v1/autonomous/status") ->
+                        SandboxResponse(200, """{"ok":true,"jobs":[{"id":"fx01","repo":"me/app","status":"fixed_pr","summary":"Auto-Fix PR açıldı","pr_url":"https://github.com/me/app/pull/9"}]}""", 4)
+                    else -> SandboxResponse(404, "{}")
+                }
+            },
+            fallback = com.suarez.coder.execution.GitHubActionsBackend(),
+        )
+        assertEquals("fx01", autoBackend.triggerAutonomousFix("me/app", "main", "CI failure"))
+        val statuses = autoBackend.fetchAutofixStatuses()
+        assertEquals(1, statuses.size)
+        assertEquals("fixed_pr", statuses[0].status)
+        assertEquals("https://github.com/me/app/pull/9", statuses[0].prUrl)
+    }
 }

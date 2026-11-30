@@ -456,6 +456,40 @@ class HotSandboxBackend(
         }
     }
 
+    data class AutofixStatus(val id: String, val repo: String, val status: String, val summary: String, val prUrl: String)
+
+    /** VPS üzerinde otonom teşhis/onarım PR işçisini elle veya olayla başlatır (`POST /v1/autonomous/fix`). */
+    suspend fun triggerAutonomousFix(repo: String, branch: String, summary: String): String? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("event", "manual")
+            .put("summary", summary)
+        val res = runCatching { http.request("POST", endpoint("/v1/autonomous/fix"), token, payload.toString(), SHORT_TIMEOUT_MS * 2) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        return runCatching { JSONObject(res.body).optString("id").takeIf { it.isNotBlank() } }.getOrNull()
+    }
+
+    /** VPS'deki son otonom onarım durumlarını döndürür (`GET /v1/autonomous/status`). */
+    suspend fun fetchAutofixStatuses(): List<AutofixStatus> {
+        if (!health().ok) return emptyList()
+        val res = runCatching { http.request("GET", endpoint("/v1/autonomous/status"), token, null, SHORT_TIMEOUT_MS) }.getOrNull() ?: return emptyList()
+        if (res.code !in 200..299) return emptyList()
+        val arr = runCatching { JSONObject(res.body).optJSONArray("jobs") }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            AutofixStatus(
+                id = o.optString("id"),
+                repo = o.optString("repo"),
+                status = o.optString("status"),
+                summary = o.optString("summary"),
+                prUrl = o.optString("pr_url"),
+            )
+        }
+    }
+
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
         if (!health().ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null

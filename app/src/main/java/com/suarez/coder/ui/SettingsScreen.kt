@@ -937,6 +937,10 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 vm.warmSandboxRepo { ping = it }
             }) { Text("Repoyu Isıt") }
             OutlinedButton(onClick = { vm.refreshWebhookEvents { ping = it } }) { Text("Webhook Olayları") }
+            OutlinedButton(onClick = {
+                ping = "Otonom teşhis başlatılıyor…"
+                vm.triggerAutofixNow { ping = it }
+            }) { Text("Otonom Teşhis") }
         }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
     }
@@ -1007,6 +1011,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
                     "browser" -> "Playwright"
                     "mcp_stdio" -> "MCP stdio"
                     "ssd_files" -> "SSD Dosya"
+                    "autofix" -> "Otonom PR"
                     else -> feat
                 }
                 Surface(

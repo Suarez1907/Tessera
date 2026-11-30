@@ -50,6 +50,9 @@ class ToolRegistry(private val settings: Settings) {
     /** Paralel salt okunur alt-ajan çalıştırıcısı (`Agent` tarafından bağlanır). */
     var subagentRunner: (suspend (List<SubagentTask>) -> String)? = null
 
+    /** Paralel yazıcı swarm çalıştırıcısı (disjoint dosya gruplarını worktree/yerel doğrulamayla tek commit yapar). */
+    var swarmRunner: (suspend (repo: String, branch: String, base: String?, message: String, tasks: List<SubagentTask>) -> String)? = null
+
     /** Test kancası: ayarlanırsa defaultSandboxHttp() yerine bu fabrika kullanılır. */
     var sandboxHttpFactory: (() -> com.suarez.coder.execution.SandboxHttp)? = null
 
@@ -324,6 +327,14 @@ class ToolRegistry(private val settings: Settings) {
             .put("items", obj("role" to str("Alt-ajan rolü"), "goal" to str("Araştırma görevi"),
                 "paths" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))),
             required = listOf("tasks")))
+    private val parallelSwarmSpec = ToolSpec("parallel_swarm",
+        "En fazla 3 ayrık dosya grubunu paralel alt-ajan editörleriyle eşzamanlı düzenler, VPS/yerel kapılardan geçirip tek commit yapar.",
+        obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "base_branch" to str("Kaynak branch"),
+            "message" to str("Commit mesajı"),
+            "tasks" to JSONObject().put("type", "array").put("description", "Her biri çakışmasız {role, goal, paths} içeren alt görevler")
+                .put("items", obj("role" to str("İşçi rolü"), "goal" to str("Değişiklik talimatı"),
+                    "paths" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))),
+            required = listOf("branch", "tasks")))
 
     /** Oturum boyunca talep üzerine açılan ikincil araç grupları (lazy tool schema loading). */
     val unlockedToolGroups = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -342,6 +353,7 @@ class ToolRegistry(private val settings: Settings) {
         if (Regex("\\b(blender|manim|remotion|video|emülatör|emulator|screenshot|cloud)\\b").containsMatchIn(q)) unlockedToolGroups += "cloud"
         if (Regex("\\b(browser|tarayıcı|playwright|tıkla|sayfa|form|login|dom)\\b").containsMatchIn(q)) unlockedToolGroups += "browser"
         if (Regex("\\b(batch|toplu|tüm dosyalar|migration|betik|script)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
+        if (Regex("\\b(swarm|paralel yaz|modül|dağıt)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
         if (Regex("\\b(lsp|definition|hover|tip)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
         if (Regex("\\b(paralel|subagent|ajan|incele)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
         if (q.contains("mcp")) unlockedToolGroups += "mcp"
@@ -375,7 +387,7 @@ class ToolRegistry(private val settings: Settings) {
         name in setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request",
             "github_releases", "github_run_workflow", "github_api", "lint", "build_apk") -> "ops"
         name in setOf("code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file",
-            "codemod", "mutation_test", "run_batch_script") -> "refactor"
+            "codemod", "mutation_test", "run_batch_script", "parallel_swarm") -> "refactor"
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
             "read_symbol", "semantic_search", "lsp_query", "parallel_subagents") -> "intel"
         name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
@@ -405,6 +417,7 @@ class ToolRegistry(private val settings: Settings) {
             add(codeModRename)
             add(codeModImports)
             add(codeModMove)
+            add(parallelSwarmSpec)
         }
         if (writer && cloudOps != null) { add(codemod); add(mutationTest) }
         if (settings.semanticSearch && semantic != null && settings.geminiKey.isNotBlank()) add(semanticSearch)
@@ -475,7 +488,7 @@ class ToolRegistry(private val settings: Settings) {
         /** Tools that change files, run things or change the repository. */
         val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test", "build_apk",
-            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa")
+            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa", "parallel_swarm")
 
         /** Hard guard for planning roles: only read tools, and github_api only with GET. */
         fun architectDenied(name: String, method: String?): String? {
@@ -514,7 +527,7 @@ class ToolRegistry(private val settings: Settings) {
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
             call.name == "mutation_test" || call.name == "code_mod_rename_symbol" ||
             call.name == "code_mod_update_imports" || call.name == "code_mod_move_file" ||
-            call.name == "run_batch_script" -> true
+            call.name == "run_batch_script" || call.name == "parallel_swarm" -> true
         call.name == "github_api" -> call.args.optString("method", "GET").uppercase() != "GET"
         else -> false
     }
@@ -695,10 +708,11 @@ class ToolRegistry(private val settings: Settings) {
             "run_batch_script" -> runBatchScript(repo(), req("branch"), s("base_branch"), s("message") ?: "batch script transform", req("script"))
             "vps_visual_qa" -> runVpsVisualQa(repo(), s("branch") ?: s("ref") ?: "", s("test_filter") ?: "*ScreenshotTest*")
             "parallel_subagents" -> runParallelSubagents(a)
+            "parallel_swarm" -> runParallelSwarm(repo(), req("branch"), s("base_branch"), s("message") ?: "swarm parallel update", a)
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
         if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
-                "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script") ||
+                "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "parallel_swarm") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
         return result
@@ -942,27 +956,39 @@ class ToolRegistry(private val settings: Settings) {
         if (wf.modifiedFiles.isEmpty()) return "[VPS Workflow · ${wf.elapsedMs}ms] Dosya değişikliği yok.\n${wf.stdout}"
 
         val befores = wf.modifiedFiles.keys.associateWith { p -> runCatching { readForEdit(repo, branch, base, p) }.getOrNull() }
-        val problems = wf.modifiedFiles.entries.mapNotNull { (p, content) ->
-            CodeValidator.validate(p, befores[p], content)?.let { "$p: $it" }
+        val staged = wf.modifiedFiles.entries.map { (p, after) -> Triple(p, befores[p], after) }
+        val commitRes = verifyAndCommitBatch(repo, branch, base, message, staged, befores)
+        return "[VPS Workflow · ${wf.elapsedMs}ms · ${staged.size} dosya]\n$commitRes\n${wf.stdout.take(1_000)}" + notes()
+    }
+
+    /** Toplu yama listesini tüm yerel/VPS/güvenlik kapılarından geçirip tek atomik GitHub commit'i olarak yazar. */
+    internal suspend fun verifyAndCommitBatch(
+        repo: String,
+        branch: String,
+        base: String?,
+        message: String,
+        staged: List<Triple<String, String?, String?>>,
+        befores: Map<String, String?>,
+    ): String {
+        val problems = staged.mapNotNull { (p, before, after) ->
+            after?.let { CodeValidator.validate(p, before, it)?.let { err -> "$p: $err" } }
         }
         if (problems.isNotEmpty()) {
-            throw ToolException("Toplu betik yerel kontrolden geçemedi, hiçbir şey commit edilmedi:\n" + problems.joinToString("\n"))
+            throw ToolException("Toplu işlem yerel kontrolden geçemedi, hiçbir şey commit edilmedi:\n" + problems.joinToString("\n"))
         }
-        val staged = wf.modifiedFiles.entries.map { (p, after) -> Triple(p, befores[p], after) }
         commitNotes.clear()
         assertSignatures(staged)
         assertSecurity(staged)
         assertVpsDiagnostics(repo, branch, staged)
         preCommit?.invoke(repo, branch, staged)
         beforeWrite?.invoke(repo, branch)
-        val changes = wf.modifiedFiles.entries.map { (p, after) -> GitHub.FileChange(p, after, false) }
+        val changes = staged.map { (p, _, after) -> GitHub.FileChange(p, after, after == null) }
         val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
-        val commitRes = github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+        return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
             changes.forEach { readGate.markRead(it.path) }
             afterCommit?.invoke(repo, r, changes.map { it.path }, changes.count { befores[it.path] == null })
             onCommittedDiffs?.invoke(repo, branch, staged)
         }
-        return "[VPS Workflow · ${wf.elapsedMs}ms · ${changes.size} dosya]\n$commitRes\n${wf.stdout.take(1_000)}" + notes()
     }
 
     private suspend fun runVpsVisualQa(repo: String, branch: String, testFilter: String): String {
@@ -977,8 +1003,7 @@ class ToolRegistry(private val settings: Settings) {
         return "$header\n$list"
     }
 
-    private suspend fun runParallelSubagents(args: JSONObject): String {
-        val runner = subagentRunner ?: throw ToolException("Paralel alt-ajan çalıştırıcısı bu oturumda etkin değil.")
+    private fun parseSubagentTasks(args: JSONObject): List<SubagentTask> {
         val arr = args.optJSONArray("tasks") ?: throw ToolException("Eksik parametre: tasks")
         val parsed = (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -990,7 +1015,17 @@ class ToolRegistry(private val settings: Settings) {
             SubagentTask(role, goal, paths)
         }
         if (parsed.isEmpty()) throw ToolException("En az 1 geçerli alt-ajan görevi belirtilmeli.")
-        return runner(parsed)
+        return parsed
+    }
+
+    private suspend fun runParallelSubagents(args: JSONObject): String {
+        val runner = subagentRunner ?: throw ToolException("Paralel alt-ajan çalıştırıcısı bu oturumda etkin değil.")
+        return runner(parseSubagentTasks(args))
+    }
+
+    private suspend fun runParallelSwarm(repo: String, branch: String, base: String?, message: String, args: JSONObject): String {
+        val runner = swarmRunner ?: throw ToolException("Paralel yazıcı swarm bu oturumda etkin değil.")
+        return runner(repo, branch, base, message, parseSubagentTasks(args)) + notes()
     }
 
     private suspend fun runCloud(repo: String, tool: String, script: String, outputDir: String?, branch: String?, blender: String?, extra: Map<String, String>): String {

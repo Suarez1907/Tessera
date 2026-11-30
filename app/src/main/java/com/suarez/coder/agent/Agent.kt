@@ -91,6 +91,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     init {
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
+        tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
     }
     fun steer(instruction: String) {
         val clean = instruction.trim()
@@ -2095,6 +2096,93 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             }.map { it.await() }
         }
         return results.joinToString("\n\n")
+    }
+
+    /**
+     * Paralel Yazıcı Swarm (`parallel_swarm`): en fazla 3 çakışmasız dosya grubunu eşzamanlı
+     * `ArchitectEditor` işçileriyle düzenler, birleştirilmiş yamayı VPS worktree + güvenlik/imza
+     * kapılarından geçirip TEK atomik GitHub commit'i olarak yazar.
+     */
+    suspend fun runParallelSwarm(
+        repo: String,
+        branch: String,
+        base: String?,
+        message: String,
+        tasks: List<ToolRegistry.SubagentTask>,
+    ): String {
+        val bounded = tasks.filter { it.goal.isNotBlank() && it.paths.isNotEmpty() }.take(3)
+        if (bounded.isEmpty()) throw com.suarez.coder.tools.ToolException("parallel_swarm için her görevde geçerli goal ve paths bulunmalıdır.")
+
+        val seen = HashSet<String>()
+        for (t in bounded) {
+            for (raw in t.paths) {
+                val clean = raw.trim().removePrefix("./").removePrefix("/")
+                if (!seen.add(clean)) {
+                    throw com.suarez.coder.tools.ToolException("Swarm görevlerinde çakışan dosya yolu: $clean (her dosya tek işçiye atanmalı)")
+                }
+            }
+        }
+
+        val editor = ArchitectEditor(this)
+        val noopUi = object : AgentUi {
+            override fun update() = Unit
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+        }
+
+        data class WorkerOut(
+            val role: String,
+            val outcome: ArchitectEditor.Outcome,
+            val paths: List<String>,
+            val originals: Map<String, String?>,
+            val state: Map<String, String?>,
+        )
+
+        val workerOuts = kotlinx.coroutines.coroutineScope {
+            bounded.map { task ->
+                async {
+                    val paths = task.paths.map { it.trim().removePrefix("./").removePrefix("/") }.distinct()
+                    val planFiles = paths.map { p -> PlanFile(p, "modify", task.goal) }
+                    val planText = editor.planTextFor(message, "[${task.role}] ${task.goal}", planFiles)
+                    val originals = LinkedHashMap<String, String?>()
+                    val state = LinkedHashMap<String, String?>()
+                    val outputs = StringBuilder()
+                    val h = mutableListOf<ChatMessage>()
+                    val outcome = editor.editFiles(h, noopUi, planText, planFiles, repo, branch, base, originals, state, outputs)
+                    WorkerOut(task.role, outcome, paths, originals, state)
+                }
+            }.map { it.await() }
+        }
+
+        val failed = workerOuts.filter { !it.outcome.ok }
+        if (failed.isNotEmpty()) {
+            throw com.suarez.coder.tools.ToolException(
+                "Swarm işçisi başarısız, commit yapılmadı:\n" +
+                    failed.joinToString("\n") { "- [${it.role}]: ${it.outcome.text}" },
+            )
+        }
+
+        val mergedBefores = LinkedHashMap<String, String?>()
+        val staged = ArrayList<Triple<String, String?, String?>>()
+        val workerSummaries = ArrayList<String>()
+        for (w in workerOuts) {
+            var touched = 0
+            for (p in w.paths) {
+                val before = w.originals[p]
+                val after = w.state[p]
+                if (after != null && after != before) {
+                    mergedBefores[p] = before
+                    staged += Triple(p, before, after)
+                    touched++
+                }
+            }
+            workerSummaries += "- [${w.role}]: $touched dosya güncellendi (${w.paths.joinToString()})"
+        }
+        if (staged.isEmpty()) return "Swarm tamamlandı ancak değiştirilen dosya yok."
+
+        // Birden fazla dosya VPS'de birlikte doğrulanacaksa, worktree tanılama + tüm kapıları çalıştırıp tek commit yap.
+        val commitRes = tools.verifyAndCommitBatch(repo, branch, base, message, staged, mergedBefores)
+        return "[Paralel Swarm · ${workerOuts.size} işçi · ${staged.size} dosya birleştirildi]\n" +
+            workerSummaries.joinToString("\n") + "\n$commitRes"
     }
 
     /** Sends a tiny request to a model and reports latency or the error, to diagnose hangs and wrong settings. */

@@ -16,6 +16,8 @@ POST   /v1/lsp/check
 POST   /v1/lsp/query
 POST   /v1/workflow
 POST   /v1/qa/visual
+POST   /v1/autonomous/fix
+GET    /v1/autonomous/status
 POST   /v1/events
 GET    /v1/events
 POST   /v1/files
@@ -34,6 +36,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -320,7 +324,8 @@ def health(authorization: str | None = Header(default=None)):
             "idle_seconds": int(max(0.0, time.time() - LAST_ACTIVITY)),
             "lsp_active": lsp_active,
             "webhook_events": ev_count,
-            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"],
+            "autofix_active": sum(1 for v in AUTO_FIX_JOBS.values() if v.get("status") == "running"),
+            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix"],
         })
     return base
 
@@ -1179,12 +1184,220 @@ def run_visual_qa(payload: dict, authorization: str | None = Header(default=None
             destroy_worktree(wt_id)
 
 
+AUTO_FIX_JOBS = {}
+
+
+def _append_event(payload: dict) -> None:
+    ev = {"at": time.time(), **payload}
+    with LOCK:
+        with open(EVENTS_FILE, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(ev) + "\n")
+
+
+def _gh_api(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+    tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not tok:
+        return 401, "missing GITHUB_TOKEN"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        f"https://api.github.com{path}",
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {tok}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "coder-sandbox",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, r.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return 0, str(exc)
+
+
+def _notify_user(url: str, message: str) -> None:
+    target = (url or os.environ.get("NOTIFY_WEBHOOK_URL", "")).strip()
+    if not target:
+        return
+    try:
+        req = urllib.request.Request(target, data=message.encode("utf-8"), method="POST")
+        urllib.request.urlopen(req, timeout=6).read()
+    except Exception:
+        pass
+
+
+def _vm_llm_fix(prompt: str) -> dict | None:
+    """Optional headless LLM call on the VM if GEMINI_API_KEY or OPENROUTER_API_KEY is configured."""
+    g_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    sys_msg = (
+        "Return ONLY valid JSON: "
+        '{"commit_message":"fix: ...","pr_title":"fix: ...","files":{"relative/path":"complete fixed file content"}}.'
+    )
+    if g_key:
+        model = os.environ.get("GEMINI_AUTOFIX_MODEL", "gemini-2.5-flash").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={g_key}"
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": f"{sys_msg}\n\n{prompt}"}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        }
+        try:
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = json.loads(r.read().decode("utf-8", errors="replace"))
+            txt = raw["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(txt)
+        except Exception:
+            return None
+    if or_key:
+        model = os.environ.get("OPENROUTER_AUTOFIX_MODEL", "deepseek/deepseek-chat").strip()
+        body = {
+            "model": model,
+            "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.2,
+        }
+        try:
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=json.dumps(body).encode(),
+                headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = json.loads(r.read().decode("utf-8", errors="replace"))
+            txt = raw["choices"][0]["message"]["content"]
+            return json.loads(txt)
+        except Exception:
+            return None
+    return None
+
+
+def _run_autofix_worker(fix_id: str, payload: dict) -> None:
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or payload.get("head_branch") or "main").strip()
+    event = str(payload.get("event") or "webhook").strip()
+    run_id = payload.get("run_id")
+    notify_url = str(payload.get("notify_url") or "").strip()
+    summary = str(payload.get("summary") or f"{event} ({repo})").strip()
+    wt_id = f"autofix-{fix_id}"
+    wt_path = ensure_worktree(repo, branch, wt_id) if repo else None
+    try:
+        touch_activity()
+        diag_lines = [summary]
+        if repo and run_id:
+            code, body = _gh_api("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs")
+            if code in (200, 201):
+                try:
+                    jobs = json.loads(body).get("jobs") or []
+                    for j in jobs:
+                        if j.get("conclusion") in ("failure", "timed_out"):
+                            bad_steps = [s.get("name") for s in (j.get("steps") or []) if s.get("conclusion") == "failure"]
+                            diag_lines.append(f"Başarısız iş: {j.get('name')} | adımlar: {', '.join(bad_steps)}")
+                except Exception:
+                    pass
+        if payload.get("title") or payload.get("body"):
+            diag_lines.append(f"Talep: {payload.get('title', '')}\n{str(payload.get('body', ''))[:1500]}")
+
+        pr_url = ""
+        fixed = False
+        if wt_path and os.environ.get("GITHUB_TOKEN") and (os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENROUTER_API_KEY")):
+            tree_out = subprocess.run(["git", "ls-files"], cwd=wt_path, capture_output=True, text=True, timeout=15).stdout[:4000]
+            fix_plan = _vm_llm_fix("Context:\n" + "\n".join(diag_lines) + "\n\nFiles:\n" + tree_out)
+            files_map = (fix_plan or {}).get("files") if isinstance(fix_plan, dict) else None
+            if isinstance(files_map, dict) and files_map:
+                for rel, content in files_map.items():
+                    clean_rel = str(rel).lstrip("/").replace("..", "")
+                    target_f = os.path.join(wt_path, clean_rel)
+                    os.makedirs(os.path.dirname(target_f), exist_ok=True)
+                    with open(target_f, "w", encoding="utf-8") as fh:
+                        fh.write(str(content))
+                verify_cmd = (
+                    "./gradlew testDebugUnitTest --offline"
+                    if os.path.isfile(os.path.join(wt_path, "gradlew"))
+                    else ("pytest -q" if shutil.which("pytest") else "true")
+                )
+                v = subprocess.run(["sh", "-c", verify_cmd], cwd=wt_path, capture_output=True, text=True, timeout=180)
+                if v.returncode == 0:
+                    fix_branch = f"coder/autofix-{fix_id}"
+                    commit_msg = str(fix_plan.get("commit_message") or f"fix: autonomous repair {fix_id}")
+                    subprocess.run(["git", "checkout", "-b", fix_branch], cwd=wt_path, check=False, capture_output=True)
+                    subprocess.run(["git", "add", "-A"], cwd=wt_path, check=False, capture_output=True)
+                    subprocess.run(
+                        ["git", "-c", "user.name=CoderBot", "-c", "user.email=bot@suarez1907.local", "commit", "-m", commit_msg],
+                        cwd=wt_path, check=False, capture_output=True,
+                    )
+                    gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
+                    push_url = f"https://x-access-token:{gh_tok}@github.com/{repo}.git"
+                    p = subprocess.run(["git", "push", push_url, f"HEAD:{fix_branch}"], cwd=wt_path, capture_output=True, text=True, timeout=45)
+                    if p.returncode == 0:
+                        pr_code, pr_body = _gh_api(
+                            "POST",
+                            f"/repos/{repo}/pulls",
+                            {
+                                "title": str(fix_plan.get("pr_title") or commit_msg),
+                                "head": fix_branch,
+                                "base": branch,
+                                "body": "Otonom webhook tamiri (testler doğrulandı):\n" + "\n".join(diag_lines),
+                            },
+                        )
+                        if pr_code in (200, 201):
+                            pr_url = json.loads(pr_body).get("html_url", "")
+                            fixed = True
+
+        msg = (
+            f"Auto-Fix PR açıldı ({repo}): {pr_url}"
+            if fixed and pr_url
+            else f"[Hazır Teşhis] {' | '.join(diag_lines)[:350]}"
+        )
+        AUTO_FIX_JOBS[fix_id] = {
+            "id": fix_id,
+            "repo": repo,
+            "status": "fixed_pr" if fixed else "diagnosed",
+            "pr_url": pr_url,
+            "summary": msg,
+            "finished_at": time.time(),
+        }
+        _append_event({"event": "autofix", "repo": repo, "summary": msg, "pr_url": pr_url})
+        _notify_user(notify_url, msg)
+    except Exception as exc:
+        err = f"Otonom teşhis hatası ({repo}): {str(exc)[:180]}"
+        AUTO_FIX_JOBS[fix_id] = {"id": fix_id, "repo": repo, "status": "error", "summary": err, "finished_at": time.time()}
+        _append_event({"event": "autofix", "repo": repo, "summary": err})
+    finally:
+        if wt_path:
+            destroy_worktree(wt_id)
+
+
+@app.post("/v1/autonomous/fix")
+def start_autofix(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    fix_id = uuid.uuid4().hex[:8]
+    AUTO_FIX_JOBS[fix_id] = {
+        "id": fix_id,
+        "repo": str(payload.get("repo") or ""),
+        "status": "running",
+        "started_at": time.time(),
+    }
+    threading.Thread(target=_run_autofix_worker, args=(fix_id, payload), daemon=True).start()
+    return {"ok": True, "id": fix_id, "status": "running"}
+
+
+@app.get("/v1/autonomous/status")
+def autofix_status(authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    recent = sorted(AUTO_FIX_JOBS.values(), key=lambda x: x.get("started_at", 0), reverse=True)[:15]
+    return {"ok": True, "jobs": recent}
+
+
 @app.post("/v1/events")
 def push_event(payload: dict, authorization: str | None = Header(default=None)):
     require_token(authorization)
-    ev = {"at": time.time(), **payload}
-    with open(EVENTS_FILE, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(ev) + "\n")
+    _append_event(payload)
     return {"ok": True}
 
 

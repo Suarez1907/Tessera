@@ -27,6 +27,7 @@ INSTANCE = os.environ.get("GCP_INSTANCE", "").strip()
 SANDBOX_TOKEN = os.environ.get("SANDBOX_TOKEN", "").strip()
 GITHUB_WEBHOOK_SECRET = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
 NOTIFY_WEBHOOK_URL = os.environ.get("NOTIFY_WEBHOOK_URL", "").strip()
+AUTO_FIX_ON_WEBHOOK = os.environ.get("AUTO_FIX_ON_WEBHOOK", "true").strip().lower() in ("1", "true", "yes")
 STATIC_URL = os.environ.get("STATIC_SANDBOX_URL", "").strip()
 WAIT_SEC = int(os.environ.get("WAKE_WAIT_SEC", "45"))
 DOMAIN_SUFFIX = os.environ.get("SANDBOX_DOMAIN_SUFFIX", "sslip.io").strip()
@@ -186,35 +187,61 @@ async def github_webhook(
     repo = ((payload.get("repository") or {}).get("full_name") or "").strip()
     trigger = False
     summary = ""
+    meta: dict = {}
 
     if x_github_event == "workflow_run":
         wr = payload.get("workflow_run") or {}
         if payload.get("action") == "completed" and wr.get("conclusion") in ("failure", "timed_out"):
             trigger = True
             summary = f"CI {wr.get('conclusion')}: {wr.get('name')} @ {wr.get('head_branch')} ({repo})"
+            meta = {
+                "run_id": wr.get("id"),
+                "head_branch": wr.get("head_branch") or "main",
+                "html_url": wr.get("html_url") or "",
+            }
     elif x_github_event in ("issues", "issue_comment"):
-        body = ((payload.get("comment") or payload.get("issue") or {}).get("body") or "")
-        title = ((payload.get("issue") or {}).get("title") or "")
+        issue = payload.get("issue") or {}
+        body = ((payload.get("comment") or issue).get("body") or "")
+        title = (issue.get("title") or "")
         if "@coder" in body.lower() or "@coder" in title.lower():
             trigger = True
             summary = f"Issue/Comment tetiklendi: {title[:80]} ({repo})"
+            meta = {
+                "issue_number": issue.get("number"),
+                "title": title,
+                "body": body[:2000],
+                "html_url": (payload.get("comment") or issue).get("html_url") or "",
+            }
 
     if not trigger:
         return {"ok": True, "ignored": True, "event": x_github_event}
 
     wake_res = _wake_and_wait()
     base_url = wake_res.get("url") or ""
+    autofix_started = False
     if base_url and SANDBOX_TOKEN:
-        # Poll briefly until uvicorn is up on the freshly started VM, then push event
+        event_body = {"event": x_github_event, "repo": repo, "summary": summary, **meta}
+        # Poll briefly until uvicorn is up on the freshly started VM, then push event + kick autonomous fix
         for _ in range(12):
             try:
                 ev_r = requests.post(
                     f"{base_url}/v1/events",
                     headers={"Authorization": f"Bearer {SANDBOX_TOKEN}"},
-                    json={"event": x_github_event, "repo": repo, "summary": summary},
+                    json=event_body,
                     timeout=4,
                 )
                 if ev_r.status_code in (200, 201):
+                    if AUTO_FIX_ON_WEBHOOK:
+                        try:
+                            af_r = requests.post(
+                                f"{base_url}/v1/autonomous/fix",
+                                headers={"Authorization": f"Bearer {SANDBOX_TOKEN}"},
+                                json={**event_body, "notify_url": NOTIFY_WEBHOOK_URL},
+                                timeout=4,
+                            )
+                            autofix_started = af_r.status_code in (200, 201)
+                        except Exception:
+                            pass
                     break
             except Exception:
                 time.sleep(2.0)
@@ -225,7 +252,7 @@ async def github_webhook(
         except Exception:
             pass
 
-    return {"ok": True, "woke": wake_res, "summary": summary}
+    return {"ok": True, "woke": wake_res, "summary": summary, "autofix_started": autofix_started}
 
 
 @app.post("/sleep")

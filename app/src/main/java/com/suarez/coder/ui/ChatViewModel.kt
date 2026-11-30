@@ -2034,12 +2034,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agent.tools.hotBackend().fetchWebhookEvents(limit)
     }
 
-    /** Webhook olaylarını VPS'ten çekip sohbet uyarısı ve ayarlar durumu olarak günceller. */
+    /** Webhook olaylarını VPS'ten çekip sohbet uyarısı ve sistem bildirimi olarak günceller. */
     fun refreshWebhookEvents(onStatus: ((String) -> Unit)? = null) {
         viewModelScope.launch {
             val events = fetchWebhookEvents(10)
             webhookEvents = events
-            onStatus?.invoke(if (events.isEmpty()) "Bekleyen GitHub webhook olayı yok." else "${events.size} webhook olayı bulundu: ${events.first()}")
+            val latest = events.lastOrNull()
+            if (latest != null && latest != settings.lastWebhookEvent) {
+                settings.lastWebhookEvent = latest
+                com.suarez.coder.ci.TaskNotifier.done(
+                    getApplication(),
+                    "Coder Otonom",
+                    repoNow().ifBlank { "GitHub Webhook" },
+                    latest,
+                )
+            }
+            onStatus?.invoke(if (events.isEmpty()) "Bekleyen GitHub webhook olayı yok." else "${events.size} webhook olayı bulundu: $latest")
+        }
+    }
+
+    /** VPS'de arka plan otonom teşhis / Auto-Fix PR işçisini tetikler. */
+    fun triggerAutofixNow(onStatus: (String) -> Unit) {
+        val repo = settings.contextRepo.ifBlank { settings.defaultRepo }
+        val branch = settings.contextRef.ifBlank { settings.defaultBranch }
+        if (settings.sandboxUrl.isBlank()) { onStatus("Önce Sandbox adresi girin."); return }
+        if (repo.isBlank()) { onStatus("Önce varsayılan repo belirleyin."); return }
+        viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                runCatching {
+                    agent.tools.hotBackend().triggerAutonomousFix(repo, branch, "Mobil tetiklemeli otonom teşhis ($repo@$branch)")
+                }.getOrNull()
+            }
+            onStatus(if (id != null) "✓ Otonom teşhis/PR işçisi başlatıldı (#$id)" else "✗ Otonom işçi başlatılamadı")
         }
     }
 
