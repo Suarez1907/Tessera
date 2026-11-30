@@ -38,6 +38,11 @@ object HistoryPruner {
     private fun modelVisible(m: ChatMessage) =
         m is ChatMessage.User || m is ChatMessage.Assistant || m is ChatMessage.ToolResult || m is ChatMessage.ContextBlock
 
+    /** One-line summary of a selective pruning pass, or null when nothing was pruned. */
+    fun noticeFor(report: ToolResultPruner.Report): String? =
+        if (report.prunedCount <= 0) null
+        else "Seçici budama: ${report.prunedCount} kayıt, ${report.savedChars} krk, ~${report.savedTokensEstimate} token"
+
     private fun lastSummaryIndex(all: List<ChatMessage>) = all.indexOfLast { it is ChatMessage.Summary }
 
     private fun lastMarkIndex(all: List<ChatMessage>, after: Int): Int =
@@ -56,10 +61,7 @@ object HistoryPruner {
         var pruneNotice: String? = null
         if (mark >= 0) {
             for (i in s + 1 until mark) if (modelVisible(all[i])) oldRaw.add(all[i])
-            val report = ToolResultPruner.prune(oldRaw)
-            if (report.prunedCount > 0) {
-                pruneNotice = "Seçici budama: ${report.prunedCount} kayıt, ${report.savedChars} krk, ~${report.savedTokensEstimate} token"
-            }
+            pruneNotice = noticeFor(ToolResultPruner.prune(oldRaw))
         }
         var oldCursor = 0
         for (i in s + 1 until all.size) {

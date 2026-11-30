@@ -70,6 +70,8 @@ object ToolResultPruner {
             val tool = clip(m.name)
             val hint = hintOf(content)
             val placeholder = "[Budandı: $tool · $hint · ${content.length} krk]"
+            // Never grow a message: a placeholder must be strictly shorter than the original content.
+            if (placeholder.length >= content.length) continue
             history[i] = m.copy(content = placeholder)
             pruned++
             saved += content.length - placeholder.length

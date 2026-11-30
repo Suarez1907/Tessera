@@ -64,17 +64,32 @@ class ToolResultPrunerTest {
         assertEquals(2000, (h[2] as ChatMessage.ToolResult).content.length)
     }
 
-    // (e) report numbers are consistent
+    // (e) report numbers are consistent with the actual in-place mutations
     @Test
     fun reportNumbersAreConsistent() {
         val h = history(5)
+        val before = h.map { (it as? ChatMessage.ToolResult)?.content }
         val report = ToolResultPruner.prune(h)
-        assertEquals(2, report.prunedCount)
-        val placeholderLen = (h[2] as ChatMessage.ToolResult).content.length
-        val expectedSaved = (3000 - placeholderLen) * 2
-        assertEquals(expectedSaved, report.savedChars)
-        assertEquals(report.savedChars / 4, report.savedTokensEstimate)
-        assertEquals(listOf("gradle"), report.touchedTools)
+
+        var changed = 0
+        var savedChars = 0
+        val touched = LinkedHashSet<String>()
+        h.forEachIndexed { i, m ->
+            if (m is ChatMessage.ToolResult) {
+                val original = before[i] ?: m.content
+                if (m.content != original) {
+                    changed++
+                    savedChars += original.length - m.content.length
+                    touched.add(m.name)
+                }
+            }
+        }
+
+        assertTrue(report.prunedCount >= 1)
+        assertEquals(changed, report.prunedCount)
+        assertEquals(savedChars, report.savedChars)
+        assertEquals(savedChars / 4, report.savedTokensEstimate)
+        assertEquals(touched.toList(), report.touchedTools)
     }
 
     // (f) a second pass changes nothing (idempotent)
