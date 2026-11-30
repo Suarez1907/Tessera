@@ -61,9 +61,12 @@ half4 main(float2 fragCoord) {
      * Uniform set etme işlemi try (runCatching) içindedir.
      */
     fun runtimeShader(refractionPx: Float = 1.2f): RuntimeShader? = runCatching {
-        if (Build.VERSION.SDK_INT < 33) return@runCatching null
-        RuntimeShader(AGSL).apply {
-            setFloatUniform("uRefraction", refractionPx.coerceIn(1.0f, 1.5f))
+        if (Build.VERSION.SDK_INT >= 33) {
+            RuntimeShader(AGSL).apply {
+                setFloatUniform("uRefraction", refractionPx.coerceIn(1.0f, 1.5f))
+            }
+        } else {
+            null
         }
     }.getOrNull()
 
@@ -101,17 +104,17 @@ half4 main(float2 fragCoord) {
         val shader = remember(refractionPx) { runtimeShader(refractionPx) }
         val fallback = remember { fallbackBrush() }
         val effect = remember(shader, blurPx, enabled) {
-            if (!enabled || shader == null || Build.VERSION.SDK_INT < 33) {
-                null
-            } else {
+            if (enabled && shader != null && Build.VERSION.SDK_INT >= 33) {
                 buildRenderEffect(shader, blurPx)
+            } else {
+                null
             }
         }
         return if (effect != null && shader != null) {
             this
                 .drawWithCache {
-                    shader.setFloatUniform("iResolution", size.width, size.height)
-                    onDrawBehind { }
+                    runCatching { shader.setFloatUniform("iResolution", size.width, size.height) }
+                    onDrawWithContent { drawContent() }
                 }
                 .graphicsLayer { renderEffect = effect }
         } else {

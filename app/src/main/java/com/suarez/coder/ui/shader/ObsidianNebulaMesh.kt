@@ -92,9 +92,12 @@ half4 main(float2 fragCoord) {
      * Uniform set etme işlemi try (runCatching) içindedir.
      */
     fun runtimeShader(scrollOffset: Float = 0f): RuntimeShader? = runCatching {
-        if (Build.VERSION.SDK_INT < 33) return@runCatching null
-        RuntimeShader(AGSL).apply {
-            setFloatUniform("uScrollOffset", scrollOffset)
+        if (Build.VERSION.SDK_INT >= 33) {
+            RuntimeShader(AGSL).apply {
+                setFloatUniform("uScrollOffset", scrollOffset)
+            }
+        } else {
+            null
         }
     }.getOrNull()
 
@@ -117,12 +120,13 @@ half4 main(float2 fragCoord) {
         val fallback = remember { fallbackBrush() }
         return this.drawWithCache {
             if (shader != null) {
-                shader.setFloatUniform("iResolution", size.width, size.height)
+                runCatching { shader.setFloatUniform("iResolution", size.width, size.height) }
             }
             val brush: Brush = if (shader != null) ShaderBrush(shader) else fallback
             onDrawBehind {
                 if (shader != null) {
-                    shader.setFloatUniform("uScrollOffset", state.frameTimeSec.toFloat() * 0.08f)
+                    val scroll = state.frameTimeSec.toFloat() * 0.08f
+                    runCatching { shader.setFloatUniform("uScrollOffset", scroll) }
                 }
                 drawRect(brush = brush)
             }
