@@ -2,6 +2,7 @@
 """Hot sandbox. FastAPI + uvicorn, Bearer token, persistent git worktree & LSP checks.
 
 GET    /health
+GET    /v1/idle
 POST   /v1/jobs
 GET    /v1/jobs/{id}/stream
 GET    /v1/jobs/{id}/artifacts/{name}
@@ -44,14 +45,29 @@ JOBS = {}
 WORKTREES = {}
 LOCK = threading.Lock()
 REPO_LOCK = threading.Lock()
+LAST_ACTIVITY = time.time()
+ACTIVITY_FILE = os.path.join(WORK, ".last_activity")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 WT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 app = FastAPI()
 
 
+def touch_activity() -> float:
+    global LAST_ACTIVITY
+    now = time.time()
+    LAST_ACTIVITY = now
+    try:
+        with open(ACTIVITY_FILE, "w", encoding="utf-8") as handle:
+            handle.write(f"{int(now)}\n")
+    except OSError:
+        pass
+    return now
+
+
 def require_token(authorization: str | None) -> None:
     if authorization != "Bearer " + TOKEN:
         raise HTTPException(status_code=401, detail="unauthorized")
+    touch_activity()
 
 
 def _cleanup_expired_jobs() -> None:
@@ -227,6 +243,7 @@ def run_job(
     with LOCK:
         JOBS[job_id]["status"] = status
         JOBS[job_id]["code"] = code
+    touch_activity()
     done_event.set()
 
 
@@ -257,8 +274,24 @@ def _start_job(payload: dict, default_command: str = "echo sandbox") -> tuple[st
 
 
 @app.get("/health")
-def health():
+def health(authorization: str | None = Header(default=None)):
+    # Only authenticated pings from Coder app reset the auto-sleep idle timer.
+    if authorization == "Bearer " + TOKEN:
+        touch_activity()
     return {"ok": True, "gradle_home": os.environ.get("GRADLE_USER_HOME", "")}
+
+
+@app.get("/v1/idle")
+def idle_status(authorization: str | None = Header(default=None)):
+    if authorization != "Bearer " + TOKEN:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    with LOCK:
+        active = sum(1 for info in JOBS.values() if info["status"] in ("queued", "running"))
+    return {
+        "active_jobs": active,
+        "idle_seconds": int(max(0.0, time.time() - LAST_ACTIVITY)),
+        "last_activity": LAST_ACTIVITY,
+    }
 
 
 @app.post("/v1/jobs")
