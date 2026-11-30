@@ -39,9 +39,9 @@ echo "[1/4] VM ($VM) uzerinde auto-sleep ve boot IP sync guncelleniyor..."
 vm_setup_cmds | gcloud compute ssh "$VM" --project="$P" --zone="$ZONE" --command="bash -s"
 
 echo "[2/4] SANDBOX_TOKEN okunuyor..."
-TOK="$(gcloud compute ssh "$VM" --project="$P" --zone="$ZONE" --command="sudo grep -m1 '^SANDBOX_TOKEN=' /etc/coder-sandbox.env | cut -d= -f2-" 2>/dev/null | tr -d '\r\n')"
+TOK="$(gcloud compute ssh "$VM" --project="$P" --zone="$ZONE" --ssh-flag="-n" --command="sudo grep -m1 '^SANDBOX_TOKEN=' /etc/coder-sandbox.env | cut -d= -f2-" </dev/null | tr -d '\r\n' || true)"
 if [ -z "$TOK" ]; then
-  echo "HATA: /etc/coder-sandbox.env icinde SANDBOX_TOKEN bulunamadi." >&2
+  echo "HATA: /etc/coder-sandbox.env icinde SANDBOX_TOKEN okunamadi." >&2
   exit 1
 fi
 
