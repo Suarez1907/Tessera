@@ -1,5 +1,6 @@
 package com.suarez.coder
 
+import com.suarez.coder.execution.GitHubActionsSeam
 import com.suarez.coder.execution.VpsFirstExecutionSeam
 import com.suarez.coder.execution.VpsHotExecutor
 import com.suarez.coder.execution.WorkspaceExecutionSeam
@@ -150,6 +151,66 @@ class WorkspaceExecutionSeamTest {
             assertTrue(res.fellBack)
             assertEquals("github", res.backend)
             assertTrue(gh.calls == 1)
+        }
+    }
+
+    @Test
+    fun shouldUseVps_requiresSandboxModeAndUrl() {
+        assertTrue(VpsFirstExecutionSeam.shouldUseVps("sandbox", "https://vps.example"))
+        assertFalse(VpsFirstExecutionSeam.shouldUseVps("sandbox", ""))
+        assertFalse(VpsFirstExecutionSeam.shouldUseVps("sandbox", null))
+        assertFalse(VpsFirstExecutionSeam.shouldUseVps("github", "https://vps.example"))
+        assertFalse(VpsFirstExecutionSeam.shouldUseVps(null, "https://vps.example"))
+    }
+
+    @Test
+    fun sandboxModeWithoutUrl_staysOnGithub() {
+        runBlocking {
+            val gh = CountingGhSeam()
+            var hotCalls = 0
+            val hot = VpsHotExecutor { _, _ ->
+                hotCalls += 1
+                ExecResult(ok = true, backend = "vps", report = "should-not-happen")
+            }
+            val enabled = VpsFirstExecutionSeam.shouldUseVps("sandbox", "")
+            val seam = VpsFirstExecutionSeam(vpsEnabled = enabled, hot = hot, ghSeam = gh)
+
+            val res = seam.runCloudTool("o/r", "tool", JSONObject())
+
+            assertEquals("github", res.backend)
+            assertFalse(res.fellBack)
+            assertTrue(hotCalls == 0)
+            assertTrue(gh.calls == 1)
+        }
+    }
+
+    @Test
+    fun githubActionsSeam_delegatesEveryOperationToHandler() {
+        runBlocking {
+            val ops = mutableListOf<String>()
+            val seam = GitHubActionsSeam { op, _ ->
+                ops += op
+                ExecResult(ok = true, backend = "github", report = op)
+            }
+
+            seam.runBuildAndTest(req())
+            seam.runQuickCheck(req())
+            seam.searchCode("o/r", "foo")
+            seam.querySymbols("o/r", "Bar")
+            seam.buildApk("o/r", "main")
+            seam.runCloudTool("o/r", "tool", JSONObject())
+
+            assertEquals(
+                listOf(
+                    "runBuildAndTest",
+                    "runQuickCheck",
+                    "searchCode",
+                    "querySymbols",
+                    "buildApk",
+                    "runCloudTool"
+                ),
+                ops
+            )
         }
     }
 }

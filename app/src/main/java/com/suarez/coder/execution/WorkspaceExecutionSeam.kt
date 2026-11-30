@@ -52,6 +52,12 @@ class VpsFirstExecutionSeam(
     private val ghSeam: WorkspaceExecutionSeam,
 ) : WorkspaceExecutionSeam {
 
+    companion object {
+        /** Ayarlardan (executionBackend + sandboxUrl) VPS yolunun açık olup olmadığını belirler. */
+        fun shouldUseVps(executionBackend: String?, sandboxUrl: String?): Boolean =
+            executionBackend == "sandbox" && !sandboxUrl.isNullOrBlank()
+    }
+
     override suspend fun runBuildAndTest(req: WorkspaceExecutionSeam.ExecRequest): WorkspaceExecutionSeam.ExecResult =
         route(
             req,
