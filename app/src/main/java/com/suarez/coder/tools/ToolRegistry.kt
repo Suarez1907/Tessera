@@ -285,8 +285,19 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "query" to str("Ne aradığın, doğal dilde"), "ref" to str("Branch (boşsa varsayılan)"),
             required = listOf("query")))
     private val discoverTools = ToolSpec("discover_tools",
-        "Şu anda gizli tutulan ikincil araç gruplarının (ops, refactor, intel, docs, cloud, mcp, all) tam JSON şemalarını bir sonraki tur için yükler.",
-        obj("query" to str("Grup adı veya anahtar kelime: ops, refactor, intel, docs, cloud, mcp veya all"), required = listOf("query")))
+        "Şu anda gizli tutulan ikincil araç gruplarının (ops, refactor, intel, docs, cloud, browser, mcp, all) tam JSON şemalarını bir sonraki tur için yükler.",
+        obj("query" to str("Grup adı veya anahtar kelime: ops, refactor, intel, docs, cloud, browser, mcp veya all"), required = listOf("query")))
+    private val browserActionSpec = ToolSpec("browser_action",
+        "VPS üzerindeki canlı Chromium tarayıcısını kontrol eder (sayfa açma, DOM öğelerini okuma, tıklama, form doldurma, JS eval ve ekran görüntüsü).",
+        obj("action" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("open", "click", "type", "eval", "screenshot", "close"))).put("description", "Tarayıcı eylemi"),
+            "session_id" to str("Oturum kimliği (varsayılan default)"),
+            "url" to str("open için tam http/https adresi"),
+            "selector" to str("click/type için CSS seçici"),
+            "text" to str("click için görünür metin veya type için yazılacak değer"),
+            "script" to str("eval için çalıştırılacak JS ifadesi"),
+            "submit" to bool("type sonrası Enter'a bas"),
+            "full_page" to bool("screenshot için tam sayfa"),
+            required = listOf("action")))
 
     /** Oturum boyunca talep üzerine açılan ikincil araç grupları (lazy tool schema loading). */
     val unlockedToolGroups = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -303,6 +314,7 @@ class ToolRegistry(private val settings: Settings) {
         if (Regex("\\b(sembol|symbol|referans|reference|impact|etki|semantic|nerede)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
         if (Regex("\\b(docs|doküman|kütüphane|api|sdk)\\b").containsMatchIn(q)) unlockedToolGroups += "docs"
         if (Regex("\\b(blender|manim|remotion|video|emülatör|emulator|screenshot|cloud)\\b").containsMatchIn(q)) unlockedToolGroups += "cloud"
+        if (Regex("\\b(browser|tarayıcı|playwright|tıkla|sayfa|form|login|dom)\\b").containsMatchIn(q)) unlockedToolGroups += "browser"
         if (q.contains("mcp")) unlockedToolGroups += "mcp"
     }
 
@@ -339,12 +351,13 @@ class ToolRegistry(private val settings: Settings) {
             "read_symbol", "semantic_search") -> "intel"
         name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
         name == "run_cloud_tool" -> "cloud"
+        name == "browser_action" -> "browser"
         else -> "core"
     }
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec, discoverTools) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools, browserActionSpec) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
@@ -463,6 +476,7 @@ class ToolRegistry(private val settings: Settings) {
 
     fun needsApproval(call: ToolCall): Boolean = when {
         call.name.startsWith("mcp_") -> mcpRegistry().needsApproval(call.name)
+        call.name == "browser_action" -> call.args.optString("action", "open").lowercase() in setOf("click", "type", "eval")
         call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "replace_lines" ||
             call.name == "github_create_branch" ||
             call.name == "github_create_pull_request" || call.name == "github_merge_pull_request" ||
@@ -476,12 +490,21 @@ class ToolRegistry(private val settings: Settings) {
     private suspend fun filterFor(repo: String, ref: String?): FileFilter {
         val key = "$repo@${ref ?: ""}"
         gitignores[key]?.let { return it }
-        val gi = runCatching { github.readFileRaw(repo, ".gitignore", ref) }.getOrNull()
+        val gi = runCatching {
+            val vpsFiles = if (vpsSelected()) hotBackend().readRepoFiles(repo, ref ?: "", listOf(".gitignore")) else null
+            if (vpsFiles != null) vpsFiles[".gitignore"] else github.readFileRaw(repo, ".gitignore", ref)
+        }.getOrNull()
         return FileFilter(gi).also { gitignores[key] = it }
     }
 
     suspend fun filteredTree(repo: String, ref: String?): List<GitHub.TreeEntry> {
-        val (_, entries) = github.treeEntries(repo, ref) ?: return emptyList()
+        val entries = if (vpsSelected()) {
+            runCatching { hotBackend().readRepoTree(repo, ref ?: "") }.getOrNull()
+                ?.map { (p, sz) -> GitHub.TreeEntry(p, sz) }
+                ?: github.treeEntries(repo, ref)?.second
+        } else {
+            github.treeEntries(repo, ref)?.second
+        } ?: return emptyList()
         val f = filterFor(repo, ref)
         return entries.filter { !f.isExcluded(it.path, it.size) }
     }
@@ -519,15 +542,25 @@ class ToolRegistry(private val settings: Settings) {
             "github_list_repos" -> github.listRepos()
             "github_get_tree" -> {
                 val repo = repo(); val ref = s("ref")
-                val f = filterFor(repo, ref)
-                github.tree(repo, ref) { !f.isExcluded(it.path, it.size) }
+                val vpsEntries = if (vpsSelected()) runCatching { hotBackend().readRepoTree(repo, ref ?: "") }.getOrNull() else null
+                if (vpsEntries != null) {
+                    val f = filterFor(repo, ref)
+                    val shown = vpsEntries.filter { !f.isExcluded(it.first, it.second) }
+                    "[VPS SSD · ${shown.size} dosya]\n" + shown.joinToString("\n") { it.first }
+                } else {
+                    val f = filterFor(repo, ref)
+                    github.tree(repo, ref) { !f.isExcluded(it.path, it.size) }
+                }
             }
             "github_read_file" -> {
                 val path = req("path")
                 if (FileFilter.isBinaryOrLock(path) && !a.optBoolean("force")) {
                     throw ToolException("$path binary/lock dosyası olduğu için filtrelendi (token israfı). Gerçekten gerekiyorsa force=true ile oku.")
                 }
-                github.readFile(repo(), path, s("ref"), i("start_line"), i("end_line"))
+                val repo = repo(); val ref = s("ref"); val start = i("start_line"); val end = i("end_line")
+                val vpsText = vpsReadSingle(repo, path, ref)
+                if (vpsText != null) formatFileRead(path, vpsText, start, end)
+                else github.readFile(repo, path, ref, start, end)
             }
             "github_read_files" -> readMany(repo(), Args.stringList(a, "paths")?.takeIf { it.isNotEmpty() }
                 ?: throw ToolException("'paths' dosya yolu dizisi olmalı, ör. {\"paths\": [\"app/src/A.kt\", \"build.gradle.kts\"]}"), s("ref"))
@@ -615,6 +648,16 @@ class ToolRegistry(private val settings: Settings) {
                 ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
+            "browser_action" -> runBrowserAction(
+                sessionId = s("session_id") ?: "default",
+                action = req("action"),
+                url = s("url"),
+                selector = s("selector"),
+                text = a.optString("text").takeIf { a.has("text") && !a.isNull("text") },
+                script = s("script"),
+                submit = a.optBoolean("submit", false),
+                fullPage = a.optBoolean("full_page", false),
+            )
             "discover_tools" -> discoverToolsGroup(req("query"), !readOnly)
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
@@ -793,7 +836,7 @@ class ToolRegistry(private val settings: Settings) {
         val q = rawQuery.trim().lowercase()
         val matched = LinkedHashSet<String>()
         if (q == "all" || q.contains("hepsi") || q.contains("tüm")) matched += "all"
-        listOf("ops", "refactor", "intel", "docs", "cloud", "mcp").forEach { g ->
+        listOf("ops", "refactor", "intel", "docs", "cloud", "browser", "mcp").forEach { g ->
             if (q.contains(g)) matched += g
         }
         unlockToolGroupsForText(q)
@@ -809,10 +852,43 @@ class ToolRegistry(private val settings: Settings) {
         return "Araç grupları yüklendi (${matched.joinToString()}). Bir sonraki adımda kullanılabilir araçlar: $loaded"
     }
 
+    fun mcpClient(): com.suarez.coder.mcp.McpClient = com.suarez.coder.mcp.McpClient(
+        transport = com.suarez.coder.mcp.defaultMcpTransport(),
+        stdioBridge = { server, rpcBody ->
+            if (!vpsSelected()) {
+                throw ToolException("stdio MCP sunucusu (${server.name}) için Sıcak VPS Sandbox etkin olmalıdır.")
+            }
+            val cmd = server.stdioCommand.ifBlank { server.endpointUrl.removePrefix("stdio://").trim() }
+            val res = hotBackend().proxyMcpStdio(server.name, cmd, server.stdioArgs, rpcBody)
+                ?: throw ToolException("VPS stdio MCP köprüsüne ulaşılamadı (${server.name}).")
+            if (!res.ok) throw ToolException("stdio MCP hatası (${server.name}): ${res.output}")
+            res.output
+        },
+    )
+
     private suspend fun mcpCall(qualified: String, argumentsJson: String?): String {
         val bound = mcpRegistry().find(qualified) ?: throw ToolException("MCP aracı yok: $qualified")
         val args = runCatching { org.json.JSONObject(argumentsJson ?: "{}") }.getOrElse { throw ToolException("arguments_json geçerli bir JSON nesnesi değil") }
-        return com.suarez.coder.mcp.McpClient(com.suarez.coder.mcp.defaultMcpTransport()).callTool(bound.server, bound.tool, args)
+        return mcpClient().callTool(bound.server, bound.tool, args)
+    }
+
+    private suspend fun runBrowserAction(
+        sessionId: String,
+        action: String,
+        url: String?,
+        selector: String?,
+        text: String?,
+        script: String?,
+        submit: Boolean,
+        fullPage: Boolean,
+    ): String {
+        if (!vpsSelected()) {
+            throw ToolException("Canlı etkileşimli tarayıcı (browser_action) için Sıcak VPS Sandbox etkin olmalıdır; salt okunur web için web_fetch kullanın.")
+        }
+        val res = hotBackend().browserAction(sessionId, action, url, selector, text, script, submit, fullPage)
+            ?: throw ToolException("VPS tarayıcı servisine (/v1/browser) ulaşılamadı.")
+        if (!res.ok) throw ToolException("Tarayıcı hatası: ${res.output}")
+        return "[VPS Tarayıcı · ${res.elapsedMs ?: 0}ms]\n" + res.output
     }
 
     private suspend fun runCloud(repo: String, tool: String, script: String, outputDir: String?, branch: String?, blender: String?, extra: Map<String, String>): String {
@@ -862,9 +938,28 @@ class ToolRegistry(private val settings: Settings) {
 
     /** Reads a file from the branch, falling back to the base branch and the default branch. */
     suspend fun readForEdit(repo: String, branch: String, base: String?, path: String): String? =
-        github.readFileRaw(repo, path, branch)
+        vpsReadSingle(repo, path, branch)
+            ?: github.readFileRaw(repo, path, branch)
             ?: base?.let { github.readFileRaw(repo, path, it) }
             ?: github.readFileRaw(repo, path, null)
+
+    private suspend fun vpsReadSingle(repo: String, path: String, ref: String?): String? {
+        if (!vpsSelected()) return null
+        val clean = path.trimStart('/')
+        return runCatching { hotBackend().readRepoFiles(repo, ref ?: "", listOf(clean))?.get(clean) }.getOrNull()
+    }
+
+    private fun formatFileRead(path: String, text: String, start: Int?, end: Int?): String {
+        val normalized = text.replace("\r\n", "\n")
+        if (start == null && end == null) {
+            return "### $path (${normalized.count { it == '\n' } + 1} satır · VPS SSD)\n$normalized"
+        }
+        val lines = normalized.split("\n")
+        val from = (start ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
+        val to = (end ?: lines.size).coerceIn(from, lines.size.coerceAtLeast(1))
+        val slice = (from..to).joinToString("\n") { n -> "$n: ${lines[n - 1]}" }
+        return "### $path:$from-$to (${lines.size} satır · VPS SSD)\n$slice"
+    }
 
     private fun readGateDiffEnabled(): Boolean {
         if (settings.freeOnlyMode) return true
@@ -983,8 +1078,16 @@ class ToolRegistry(private val settings: Settings) {
         return if (found == 0) "'$name' tanımı bulunamadı" + (if (idx == null) " (kod dizini henüz yok)" else "") + "; github_read_file ile dosyayı oku." else out.toString()
     }
 
-    /** Definition and uses of a symbol: the code index when there is one, else GitHub code search, else a bounded scan. */
+    /** Definition and uses of a symbol: VPS local SSD ripgrep when selected, else code index / GitHub code search / bounded scan. */
     private suspend fun findReferences(repo: String, ref: String?, symbol: String): String {
+        if (!Regex("[\\w$.]{2,80}").matches(symbol)) throw ToolException("Geçersiz sembol: $symbol")
+        if (vpsSelected()) {
+            val fast = runCatching { hotBackend().findRefsFast(repo, ref ?: "", symbol) }.getOrNull()
+            if (fast != null && fast.ok) {
+                val out = fast.output.ifBlank { "'$symbol' bulunamadı (VPS SSD)." }
+                return "[VPS SSD · ${fast.elapsedMs ?: 0}ms]\n$out"
+            }
+        }
         if (!Regex("[\\w$.]{2,80}").matches(symbol)) throw ToolException("Geçersiz sembol: $symbol")
         val code = Regex("\\.(kt|kts|java|py|js|jsx|ts|tsx|mjs|go|rs|swift|dart|gd|cs|c|cc|cpp|h|hpp|rb|php|lua|vue|svelte|xml)$", RegexOption.IGNORE_CASE)
         val tree = filteredTree(repo, ref).filter { code.containsMatchIn(it.path) && it.size < 200_000 }
@@ -1022,12 +1125,17 @@ class ToolRegistry(private val settings: Settings) {
     }
 
     private suspend fun readMany(repo: String, paths: List<String>, ref: String?): String {
-        runCatching { github.readFilesBatch(repo, ref, paths.filter { !FileFilter.isBinaryOrLock(it) }) }
+        val allowed = paths.filter { !FileFilter.isBinaryOrLock(it) }
+        val vpsMap = if (vpsSelected() && allowed.isNotEmpty()) {
+            runCatching { hotBackend().readRepoFiles(repo, ref ?: "", allowed.map { it.trimStart('/') }) }.getOrNull().orEmpty()
+        } else emptyMap()
+        val remaining = allowed.filter { it.trimStart('/') !in vpsMap }
+        if (remaining.isNotEmpty()) runCatching { github.readFilesBatch(repo, ref, remaining) }
         val sb = StringBuilder()
         val limit = 120_000
         for (p in paths) {
             if (FileFilter.isBinaryOrLock(p)) { sb.append("### $p\n(binary/lock dosyası, atlandı)\n\n"); continue }
-            val text = github.readFileRaw(repo, p, ref)
+            val text = vpsMap[p.trimStart('/')] ?: github.readFileRaw(repo, p, ref)
             if (text == null) { sb.append("### $p\n(bulunamadı)\n\n"); continue }
             if (sb.length + text.length > limit) { sb.append("### $p\n(toplam sınır aşıldı; ayrıca oku)\n\n"); continue }
             sb.append("### $p (${text.count { it == '\n' } + 1} satır)\n").append(text).append("\n\n")

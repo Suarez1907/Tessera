@@ -13,6 +13,11 @@ POST   /v1/warm
 POST   /v1/worktree
 DELETE /v1/worktree/{worktree_id}
 POST   /v1/lsp/check
+POST   /v1/files
+POST   /v1/mcp/stdio
+GET    /v1/mcp/stdio
+DELETE /v1/mcp/stdio/{name}
+POST   /v1/browser
 
 The container is the isolation boundary. GRADLE_USER_HOME stays on a volume so the
 Gradle daemon outlives a single job. Persistent worktrees preserve incremental build caches.
@@ -25,6 +30,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
@@ -43,12 +49,17 @@ os.makedirs(os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home"), exist_ok=Tru
 
 JOBS = {}
 WORKTREES = {}
+STDIO_PROCS = {}
+BROWSER_SESSIONS = {}
 LOCK = threading.Lock()
 REPO_LOCK = threading.Lock()
+STDIO_LOCK = threading.Lock()
+BROWSER_LOCK = threading.Lock()
 LAST_ACTIVITY = time.time()
 ACTIVITY_FILE = os.path.join(WORK, ".last_activity")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 WT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ALLOWED_STDIO_BINS = {"npx", "uvx", "node", "python", "python3"}
 app = FastAPI()
 
 
@@ -127,18 +138,27 @@ def sync_repo_cache(repo: str, branch: str = "") -> str | None:
     return cache_dir
 
 
+def _safe_join(root: str, rel_path: str) -> str | None:
+    if not isinstance(rel_path, str):
+        return None
+    clean = os.path.normpath(rel_path.lstrip("/"))
+    if not clean or clean.startswith("..") or os.path.isabs(clean):
+        return None
+    base = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(base, clean))
+    if not (target == base or target.startswith(base + os.sep)):
+        return None
+    return target
+
+
 def _materialize_files(workspace: str, files: dict | None) -> None:
     if not isinstance(files, dict):
         return
-    base = os.path.realpath(workspace)
     for rel_path, content in files.items():
-        if not isinstance(rel_path, str) or content is None:
+        if content is None:
             continue
-        clean = os.path.normpath(rel_path.lstrip("/"))
-        if clean.startswith("..") or os.path.isabs(clean):
-            continue
-        target = os.path.realpath(os.path.join(base, clean))
-        if not (target == base or target.startswith(base + os.sep)):
+        target = _safe_join(workspace, rel_path)
+        if not target:
             continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as handle:
@@ -518,6 +538,335 @@ def lsp_check(payload: dict, authorization: str | None = Header(default=None)):
     finally:
         if ephemeral:
             destroy_worktree(worktree_id)
+
+
+@app.post("/v1/files")
+def vps_files(payload: dict, authorization: str | None = Header(default=None)):
+    """Fast local SSD repo tree, batch file read, and reference scan without GitHub REST round-trips."""
+    require_token(authorization)
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    action = str(payload.get("action") or "read").strip().lower()
+    root = sync_repo_cache(repo, branch)
+    if not root:
+        raise HTTPException(status_code=404, detail="repo not cached")
+
+    if action == "tree":
+        entries = []
+        proc = subprocess.run(
+            ["git", "-C", root, "ls-files"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        rel_paths = proc.stdout.splitlines() if proc.returncode == 0 else []
+        for rel in rel_paths[:8000]:
+            full = _safe_join(root, rel)
+            if not full or not os.path.isfile(full):
+                continue
+            entries.append({"path": rel, "size": os.path.getsize(full)})
+        return {"ok": True, "entries": entries}
+
+    if action == "read":
+        paths = payload.get("paths") or []
+        if not isinstance(paths, list):
+            raise HTTPException(status_code=400, detail="paths must be list")
+        out = {}
+        total = 0
+        for rel in paths[:50]:
+            full = _safe_join(root, str(rel))
+            if not full or not os.path.isfile(full) or os.path.getsize(full) > 400_000:
+                continue
+            with open(full, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            if total + len(text) > 500_000 and out:
+                break
+            out[str(rel).lstrip("/")] = text
+            total += len(text)
+        return {"ok": True, "files": out}
+
+    if action == "refs":
+        symbol = str(payload.get("symbol") or "").strip()
+        if not symbol:
+            raise HTTPException(status_code=400, detail="empty symbol")
+        if not shutil.which("rg"):
+            raise HTTPException(status_code=501, detail="ripgrep missing")
+        proc = subprocess.run(
+            ["rg", "-n", "--no-heading", "-F", "-m", "80", symbol, "."],
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return {"ok": True, "output": proc.stdout[:16000]}
+
+    raise HTTPException(status_code=400, detail=f"unsupported action: {action}")
+
+
+def _get_stdio_entry(name: str, command: str, args: list[str], extra_env: dict | None = None) -> dict:
+    with STDIO_LOCK:
+        entry = STDIO_PROCS.get(name)
+        if entry and entry["proc"].poll() is None and entry["command"] == command and entry["args"] == args:
+            return entry
+        if entry:
+            run_proc = entry["proc"]
+            try:
+                run_proc.terminate()
+            except Exception:
+                pass
+        base_bin = os.path.basename(command)
+        if base_bin not in ALLOWED_STDIO_BINS and not base_bin.startswith("mcp-"):
+            raise HTTPException(status_code=400, detail=f"disallowed stdio binary: {base_bin}")
+        env = {**os.environ}
+        if isinstance(extra_env, dict):
+            for k, v in extra_env.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    env[k] = v
+        proc = subprocess.Popen(
+            [command, *[str(a) for a in args]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        entry = {"proc": proc, "command": command, "args": args, "io_lock": threading.Lock()}
+        STDIO_PROCS[name] = entry
+        return entry
+
+
+@app.get("/v1/mcp/stdio")
+def list_mcp_stdio(authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    with STDIO_LOCK:
+        return {
+            "servers": [
+                {"name": k, "command": v["command"], "args": v["args"], "alive": v["proc"].poll() is None}
+                for k, v in STDIO_PROCS.items()
+            ]
+        }
+
+
+@app.delete("/v1/mcp/stdio/{name}")
+def stop_mcp_stdio(name: str, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    with STDIO_LOCK:
+        entry = STDIO_PROCS.pop(name, None)
+    if entry:
+        try:
+            entry["proc"].terminate()
+        except Exception:
+            pass
+    return {"ok": True, "stopped": bool(entry)}
+
+
+@app.post("/v1/mcp/stdio")
+def proxy_mcp_stdio(payload: dict, authorization: str | None = Header(default=None)):
+    """JSON-RPC 2.0 HTTP bridge to local stdio MCP subprocesses (npx, uvx, python, node)."""
+    require_token(authorization)
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(payload.get("name") or "default"))[:40]
+    command = str(payload.get("command") or "").strip()
+    args = payload.get("args") if isinstance(payload.get("args"), list) else []
+    extra_env = payload.get("env") if isinstance(payload.get("env"), dict) else None
+    rpc_raw = payload.get("rpc")
+    if not command or rpc_raw is None:
+        raise HTTPException(status_code=400, detail="command and rpc are required")
+    rpc_line = rpc_raw if isinstance(rpc_raw, str) else json.dumps(rpc_raw)
+    rpc_obj = json.loads(rpc_line) if isinstance(rpc_raw, str) else rpc_raw
+    is_notification = "id" not in rpc_obj or rpc_obj.get("id") is None
+
+    entry = _get_stdio_entry(name, command, args, extra_env)
+    proc = entry["proc"]
+    with entry["io_lock"]:
+        if proc.poll() is not None:
+            raise HTTPException(status_code=502, detail="stdio MCP process exited")
+        proc.stdin.write(rpc_line.rstrip("\n") + "\n")
+        proc.stdin.flush()
+        if is_notification:
+            return {"ok": True, "body": ""}
+        resp_line = ""
+        deadline = time.time() + 25.0
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            s = line.strip()
+            if s.startswith("{"):
+                resp_line = s
+                break
+        if not resp_line:
+            raise HTTPException(status_code=504, detail="stdio MCP response timeout")
+        return PlainTextResponse(resp_line, media_type="application/json")
+
+
+def _cleanup_expired_browsers() -> None:
+    cutoff = time.time() - 900
+    stale = []
+    with BROWSER_LOCK:
+        for sid, sess in list(BROWSER_SESSIONS.items()):
+            if sess["at"] < cutoff:
+                stale.append(BROWSER_SESSIONS.pop(sid))
+    for sess in stale:
+        ex = sess.get("exec")
+        if ex:
+            def _close_on_owner():
+                for key, fn in (("browser", "close"), ("pw", "stop")):
+                    obj = sess.get(key)
+                    if obj:
+                        try:
+                            getattr(obj, fn)()
+                        except Exception:
+                            pass
+            try:
+                ex.submit(_close_on_owner).result(timeout=5)
+            except Exception:
+                pass
+            ex.shutdown(wait=False)
+
+
+def _extract_dom_summary(page) -> dict:
+    data = page.evaluate("""() => {
+        const text = (document.body?.innerText || '').trim().slice(0, 4000);
+        const items = [];
+        document.querySelectorAll('a,button,input,textarea,select,[role="button"]').forEach((el, idx) => {
+            if (items.length >= 35) return;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const idSel = el.id ? '#' + el.id : '';
+            const nameSel = el.name ? el.tagName.toLowerCase() + '[name="' + el.name + '"]' : '';
+            items.push({
+                tag: el.tagName.toLowerCase(),
+                type: el.getAttribute('type') || '',
+                text: (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 80),
+                selector: idSel || nameSel || (el.tagName.toLowerCase() + ':nth-of-type(' + (idx + 1) + ')'),
+            });
+        });
+        return {title: document.title || '', url: location.href, text, elements: items};
+    }""")
+    return data
+
+
+@app.post("/v1/browser")
+def browser_action(payload: dict, authorization: str | None = Header(default=None)):
+    """Interactive Playwright headless Chromium session pinned to a single owner thread per session_id."""
+    require_token(authorization)
+    _cleanup_expired_browsers()
+    action = str(payload.get("action") or "open").strip().lower()
+    sid = re.sub(r"[^A-Za-z0-9_.-]+", "", str(payload.get("session_id") or "default"))[:32] or "default"
+    url = str(payload.get("url") or "").strip()
+    selector = str(payload.get("selector") or "").strip()
+    text = str(payload.get("text") or "")
+    script = str(payload.get("script") or "")
+
+    if action == "close":
+        with BROWSER_LOCK:
+            sess = BROWSER_SESSIONS.pop(sid, None)
+        if sess:
+            ex = sess["exec"]
+            def _close():
+                for key, fn in (("browser", "close"), ("pw", "stop")):
+                    obj = sess.get(key)
+                    if obj:
+                        try:
+                            getattr(obj, fn)()
+                        except Exception:
+                            pass
+            try:
+                ex.submit(_close).result(timeout=5)
+            except Exception:
+                pass
+            ex.shutdown(wait=False)
+        return {"ok": True, "session_id": sid, "closed": bool(sess)}
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        # Lightweight HTTP fallback for read-only 'open' if Playwright isn't installed yet
+        if action == "open" and url.startswith(("http://", "https://")):
+            import urllib.request
+            req = urllib.request.Request(url, headers={"User-Agent": "CoderSandbox/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                html = r.read(32_000).decode("utf-8", errors="replace")
+            title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+            stripped = re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>", " ", html, flags=re.I | re.S))
+            return {
+                "ok": True,
+                "session_id": sid,
+                "mode": "http-fallback",
+                "url": url,
+                "title": (title_m.group(1).strip() if title_m else ""),
+                "text": re.sub(r"\s+", " ", stripped).strip()[:4000],
+                "elements": [],
+                "note": "Tam DOM tıklama/yazma için Playwright kurulu değil (pip install playwright && playwright install chromium).",
+            }
+        raise HTTPException(status_code=501, detail="Playwright missing on sandbox VM; install playwright + chromium")
+
+    with BROWSER_LOCK:
+        sess = BROWSER_SESSIONS.get(sid)
+        if sess is None:
+            ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"pw-{sid}")
+            def _init():
+                pw = sync_playwright().start()
+                browser = pw.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                return pw, browser, page
+            pw, browser, page = ex.submit(_init).result(timeout=30)
+            sess = {"exec": ex, "pw": pw, "browser": browser, "page": page, "at": time.time()}
+            BROWSER_SESSIONS[sid] = sess
+        sess["at"] = time.time()
+        ex = sess["exec"]
+        page = sess["page"]
+
+    def _run_step():
+        if action == "open":
+            if not url.startswith(("http://", "https://")):
+                raise HTTPException(status_code=400, detail="url must start with http:// or https://")
+            page.goto(url, wait_until="domcontentloaded", timeout=25_000)
+            page.wait_for_timeout(500)
+        elif action == "click":
+            if selector:
+                page.locator(selector).first.click(timeout=10_000)
+            elif text:
+                page.get_by_text(text, exact=False).first.click(timeout=10_000)
+            else:
+                raise HTTPException(status_code=400, detail="selector or text required for click")
+            page.wait_for_timeout(500)
+        elif action == "type":
+            if not selector:
+                raise HTTPException(status_code=400, detail="selector required for type")
+            page.locator(selector).first.fill(text, timeout=10_000)
+            if payload.get("submit") is True:
+                page.locator(selector).first.press("Enter")
+                page.wait_for_timeout(500)
+        elif action == "eval":
+            if not script:
+                raise HTTPException(status_code=400, detail="script required for eval")
+            val = page.evaluate(script)
+            return {"ok": True, "session_id": sid, "result": str(val)[:4000], "url": page.url}
+        elif action == "screenshot":
+            shot_dir = os.path.join(WORK, f"browser-{sid}")
+            os.makedirs(shot_dir, exist_ok=True)
+            out_path = os.path.join(shot_dir, "shot.png")
+            page.screenshot(path=out_path, full_page=bool(payload.get("full_page")))
+            return {
+                "ok": True,
+                "session_id": sid,
+                "url": page.url,
+                "title": page.title(),
+                "artifact": f"/v1/jobs/browser-{sid}/artifacts/shot.png",
+                "bytes": os.path.getsize(out_path),
+            }
+        else:
+            raise HTTPException(status_code=400, detail=f"unsupported browser action: {action}")
+        dom = _extract_dom_summary(page)
+        return {"ok": True, "session_id": sid, "mode": "playwright", **dom}
+
+    return ex.submit(_run_step).result(timeout=45)
 
 
 @app.get("/v1/jobs/{job_id}/artifacts/{name}")

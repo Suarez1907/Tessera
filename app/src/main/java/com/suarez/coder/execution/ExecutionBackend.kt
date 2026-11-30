@@ -228,6 +228,92 @@ class HotSandboxBackend(
         return DiagnosticsResult(ok = ok, tool = tool, elapsedMs = elapsedMs, summary = summary, diagnostics = diags)
     }
 
+    /** Yerel VPS SSD üzerinden hızlı dosya ağacı okuma (uyandırma YOK, 4 sn bütçe; çevrimdışıysa null). */
+    suspend fun readRepoTree(repo: String, branch: String = ""): List<Pair<String, Long>>? {
+        if (!health().ok) return null
+        val payload = JSONObject().put("repo", repo).put("branch", branch).put("action", "tree").toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/files"), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        if (!obj.optBoolean("ok", false)) return null
+        val arr = obj.optJSONArray("entries") ?: return null
+        return (0 until arr.length()).mapNotNull { i ->
+            val e = arr.optJSONObject(i) ?: return@mapNotNull null
+            val path = e.optString("path").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            path to e.optLong("size", 1L)
+        }
+    }
+
+    /** Yerel VPS SSD üzerinden tek çağrıda toplu dosya okuma (4 sn bütçe; çevrimdışıysa null). */
+    suspend fun readRepoFiles(repo: String, branch: String = "", paths: List<String>): Map<String, String>? {
+        if (paths.isEmpty() || !health().ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("action", "read")
+            .put("paths", org.json.JSONArray(paths))
+            .toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/files"), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        val filesObj = obj.optJSONObject("files") ?: return null
+        val out = LinkedHashMap<String, String>()
+        filesObj.keys().forEach { k -> out[k] = filesObj.optString(k) }
+        return out
+    }
+
+    /** Yerel VPS SSD üzerinde ripgrep ile hızlı referans araması (4 sn bütçe; çevrimdışıysa null). */
+    suspend fun findRefsFast(repo: String, branch: String = "", symbol: String): ExecResult? {
+        if (symbol.isBlank() || !health().ok) return null
+        val payload = JSONObject().put("repo", repo).put("branch", branch).put("action", "refs").put("symbol", symbol).toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/files"), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        return ExecResult(id, ok = obj.optBoolean("ok", true), output = obj.optString("output", ""), elapsedMs = res.elapsedMs)
+    }
+
+    /** VPS üzerindeki `stdio` MCP alt sürecine JSON-RPC 2.0 isteğini köprüler (`POST /v1/mcp/stdio`). */
+    suspend fun proxyMcpStdio(name: String, command: String, args: List<String>, rpcBody: String): ExecResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject()
+            .put("name", name)
+            .put("command", command)
+            .put("args", org.json.JSONArray(args))
+            .put("rpc", rpcBody)
+            .toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/mcp/stdio"), token, payload, LSP_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return ExecResult(id, ok = false, output = "HTTP ${res.code}: ${res.body.take(400)}", elapsedMs = res.elapsedMs)
+        return ExecResult(id, ok = true, output = res.body, elapsedMs = res.elapsedMs)
+    }
+
+    /** VPS üzerinde etkileşimli Playwright / Chromium tarayıcı oturumu (`POST /v1/browser`). */
+    suspend fun browserAction(
+        sessionId: String = "default",
+        action: String,
+        url: String? = null,
+        selector: String? = null,
+        text: String? = null,
+        script: String? = null,
+        submit: Boolean = false,
+        fullPage: Boolean = false,
+    ): ExecResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject()
+            .put("session_id", sessionId)
+            .put("action", action)
+            .put("submit", submit)
+            .put("full_page", fullPage)
+        url?.let { payload.put("url", it) }
+        selector?.let { payload.put("selector", it) }
+        text?.let { payload.put("text", it) }
+        script?.let { payload.put("script", it) }
+        val res = runCatching { http.request("POST", endpoint("/v1/browser"), token, payload.toString(), LSP_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return ExecResult(id, ok = false, output = "HTTP ${res.code}: ${res.body.take(500)}", elapsedMs = res.elapsedMs)
+        return ExecResult(id, ok = true, output = res.body, elapsedMs = res.elapsedMs)
+    }
+
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
         if (!health().ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null

@@ -18,6 +18,11 @@ sudo curl -fsSL "${REPO_RAW}/runner/boot_caddy_sync.sh" -o /opt/sandbox/boot_cad
 sudo curl -fsSL "${REPO_RAW}/runner/autosleep.sh" -o /opt/sandbox/autosleep.sh
 sudo chmod +x /opt/sandbox/boot_caddy_sync.sh /opt/sandbox/autosleep.sh
 
+if [ -x /opt/sandbox/venv/bin/pip ] && ! /opt/sandbox/venv/bin/python -c "import playwright" 2>/dev/null; then
+  sudo /opt/sandbox/venv/bin/pip install --no-cache-dir playwright
+  sudo /opt/sandbox/venv/bin/playwright install chromium --with-deps || sudo /opt/sandbox/venv/bin/playwright install chromium || true
+fi
+
 printf "[Unit]\nDescription=Sync Caddy IP on boot\nBefore=caddy.service\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=/opt/sandbox/boot_caddy_sync.sh\n[Install]\nWantedBy=multi-user.target\n" | sudo tee /etc/systemd/system/coder-caddy-sync.service >/dev/null
 printf "[Unit]\nDescription=Coder + Antigravity Auto Sleep\n[Service]\nType=oneshot\nExecStart=/opt/sandbox/autosleep.sh\n" | sudo tee /etc/systemd/system/coder-autosleep.service >/dev/null
 printf "[Unit]\nDescription=Run Coder Auto Sleep every 2m\n[Timer]\nOnBootSec=10min\nOnUnitActiveSec=2min\n[Install]\nWantedBy=timers.target\n" | sudo tee /etc/systemd/system/coder-autosleep.timer >/dev/null

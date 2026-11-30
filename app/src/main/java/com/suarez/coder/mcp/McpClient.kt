@@ -11,7 +11,11 @@ data class McpServerConfig(
     val authHeader: String? = null,
     val enabled: Boolean = true,
     val readOnly: Boolean = true,
-)
+    val stdioCommand: String = "",
+    val stdioArgs: List<String> = emptyList(),
+) {
+    fun isStdio(): Boolean = stdioCommand.isNotBlank() || endpointUrl.startsWith("stdio://", ignoreCase = true)
+}
 
 data class McpToolInfo(
     val server: String,
@@ -90,14 +94,17 @@ object McpJson {
  * Native client. Redirects are followed by the caller with [McpTransport] so tests stay offline.
  * [follow] drops Authorization when the host changes after a 302.
  */
-class McpClient(private val transport: McpTransport) {
+class McpClient(
+    private val transport: McpTransport,
+    private val stdioBridge: (suspend (McpServerConfig, String) -> String)? = null,
+) {
     private val sessions = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     suspend fun initialize(server: McpServerConfig): String {
         val params = JSONObject().put("protocolVersion", "2024-11-05").put("capabilities", JSONObject())
             .put("clientInfo", JSONObject().put("name", "coder").put("version", "4"))
         val res = rpc(server, "initialize", params, 1)
-        // Best-effort initialized notification per MCP Streamable HTTP spec
+        // Best-effort initialized notification per MCP Streamable HTTP / stdio spec
         runCatching { rpc(server, "notifications/initialized", null, null) }
         return res
     }
@@ -107,7 +114,7 @@ class McpClient(private val transport: McpTransport) {
         return McpJson.parseToolsList(raw).map { it.copy(server = server.name) }
     }
 
-    /** Full Streamable HTTP discovery: initialize + initialized notification + tools/list. */
+    /** Full Streamable HTTP or bridged stdio discovery: initialize + initialized notification + tools/list. */
     suspend fun discoverTools(server: McpServerConfig): List<McpToolInfo> {
         initialize(server)
         return listTools(server)
@@ -123,6 +130,10 @@ class McpClient(private val transport: McpTransport) {
             McpJson.request(method, params, id)
         } else {
             JSONObject().put("jsonrpc", "2.0").put("method", method).toString()
+        }
+        if (server.isStdio()) {
+            val bridge = stdioBridge ?: throw IllegalStateException("stdio MCP sunucusu için Sıcak VPS Sandbox gereklidir.")
+            return bridge(server, body)
         }
         val accept = "application/json, text/event-stream"
         var url = server.endpointUrl

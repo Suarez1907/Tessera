@@ -67,6 +67,10 @@ class AdvancedUpgradesRegressionTest {
     @Before
     fun setUp() {
         server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) =
+                MockResponse().setResponseCode(404).setBody("{}")
+        }
         server.start()
         GitHub.API = server.url("/").toString().trimEnd('/')
         GitHub.ReadCache.clear()
@@ -344,5 +348,125 @@ class AdvancedUpgradesRegressionTest {
         assertTrue(out.contains("ops"))
         val expandedNames = registry.activeSpecs(writer = true).map { it.name }
         assertTrue("build_apk" in expandedNames)
+    }
+
+    @Test
+    fun stdioMcpServerBridgesThroughVpsSandboxAndPersistsInRegistry() = runBlocking {
+        val srv = McpServerConfig(
+            name = "fs",
+            endpointUrl = "stdio://npx",
+            enabled = true,
+            readOnly = true,
+            stdioCommand = "npx",
+            stdioArgs = listOf("-y", "@modelcontextprotocol/server-filesystem", "/opt/workspaces"),
+        )
+        val roundtrip = com.suarez.coder.mcp.McpRegistry.serversFromJson(
+            com.suarez.coder.mcp.McpRegistry.serversToJson(listOf(srv)),
+        ).single()
+        assertEquals("npx", roundtrip.stdioCommand)
+        assertEquals(listOf("-y", "@modelcontextprotocol/server-filesystem", "/opt/workspaces"), roundtrip.stdioArgs)
+
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            sandboxWakeUrl = ""
+            mcpServers = com.suarez.coder.mcp.McpRegistry.serversToJson(listOf(srv))
+            mcpTools = com.suarez.coder.mcp.McpRegistry.toolsToJson(
+                listOf(com.suarez.coder.mcp.McpToolInfo("fs", "read_file", "Read local file", write = false)),
+            )
+        }
+        val payloads = ArrayList<String>()
+        val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            sandboxHttpFactory = {
+                SandboxHttp { _, url, _, body, _ ->
+                    if (url.endsWith("/health")) SandboxResponse(200, """{"ok":true}""", 2)
+                    else {
+                        payloads += body.orEmpty()
+                        SandboxResponse(200, """{"jsonrpc":"2.0","id":3,"result":{"content":[{"text":"stdio-ok"}]}}""", 7)
+                    }
+                }
+            }
+        }
+        val out = registry.execute(ToolCall("c1", "mcp_fs_read_file", JSONObject().put("arguments_json", """{"path":"a.txt"}""")))
+        assertEquals("stdio-ok", out)
+        val sent = JSONObject(payloads.single())
+        assertEquals("npx", sent.optString("command"))
+        assertEquals("@modelcontextprotocol/server-filesystem", sent.getJSONArray("args").getString(1))
+    }
+
+    @Test
+    fun browserActionOpensClicksAndChecksApprovalThroughVps() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            lazyToolSchemas = true
+        }
+        val actionsSeen = ArrayList<String>()
+        val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            sandboxHttpFactory = {
+                SandboxHttp { _, url, _, body, _ ->
+                    if (url.endsWith("/health")) SandboxResponse(200, """{"ok":true}""", 2)
+                    else {
+                        val req = JSONObject(body.orEmpty())
+                        actionsSeen += req.optString("action")
+                        SandboxResponse(200, """{"ok":true,"mode":"playwright","title":"Home","url":"https://example.com"}""", 18)
+                    }
+                }
+            }
+        }
+        assertFalse("browser_action" in registry.activeSpecs(writer = true).map { it.name })
+        registry.execute(ToolCall("d1", "discover_tools", JSONObject().put("query", "browser")))
+        assertTrue("browser_action" in registry.activeSpecs(writer = true).map { it.name })
+
+        val openCall = ToolCall("b1", "browser_action", JSONObject().put("action", "open").put("url", "https://example.com"))
+        val clickCall = ToolCall("b2", "browser_action", JSONObject().put("action", "click").put("selector", "#go"))
+        assertFalse(registry.needsApproval(openCall))
+        assertTrue(registry.needsApproval(clickCall))
+
+        val out = registry.execute(openCall)
+        registry.execute(clickCall)
+        assertTrue(out.contains("VPS Tarayıcı"))
+        assertEquals(listOf("open", "click"), actionsSeen)
+    }
+
+    @Test
+    fun vpsFirstSsdFilesAndTreeBypassGithubRestWhenHealthy() = runBlocking {
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+            defaultRepo = "me/app"
+        }
+        val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            sandboxHttpFactory = {
+                SandboxHttp { _, url, _, body, _ ->
+                    if (url.endsWith("/health")) return@SandboxHttp SandboxResponse(200, """{"ok":true}""", 2)
+                    val req = JSONObject(body.orEmpty())
+                    when (req.optString("action")) {
+                        "tree" -> SandboxResponse(200, """{"ok":true,"entries":[{"path":"src/Main.kt","size":120},{"path":"README.md","size":40}]}""", 4)
+                        "read" -> SandboxResponse(200, """{"ok":true,"files":{"src/Main.kt":"line1\nline2\nline3"}}""", 5)
+                        "refs" -> SandboxResponse(200, """{"ok":true,"output":"src/Main.kt:1  line1"}""", 6)
+                        else -> SandboxResponse(404, "{}")
+                    }
+                }
+            }
+        }
+        // MockWebServer returns 404 for everything, proving GitHub API is never needed when VPS SSD answers cleanly
+        val treeOut = registry.execute(ToolCall("t1", "github_get_tree", JSONObject().put("repo", "me/app")))
+        assertTrue(treeOut.contains("VPS SSD"))
+        assertTrue(treeOut.contains("src/Main.kt"))
+
+        val readOut = registry.execute(ToolCall("r1", "github_read_file", JSONObject().put("repo", "me/app").put("path", "src/Main.kt").put("start_line", 2).put("end_line", 3)))
+        assertTrue(readOut.contains("2: line2"))
+        assertTrue(readOut.contains("VPS SSD"))
+
+        val batchOut = registry.execute(ToolCall("r2", "github_read_files", JSONObject().put("repo", "me/app").put("paths", org.json.JSONArray(listOf("src/Main.kt")))))
+        assertTrue(batchOut.contains("line1"))
+
+        val refOut = registry.execute(ToolCall("f1", "find_references", JSONObject().put("repo", "me/app").put("symbol", "line1")))
+        assertTrue(refOut.contains("VPS SSD"))
+        assertTrue(refOut.contains("src/Main.kt:1"))
     }
 }

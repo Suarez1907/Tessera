@@ -8,7 +8,9 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
     val servers: List<McpServerConfig> = servers.sortedBy { it.name.lowercase() }
     private val tools: List<McpToolInfo> = tools.sortedWith(compareBy({ it.server.lowercase() }, { it.name.lowercase() }))
 
-    fun enabled(): List<McpServerConfig> = servers.filter { it.enabled && it.endpointUrl.isNotBlank() }
+    fun enabled(): List<McpServerConfig> = servers.filter {
+        it.enabled && (it.endpointUrl.isNotBlank() || it.stdioCommand.isNotBlank())
+    }
 
     fun bound(): List<BoundTool> = enabled().flatMap { server ->
         tools.filter { it.server.equals(server.name, true) }.map { tool ->
@@ -46,8 +48,11 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
 
         fun serversToJson(list: List<McpServerConfig>): String = JSONArray().also { arr ->
             list.forEach { s ->
-                arr.put(JSONObject().put("name", s.name).put("endpointUrl", s.endpointUrl)
-                    .put("authHeader", s.authHeader ?: "").put("enabled", s.enabled).put("readOnly", s.readOnly))
+                val obj = JSONObject().put("name", s.name).put("endpointUrl", s.endpointUrl)
+                    .put("authHeader", s.authHeader ?: "").put("enabled", s.enabled).put("readOnly", s.readOnly)
+                if (s.stdioCommand.isNotBlank()) obj.put("stdioCommand", s.stdioCommand)
+                if (s.stdioArgs.isNotEmpty()) obj.put("stdioArgs", JSONArray(s.stdioArgs))
+                arr.put(obj)
             }
         }.toString()
 
@@ -57,8 +62,17 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
                 val o = a.optJSONObject(i) ?: return@mapNotNull null
                 val name = o.optString("name").trim()
                 if (name.isBlank()) return@mapNotNull null
-                McpServerConfig(name, o.optString("endpointUrl").trim(), o.optString("authHeader").trim().ifBlank { null },
-                    o.optBoolean("enabled", true), o.optBoolean("readOnly", true))
+                val argsArr = o.optJSONArray("stdioArgs")
+                val args = if (argsArr != null) (0 until argsArr.length()).map { argsArr.optString(it) }.filter { it.isNotBlank() } else emptyList()
+                McpServerConfig(
+                    name = name,
+                    endpointUrl = o.optString("endpointUrl").trim(),
+                    authHeader = o.optString("authHeader").trim().ifBlank { null },
+                    enabled = o.optBoolean("enabled", true),
+                    readOnly = o.optBoolean("readOnly", true),
+                    stdioCommand = o.optString("stdioCommand").trim(),
+                    stdioArgs = args,
+                )
             }
         }.getOrDefault(emptyList())
 
