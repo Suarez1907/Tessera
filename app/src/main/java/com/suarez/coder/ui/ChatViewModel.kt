@@ -971,13 +971,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val url = settings.sandboxUrl
         if (url.isBlank()) { onResult("Adres yok"); return }
         viewModelScope.launch {
-            val hot = com.suarez.coder.execution.HotSandboxBackend(
-                url, settings.sandboxToken, com.suarez.coder.execution.defaultSandboxHttp(),
-                com.suarez.coder.execution.GitHubActionsBackend(),
-                wakeUrl = settings.sandboxWakeUrl,
-                onUrlUpdated = { settings.sandboxUrl = it },
-            )
-            onResult(runCatching { hot.pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
+            onResult(runCatching { agent.tools.hotBackend().pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
+        }
+    }
+
+    /** Canlı VPS telemetrisini (LSP daemonlar, aktif işler, webhook olayları, aktif modüller) çeker. */
+    fun fetchSandboxTelemetry(onResult: (com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry) -> Unit) {
+        if (settings.sandboxUrl.isBlank()) {
+            onResult(com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry(false, 0))
+            return
+        }
+        viewModelScope.launch {
+            val t = withContext(Dispatchers.IO) {
+                runCatching { agent.tools.hotBackend().telemetry() }
+                    .getOrDefault(com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry(false, 0))
+            }
+            onResult(t)
+        }
+    }
+
+    /** Etkin repoyu VPS SSD önbelleğine ve Gradle daemonuna ön-ısıtır. */
+    fun warmSandboxRepo(onResult: (String) -> Unit) {
+        val repo = settings.contextRepo.ifBlank { settings.defaultRepo }
+        val branch = settings.contextRef.ifBlank { settings.defaultBranch }
+        if (settings.sandboxUrl.isBlank()) { onResult("Önce Sandbox adresi girin."); return }
+        if (repo.isBlank()) { onResult("Önce varsayılan repo belirleyin."); return }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { agent.tools.hotBackend().warm(repo, branch) }.getOrDefault(false)
+            }
+            onResult(if (ok) "✓ $repo ($branch) VPS'e ısıtıldı" else "✗ VPS ısıtma başarısız")
         }
     }
 

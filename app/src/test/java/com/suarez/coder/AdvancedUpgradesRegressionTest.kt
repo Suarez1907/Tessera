@@ -736,6 +736,28 @@ class AdvancedUpgradesRegressionTest {
         assertTrue(res!!.ok)
         assertEquals(listOf("Step 1: compiling :app", "BUILD SUCCESSFUL"), seenProgress)
 
+        val telemetryBackend = HotSandboxBackend(
+            baseUrl = "https://sandbox.example",
+            token = "tok",
+            http = SandboxHttp { _, url, _, _, _ ->
+                if (url.endsWith("/health")) {
+                    SandboxResponse(
+                        200,
+                        """{"ok":true,"active_jobs":2,"idle_seconds":45,"lsp_active":["me/app@kotlin"],"webhook_events":3,"features":["lsp","workflow","visual_qa"]}""",
+                        14,
+                    )
+                } else SandboxResponse(404, "{}")
+            },
+            fallback = com.suarez.coder.execution.GitHubActionsBackend(),
+        )
+        val telem = telemetryBackend.telemetry()
+        assertTrue(telem.ok)
+        assertEquals(2, telem.activeJobs)
+        assertEquals(45, telem.idleSeconds)
+        assertEquals(listOf("me/app@kotlin"), telem.lspActive)
+        assertEquals(3, telem.webhookEvents)
+        assertEquals(listOf("lsp", "workflow", "visual_qa"), telem.features)
+
         val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
             subagentRunner = { tasks ->
                 tasks.joinToString("\n") { "${it.role}:${it.goal}:${it.paths.joinToString(",")}" }

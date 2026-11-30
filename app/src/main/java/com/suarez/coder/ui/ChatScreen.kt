@@ -48,7 +48,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -232,7 +234,11 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) item { EmptyState() }
+                if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) {
+                    item {
+                        EmptyState(onPickPrompt = { p -> input = p; vm.onInputChanged(p) })
+                    }
+                }
                 vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
                 if (vm.webhookEvents.isNotEmpty()) {
                     item(key = "webhook-banner") {
@@ -369,44 +375,92 @@ private fun ChatTopBar(vm: ChatViewModel, onOpenSettings: () -> Unit, onMenu: ()
         else if (hit != null) append(" · Önbellek %").append((hit * 100).toInt())
         vm.runBackend.value?.let { append(" · ").append(it) } // aktif ortam rozeti: VPS / GH
     }
+    val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(onClick = onMenu) { Icon(Icons.Default.Menu, "Sohbetler", tint = coder.muted) }
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(onClick = onRepo).padding(horizontal = 4.dp),
+            Surface(
+                onClick = onMenu,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, coder.border),
+                modifier = Modifier.size(38.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        (repo ?: "repo yok") + " ▾",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (repo != null) coder.editor else coder.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    val backendBadge = if (s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()) "VPS" else "GH"
-                    Text(
-                        backendBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                        color = coder.muted,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .border(BorderStroke(0.6.dp, coder.border), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 0.dp),
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
                 }
-                Text(subtitle, style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = { vm.newChat() }) { Icon(Icons.Rounded.Add, "Yeni sohbet", tint = coder.muted) }
-            IconButton(onClick = onOpenSettings) { Icon(Icons.Outlined.Settings, "Ayarlar", tint = coder.muted) }
+            Surface(
+                onClick = onRepo,
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, coder.border),
+                modifier = Modifier.weight(1f),
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            (repo ?: "Repo seç") + " ▾",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (repo != null) MaterialTheme.colorScheme.onSurface else coder.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val badgeColor = if (isVps) coder.cacheGood else coder.muted
+                        Surface(
+                            shape = CircleShape,
+                            color = badgeColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.4f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(badgeColor))
+                                Text(
+                                    if (isVps) "VPS" else "GH",
+                                    style = Mono.micro,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Text(subtitle, style = Mono.micro, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Surface(
+                onClick = { vm.newChat() },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, coder.border),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+            }
+            Surface(
+                onClick = onOpenSettings,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, coder.border),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                }
+            }
         }
-        HorizontalDivider(color = coder.border, thickness = 0.5.dp)
+        HorizontalDivider(color = coder.border, thickness = 0.6.dp)
     }
 }
 
@@ -441,34 +495,49 @@ private fun thinkingShort(level: String) = when (level) {
 private fun ControlBar(vm: ChatViewModel, onOpen: () -> Unit) {
     val s = vm.settings
     val orch = com.suarez.coder.orchestrator.OrchestratorMode.of(s.orchestratorMode)
-    val parts = buildList {
+    val chips = buildList<Pair<String, Color>> {
         if (s.architectMode) {
-            add("Mimar: ${shortModel(vm.agent.architectRef().model)}")
-            add("Uyg: ${shortModel(vm.agent.editorRef().model)}")
+            add("Mimar · ${shortModel(vm.agent.architectRef().model)}" to coder.architect)
+            add("Uyg · ${shortModel(vm.agent.editorRef().model)}" to coder.editor)
         } else {
-            add("Model: ${shortModel(vm.agent.singleRef().model)}")
+            add(shortModel(vm.agent.singleRef().model) to coder.architect)
         }
-        add("Düşünme: ${thinkingShort(s.thinkingLevel)}")
-        add("Bağlam: ${s.contextFiles.size}")
-        if (s.smartRouting) add("Akıllı")
-        if (s.economyMode) add("Flex")
-        if (orch != com.suarez.coder.orchestrator.OrchestratorMode.OFF) add("Ork: ${orch.short}")
+        add(thinkingShort(s.thinkingLevel) to coder.muted)
+        add("Bağlam: ${s.contextFiles.size}" to coder.muted)
+        if (s.tournamentEnabled) add("Turnuva" to coder.accentCyan)
+        if (s.smartRouting) add("Akıllı" to coder.cacheGood)
+        if (s.economyMode) add("Flex" to coder.cacheMid)
+        if (orch != com.suarez.coder.orchestrator.OrchestratorMode.OFF) add("Ork: ${orch.short}" to coder.architect)
     }
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            parts.joinToString(" · "),
-            style = Mono.tiny,
-            color = coder.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            chips.forEach { (label, accent) ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = coder.pillBg.copy(alpha = 0.7f),
+                    border = BorderStroke(0.8.dp, coder.border),
+                ) {
+                    Text(
+                        label,
+                        style = Mono.micro,
+                        color = accent,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(6.dp))
         Icon(Icons.Default.KeyboardArrowUp, "Kontroller", tint = coder.muted, modifier = Modifier.size(16.dp))
     }
 }
@@ -490,12 +559,12 @@ private fun InputRow(
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .navigationBarsPadding()
             .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, coder.border, RoundedCornerShape(24.dp))
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, if (running || text.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else coder.border, RoundedCornerShape(24.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Outlined.Image, "Görsel ekle", tint = coder.muted, modifier = Modifier.size(20.dp))
         }
         OutlinedTextField(
@@ -514,28 +583,28 @@ private fun InputRow(
                 disabledContainerColor = Color.Transparent,
             ),
         )
-        IconButton(onClick = onMic, enabled = !running, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onMic, enabled = !running, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Outlined.Mic, "Sesle yaz", tint = coder.muted, modifier = Modifier.size(20.dp))
         }
-        Spacer(Modifier.width(2.dp))
+        Spacer(Modifier.width(4.dp))
         if (running) {
             if (text.isNotBlank()) {
-                FilledIconButton(onClick = onSend, shape = RoundedCornerShape(24.dp), modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(20.dp))
+                FilledIconButton(onClick = onSend, shape = CircleShape, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(4.dp))
             }
-            FilledIconButton(onClick = onStop, shape = RoundedCornerShape(24.dp), modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(20.dp))
+            FilledIconButton(onClick = onStop, shape = CircleShape, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(19.dp))
             }
         } else {
             FilledIconButton(
                 onClick = onSend,
                 enabled = text.isNotBlank() || hasAttachments,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.size(34.dp),
+                shape = CircleShape,
+                modifier = Modifier.size(36.dp),
             ) {
-                Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(19.dp))
             }
         }
     }
@@ -814,32 +883,89 @@ private fun ModelSelect(label: String, current: ModelRef, accent: Color, options
 // ---- Message items ----
 
 @Composable
-private fun EmptyState() {
-    Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("</>", fontSize = 40.sp, color = coder.architect, style = Mono.body.copy(fontSize = 40.sp))
-        Spacer(Modifier.size(12.dp))
-        Text("Telefonundan kod yaz", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.size(10.dp))
+private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
+    val starters = listOf(
+        "Repolarımı listele" to "GitHub hesap özetini ve aktif repoları getir",
+        "Son CI hatasını incele" to "Son başarısız derlemeyi analiz edip kök nedeni bul",
+        "Mimari özet çıkar" to "Projenin dosya yapısını ve ana akışını özetle",
+    )
+    Column(
+        Modifier.fillMaxWidth().padding(top = 42.dp, start = 16.dp, end = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .size(68.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                            coder.accentCyan.copy(alpha = 0.14f),
+                        ),
+                    ),
+                )
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(22.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("</>", style = Mono.body.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold), color = coder.architect)
+        }
+        Spacer(Modifier.size(16.dp))
+        Text("Mobilden Otonom Kodlama", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.size(6.dp))
         Text(
-            "• \"Repolarımı listele\"\n• \"dino reposuna skor tablosu ekle\"\n• \"Son derleme neden başarısız oldu, düzelt\"\n\n" +
-                "Modeller ve modlar alttaki çubuktan.",
-            style = MaterialTheme.typography.bodySmall,
+            "LSP zekâsı · Paralel Alt-Ajan · Worktree Turnuvası",
+            style = Mono.tiny,
             color = coder.muted,
         )
+        Spacer(Modifier.size(22.dp))
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            starters.forEach { (title, desc) ->
+                Surface(
+                    onClick = { onPickPrompt(title) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, coder.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier.size(8.dp).clip(CircleShape).background(coder.architect),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                            Text(desc, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("→", style = Mono.small, color = coder.architect)
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun CrashRecoveryBanner(onFix: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().border(1.dp, coder.border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = coder.warn.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, coder.warn.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Icon(Icons.Outlined.Report, null, tint = coder.muted, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(com.suarez.coder.qa.CrashLoopRecorder.BANNER, style = Mono.tiny, color = coder.muted, modifier = Modifier.weight(1f))
-        TextButton(onClick = onFix, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-            Text(com.suarez.coder.qa.CrashLoopRecorder.FIX, style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface)
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(com.suarez.coder.qa.CrashLoopRecorder.BANNER, style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+            TextButton(onClick = onFix, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
+                Text(com.suarez.coder.qa.CrashLoopRecorder.FIX, style = MaterialTheme.typography.labelMedium, color = coder.warn)
+            }
         }
     }
 }
@@ -847,18 +973,25 @@ private fun CrashRecoveryBanner(onFix: () -> Unit) {
 @Composable
 private fun WebhookEventsBanner(events: List<String>, onFix: (String) -> Unit, onDismiss: () -> Unit) {
     val latest = events.firstOrNull() ?: return
-    Row(
-        Modifier.fillMaxWidth().border(1.dp, coder.border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = coder.accentCyan.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, coder.accentCyan.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Icon(Icons.Outlined.Notifications, null, tint = coder.muted, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Webhook (${events.size}): $latest", style = Mono.tiny, color = coder.muted, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        TextButton(onClick = { onFix(latest) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-            Text("Çöz", style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface)
-        }
-        TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-            Text("Kapat", style = Mono.tiny, color = coder.muted)
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Notifications, null, tint = coder.accentCyan, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Webhook (${events.size}): $latest", style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = { onFix(latest) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text("Çöz", style = MaterialTheme.typography.labelMedium, color = coder.accentCyan)
+            }
+            TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text("Kapat", style = Mono.tiny, color = coder.muted)
+            }
         }
     }
 }
@@ -874,13 +1007,21 @@ private fun UserBubble(text: String, images: List<String> = emptyList(), onRewin
         }
         Box {
             Surface(
-                shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+                shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.padding(start = 40.dp).pointerInput(text) {
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                modifier = Modifier.padding(start = 36.dp).pointerInput(text) {
                     detectTapGestures(onLongPress = { menu = true })
                 },
             ) {
-                SelectionContainer { Text(text, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), style = MaterialTheme.typography.bodyMedium) }
+                SelectionContainer {
+                    Text(
+                        text,
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
@@ -1029,9 +1170,9 @@ private fun ToolGroupCard(item: DItem.Tools, active: Boolean) {
     }
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, RoundedCornerShape(12.dp))
+            .border(1.dp, if (inProgress) coder.architect.copy(alpha = 0.4f) else coder.border, RoundedCornerShape(16.dp))
             .animateContentSize(),
     ) {
         Row(

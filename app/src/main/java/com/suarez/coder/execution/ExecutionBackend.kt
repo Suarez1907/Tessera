@@ -66,10 +66,44 @@ class HotSandboxBackend(
 
     data class Health(val ok: Boolean, val elapsedMs: Long)
 
+    data class SandboxTelemetry(
+        val ok: Boolean,
+        val elapsedMs: Long,
+        val activeJobs: Int = 0,
+        val idleSeconds: Int = 0,
+        val lspActive: List<String> = emptyList(),
+        val webhookEvents: Int = 0,
+        val features: List<String> = emptyList(),
+    )
+
     suspend fun health(): Health = runCatching {
         val res = http.request("GET", endpoint("/health"), token, null, 2_000)
         Health(res.code in 200..299, res.elapsedMs)
     }.getOrDefault(Health(false, 2_000))
+
+    /** `/health` ucundan canlı VPS/LSP/iş/webhook telemetrisini okur. */
+    suspend fun telemetry(): SandboxTelemetry {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return SandboxTelemetry(ok = false, elapsedMs = h.elapsedMs)
+        val res = runCatching { http.request("GET", endpoint("/health"), token, null, SHORT_TIMEOUT_MS) }.getOrNull()
+            ?: return SandboxTelemetry(ok = true, elapsedMs = h.elapsedMs)
+        if (res.code !in 200..299) return SandboxTelemetry(ok = true, elapsedMs = h.elapsedMs)
+        val obj = runCatching { JSONObject(res.body) }.getOrNull()
+            ?: return SandboxTelemetry(ok = true, elapsedMs = h.elapsedMs)
+        fun strList(key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
+        return SandboxTelemetry(
+            ok = obj.optBoolean("ok", true),
+            elapsedMs = res.elapsedMs.coerceAtLeast(1L),
+            activeJobs = obj.optInt("active_jobs", 0),
+            idleSeconds = obj.optInt("idle_seconds", 0),
+            lspActive = strList("lsp_active"),
+            webhookEvents = obj.optInt("webhook_events", 0),
+            features = strList("features"),
+        )
+    }
 
     suspend fun pingLabel(): String {
         val h = ensureAwakeAndHealthy()

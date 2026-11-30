@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -149,48 +151,115 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
 private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val s = vm.settings
     var theme by remember(s.themeMode) { mutableStateOf(s.themeMode) }
-    ViewSelector(
-        options = listOf("dark" to "Koyu", "oled" to "OLED", "light" to "Açık", "system" to "Sistem"),
-        selected = theme,
-    ) { theme = it; s.themeMode = it; vm.refreshSettings() }
+    val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
     val status = listOf(
         "Gemini" to s.geminiKey.isNotBlank(),
         "DeepSeek" to s.deepseekKey.isNotBlank(),
         "OpenRouter" to s.openrouterKey.isNotBlank(),
         "GitHub" to s.githubToken.isNotBlank(),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        status.forEach { (name, ok) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
-                        .background(if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.35f)),
+
+    // Hero Developer Status Card
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                            coder.accentCyan.copy(alpha = 0.05f),
+                        ),
+                    ),
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(name, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Coder Stüdyo", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
+                val envColor = if (isVps) coder.cacheGood else coder.muted
+                Surface(
+                    shape = CircleShape,
+                    color = envColor.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, envColor.copy(alpha = 0.45f)),
+                ) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(envColor))
+                        Text(if (isVps) "Sıcak VPS" else "GitHub CI", style = Mono.tiny, color = envColor, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                status.forEach { (name, ok) ->
+                    val dot = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.4f)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                        border = BorderStroke(0.8.dp, coder.border),
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                            Text(name, style = Mono.micro, color = if (ok) MaterialTheme.colorScheme.onSurface else coder.muted)
+                        }
+                    }
+                }
             }
         }
     }
-    val shape = RoundedCornerShape(14.dp)
+
+    ViewSelector(
+        options = listOf("dark" to "Koyu", "oled" to "OLED", "light" to "Açık", "system" to "Sistem"),
+        selected = theme,
+    ) { theme = it; s.themeMode = it; vm.refreshSettings() }
+
+    val pageColors = mapOf(
+        Page.PROVIDERS to coder.architect,
+        Page.ARCHITECT to coder.accentCyan,
+        Page.CACHE to coder.cacheGood,
+        Page.GITHUB to coder.cacheMid,
+        Page.TEMPLATES to coder.architect,
+        Page.SKILLS to coder.cacheMid,
+        Page.EVOLUTION to coder.accentCyan,
+        Page.MCP to coder.cacheGood,
+        Page.EXECUTION to coder.architect,
+    )
+    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
             .border(1.dp, coder.border, shape),
     ) {
         val pages = listOf(Page.PROVIDERS, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
         pages.forEachIndexed { i, p ->
+            val tint = pageColors[p] ?: MaterialTheme.colorScheme.primary
             Row(
-                Modifier.fillMaxWidth().clickable { open(p) }.padding(horizontal = 16.dp, vertical = 14.dp),
+                Modifier.fillMaxWidth().clickable { open(p) }.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(p.vectorIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Box(
+                    Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.13f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(p.vectorIcon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                }
                 Column(Modifier.weight(1f)) {
                     Text(p.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
-                    Text(p.blurb, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = coder.muted)
+                    Text(p.blurb, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(19.dp))
             }
-            if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp)
+            if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 62.dp))
         }
     }
 }
@@ -198,22 +267,22 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
 @Composable
 private fun ViewSelector(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, RoundedCornerShape(10.dp)).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, coder.border, RoundedCornerShape(12.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { (value, label) ->
             val isSelected = value == selected
             Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                    .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                     .clickable { onSelect(value) }.padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else coder.muted,
                     maxLines = 1,
                 )
             }
@@ -643,12 +712,12 @@ private fun TemplatesPage(vm: ChatViewModel) {
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, coder.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -762,7 +831,11 @@ private fun TextSetting(
             else -> null
         },
         supportingText = if (justSaved) { { Text("✓ Kaydedildi", color = coder.cacheGood, style = MaterialTheme.typography.labelSmall) } } else null,
-        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = coder.border),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedBorderColor = coder.border,
+            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+        ),
         modifier = Modifier.fillMaxWidth(),
     )
 }
@@ -824,8 +897,19 @@ private fun ExecutionPage(vm: ChatViewModel) {
     val s = vm.settings
     val scope = rememberCoroutineScope()
     var ping by remember { mutableStateOf("") }
+    var telemetry by remember { mutableStateOf<com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry?>(null) }
+    var loadingTelemetry by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { s.tier0ModelPath = uri.toString(); vm.refreshSettings() }
+    }
+    LaunchedEffect(s.sandboxUrl) {
+        if (s.sandboxUrl.isNotBlank()) {
+            loadingTelemetry = true
+            vm.fetchSandboxTelemetry { t ->
+                telemetry = t
+                loadingTelemetry = false
+            }
+        }
     }
     Group {
         Title("Yürütme motoru", "GitHub Actions varsayılandır. Sıcak sandbox kapalıysa uygulama aynı hatta kalır. Yayın APK yine Actions ile imzalanır.")
@@ -833,15 +917,107 @@ private fun ExecutionPage(vm: ChatViewModel) {
         Segmented(listOf("github" to "GitHub Actions", "sandbox" to "Sıcak VPS Sandbox"), engine) {
             engine = it; s.executionBackend = it; vm.refreshSettings()
         }
-        TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://100.x.y.z:8787") { s.sandboxUrl = it }
-        TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://region-project.cloudfunctions.net/wake-sandbox") { s.sandboxWakeUrl = it }
+        TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://34.x.y.z.sslip.io") { s.sandboxUrl = it }
+        TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") { s.sandboxWakeUrl = it }
         TextSetting("Bearer token", s.sandboxToken, secret = true) { s.sandboxToken = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { scope.launch { ping = "Ölçülüyor…"; vm.testSandbox { ping = it } } }) { Text("Bağlantıyı Test Et") }
-            OutlinedButton(onClick = { scope.launch { vm.refreshWebhookEvents { ping = it } } }) { Text("Webhook Olayları") }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    ping = "Ölçülüyor & uyandırılıyor…"
+                    loadingTelemetry = true
+                    vm.fetchSandboxTelemetry { t ->
+                        telemetry = t
+                        loadingTelemetry = false
+                        ping = if (t.ok) "✓ Çevrimiçi · ${t.elapsedMs} ms" else "Erişilemedi · GitHub Actions"
+                    }
+                }
+            }) { Text("Test & Telemetri") }
+            OutlinedButton(onClick = {
+                ping = "Repo ısıtılıyor…"
+                vm.warmSandboxRepo { ping = it }
+            }) { Text("Repoyu Isıt") }
+            OutlinedButton(onClick = { vm.refreshWebhookEvents { ping = it } }) { Text("Webhook Olayları") }
         }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
-        Text("Kurulum: runner/Dockerfile imajını çalıştırın, SANDBOX_TOKEN verin, 8787 portunu açın. Sağlık kontrolü 2 saniyedir.", style = Mono.tiny, color = coder.muted)
+    }
+
+    // Live VPS, LSP & Advanced Tools Cockpit Card
+    Group {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Title("Canlı VPS & LSP Kokpiti", "Sıcak sandbox üzerindeki aktif LSP dil sunucuları, kuyruk işleri ve etkin motor araçları.")
+            val ok = telemetry?.ok == true
+            val pillColor = when {
+                loadingTelemetry -> coder.cacheMid
+                ok -> coder.cacheGood
+                else -> coder.muted
+            }
+            Surface(
+                shape = CircleShape,
+                color = pillColor.copy(alpha = 0.14f),
+                border = BorderStroke(0.8.dp, pillColor.copy(alpha = 0.4f)),
+            ) {
+                Text(
+                    when {
+                        loadingTelemetry -> "Ölçülüyor"
+                        ok -> "Çevrimiçi · ${telemetry?.elapsedMs ?: 0}ms"
+                        else -> "Beklemede"
+                    },
+                    style = Mono.micro,
+                    color = pillColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        val t = telemetry
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "Aktif İş" to "${t?.activeJobs ?: 0}",
+                "Boşta" to "${t?.idleSeconds ?: 0}s",
+                "Webhook" to "${t?.webhookEvents ?: 0}",
+                "LSP" to "${t?.lspActive?.size ?: 0}",
+            ).forEach { (k, v) ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(0.8.dp, coder.border),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(Modifier.padding(vertical = 8.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(v, style = Mono.body.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                        Text(k, style = Mono.micro, color = coder.muted, maxLines = 1)
+                    }
+                }
+            }
+        }
+        val lspList = t?.lspActive.orEmpty()
+        Text(
+            if (lspList.isEmpty()) "Aktif LSP daemon: henüz yok (lsp_query kullanılınca otomatik başlar)"
+            else "Aktif LSP daemonlar: ${lspList.joinToString(", ")}",
+            style = Mono.tiny,
+            color = coder.muted,
+        )
+        val badges = (t?.features?.takeIf { it.isNotEmpty() }
+            ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            badges.forEach { feat ->
+                val label = when (feat) {
+                    "lsp" -> "LSP <100ms"
+                    "workflow" -> "Batch Script"
+                    "visual_qa" -> "Visual QA"
+                    "browser" -> "Playwright"
+                    "mcp_stdio" -> "MCP stdio"
+                    "ssd_files" -> "SSD Dosya"
+                    else -> feat
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = coder.pillBg,
+                    border = BorderStroke(0.8.dp, coder.border),
+                ) {
+                    Text(label, style = Mono.micro, color = coder.accentCyan, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                }
+            }
+        }
     }
     Group {
         Title("Cihaz-içi Tier-0", "Ağırlıklar APK'ya gömülmez. .litertlm ve .task için NPU, GPU, sonra CPU. .gguf köprüsü yok. Köprü yoksa HeuristicFallback.")

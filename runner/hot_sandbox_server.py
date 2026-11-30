@@ -303,10 +303,26 @@ def _start_job(payload: dict, default_command: str = "echo sandbox") -> tuple[st
 
 @app.get("/health")
 def health(authorization: str | None = Header(default=None)):
-    # Only authenticated pings from Coder app reset the auto-sleep idle timer.
+    # Only authenticated pings from Coder app reset the auto-sleep idle timer and expose telemetry.
+    base = {"ok": True, "gradle_home": os.environ.get("GRADLE_USER_HOME", "")}
     if authorization == "Bearer " + TOKEN:
         touch_activity()
-    return {"ok": True, "gradle_home": os.environ.get("GRADLE_USER_HOME", "")}
+        with LOCK:
+            active = sum(1 for info in JOBS.values() if info["status"] in ("queued", "running"))
+        with LSP_LOCK:
+            lsp_active = sorted(LSP_DAEMONS.keys())
+        ev_count = 0
+        if os.path.isfile(EVENTS_FILE):
+            with open(EVENTS_FILE, encoding="utf-8", errors="replace") as handle:
+                ev_count = sum(1 for l in handle if l.strip())
+        base.update({
+            "active_jobs": active,
+            "idle_seconds": int(max(0.0, time.time() - LAST_ACTIVITY)),
+            "lsp_active": lsp_active,
+            "webhook_events": ev_count,
+            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"],
+        })
+    return base
 
 
 @app.get("/v1/idle")
