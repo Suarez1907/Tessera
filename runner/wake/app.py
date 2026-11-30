@@ -15,6 +15,7 @@ import google.auth
 import google.auth.transport.requests
 import requests
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 
 PROJECT = os.environ.get("GCP_PROJECT", "").strip()
 ZONE = os.environ.get("GCP_ZONE", "").strip()
@@ -74,6 +75,45 @@ def _build_sandbox_url(ip: str) -> str:
 @app.get("/health")
 def health():
     return {"ok": True, "instance": INSTANCE, "zone": ZONE}
+
+
+@app.get("/", response_class=HTMLResponse)
+def mobile_console():
+    """Minimal phone-friendly wake/sleep page (stores token only in browser localStorage)."""
+    return """<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coder &amp; Antigravity</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f1115;color:#eef2f7;margin:0;padding:20px;display:flex;justify-content:center}
+.card{max-width:420px;width:100%;background:#181b22;border:1px solid #2a2f3a;border-radius:14px;padding:20px}
+h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#9aa4b2;margin:0 0 16px}
+input,button{width:100%;box-sizing:border-box;border-radius:10px;padding:12px;font-size:15px;margin-top:10px}
+input{background:#0f1115;color:#eef2f7;border:1px solid #2a2f3a}
+button{border:0;font-weight:600;cursor:pointer}
+.wake{background:#2563eb;color:#fff}.sleep{background:#2a2f3a;color:#e5e7eb}
+pre{background:#0f1115;border:1px solid #2a2f3a;border-radius:10px;padding:12px;font-size:12px;white-space:pre-wrap;word-break:break-word;margin-top:14px}
+</style></head><body><div class="card">
+<h1>Coder + Antigravity Sunucusu</h1>
+<p>Telefon tarayıcısından tek dokunuşla uyandırın veya uyutun (token yalnızca bu cihazda saklanır).</p>
+<input id="tok" type="password" placeholder="Bearer Token">
+<button class="wake" onclick="act('/wake')">Sunucuyu Uyandır (Coder + Antigravity)</button>
+<button class="sleep" onclick="act('/sleep')">Sunucuyu Uyut (Durdur)</button>
+<pre id="out">Hazır.</pre>
+</div><script>
+const tok=document.getElementById('tok'), out=document.getElementById('out');
+tok.value=localStorage.getItem('coder_wake_tok')||'';
+tok.addEventListener('input',()=>localStorage.setItem('coder_wake_tok',tok.value.trim()));
+async function act(p){
+  const t=tok.value.trim(); if(!t){out.textContent='Önce Bearer token girin.';return;}
+  localStorage.setItem('coder_wake_tok',t);
+  out.textContent='İstek gönderiliyor (10-40 sn sürebilir)...';
+  try{
+    const r=await fetch(p,{method:'POST',headers:{'Authorization':'Bearer '+t}});
+    const txt=await r.text();
+    out.textContent='HTTP '+r.status+'\\n'+txt;
+  }catch(e){out.textContent='Hata: '+e;}
+}
+</script></body></html>"""
 
 
 @app.post("/")
