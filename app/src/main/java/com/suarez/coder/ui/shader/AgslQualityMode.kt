@@ -10,7 +10,6 @@ enum class AgslQualityMode(val label: String) {
     POWER_SAVE_0FPS("0 FPS"),
     ;
 
-
     companion object {
         /** Safe parse: unknown, blank or null names fall back to [FULL_120HZ]. */
         fun from(name: String?): AgslQualityMode {

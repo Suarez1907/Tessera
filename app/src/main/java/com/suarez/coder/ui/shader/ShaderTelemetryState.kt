@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +45,7 @@ object ClockPolicy {
  * Primitive-only telemetry state (no shader, no brush, no per-frame allocation).
  * [advance] is a no-op unless [ClockPolicy.shouldRun] allows the clock.
  */
+@Stable
 class ShaderTelemetryState(initial: AgslQualityMode = AgslQualityMode.FULL_120HZ) {
     var qualityMode by mutableStateOf(initial)
     var resumed by mutableStateOf(false)
