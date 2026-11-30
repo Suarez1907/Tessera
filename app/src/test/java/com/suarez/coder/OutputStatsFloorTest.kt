@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class OutputStatsFloorTest {
 
     @get:Rule val tmp = TemporaryFolder()

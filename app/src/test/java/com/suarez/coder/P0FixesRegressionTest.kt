@@ -48,7 +48,7 @@ import org.robolectric.annotation.Config
 import java.util.Collections
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class P0FixesRegressionTest {
     @get:Rule val tmp = TemporaryFolder()
 

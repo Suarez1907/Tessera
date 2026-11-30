@@ -17,7 +17,7 @@ import java.io.IOException
 
 /** ci_wait'in VPS-First yönlendirmesi: sandbox seçiliyken önce sıcak VPS, erişilemezse GitHub Actions. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class VpsFirstCiWaitTest {
 
     private fun registry(backend: String = "sandbox"): Pair<Settings, ToolRegistry> {

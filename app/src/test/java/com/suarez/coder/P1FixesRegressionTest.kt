@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class P1FixesRegressionTest {
     private val savedApi = GitHub.API
     private lateinit var server: MockWebServer

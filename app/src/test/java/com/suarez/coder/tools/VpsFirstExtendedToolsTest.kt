@@ -19,7 +19,7 @@ import java.io.IOException
  * erişilemezse null dönüp GitHub Actions'a düşülür.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34])
 class VpsFirstExtendedToolsTest {
 
     private fun registry(backend: String = "sandbox"): ToolRegistry {
