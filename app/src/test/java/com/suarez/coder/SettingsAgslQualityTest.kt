@@ -1,5 +1,6 @@
 package com.suarez.coder
 
+import com.suarez.coder.data.Settings
 import com.suarez.coder.ui.shader.AgslQualityMode
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
