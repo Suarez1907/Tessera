@@ -340,6 +340,7 @@ class ArchitectEditor(private val agent: Agent) {
     private suspend fun bestCandidate(
         history: MutableList<ChatMessage>, ui: AgentUi, convo: List<ChatMessage>, step: Step, n: Int, thinking: String?,
         paths: Set<String>, pending: List<PlanFile>, originals: Map<String, String?>, state: Map<String, String?>,
+        repo: String = "",
     ): ChatMessage.Assistant {
         ui.status("$n aday düzenleme aynı anda üretiliyor")
         val replies = try {
@@ -361,6 +362,35 @@ class ArchitectEditor(private val agent: Agent) {
         if (ok.isEmpty()) throw com.suarez.coder.llm.LlmException("Aday düzenlemelerin hiçbiri üretilemedi.")
         val applied = ok.map { (i, r) -> i to applyReply(r.text, paths, pending, originals, state) }
         val passing = applied.filter { it.second.problems.isEmpty() }
+
+        // Turnuva modu açıksa ve birden fazla geçerli aday varsa, VPS izole worktree derleyici turnuvası çalıştır.
+        if (agent.settings.tournamentEnabled && passing.size > 1 && repo.isNotBlank() && agent.tools.vpsSelected()) {
+            ui.status("Worktree Turnuvası: ${passing.size} aday VPS'de doğrulanıyor")
+            val branch = agent.context.ref?.takeIf { it.isNotBlank() } ?: agent.settings.defaultBranch.ifBlank { "main" }
+            val patchCandidates = passing.map { (i, a) ->
+                WorktreeTournament.PatchCandidate(
+                    label = "#${i + 1}",
+                    files = a.state.filterKeys { k -> k in paths },
+                )
+            }
+            val tourOutcome = runCatching {
+                agent.runCandidateTournament(repo, branch, patchCandidates, originals, useVpsWorktrees = true)
+            }.getOrNull()
+            ui.status(null)
+            if (tourOutcome != null) {
+                val winOriginalIdx = passing[tourOutcome.winner.index].first
+                history += ChatMessage.Notice(
+                    "🏆 ${tourOutcome.summary()}",
+                    tourOutcome.ranked.joinToString("\n") {
+                        "${it.label}: passes=${it.passes}, vpsOk=${it.vpsOk}, oy=${it.votes}, satır=${it.lineDelta}" +
+                            if (it.reason.isNotBlank()) " (${it.reason})" else ""
+                    },
+                )
+                ui.update()
+                return ok.first { it.first == winOriginalIdx }.second
+            }
+        }
+
         val votes = passing.groupingBy { Candidates.fingerprint(it.second.state.filterKeys { k -> k in paths }) }.eachCount()
         // The self-reviewer only judges when there is a real choice between different passing edits.
         val review = HashMap<Int, Boolean>()
@@ -417,9 +447,10 @@ class ArchitectEditor(private val agent: Agent) {
                 agent.settings.adaptiveBudget && attempt == 0 && agent.settings.thinkingEditor in setOf("medium", "high", "xhigh") -> "low"
                 else -> agent.settings.thinkingEditor
             }
-            // Risky groups get several candidate edits on the first attempt (test-time scaling with cheap verifiers).
-            val nCand = if (attempt == 0) agent.foresight.candidates(repo, group.map { it.path }, group.count { originals[it.path] == null }) else 1
-            val reply = if (nCand > 1) bestCandidate(history, ui, convo, step, nCand, thinking, paths, pending, originals, state)
+            // Risky groups (or Best-of-N Tournament mode) get several candidate edits on the first attempt.
+            val baseCand = if (attempt == 0) agent.foresight.candidates(repo, group.map { it.path }, group.count { originals[it.path] == null }) else 1
+            val nCand = if (attempt == 0 && agent.settings.tournamentEnabled) maxOf(baseCand, 3) else baseCand
+            val reply = if (nCand > 1) bestCandidate(history, ui, convo, step, nCand, thinking, paths, pending, originals, state, repo)
             else agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui,
                 useCache = false, maxOut = agent.settings.maxOutEditor, thinking = thinking)
             convo += reply

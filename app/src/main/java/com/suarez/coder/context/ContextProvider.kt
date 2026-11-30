@@ -15,6 +15,8 @@ class ContextProvider(private val settings: Settings, private val github: GitHub
     companion object {
         const val MAX_TOTAL_CHARS = 150_000
         const val NOTES_PATH = ".coder/NOTES.md"
+        val REPO_RULE_PATHS = listOf("AGENTS.md", "CLAUDE.md", ".coder/rules.md", ".cursorrules")
+        const val REPO_RULES_MAX_CHARS = 12_000
         const val AUTO_MAX_PER_FILE = 30_000
         const val AUTO_MAX_TOTAL = 80_000
     }
@@ -44,12 +46,28 @@ class ContextProvider(private val settings: Settings, private val github: GitHub
     val ref: String? get() = refOverride ?: settings.contextRef.ifBlank { null }
     val hasManualFiles: Boolean get() = settings.contextFiles.isNotEmpty()
 
-    /** Persistent project notes (.coder/NOTES.md), or null when the repo has none. */
-    suspend fun loadNotes(): String? {
+    private suspend fun readRepoDoc(path: String, maxChars: Int): String? {
         if (repo.isBlank()) return null
-        val key = "$repo@${ref ?: ""}:.coder/NOTES.md"
-        val text = if (memo.containsKey(key)) memo[key] else runCatching { github.readFileRaw(repo, NOTES_PATH, ref) }.getOrNull().also { memo[key] = it }
-        return text?.takeIf { it.isNotBlank() }?.take(8_000)
+        val key = "$repo@${ref ?: ""}:$path"
+        val text = if (memo.containsKey(key)) memo[key] else runCatching { github.readFileRaw(repo, path, ref) }.getOrNull().also { memo[key] = it }
+        return text?.trim()?.takeIf { it.isNotBlank() }?.take(maxChars)
+    }
+
+    /** Persistent project notes (.coder/NOTES.md), or null when the repo has none. */
+    suspend fun loadNotes(): String? = readRepoDoc(NOTES_PATH, 8_000)
+
+    /** Repo-root agent rule files (`AGENTS.md`, `CLAUDE.md`, `.coder/rules.md`, `.cursorrules`). */
+    suspend fun loadRepoInstructions(): String? {
+        if (repo.isBlank()) return null
+        val sb = StringBuilder()
+        for (path in REPO_RULE_PATHS) {
+            val remaining = REPO_RULES_MAX_CHARS - sb.length
+            if (remaining <= 200) break
+            val doc = readRepoDoc(path, remaining - 40) ?: continue
+            if (sb.isNotEmpty()) sb.append("\n\n")
+            sb.append("### ").append(path).append('\n').append(doc)
+        }
+        return sb.toString().takeIf { it.isNotBlank() }
     }
 
     /** The user's pinned files. */

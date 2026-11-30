@@ -59,6 +59,7 @@ class HotSandboxBackend(
     private val wakePollIntervalMs: Long = WAKE_POLL_INTERVAL_MS,
     private val wakeMaxWaitMs: Long = WAKE_MAX_WAIT_MS,
     private val onUrlUpdated: (String) -> Unit = {},
+    private val onProgress: (String) -> Unit = {},
 ) : ExecutionBackend {
     override val id = "sandbox"
     private var activeBaseUrl: String = baseUrl
@@ -459,6 +460,7 @@ class HotSandboxBackend(
 
     private suspend fun awaitStream(jobId: String, timeoutMs: Long, healthElapsedMs: Long): ExecResult? {
         val deadline = System.currentTimeMillis() + timeoutMs.coerceAtMost(JOB_TIMEOUT_MS)
+        var lastLine = ""
         while (System.currentTimeMillis() < deadline) {
             val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L)
             val streamRes = runCatching {
@@ -466,6 +468,11 @@ class HotSandboxBackend(
             }.getOrNull() ?: return null
             if (streamRes.code !in 200..299) return null
             val parsed = parseSseJobPayload(streamRes.body) ?: return null
+            val tail = parsed.log.lineSequence().map { it.trim() }.lastOrNull { it.isNotBlank() }.orEmpty()
+            if (tail.isNotBlank() && tail != lastLine) {
+                lastLine = tail
+                runCatching { onProgress(tail.take(90)) }
+            }
             if (parsed.status !in setOf("queued", "running")) {
                 val ok = parsed.status == "ok" && (parsed.code == null || parsed.code == 0)
                 return ExecResult(id, ok = ok, output = parsed.log.ifBlank { parsed.status }, elapsedMs = healthElapsedMs)

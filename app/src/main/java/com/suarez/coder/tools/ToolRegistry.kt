@@ -45,6 +45,11 @@ class ToolRegistry(private val settings: Settings) {
     /** VPS-First: ci_wait'in VPS aşamalarını sohbet durum satırına canlı yazar ("Sıcak VPS uyandırılıyor..." vb.). */
     var onVpsPhase: ((String) -> Unit)? = null
 
+    data class SubagentTask(val role: String, val goal: String, val paths: List<String> = emptyList())
+
+    /** Paralel salt okunur alt-ajan çalıştırıcısı (`Agent` tarafından bağlanır). */
+    var subagentRunner: (suspend (List<SubagentTask>) -> String)? = null
+
     /** Test kancası: ayarlanırsa defaultSandboxHttp() yerine bu fabrika kullanılır. */
     var sandboxHttpFactory: (() -> com.suarez.coder.execution.SandboxHttp)? = null
 
@@ -313,6 +318,12 @@ class ToolRegistry(private val settings: Settings) {
         "VPS sıcak Gradle üzerinde Compose/Roborazzi ekran testlerini (<20 sn) koşturur ve görsel kalite denetimi (VisualQaGate) döndürür.",
         obj("repo" to str(repoDesc), "branch" to str("Branch"), "test_filter" to str("Örn. *ScreenshotTest*"),
             required = emptyList()))
+    private val parallelSubagentsSpec = ToolSpec("parallel_subagents",
+        "En fazla 3 bağımsız araştırma/analiz alt görevini salt okunur paralel alt-ajanlarla eşzamanlı koşturur.",
+        obj("tasks" to JSONObject().put("type", "array").put("description", "Her biri {role, goal, paths} içeren görev listesi")
+            .put("items", obj("role" to str("Alt-ajan rolü"), "goal" to str("Araştırma görevi"),
+                "paths" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))),
+            required = listOf("tasks")))
 
     /** Oturum boyunca talep üzerine açılan ikincil araç grupları (lazy tool schema loading). */
     val unlockedToolGroups = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
@@ -332,6 +343,7 @@ class ToolRegistry(private val settings: Settings) {
         if (Regex("\\b(browser|tarayıcı|playwright|tıkla|sayfa|form|login|dom)\\b").containsMatchIn(q)) unlockedToolGroups += "browser"
         if (Regex("\\b(batch|toplu|tüm dosyalar|migration|betik|script)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
         if (Regex("\\b(lsp|definition|hover|tip)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
+        if (Regex("\\b(paralel|subagent|ajan|incele)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
         if (q.contains("mcp")) unlockedToolGroups += "mcp"
     }
 
@@ -365,7 +377,7 @@ class ToolRegistry(private val settings: Settings) {
         name in setOf("code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file",
             "codemod", "mutation_test", "run_batch_script") -> "refactor"
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
-            "read_symbol", "semantic_search", "lsp_query") -> "intel"
+            "read_symbol", "semantic_search", "lsp_query", "parallel_subagents") -> "intel"
         name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
         name in setOf("run_cloud_tool", "vps_visual_qa") -> "cloud"
         name == "browser_action" -> "browser"
@@ -388,6 +400,7 @@ class ToolRegistry(private val settings: Settings) {
         add(findReferences)
         add(readSymbol)
         add(lspQuerySpec)
+        add(parallelSubagentsSpec)
         if (writer) {
             add(codeModRename)
             add(codeModImports)
@@ -475,7 +488,7 @@ class ToolRegistry(private val settings: Settings) {
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
             "lookup_docs", "fetch_live_docs", "semantic_search", "update_todos", "find_references", "read_symbol", "github_find_impact", "github_list_symbols",
-            "discover_tools", "lsp_query")
+            "discover_tools", "lsp_query", "parallel_subagents")
 
         /**
          * Access rule. Full access: everything. readOnly: read tools and GET requests only. readOnly + allowOps (architect):
@@ -681,6 +694,7 @@ class ToolRegistry(private val settings: Settings) {
             "lsp_query" -> runLspQuery(repo(), s("branch") ?: s("ref") ?: "", req("path"), i("line") ?: 0, i("character") ?: 0, s("action") ?: "definition")
             "run_batch_script" -> runBatchScript(repo(), req("branch"), s("base_branch"), s("message") ?: "batch script transform", req("script"))
             "vps_visual_qa" -> runVpsVisualQa(repo(), s("branch") ?: s("ref") ?: "", s("test_filter") ?: "*ScreenshotTest*")
+            "parallel_subagents" -> runParallelSubagents(a)
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
         if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
@@ -961,6 +975,22 @@ class ToolRegistry(private val settings: Settings) {
         }
         val list = qa.screenshots.joinToString("\n") { "- ${it.name} (${it.bytes} B): ${it.artifact}" }
         return "$header\n$list"
+    }
+
+    private suspend fun runParallelSubagents(args: JSONObject): String {
+        val runner = subagentRunner ?: throw ToolException("Paralel alt-ajan çalıştırıcısı bu oturumda etkin değil.")
+        val arr = args.optJSONArray("tasks") ?: throw ToolException("Eksik parametre: tasks")
+        val parsed = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val goal = o.optString("goal").trim()
+            if (goal.isBlank()) return@mapNotNull null
+            val role = o.optString("role", "Araştırmacı-${idx + 1}").trim()
+            val pathsArr = o.optJSONArray("paths")
+            val paths = if (pathsArr != null) (0 until pathsArr.length()).mapNotNull { pathsArr.optString(it).takeIf { p -> p.isNotBlank() } } else emptyList()
+            SubagentTask(role, goal, paths)
+        }
+        if (parsed.isEmpty()) throw ToolException("En az 1 geçerli alt-ajan görevi belirtilmeli.")
+        return runner(parsed)
     }
 
     private suspend fun runCloud(repo: String, tool: String, script: String, outputDir: String?, branch: String?, blender: String?, extra: Map<String, String>): String {
@@ -1372,6 +1402,7 @@ class ToolRegistry(private val settings: Settings) {
             com.suarez.coder.execution.GitHubActionsBackend(),
             wakeUrl = settings.sandboxWakeUrl,
             onUrlUpdated = { settings.sandboxUrl = it },
+            onProgress = { line -> onVpsPhase?.invoke(line) },
         )
 
     /** Kısa VPS araması; VPS yoksa/erişilemezse null (GitHub fallback). */

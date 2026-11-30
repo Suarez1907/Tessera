@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AccountTree
@@ -231,8 +232,13 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (items.isEmpty() && vm.crashBanner == null && vm.pendingSpec == null) item { EmptyState() }
+                if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) item { EmptyState() }
                 vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
+                if (vm.webhookEvents.isNotEmpty()) {
+                    item(key = "webhook-banner") {
+                        WebhookEventsBanner(vm.webhookEvents, onFix = vm::resolveWebhookEvent, onDismiss = vm::dismissWebhookEvents)
+                    }
+                }
                 vm.pendingSpec?.let { card -> item(key = "spec-card") { SpecCard(card, vm::approveSpec, vm::cancelSpec) } }
                 items(items, key = { it.key }) { item ->
                     when (item) {
@@ -834,6 +840,25 @@ private fun CrashRecoveryBanner(onFix: () -> Unit) {
         Text(com.suarez.coder.qa.CrashLoopRecorder.BANNER, style = Mono.tiny, color = coder.muted, modifier = Modifier.weight(1f))
         TextButton(onClick = onFix, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
             Text(com.suarez.coder.qa.CrashLoopRecorder.FIX, style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun WebhookEventsBanner(events: List<String>, onFix: (String) -> Unit, onDismiss: () -> Unit) {
+    val latest = events.firstOrNull() ?: return
+    Row(
+        Modifier.fillMaxWidth().border(1.dp, coder.border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Notifications, null, tint = coder.muted, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Webhook (${events.size}): $latest", style = Mono.tiny, color = coder.muted, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        TextButton(onClick = { onFix(latest) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+            Text("Çöz", style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface)
+        }
+        TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+            Text("Kapat", style = Mono.tiny, color = coder.muted)
         }
     }
 }

@@ -682,4 +682,70 @@ class AdvancedUpgradesRegressionTest {
         assertTrue(cmp.improved)
         assertTrue(cmp.formatScorecard().contains("GELİŞME VAR"))
     }
+
+    @Test
+    fun contextProviderAutoDiscoversRepoRuleFilesInPriorityOrder() = runBlocking {
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.endsWith("/contents/AGENTS.md") -> MockResponse().setResponseCode(200).setBody("Use Hilt DI strictly")
+                    p.endsWith("/contents/CLAUDE.md") -> MockResponse().setResponseCode(200).setBody("Run gradle test before PR")
+                    else -> MockResponse().setResponseCode(404).setBody("{}")
+                }
+            }
+        }
+        val settings = freshSettings().apply { defaultRepo = "me/app" }
+        val gh = GitHub { settings.githubToken }
+        val ctx = com.suarez.coder.context.ContextProvider(settings, gh)
+        val rules = ctx.loadRepoInstructions()
+        assertNotNull(rules)
+        assertTrue(rules!!.contains("### AGENTS.md\nUse Hilt DI strictly"))
+        assertTrue(rules.contains("### CLAUDE.md\nRun gradle test before PR"))
+    }
+
+    @Test
+    fun parallelSubagentsDispatchAndSseProgressStreamsLive() = runBlocking {
+        val seenProgress = Collections.synchronizedList(mutableListOf<String>())
+        var poll = 0
+        val settings = freshSettings().apply {
+            executionBackend = "sandbox"
+            sandboxUrl = "https://sandbox.example"
+            sandboxToken = "tok"
+        }
+        val backend = HotSandboxBackend(
+            baseUrl = "https://sandbox.example",
+            token = "tok",
+            http = SandboxHttp { _, url, _, _, _ ->
+                when {
+                    url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                    url.endsWith("/v1/jobs") -> SandboxResponse(200, """{"id":"j1","status":"running"}""", 3)
+                    url.endsWith("/v1/jobs/j1/stream") -> {
+                        poll++
+                        if (poll == 1) SandboxResponse(200, "data: {\"status\":\"running\",\"log\":\"Step 1: compiling :app\"}\n\n", 4)
+                        else SandboxResponse(200, "data: {\"status\":\"ok\",\"code\":0,\"log\":\"Step 1: compiling :app\\nBUILD SUCCESSFUL\"}\n\n", 4)
+                    }
+                    else -> SandboxResponse(404, "{}")
+                }
+            },
+            fallback = com.suarez.coder.execution.GitHubActionsBackend(),
+            onProgress = { seenProgress += it },
+        )
+        val res = backend.runJob("lint", "{}")
+        assertNotNull(res)
+        assertTrue(res!!.ok)
+        assertEquals(listOf("Step 1: compiling :app", "BUILD SUCCESSFUL"), seenProgress)
+
+        val registry = com.suarez.coder.tools.ToolRegistry(settings).apply {
+            subagentRunner = { tasks ->
+                tasks.joinToString("\n") { "${it.role}:${it.goal}:${it.paths.joinToString(",")}" }
+            }
+        }
+        val arr = org.json.JSONArray()
+            .put(JSONObject().put("role", "UI").put("goal", "Check Compose").put("paths", org.json.JSONArray(listOf("ChatScreen.kt"))))
+            .put(JSONObject().put("role", "Backend").put("goal", "Check API").put("paths", org.json.JSONArray(listOf("Agent.kt"))))
+        val out = registry.execute(ToolCall("sa1", "parallel_subagents", JSONObject().put("tasks", arr)), readOnly = true, allowOps = true)
+        assertTrue(out.contains("UI:Check Compose:ChatScreen.kt"))
+        assertTrue(out.contains("Backend:Check API:Agent.kt"))
+    }
 }

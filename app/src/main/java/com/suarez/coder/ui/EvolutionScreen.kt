@@ -347,6 +347,18 @@ private fun SummaryTab(vm: ChatViewModel) {
         }
 
         EvoCard {
+            var scorecard by remember { mutableStateOf("Hesaplanıyor…") }
+            var tick by remember { mutableStateOf(0) }
+            LaunchedEffect(tick, vm.evoLog.size) { scorecard = vm.goldenEvalScorecard() }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CardTitle("Altın Değerlendirme & Cost-to-Green")
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { tick++ }) { Icon(Icons.Outlined.Refresh, "Yenile", tint = Mono2.weak) }
+            }
+            Text(scorecard, style = Mono.tiny, color = Mono2.strong)
+        }
+
+        EvoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CardTitle("Günlük")
                 Spacer(Modifier.weight(1f))

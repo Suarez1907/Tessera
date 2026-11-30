@@ -234,6 +234,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var streamingText by mutableStateOf<String?>(null)
         private set
+    /** Pending GitHub webhook events received by Cloud Run while idle/awake. */
+    var webhookEvents by mutableStateOf<List<String>>(emptyList())
+        private set
     /** Bumped whenever settings shown on the chat screen change. */
     var settingsVersion by mutableStateOf(0)
         private set
@@ -2008,6 +2011,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agent.tools.hotBackend().fetchWebhookEvents(limit)
     }
 
+    /** Webhook olaylarını VPS'ten çekip sohbet uyarısı ve ayarlar durumu olarak günceller. */
+    fun refreshWebhookEvents(onStatus: ((String) -> Unit)? = null) {
+        viewModelScope.launch {
+            val events = fetchWebhookEvents(10)
+            webhookEvents = events
+            onStatus?.invoke(if (events.isEmpty()) "Bekleyen GitHub webhook olayı yok." else "${events.size} webhook olayı bulundu: ${events.first()}")
+        }
+    }
+
+    fun dismissWebhookEvents() {
+        webhookEvents = emptyList()
+    }
+
+    fun resolveWebhookEvent(summary: String) {
+        webhookEvents = webhookEvents.filterNot { it == summary }
+        send("Şu GitHub webhook olayını teşhis et ve çöz:\n$summary")
+    }
+
     suspend fun costBreakdown(): CostBreakdown = withContext(Dispatchers.IO) {
         // Evolution runs bill outside the chat; they appear as their own role.
         val evo = evoStore.log().filter { it.costUsd > 0 }.map {
@@ -2171,7 +2192,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     // Kotlin runs initializers in source order: after the timeline state.
-    init { viewModelScope.launch(Dispatchers.IO) { val t = spanStore.load(currentSessionId); withContext(Dispatchers.Main) { timeline = t } } }
+    init {
+        viewModelScope.launch(Dispatchers.IO) { val t = spanStore.load(currentSessionId); withContext(Dispatchers.Main) { timeline = t } }
+        if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            refreshWebhookEvents()
+        }
+    }
 
     // ---- Saving (SessionSaver) ----
 

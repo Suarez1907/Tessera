@@ -88,6 +88,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
     /** Çalışma anında kullanıcıdan gelen canlı yönlendirme kuyruğu (Mid-Run Steering). */
     private val steerQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    init {
+        tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
+    }
     fun steer(instruction: String) {
         val clean = instruction.trim()
         if (clean.isNotBlank()) steerQueue.offer(clean)
@@ -728,6 +732,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui.status(if (kind == "architect") "Proje bağlamı ve repo haritası hazırlanıyor" else "Proje bağlamı hazırlanıyor")
         val parts = ArrayList<String>()
         if (settings.projectNotes) context.loadNotes()?.let { parts += "PROJECT NOTES (.coder/NOTES.md):\n$it" }
+        context.loadRepoInstructions()?.let { parts += "REPO AGENT RULES (AGENTS.md / CLAUDE.md / .coder/rules.md — strictly follow):\n$it" }
         context.repo.takeIf { it.isNotBlank() }?.let { r -> lessonsFor?.invoke(tools.normalizeRepo(r))?.takeIf { it.isNotBlank() } }
             ?.let { parts += "LEARNED LESSONS (Coder's memory for this repo; follow them):\n$it" }
         if (settings.multiRepoMeshEnabled && filesDir != null) runCatching {
@@ -2030,6 +2035,66 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             immunityStore = immunityStore,
             vpsVerifier = verifier,
         )
+    }
+
+    /**
+     * Paralel Alt-Ajan Dağıtıcısı (`parallel_subagents`): bağımsız araştırma/analiz alt görevlerini
+     * salt okunur izole ajanlara eşzamanlı dağıtıp bulguları tek turda toplar.
+     */
+    suspend fun runParallelSubagents(tasks: List<ToolRegistry.SubagentTask>): String {
+        val bounded = tasks.filter { it.goal.isNotBlank() }.take(3)
+        if (bounded.isEmpty()) return "Geçerli alt-ajan görevi verilmedi."
+        val workerRef = freeCandidates().firstOrNull { settings.keyFor(it.provider).isNotBlank() } ?: editorRef()
+        val roSpecs = tools.readOnlySpecs.filter { it.name != "parallel_subagents" && it.name != "submit_plan" }
+        val noopUi = object : AgentUi {
+            override fun update() = Unit
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+        }
+        val sys = "Sen salt okunur paralel araştırma alt-ajanısın. Yalnızca okuma araçlarını kullan ve 3 tur içinde kısa, kanıta dayalı yanıt ver."
+        val results = kotlinx.coroutines.coroutineScope {
+            bounded.mapIndexed { idx, task ->
+                async {
+                    runCatching {
+                        val subHistory = mutableListOf<ChatMessage>(
+                            ChatMessage.User(buildString {
+                                append("Rol: ").append(task.role.ifBlank { "Araştırmacı-${idx + 1}" }).append('\n')
+                                append("Görev: ").append(task.goal)
+                                if (task.paths.isNotEmpty()) append("\nOdak yollar: ").append(task.paths.joinToString(", "))
+                            }),
+                        )
+                        var lastText = ""
+                        for (step in 1..3) {
+                            val reply = callModel(
+                                subHistory, subHistory, workerRef, "subagent", sys, roSpecs, noopUi,
+                                useCache = false, maxOut = settings.maxOutEditor,
+                            )
+                            subHistory += reply
+                            if (reply.text.isNotBlank()) lastText = reply.text
+                            if (reply.toolCalls.isEmpty()) break
+                            for (call in reply.toolCalls.take(4)) {
+                                val out = runCatching {
+                                    tools.execute(call, readOnly = true, allowOps = false, role = "subagent")
+                                }.getOrElse { "Hata: ${it.message}" }
+                                subHistory += ChatMessage.ToolResult(call.id, call.name, out.take(6_000))
+                            }
+                        }
+                        if (lastText.isBlank()) {
+                            subHistory += ChatMessage.User("Şimdiye kadar topladıklarınla net özeti yaz.")
+                            val reply = callModel(
+                                subHistory, subHistory,
+                                workerRef, "subagent", sys, emptyList(), noopUi,
+                                useCache = false, maxOut = settings.maxOutEditor,
+                            )
+                            lastText = reply.text
+                        }
+                        "### Alt-Ajan ${idx + 1} [${task.role.ifBlank { "Worker" }}]\n${lastText.trim().take(2_000)}"
+                    }.getOrElse { e ->
+                        "### Alt-Ajan ${idx + 1} [${task.role}]\nHata: ${e.message ?: e.toString()}"
+                    }
+                }
+            }.map { it.await() }
+        }
+        return results.joinToString("\n\n")
     }
 
     /** Sends a tiny request to a model and reports latency or the error, to diagnose hangs and wrong settings. */

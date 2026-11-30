@@ -836,7 +836,10 @@ private fun ExecutionPage(vm: ChatViewModel) {
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://100.x.y.z:8787") { s.sandboxUrl = it }
         TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://region-project.cloudfunctions.net/wake-sandbox") { s.sandboxWakeUrl = it }
         TextSetting("Bearer token", s.sandboxToken, secret = true) { s.sandboxToken = it }
-        OutlinedButton(onClick = { scope.launch { ping = "Ölçülüyor…"; vm.testSandbox { ping = it } } }) { Text("Bağlantıyı Test Et") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch { ping = "Ölçülüyor…"; vm.testSandbox { ping = it } } }) { Text("Bağlantıyı Test Et") }
+            OutlinedButton(onClick = { scope.launch { vm.refreshWebhookEvents { ping = it } } }) { Text("Webhook Olayları") }
+        }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
         Text("Kurulum: runner/Dockerfile imajını çalıştırın, SANDBOX_TOKEN verin, 8787 portunu açın. Sağlık kontrolü 2 saniyedir.", style = Mono.tiny, color = coder.muted)
     }
@@ -851,7 +854,13 @@ private fun ExecutionPage(vm: ChatViewModel) {
         SwitchSetting("Çevrimdışı ön-sınıflandırma", "Basit işi kuyruğa alır", s.tier0Classify) { s.tier0Classify = it }
     }
     Group {
-        Title("Kapılar", "İkisi de kullanıcının tanımlı modellerini kullanır. Model yoksa deterministik yedek çalışır ve Mimar kilitli kalır.")
+        Title("Kapılar & Turnuva", "Modellerin ürettiği yamaları doğrular; turnuva modu açıksa adaylar VPS worktree'lerde paralel derlenir.")
+        SwitchSetting("Best-of-N Worktree Turnuvası", "Aday yamaları VPS worktree'lerde paralel doğrula", s.tournamentEnabled) {
+            s.tournamentEnabled = it; vm.refreshSettings()
+        }
+        SwitchSetting("Tembel araç şeması yükleme", "İkincil/MCP araçlarını discover_tools ile aç", s.lazyToolSchemas) {
+            s.lazyToolSchemas = it; vm.refreshSettings()
+        }
         SwitchSetting("Görsel QA", "Önizleme artifact'larını denetler", s.visualQa) { s.visualQa = it }
         SwitchSetting("Karşıt eleştirmen", "Merge öncesi farklı model ailesi", s.adversarialCritic) { s.adversarialCritic = it }
     }
