@@ -133,32 +133,13 @@ class ShaderTelemetryStateTest {
         powerSave: Boolean = false,
         animatorScale: Float = 1f,
         resumed: Boolean = true,
-    ): Boolean {
-        val gate = clockGate()
-        assumeTrue("ClockPolicy bulunamadı", gate != null)
-        val method = gate!!
-        val receiver = when {
-            Modifier.isStatic(method.modifiers) -> null
-            method.declaringClass == ShaderTelemetryState::class.java ->
-                newState(phase, qualityMode, powerSave, animatorScale, resumed)
-            else -> instanceOf(method.declaringClass)
-        }
-        var booleanIndex = 0
-        val args = method.parameterTypes.map { type ->
-            when {
-                type == String::class.java -> phase
-                type == AgslQualityMode::class.java -> qualityMode
-                type == java.lang.Float.TYPE || type == java.lang.Float::class.java -> animatorScale
-                type == java.lang.Double.TYPE || type == java.lang.Double::class.java -> animatorScale.toDouble()
-                type == java.lang.Boolean.TYPE || type == java.lang.Boolean::class.java ->
-                    if (booleanIndex++ == 0) powerSave else resumed
-                type == ShaderTelemetryState::class.java ->
-                    newState(phase, qualityMode, powerSave, animatorScale, resumed)
-                else -> defaultValue(type)
-            }
-        }.toTypedArray()
-        return method.invoke(receiver, *args) as Boolean
-    }
+    ): Boolean = ClockPolicy.shouldRun(
+        qualityMode = qualityMode,
+        resumed = resumed,
+        powerSave = powerSave,
+        animatorScale = animatorScale,
+        phase = phase,
+    )
 
     private fun clockGate(): Method? {
         val classNames = listOf(
