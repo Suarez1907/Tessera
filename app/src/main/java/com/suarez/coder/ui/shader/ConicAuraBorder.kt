@@ -186,7 +186,7 @@ fun Modifier.conicAura(
             val brush = ShaderBrush(shader)
             onDrawWithContent {
                 val start = originMs.longValue
-                val waveStart = if (waveStartMs > 0L && start > 0L) {
+                val waveStart = if (state == AuraState.CI_GREEN && waveStartMs > 0L && start > 0L) {
                     (waveStartMs - start) / 1000f
                 } else {
                     -1000f

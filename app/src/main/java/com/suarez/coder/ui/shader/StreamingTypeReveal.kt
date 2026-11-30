@@ -73,6 +73,10 @@ fun Modifier.streamingTypeReveal(
         }
     }
 
+    if (p >= 1f) {
+        return this
+    }
+
     if (shader != null && effect != null) {
         return this.then(
             Modifier.graphicsLayer {

@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -94,6 +95,7 @@ fun Modifier.touchCaustic(
     onDown: (Offset) -> Unit = {},
 ): Modifier {
     val haptic = LocalHapticFeedback.current
+    val currentOnDown = rememberUpdatedState(onDown)
     val shader = remember { TouchCausticRipple.runtimeShader() }
 
     val touchX = remember { mutableFloatStateOf(0f) }
@@ -123,7 +125,7 @@ fun Modifier.touchCaustic(
                 elapsed.floatValue = 0f
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 trigger.intValue += 1
-                onDown(offset)
+                currentOnDown.value(offset)
             }
         )
     }
