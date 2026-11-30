@@ -31,3 +31,6 @@
 - [*] Tüm yürütme çağrıları WorkspaceExecutionSeam üzerinden yapılmalı; backend'e doğrudan çağrı yok
 - [*] Kırmızı çizgiler: architectModel kilidi, allowAutoMerge=false, ProofCarryingPatchGate ve static prompt prefix değişmez; hot-swap yok
 <!-- /coder-scoped-rules -->
+
+## AGSL Sapphire Studio
+AGSL Sapphire Studio: ui/shader (5 shader, RuntimeShader runCatching + Brush fallback, SDK>=33), ShaderTelemetryState/ClockPolicy (0 FPS kilidi: IDLE/powerSave/animatorScale==0), Settings.agslQualityMode kalıcılığı, ui/theme/SapphireTheme (OLED palet + SapphireMotion). Filament/native bağımlılık YOK, APK +0 MB.
