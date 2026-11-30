@@ -137,6 +137,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
             reply.text
         },
+        worktreeProvisioner = { repo, branch, worktreeId ->
+            if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+                Agent(settings, app.filesDir).tools.hotBackend().createWorktree(repo, branch, worktreeId)
+            }
+        },
+        worktreeCleaner = { worktreeId ->
+            if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+                Agent(settings, app.filesDir).tools.hotBackend().removeWorktree(worktreeId)
+            }
+        },
         worker = { mission, profile, chat -> AgentBotWorker(app, botRateLimiter).run(mission, profile, chat) },
     )
     private val ledger = Ledger(File(app.filesDir, "ledger.jsonl"))
@@ -283,6 +293,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     messages.addAll(dangling)
                     if (recoveryMsg != null) messages += recoveryMsg
                     activePlan = recoveredPlan
+                }
+                if (!running && crashRec != null && settings.autoCrashRepair &&
+                    com.suarez.coder.qa.CrashLoopRecorder.shouldAutoRepair(app.filesDir, crashRec)
+                ) {
+                    fixLastCrash(autoTriggered = true)
                 }
             }
             initLedger()
@@ -862,10 +877,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun fixLastCrash() {
+    fun fixLastCrash(autoTriggered: Boolean = false) {
         val rec = crashBanner ?: return
-        val prompt = com.suarez.coder.qa.CrashLoopRecorder.prompt(rec)
-        com.suarez.coder.qa.CrashLoopRecorder.resolve(getApplication<Application>().filesDir)
+        val dir = getApplication<Application>().filesDir
+        val fp = com.suarez.coder.qa.CrashLoopRecorder.fingerprint(rec)
+        val attempt = com.suarez.coder.qa.CrashLoopRecorder.recordRepairAttempt(dir, fp)
+        val affected = com.suarez.coder.qa.CrashLoopRecorder.affectedFiles(rec)
+        val prompt = com.suarez.coder.qa.CrashLoopRecorder.prompt(rec) +
+            (if (autoTriggered) "\n[Kapalı Döngü Cihaz QA · Otomatik Deneme #$attempt]" else "") +
+            (if (affected.isNotEmpty()) "\nÖncelikli dosyalar: ${affected.joinToString()}" else "")
+        com.suarez.coder.qa.CrashLoopRecorder.resolve(dir)
         crashBanner = null
         doSend(prompt)
     }

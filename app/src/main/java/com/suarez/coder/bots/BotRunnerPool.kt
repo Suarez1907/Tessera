@@ -96,6 +96,8 @@ class BotRunnerPool(
     private val mailbox: DurableMailbox? = null,
     private val onMissionChanged: (() -> Unit)? = null,
     private val architectResponder: (suspend (BotMission, BotProfile, String) -> String)? = null,
+    private val worktreeProvisioner: (suspend (repo: String, branch: String, worktreeId: String) -> Unit)? = null,
+    private val worktreeCleaner: (suspend (worktreeId: String) -> Unit)? = null,
     private val worker: suspend (BotMission, BotProfile, MissionChat) -> Unit,
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -165,7 +167,11 @@ class BotRunnerPool(
             }
             onMissionChanged?.invoke()
 
+            val worktreeId = "bot-" + mission.missionId.replace(Regex("[^A-Za-z0-9_.-]"), "").take(16)
             try {
+                if (repo.isNotBlank() && worktreeProvisioner != null) {
+                    runCatching { worktreeProvisioner.invoke(repo, latest.branchName, worktreeId) }
+                }
                 var consecutiveFailures = 0
                 val maxSupervisorLoop = safe.maxSupervisorTurns.coerceIn(1, 20)
                 val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
@@ -270,6 +276,11 @@ class BotRunnerPool(
                 boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
                 onMissionChanged?.invoke()
             } finally {
+                if (repo.isNotBlank() && worktreeCleaner != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { worktreeCleaner.invoke(worktreeId) }
+                    }
+                }
                 jobs.remove(mission.missionId)
                 drain()
             }

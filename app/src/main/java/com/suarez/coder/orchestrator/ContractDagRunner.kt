@@ -6,6 +6,8 @@ import com.suarez.coder.harness.PreFlightValidator
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.tools.GitHub
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.util.Collections
 
 /**
@@ -68,10 +70,23 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         if (edits.isNotEmpty()) {
             val changes = edits.map { GitHub.FileChange(it.path, it.after, it.after == null) }
             try {
-                agent.tools.preCommit?.invoke(plan.repo, plan.branch, edits.map { Triple(it.path, it.before, it.after) })
+                val staged = edits.map { Triple(it.path, it.before, it.after) }
+                if (agent.tools.vpsSelected()) {
+                    val intWt = "dag-int-" + plan.branch.replace(Regex("[^A-Za-z0-9_.-]"), "-").take(16)
+                    try {
+                        val diag = agent.tools.checkDiagnosticsOnVps(plan.repo, plan.base ?: plan.branch, staged, worktreeId = intWt)
+                        if (diag != null && !diag.ok && diag.summary.isNotBlank()) {
+                            throw IllegalStateException("VPS birleşik kontrol (${diag.tool}): ${diag.summary.take(500)}")
+                        }
+                    } finally {
+                        withContext(NonCancellable) { runCatching { agent.tools.hotBackend().removeWorktree(intWt) } }
+                    }
+                }
+                agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
                 agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
                 val res = agent.tools.github.commitFiles(plan.repo, plan.branch, plan.commitMessage, changes, plan.base)
                 agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, edits.count { it.after != null && it.before == null })
+                agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
                 agent.tools.onRepoChanged()
                 history += ChatMessage.Notice("Kontratlı DAG tek commit", res)
             } catch (e: CancellationException) {
@@ -112,6 +127,13 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
         var lastError = ""
         val nodeMsgs = nodeLocals.getOrPut(node.id) { Collections.synchronizedList(ArrayList()) }
+        val wtId = if (agent.tools.vpsSelected()) {
+            "dag-" + node.id.replace(Regex("[^A-Za-z0-9_.-]"), "-").take(20)
+        } else null
+        if (wtId != null) {
+            runCatching { agent.tools.hotBackend().createWorktree(plan.repo, plan.base ?: plan.branch, wtId) }
+        }
+        try {
         for (attempt in 0..maxRetries) {
             val local = ArrayList<ChatMessage>()
             val originals = HashMap<String, String?>()
@@ -151,11 +173,32 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
             val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
             val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
-            if (preflightErrors.isEmpty()) return NodeResult.Ok(edits)
-            lastError = preflightErrors.joinToString("; ").take(600)
+            if (preflightErrors.isEmpty()) {
+                val diag = if (wtId != null) {
+                    runCatching {
+                        agent.tools.checkDiagnosticsOnVps(
+                            plan.repo,
+                            plan.base ?: plan.branch,
+                            edits.map { Triple(it.path, it.before, it.after) },
+                            worktreeId = wtId,
+                        )
+                    }.getOrNull()
+                } else null
+                if (diag == null || diag.ok || diag.summary.isBlank()) {
+                    return NodeResult.Ok(edits)
+                }
+                lastError = "VPS worktree doğrulaması (${diag.tool}): ${diag.summary.take(500)}"
+            } else {
+                lastError = preflightErrors.joinToString("; ").take(600)
+            }
             if (attempt < maxRetries && stopReason(local) == null) continue
             return NodeResult.Fail(lastError.take(300))
         }
         return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
+        } finally {
+            if (wtId != null) {
+                withContext(NonCancellable) { runCatching { agent.tools.hotBackend().removeWorktree(wtId) } }
+            }
+        }
     }
 }

@@ -284,14 +284,71 @@ class ToolRegistry(private val settings: Settings) {
             "yerine kullan. İlk çağrıda repo dizinlenir (sonra yalnızca değişen dosyalar). En ilgili kod parçalarını satır aralığıyla döndürür.",
         obj("repo" to str(repoDesc), "query" to str("Ne aradığın, doğal dilde"), "ref" to str("Branch (boşsa varsayılan)"),
             required = listOf("query")))
+    private val discoverTools = ToolSpec("discover_tools",
+        "Şu anda gizli tutulan ikincil araç gruplarının (ops, refactor, intel, docs, cloud, mcp, all) tam JSON şemalarını bir sonraki tur için yükler.",
+        obj("query" to str("Grup adı veya anahtar kelime: ops, refactor, intel, docs, cloud, mcp veya all"), required = listOf("query")))
+
+    /** Oturum boyunca talep üzerine açılan ikincil araç grupları (lazy tool schema loading). */
+    val unlockedToolGroups = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    fun resetDiscoveredGroups() {
+        unlockedToolGroups.clear()
+    }
+
+    /** İstek metnindeki niyet ipuçlarına göre ilgili ikincil grupları sıfır maliyetle ön-açar. */
+    fun unlockToolGroupsForText(text: String) {
+        val q = text.lowercase()
+        if (Regex("\\b(pr|pull request|merge|branch|release|sürüm|workflow|apk|lint|derle|ci)\\b").containsMatchIn(q)) unlockedToolGroups += "ops"
+        if (Regex("\\b(rename|taşı|move|refactor|codemod|mutasyon|mutation|import)\\b").containsMatchIn(q)) unlockedToolGroups += "refactor"
+        if (Regex("\\b(sembol|symbol|referans|reference|impact|etki|semantic|nerede)\\b").containsMatchIn(q)) unlockedToolGroups += "intel"
+        if (Regex("\\b(docs|doküman|kütüphane|api|sdk)\\b").containsMatchIn(q)) unlockedToolGroups += "docs"
+        if (Regex("\\b(blender|manim|remotion|video|emülatör|emulator|screenshot|cloud)\\b").containsMatchIn(q)) unlockedToolGroups += "cloud"
+        if (q.contains("mcp")) unlockedToolGroups += "mcp"
+    }
+
+    fun activeSpecs(writer: Boolean): List<ToolSpec> {
+        val full = if (writer) specs else readOnlySpecs
+        if (!settings.lazyToolSchemas) return full
+        val groups = unlockedToolGroups.toSet()
+        if ("all" in groups) return full
+        return full.filter { spec ->
+            val group = groupOfTool(spec.name)
+            group == "core" || group in groups
+        }
+    }
+
+    fun compactDeferredCatalog(writer: Boolean): String {
+        if (!settings.lazyToolSchemas) return ""
+        val full = if (writer) specs else readOnlySpecs
+        val groups = unlockedToolGroups.toSet()
+        if ("all" in groups) return ""
+        val hidden = full.map { it.name to groupOfTool(it.name) }.filter { it.second != "core" && it.second !in groups }
+        if (hidden.isEmpty()) return ""
+        val byGroup = hidden.groupBy({ it.second }, { it.first })
+            .entries.joinToString("; ") { (g, names) -> "$g(${names.take(5).joinToString(",")}${if (names.size > 5) ",..." else ""})" }
+        return "TALEPTE AÇILACAK ARAÇLAR (discover_tools ile yükle): $byGroup"
+    }
+
+    private fun groupOfTool(name: String): String = when {
+        name.startsWith("mcp_") -> "mcp"
+        name in setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request",
+            "github_releases", "github_run_workflow", "github_api", "lint", "build_apk") -> "ops"
+        name in setOf("code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file",
+            "codemod", "mutation_test") -> "refactor"
+        name in setOf("github_list_symbols", "github_find_impact", "find_references",
+            "read_symbol", "semantic_search") -> "intel"
+        name in setOf("fetch_live_docs", "lookup_docs") -> "docs"
+        name == "run_cloud_tool" -> "cloud"
+        else -> "core"
+    }
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
-        githubApi, submitPlan, loadSkill) + extraSpecs(false)
+        githubApi, submitPlan, loadSkill, discoverTools) + extraSpecs(false)
 
     /** Optional tools, in a fixed order so the tool list (part of the cached prefix) only changes with the settings. */
     private fun extraSpecs(writer: Boolean): List<ToolSpec> = buildList {
@@ -325,6 +382,8 @@ class ToolRegistry(private val settings: Settings) {
     var preCommit: (suspend (repo: String, branch: String, changes: List<Triple<String, String?, String?>>) -> Unit)? = null
     /** Called after every commit with (repo, commit result text, changed paths, new files): the risk model's data. */
     var afterCommit: ((repo: String, result: String, paths: List<String>, newFiles: Int) -> Unit)? = null
+    /** Called after every committed edit with the exact (path, before, after) triples (for Merkle-AST learning). */
+    var onCommittedDiffs: ((repo: String, branch: String, staged: List<Triple<String, String?, String?>>) -> Unit)? = null
 
     /** Warnings from the commit checks, appended to the commit result so the model sees them. */
     val commitNotes = ArrayList<String>()
@@ -384,7 +443,8 @@ class ToolRegistry(private val settings: Settings) {
         val OPS_TOOLS = setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request", "github_run_workflow", "ci_wait", "github_api")
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
-            "lookup_docs", "fetch_live_docs", "semantic_search", "update_todos", "find_references", "read_symbol", "github_find_impact", "github_list_symbols")
+            "lookup_docs", "fetch_live_docs", "semantic_search", "update_todos", "find_references", "read_symbol", "github_find_impact", "github_list_symbols",
+            "discover_tools")
 
         /**
          * Access rule. Full access: everything. readOnly: read tools and GET requests only. readOnly + allowOps (architect):
@@ -503,12 +563,14 @@ class ToolRegistry(private val settings: Settings) {
                 val staged = files.map { Triple(it.path, befores[it.path], if (it.delete) null else it.content) }
                 assertSignatures(staged)
                 assertSecurity(staged)
+                assertVpsDiagnostics(repo, branch, staged)
                 preCommit?.invoke(repo, branch, staged)
                 beforeWrite?.invoke(repo, branch)
                 val withNotes = attachNotes?.invoke(repo, branch, files) ?: files
                 github.commitFiles(repo, branch, req("message"), withNotes, base).also { r ->
                     files.forEach { f -> if (!f.delete) readGate.markRead(f.path) }
                     afterCommit?.invoke(repo, r, files.map { it.path }, files.count { !it.delete && befores[it.path] == null })
+                    onCommittedDiffs?.invoke(repo, branch, staged)
                 } + staleNote(files.map { it.path }) + notes()
             }
             "github_create_branch" -> github.createBranch(repo(), req("branch"), s("from"))
@@ -553,6 +615,7 @@ class ToolRegistry(private val settings: Settings) {
                 ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
+            "discover_tools" -> discoverToolsGroup(req("query"), !readOnly)
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
         if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
@@ -589,6 +652,7 @@ class ToolRegistry(private val settings: Settings) {
         val staged = listOf(Triple(path, original, content))
         assertSignatures(staged)
         assertSecurity(staged)
+        assertVpsDiagnostics(repo, branch, staged)
         readGate.markRead(path)
         commitNotes.clear()
         preCommit?.invoke(repo, branch, staged)
@@ -598,6 +662,7 @@ class ToolRegistry(private val settings: Settings) {
         val (add, rem) = SearchReplace.lineDelta(original, content)
         return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
             afterCommit?.invoke(repo, r, listOf(path), 0)
+            onCommittedDiffs?.invoke(repo, branch, staged)
         } + "\n$path +$add −$rem" + staleNote(listOf(path)) + notes()
     }
 
@@ -618,6 +683,7 @@ class ToolRegistry(private val settings: Settings) {
         val staged = outcome.edits.map { Triple(it.path, it.before, it.after) }
         commitNotes.clear()
         assertSecurity(staged)
+        assertVpsDiagnostics(repo, branch, staged)
         preCommit?.invoke(repo, branch, staged)
         beforeWrite?.invoke(repo, branch)
         val pushed = engine.commit(outcome) {
@@ -626,6 +692,7 @@ class ToolRegistry(private val settings: Settings) {
         if (!pushed.ok) return pushed.summary
         return github.commitFiles(repo, branch, message, files, base).also { r ->
             afterCommit?.invoke(repo, r, files.map { it.path }, files.count { it.content != null && dependencyGraph.source(it.path) == null })
+            onCommittedDiffs?.invoke(repo, branch, staged)
             outcome.edits.forEach { e ->
                 if (e.after == null) dependencyGraph.remove(e.path)
                 else dependencyGraph.update(e.path, e.after.hashCode().toString(), e.after)
@@ -674,6 +741,41 @@ class ToolRegistry(private val settings: Settings) {
         if (gate.blocked) throw ToolException(gate.repairPrompt())
     }
 
+    /**
+     * Edit-anında canlı VPS derleyici/LSP doğrulaması (commit'ten ÖNCE çalışır).
+     * VPS kapalıysa veya `/v1/lsp/check` desteklemiyorsa sessizce atlanır; hata döndürürse push'u engeller.
+     */
+    internal suspend fun checkDiagnosticsOnVps(
+        repo: String,
+        branch: String,
+        changes: List<Triple<String, String?, String?>>,
+        worktreeId: String? = null,
+    ): com.suarez.coder.execution.HotSandboxBackend.DiagnosticsResult? {
+        if (!vpsSelected()) return null
+        val files = LinkedHashMap<String, String>()
+        changes.forEach { (path, _, after) ->
+            if (after != null && Regex("\\.(kt|kts|java|py|ts|tsx|js|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+                files[path] = after
+            }
+        }
+        if (files.isEmpty()) return null
+        return runCatching { hotBackend().checkDiagnostics(repo, branch, files, worktreeId) }.getOrNull()
+    }
+
+    private suspend fun assertVpsDiagnostics(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        val diag = checkDiagnosticsOnVps(repo, branch, changes) ?: return
+        if (!diag.ok && (diag.diagnostics.any { it.severity == "error" } || diag.summary.isNotBlank())) {
+            throw ToolException(
+                "Edit-anında VPS doğrulaması (${diag.tool}, ${diag.elapsedMs}ms) hata buldu, commit YAPILMADI:\n" +
+                    diag.summary.take(2_500) +
+                    "\nHataları düzeltip yamayı tekrar gönder.",
+            )
+        }
+        if (diag.ok && diag.tool != "none") {
+            commitNotes += "[VPS LSP · ${diag.tool} · ${diag.elapsedMs}ms] temiz"
+        }
+    }
+
     fun mcpRegistry(): com.suarez.coder.mcp.McpRegistry = com.suarez.coder.mcp.McpRegistry(
         com.suarez.coder.mcp.McpRegistry.serversFromJson(settings.mcpServers),
         com.suarez.coder.mcp.McpRegistry.toolsFromJson(settings.mcpTools),
@@ -686,6 +788,26 @@ class ToolRegistry(private val settings: Settings) {
         docsCacheDir ?: java.io.File(System.getProperty("java.io.tmpdir"), "coder-live-docs"),
         com.suarez.coder.docs.LiveDocsProvider.httpFetcher(),
     )
+
+    private fun discoverToolsGroup(rawQuery: String, writer: Boolean): String {
+        val q = rawQuery.trim().lowercase()
+        val matched = LinkedHashSet<String>()
+        if (q == "all" || q.contains("hepsi") || q.contains("tüm")) matched += "all"
+        listOf("ops", "refactor", "intel", "docs", "cloud", "mcp").forEach { g ->
+            if (q.contains(g)) matched += g
+        }
+        unlockToolGroupsForText(q)
+        val full = if (writer) specs else readOnlySpecs
+        full.filter { it.name.contains(q, ignoreCase = true) || it.description.contains(q, ignoreCase = true) }
+            .forEach { spec ->
+                val g = groupOfTool(spec.name)
+                if (g != "core") matched += g
+            }
+        if (matched.isEmpty()) matched += listOf("ops", "intel", "docs")
+        unlockedToolGroups.addAll(matched)
+        val loaded = activeSpecs(writer).map { it.name }.joinToString(", ")
+        return "Araç grupları yüklendi (${matched.joinToString()}). Bir sonraki adımda kullanılabilir araçlar: $loaded"
+    }
 
     private suspend fun mcpCall(qualified: String, argumentsJson: String?): String {
         val bound = mcpRegistry().find(qualified) ?: throw ToolException("MCP aracı yok: $qualified")
@@ -802,13 +924,15 @@ class ToolRegistry(private val settings: Settings) {
         commitNotes.clear()
         val staged = changes.map { Triple(it.path, originals[it.path], it.content) }
         assertSignatures(staged)
-                assertSecurity(staged)
+        assertSecurity(staged)
+        assertVpsDiagnostics(repo, branch, staged)
         preCommit?.invoke(repo, branch, staged)
         beforeWrite?.invoke(repo, branch)
         val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
         return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
             changes.forEach { readGate.markRead(it.path) }
             afterCommit?.invoke(repo, r, changes.map { it.path }, changes.count { originals[it.path] == null })
+            onCommittedDiffs?.invoke(repo, branch, staged)
         } + "\n" + summary + staleNote(changes.map { it.path }) + notes()
     }
 
@@ -926,19 +1050,92 @@ class ToolRegistry(private val settings: Settings) {
     /** Set by the Agent: tests that flipped before (per repo). */
     var flaky: com.suarez.coder.ci.Flaky.Store? = null
 
-    /** VPS-First yönlendirme: sandbox seçiliyken önce sıcak VPS denenir; erişilemezse GitHub Actions'a düşülür. */
+    /** Tek yürütme dikişi (VPS-First → GitHub Actions): tüm çalıştırma yolları buradan geçer. */
+    fun executionSeam(
+        ghHandler: (suspend (operation: String, req: com.suarez.coder.execution.WorkspaceExecutionSeam.ExecRequest) -> com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult)? = null,
+    ): com.suarez.coder.execution.WorkspaceExecutionSeam {
+        val vpsEnabled = com.suarez.coder.execution.VpsFirstExecutionSeam.shouldUseVps(settings.executionBackend, settings.sandboxUrl)
+        val hot = com.suarez.coder.execution.VpsHotExecutor { op, req ->
+            when (op) {
+                "runBuildAndTest" -> {
+                    val out = vpsFirstCiWaitOrUnreachable(req.repo, req.branch.ifBlank { null })
+                    if (out == null) com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "vps unreachable")
+                    else com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(true, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, out)
+                }
+                "runQuickCheck" -> {
+                    val res = hotBackend().runJob("lint", req.command.ifBlank { "{}" })
+                    if (res == null) com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "vps unreachable")
+                    else com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(true, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "[VPS Sandbox · ${(res.elapsedMs ?: 0)}ms]\n${res.output}")
+                }
+                "searchCode" -> {
+                    val q = req.command.removePrefix("search:")
+                    val out = vpsFirstSearchCode(req.repo, q)
+                    if (out == null) com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "vps unreachable")
+                    else com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(true, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, out)
+                }
+                "querySymbols" -> {
+                    val sym = req.command.removePrefix("symbols:")
+                    val out = vpsFirstSymbols(req.repo, sym)
+                    if (out == null) com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "vps unreachable")
+                    else com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(true, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, out)
+                }
+                "buildApk" -> {
+                    val out = vpsFirstApk(req.repo, req.branch)
+                    if (out == null) com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "vps unreachable")
+                    else com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(true, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, out)
+                }
+                else -> com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS, "unsupported op: $op")
+            }
+        }
+        val ghSeam = com.suarez.coder.execution.GitHubActionsSeam(
+            ghHandler ?: { op, req ->
+                when (op) {
+                    "searchCode" -> com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(
+                        true,
+                        com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB,
+                        github.searchCode(req.command.removePrefix("search:")),
+                    )
+                    else -> com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(
+                        false,
+                        com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB,
+                        "no default handler for $op",
+                    )
+                }
+            },
+        )
+        return com.suarez.coder.execution.VpsFirstExecutionSeam(vpsEnabled, hot, ghSeam)
+    }
+
+    /** VPS-First yönlendirme: WorkspaceExecutionSeam üzerinden önce sıcak VPS denenir; erişilemezse GitHub Actions'a düşülür. */
     internal suspend fun ciWait(repo: String, ref: String?, timeoutMinutes: Int): String {
         val gh: suspend (String, String?, Int) -> String =
             ciWaitGithubRunner ?: { r, f, m -> ciWaitGitHub(r, f, m) }
-        if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
-            vpsFirstCiWait(repo, ref)?.let { return it }
-            val t0 = System.currentTimeMillis()
-            val out = gh(repo, ref, timeoutMinutes)
-            return CI_WAIT_GH_FAILOVER_NOTE + " · " + ghElapsed(System.currentTimeMillis() - t0) + "\n" + out
+        val seam = executionSeam { op, req ->
+            if (op != "runBuildAndTest") {
+                com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB, "")
+            } else {
+                val t0 = System.currentTimeMillis()
+                val out = gh(req.repo, req.branch.ifBlank { null }, timeoutMinutes)
+                com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(
+                    true,
+                    com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB,
+                    (if (vpsSelected()) CI_WAIT_GH_FAILOVER_NOTE + " · " else "") + ghElapsed(System.currentTimeMillis() - t0) + "\n" + out,
+                )
+            }
         }
-        val t0 = System.currentTimeMillis()
-        return ghElapsed(System.currentTimeMillis() - t0) + "\n" + gh(repo, ref, timeoutMinutes)
+        val res = seam.runBuildAndTest(com.suarez.coder.execution.WorkspaceExecutionSeam.ExecRequest(repo = repo, branch = ref ?: ""))
+        if (res.backend == com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_VPS && res.report.startsWith("VPS_FAIL::")) {
+            throw ToolException(res.report.removePrefix("VPS_FAIL::"))
+        }
+        return res.report
     }
+
+    private suspend fun vpsFirstCiWaitOrUnreachable(repo: String, ref: String?): String? =
+        try {
+            vpsFirstCiWait(repo, ref)
+        } catch (e: ToolException) {
+            "VPS_FAIL::" + (e.message ?: "VPS derlemesi başarısız")
+        }
 
     /**
      * ci_wait'in VPS ayağı: sıcak VPS'te `./gradlew testDebugUnitTest --daemon` çalıştırır.
@@ -985,10 +1182,10 @@ class ToolRegistry(private val settings: Settings) {
     }
 
     /** VPS seçili mi ve adresi dolu mu? */
-    private fun vpsSelected(): Boolean = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+    internal fun vpsSelected(): Boolean = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
 
     /** Yeni HotSandboxBackend; testlerde sandboxHttpFactory kullanılır. */
-    private fun hotBackend(): com.suarez.coder.execution.HotSandboxBackend =
+    internal fun hotBackend(): com.suarez.coder.execution.HotSandboxBackend =
         com.suarez.coder.execution.HotSandboxBackend(
             settings.sandboxUrl, settings.sandboxToken,
             sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
@@ -1025,24 +1222,44 @@ class ToolRegistry(private val settings: Settings) {
         return "[VPS Sandbox · " + (res.elapsedMs ?: 0) + "ms]\n" + res.output
     }
 
-    /** VPS öncelikli statik denetim; VPS yoksa GitHub Actions quick iş akışına düşer. */
+    /** VPS öncelikli statik denetim; WorkspaceExecutionSeam üzerinden VPS → GitHub Actions'a düşer. */
     internal suspend fun lint(repo: String, ref: String?, command: String?, timeoutMinutes: Int): String {
         val args = JSONObject().put("command", command ?: "").put("repo", repo).put("ref", ref ?: "").toString()
-        vpsFirstJob("lint", args)?.let { return it }
-        val dispatched = runCatching { github.dispatchWorkflow(repo, "coder-quick.yml", ref, null) }.getOrElse {
-            throw ToolException("VPS erişilemedi ve GitHub Actions lint iş akışı başlatılamadı: ${it.message}")
+        var dispatchError: Throwable? = null
+        val seam = executionSeam { _, req ->
+            val dispatched = runCatching { github.dispatchWorkflow(req.repo, "coder-quick.yml", req.branch.ifBlank { null }, null) }
+                .getOrElse { e -> dispatchError = e; return@executionSeam com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB, "") }
+            com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(
+                true,
+                com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB,
+                "[GitHub Actions · VPS erişilemedi]\n" + dispatched + "\n" + ciWaitGitHub(req.repo, req.branch.ifBlank { null }, timeoutMinutes),
+            )
         }
-        return "[GitHub Actions · VPS erişilemedi]\n" + dispatched + "\n" + ciWaitGitHub(repo, ref, timeoutMinutes)
+        val res = seam.runQuickCheck(com.suarez.coder.execution.WorkspaceExecutionSeam.ExecRequest(repo = repo, branch = ref ?: "", command = args))
+        if (!res.ok) {
+            throw ToolException("VPS erişilemedi ve GitHub Actions lint iş akışı başlatılamadı: ${dispatchError?.message ?: res.report}")
+        }
+        return res.report
     }
 
-    /** Release APK: önce sıcak VPS, yoksa GitHub Actions build.yml. */
+    /** Release APK: WorkspaceExecutionSeam üzerinden önce sıcak VPS, yoksa GitHub Actions build.yml. */
     internal suspend fun buildApk(repo: String, ref: String?, branch: String?): String {
         val b = branch ?: ref ?: github.defaultBranch(repo)
-        vpsFirstApk(repo, b)?.let { return it }
-        val dispatched = runCatching { github.dispatchWorkflow(repo, "build.yml", b, null) }.getOrElse {
-            throw ToolException("VPS erişilemedi ve GitHub Actions derlemesi başlatılamadı: ${it.message}")
+        var dispatchError: Throwable? = null
+        val seam = executionSeam { _, req ->
+            val dispatched = runCatching { github.dispatchWorkflow(req.repo, "build.yml", req.branch, null) }
+                .getOrElse { e -> dispatchError = e; return@executionSeam com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(false, com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB, "") }
+            com.suarez.coder.execution.WorkspaceExecutionSeam.ExecResult(
+                true,
+                com.suarez.coder.execution.WorkspaceExecutionSeam.BACKEND_GITHUB,
+                "[GitHub Actions · VPS erişilemedi]\n" + dispatched,
+            )
         }
-        return "[GitHub Actions · VPS erişilemedi]\n" + dispatched
+        val res = seam.buildApk(repo, b)
+        if (!res.ok) {
+            throw ToolException("VPS erişilemedi ve GitHub Actions derlemesi başlatılamadı: ${dispatchError?.message ?: res.report}")
+        }
+        return res.report
     }
 
     private suspend fun ciWaitGitHub(repo: String, ref: String?, timeoutMinutes: Int): String {

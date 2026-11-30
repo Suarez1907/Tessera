@@ -20,7 +20,13 @@ data class McpToolInfo(
     val write: Boolean = false,
 )
 
-data class McpHttpResult(val code: Int, val body: String, val contentType: String? = null, val location: String? = null)
+data class McpHttpResult(
+    val code: Int,
+    val body: String,
+    val contentType: String? = null,
+    val location: String? = null,
+    val sessionId: String? = null,
+)
 
 fun interface McpTransport {
     suspend fun exchange(url: String, body: String, headers: Map<String, String>, accept: String): McpHttpResult
@@ -85,10 +91,15 @@ object McpJson {
  * [follow] drops Authorization when the host changes after a 302.
  */
 class McpClient(private val transport: McpTransport) {
+    private val sessions = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     suspend fun initialize(server: McpServerConfig): String {
         val params = JSONObject().put("protocolVersion", "2024-11-05").put("capabilities", JSONObject())
             .put("clientInfo", JSONObject().put("name", "coder").put("version", "4"))
-        return rpc(server, "initialize", params, 1)
+        val res = rpc(server, "initialize", params, 1)
+        // Best-effort initialized notification per MCP Streamable HTTP spec
+        runCatching { rpc(server, "notifications/initialized", null, null) }
+        return res
     }
 
     suspend fun listTools(server: McpServerConfig): List<McpToolInfo> {
@@ -96,19 +107,30 @@ class McpClient(private val transport: McpTransport) {
         return McpJson.parseToolsList(raw).map { it.copy(server = server.name) }
     }
 
+    /** Full Streamable HTTP discovery: initialize + initialized notification + tools/list. */
+    suspend fun discoverTools(server: McpServerConfig): List<McpToolInfo> {
+        initialize(server)
+        return listTools(server)
+    }
+
     suspend fun callTool(server: McpServerConfig, tool: String, arguments: JSONObject): String {
         val params = JSONObject().put("name", tool).put("arguments", arguments)
         return McpJson.parseToolResult(rpc(server, "tools/call", params, 3))
     }
 
-    private suspend fun rpc(server: McpServerConfig, method: String, params: JSONObject, id: Int): String {
-        val body = McpJson.request(method, params, id)
+    private suspend fun rpc(server: McpServerConfig, method: String, params: JSONObject?, id: Int?): String {
+        val body = if (id != null) {
+            McpJson.request(method, params, id)
+        } else {
+            JSONObject().put("jsonrpc", "2.0").put("method", method).toString()
+        }
         val accept = "application/json, text/event-stream"
         var url = server.endpointUrl
         var headers = headers(server, keepAuth = true)
         var hops = 0
         while (true) {
             val res = transport.exchange(url, body, headers, accept)
+            res.sessionId?.takeIf { it.isNotBlank() }?.let { sessions[server.name] = it }
             val next = res.location?.takeIf { res.code in 300..399 } ?: return res.body
             if (++hops > 5) return res.body
             val resolved = java.net.URI(url).resolve(next).toString()
@@ -122,6 +144,7 @@ class McpClient(private val transport: McpTransport) {
         val h = LinkedHashMap<String, String>()
         h["Content-Type"] = "application/json"
         h["Accept"] = "application/json, text/event-stream"
+        sessions[server.name]?.let { h["Mcp-Session-Id"] = it }
         if (keepAuth) server.authHeader?.takeIf { it.isNotBlank() }?.let { h["Authorization"] = it }
         return h
     }
@@ -133,5 +156,5 @@ fun defaultMcpTransport(): McpTransport = McpTransport { url, body, headers, acc
     headers.forEach { (k, v) -> b.header(k, v) }
     b.header("Accept", accept)
     val r = com.suarez.coder.llm.Http.execute(b.build(), client)
-    McpHttpResult(r.code, r.body, r.contentType, r.location)
+    McpHttpResult(r.code, r.body, r.contentType, r.location, r.mcpSessionId)
 }

@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Hot sandbox. FastAPI + uvicorn, Bearer token, workspace & repo cache.
+"""Hot sandbox. FastAPI + uvicorn, Bearer token, persistent git worktree & LSP checks.
 
-GET  /health
-POST /v1/jobs
-GET  /v1/jobs/{id}/stream
-GET  /v1/jobs/{id}/artifacts/{name}
-POST /v1/search
-POST /v1/symbols
-POST /v1/apk
-POST /v1/warm
+GET    /health
+POST   /v1/jobs
+GET    /v1/jobs/{id}/stream
+GET    /v1/jobs/{id}/artifacts/{name}
+POST   /v1/search
+POST   /v1/symbols
+POST   /v1/apk
+POST   /v1/warm
+POST   /v1/worktree
+DELETE /v1/worktree/{worktree_id}
+POST   /v1/lsp/check
 
 The container is the isolation boundary. GRADLE_USER_HOME stays on a volume so the
-Gradle daemon outlives a single job.
+Gradle daemon outlives a single job. Persistent worktrees preserve incremental build caches.
 """
 import json
 import os
@@ -31,14 +34,18 @@ HOST = os.environ.get("SANDBOX_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SANDBOX_PORT", "8787"))
 JOB_TTL_SEC = int(os.environ.get("SANDBOX_JOB_TTL_SEC", "3600"))
 REPOS_DIR = os.path.join(WORK, "_repos")
+WORKTREES_DIR = os.path.join(WORK, "_worktrees")
 os.makedirs(WORK, exist_ok=True)
 os.makedirs(REPOS_DIR, exist_ok=True)
+os.makedirs(WORKTREES_DIR, exist_ok=True)
 os.makedirs(os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home"), exist_ok=True)
 
 JOBS = {}
+WORKTREES = {}
 LOCK = threading.Lock()
 REPO_LOCK = threading.Lock()
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+WT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 app = FastAPI()
 
 
@@ -122,6 +129,52 @@ def _materialize_files(workspace: str, files: dict | None) -> None:
             handle.write(str(content))
 
 
+def ensure_worktree(repo: str, branch: str, worktree_id: str) -> str | None:
+    if not worktree_id or not WT_RE.match(worktree_id):
+        return None
+    wt_path = os.path.join(WORKTREES_DIR, worktree_id)
+    cached = sync_repo_cache(repo, branch)
+    if not cached or not os.path.isdir(os.path.join(cached, ".git")):
+        os.makedirs(wt_path, exist_ok=True)
+        if cached and os.path.isdir(cached):
+            shutil.copytree(cached, wt_path, dirs_exist_ok=True)
+        with REPO_LOCK:
+            WORKTREES[worktree_id] = {"repo": repo, "branch": branch, "path": wt_path, "created": time.time()}
+        return wt_path
+    with REPO_LOCK:
+        if os.path.isdir(os.path.join(wt_path, ".git")) or os.path.isfile(os.path.join(wt_path, ".git")):
+            subprocess.run(["git", "-C", wt_path, "reset", "--hard"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            if branch:
+                subprocess.run(["git", "-C", wt_path, "checkout", "-f", "FETCH_HEAD"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        else:
+            os.makedirs(os.path.dirname(wt_path), exist_ok=True)
+            res = subprocess.run(
+                ["git", "-C", cached, "worktree", "add", "--detach", "--force", wt_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=60,
+                check=False,
+            )
+            if res.returncode != 0:
+                shutil.copytree(cached, wt_path, dirs_exist_ok=True)
+        WORKTREES[worktree_id] = {"repo": repo, "branch": branch, "path": wt_path, "created": time.time()}
+    return wt_path
+
+
+def destroy_worktree(worktree_id: str) -> bool:
+    if not worktree_id or not WT_RE.match(worktree_id):
+        return False
+    wt_path = os.path.join(WORKTREES_DIR, worktree_id)
+    with REPO_LOCK:
+        meta = WORKTREES.pop(worktree_id, None)
+        if meta:
+            repo_cache = _repo_dir(meta["repo"])
+            if os.path.isdir(os.path.join(repo_cache, ".git")):
+                subprocess.run(["git", "-C", repo_cache, "worktree", "remove", "--force", wt_path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    shutil.rmtree(wt_path, ignore_errors=True)
+    return True
+
+
 def _tail_log(job_id: str, limit: int = 8000) -> str:
     log_path = os.path.join(WORK, job_id, "job.log")
     if not os.path.isfile(log_path):
@@ -130,17 +183,27 @@ def _tail_log(job_id: str, limit: int = 8000) -> str:
         return handle.read()[-limit:]
 
 
-def run_job(job_id: str, command: str, repo: str = "", branch: str = "", files: dict | None = None) -> None:
-    workspace = os.path.join(WORK, job_id)
-    os.makedirs(workspace, exist_ok=True)
-    log_path = os.path.join(workspace, "job.log")
+def run_job(
+    job_id: str,
+    command: str,
+    repo: str = "",
+    branch: str = "",
+    files: dict | None = None,
+    worktree_id: str = "",
+) -> None:
+    job_dir = os.path.join(WORK, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+    log_path = os.path.join(job_dir, "job.log")
     with LOCK:
         JOBS[job_id]["status"] = "running"
         done_event = JOBS[job_id]["done"]
     try:
-        cached = sync_repo_cache(repo, branch)
-        if cached and os.path.isdir(cached):
-            shutil.copytree(cached, workspace, dirs_exist_ok=True)
+        workspace = ensure_worktree(repo, branch, worktree_id) if (repo and worktree_id) else None
+        if not workspace:
+            workspace = job_dir
+            cached = sync_repo_cache(repo, branch)
+            if cached and os.path.isdir(cached):
+                shutil.copytree(cached, workspace, dirs_exist_ok=True)
         _materialize_files(workspace, files)
         with open(log_path, "w", encoding="utf-8") as log:
             proc = subprocess.run(
@@ -172,12 +235,13 @@ def _start_job(payload: dict, default_command: str = "echo sandbox") -> tuple[st
     command = str(payload.get("command") or default_command)
     repo = str(payload.get("repo") or "").strip()
     branch = str(payload.get("branch") or "").strip()
+    worktree_id = str(payload.get("worktree_id") or "").strip()
     files = payload.get("files") if isinstance(payload.get("files"), dict) else None
     job_id = uuid.uuid4().hex[:12]
     done_event = threading.Event()
     with LOCK:
         JOBS[job_id] = {"status": "queued", "code": None, "at": time.time(), "done": done_event}
-    threading.Thread(target=run_job, args=(job_id, command, repo, branch, files), daemon=True).start()
+    threading.Thread(target=run_job, args=(job_id, command, repo, branch, files, worktree_id), daemon=True).start()
     if payload.get("wait") is True:
         wait_sec = min(float(payload.get("wait_timeout_sec") or 170), 1800.0)
         done_event.wait(timeout=wait_sec)
@@ -302,8 +366,125 @@ def warm_repo(payload: dict, authorization: str | None = Header(default=None)):
     require_token(authorization)
     repo = str(payload.get("repo") or "").strip()
     branch = str(payload.get("branch") or "").strip()
-    ok = bool(sync_repo_cache(repo, branch)) if repo else True
-    return {"ok": ok, "repo": repo}
+    root = sync_repo_cache(repo, branch) if repo else None
+    ok = bool(root) if repo else True
+    gradle_warmed = False
+    if root and os.path.isfile(os.path.join(root, "gradlew")):
+        # Non-blocking warmup keeps the Gradle daemon resident for low-latency compile checks.
+        def _warm_gradle():
+            subprocess.run(
+                ["sh", "-c", "chmod +x gradlew && ./gradlew --status || ./gradlew --version"],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=45,
+                check=False,
+                env={**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")},
+            )
+        threading.Thread(target=_warm_gradle, daemon=True).start()
+        gradle_warmed = True
+    return {"ok": ok, "repo": repo, "gradle_warmed": gradle_warmed}
+
+
+@app.post("/v1/worktree")
+def create_worktree(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    worktree_id = str(payload.get("worktree_id") or uuid.uuid4().hex[:10]).strip()
+    path = ensure_worktree(repo, branch, worktree_id)
+    if not path:
+        raise HTTPException(status_code=400, detail="invalid worktree request")
+    return {"ok": True, "worktree_id": worktree_id, "path": path, "branch": branch}
+
+
+@app.delete("/v1/worktree/{worktree_id}")
+def delete_worktree(worktree_id: str, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    return {"ok": destroy_worktree(worktree_id), "worktree_id": worktree_id}
+
+
+def _parse_diagnostics(raw: str) -> list[dict]:
+    diags = []
+    kt_re = re.compile(r"^[ew]:\s*(?:file://)?([^\s:]+):(\d+)(?::\d+)?\s+(.+)$")
+    py_re = re.compile(r'File\s+"([^"]+)",\s+line\s+(\d+)')
+    ts_re = re.compile(r"^([^\s(]+)\((\d+),\d+\):\s*(error|warning)\s+TS\d+:\s*(.+)$")
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m = kt_re.match(s)
+        if m:
+            sev = "warning" if s.startswith("w:") else "error"
+            diags.append({"path": m.group(1), "line": int(m.group(2)), "message": m.group(3), "severity": sev})
+            continue
+        m = ts_re.match(s)
+        if m:
+            diags.append({"path": m.group(1), "line": int(m.group(2)), "message": m.group(4), "severity": m.group(3)})
+            continue
+        if "SyntaxError:" in s or "IndentationError:" in s:
+            diags.append({"path": "", "line": 1, "message": s, "severity": "error"})
+            continue
+        m = py_re.search(s)
+        if m and ("SyntaxError" in raw or "IndentationError" in raw):
+            diags.append({"path": m.group(1), "line": int(m.group(2)), "message": s, "severity": "error"})
+    return diags[:40]
+
+
+@app.post("/v1/lsp/check")
+def lsp_check(payload: dict, authorization: str | None = Header(default=None)):
+    """Edit-time compiler/static check over ephemeral/persistent worktree without waiting for GitHub CI."""
+    require_token(authorization)
+    t0 = time.time()
+    repo = str(payload.get("repo") or "").strip()
+    branch = str(payload.get("branch") or "").strip()
+    worktree_id = str(payload.get("worktree_id") or "").strip()
+    files = payload.get("files") if isinstance(payload.get("files"), dict) else {}
+    ephemeral = False
+    if worktree_id:
+        workspace = ensure_worktree(repo, branch, worktree_id)
+    else:
+        ephemeral = True
+        temp_id = "lsp-" + uuid.uuid4().hex[:10]
+        workspace = ensure_worktree(repo, branch, temp_id)
+        worktree_id = temp_id
+    if not workspace:
+        workspace = os.path.join(WORK, "lsp-" + uuid.uuid4().hex[:10])
+        os.makedirs(workspace, exist_ok=True)
+        ephemeral = True
+    try:
+        _materialize_files(workspace, files)
+        exts = {os.path.splitext(p)[1].lower() for p in files.keys()}
+        tool = "none"
+        raw_out = ""
+        ok = True
+        env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
+        if os.path.isfile(os.path.join(workspace, "gradlew")) and exts & {".kt", ".kts", ".java"}:
+            tool = "gradle-compile"
+            cmd = ["sh", "-c", "chmod +x gradlew && ./gradlew compileDebugKotlin compileDebugUnitTestKotlin --daemon --offline || ./gradlew compileDebugKotlin compileDebugUnitTestKotlin --daemon"]
+            proc = subprocess.run(cmd, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120, check=False, env=env)
+            raw_out = proc.stdout[-8000:]
+            ok = proc.returncode == 0
+        elif exts & {".py"}:
+            tool = "py_compile"
+            py_files = [p.lstrip("/") for p in files.keys() if p.lower().endswith(".py")]
+            cmd = ["python3", "-m", "py_compile", *py_files]
+            proc = subprocess.run(cmd, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20, check=False)
+            raw_out = proc.stdout[-8000:]
+            ok = proc.returncode == 0
+        elif os.path.isfile(os.path.join(workspace, "tsconfig.json")) and exts & {".ts", ".tsx", ".js", ".jsx"}:
+            tool = "tsc"
+            proc = subprocess.run(["npx", "--no-install", "tsc", "--noEmit"], cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=45, check=False)
+            raw_out = proc.stdout[-8000:]
+            ok = proc.returncode == 0
+        diagnostics = _parse_diagnostics(raw_out)
+        if any(d["severity"] == "error" for d in diagnostics):
+            ok = False
+        elapsed_ms = int((time.time() - t0) * 1000)
+        return {"ok": ok, "tool": tool, "elapsed_ms": elapsed_ms, "diagnostics": diagnostics, "raw": raw_out}
+    finally:
+        if ephemeral:
+            destroy_worktree(worktree_id)
 
 
 @app.get("/v1/jobs/{job_id}/artifacts/{name}")

@@ -192,7 +192,9 @@ class WeeklyCycle(
             agent.escalationRef() ?: agent.editorRef(), "evolution", PromptEvolver.SYSTEM, emptyList(), silentUi, useCache = false, maxOut = 1_500, thinking = "medium")
         val cost = tmp.filterIsInstance<com.suarez.coder.llm.ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
         store.markSeen(listOf("prompt:$section:" + (System.currentTimeMillis() / (7 * 86_400_000L))))
-        val text = PromptEvolver.clean(section, reply.text, current) ?: return "İstem evrimi: önerilen metin kuralları korumadı, atlandı.".also { store.addLog(EvoTier.POLICY, it, cost) }
+        val text = PromptEvolver.clean(section, reply.text, current)
+            ?.takeIf { EvolutionBenchmarkGate.evaluatePromptSection(section, current, it, traces).approved }
+            ?: return "İstem evrimi: önerilen metin kuralları/benchmarkı korumadı, atlandı.".also { store.addLog(EvoTier.POLICY, it, cost) }
         store.addLog(EvoTier.POLICY, "İstem evrimi önerisi hazırlandı: ${com.suarez.coder.agent.PromptSections.label(section)}", cost)
         return if (store.queue(Experiment.prompt(section, text, "istem evrimi"))) "İstem evrimi: ${com.suarez.coder.agent.PromptSections.label(section)} için yeni metin sınava alındı." else null
     }

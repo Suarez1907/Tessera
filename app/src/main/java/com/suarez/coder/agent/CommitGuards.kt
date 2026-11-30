@@ -78,6 +78,9 @@ internal class CommitGuards(private val agent: Agent) {
         throw com.suarez.coder.tools.ToolException(text)
     }
 
+    internal suspend fun invariantsForRepo(repo: String, branch: String): List<com.suarez.coder.proof.InvariantMiner.Invariant> =
+        invariantsFor(repo, branch)
+
     private suspend fun invariantsFor(repo: String, branch: String): List<com.suarez.coder.proof.InvariantMiner.Invariant> {
         val key = "${repo.lowercase()}@${branch.ifBlank { "-" }}"
         invariantCache[key]?.let { return it }
@@ -258,9 +261,30 @@ internal class CommitGuards(private val agent: Agent) {
                     com.suarez.coder.execution.GitHubActionsBackend(),
                     wakeUrl = settings.sandboxWakeUrl,
                 )
-                QuickCheck(tools.github, runner) { rp, id -> tools.ciErrors(rp, id) }
-                    .checkVps(hot, repo, branch, code, selected)
-                    ?.also { agent.span(Span.CLOUD, "hızlı ön kontrol", t0, ok = it.ok) }
+                val qc = QuickCheck(tools.github, runner) { rp, id -> tools.ciErrors(rp, id) }
+                var vpsRes = qc.checkVps(hot, repo, branch, code, selected)
+                if (vpsRes != null && !vpsRes.ok && code.size >= 2) {
+                    val failSig = vpsRes.report.lineSequence()
+                        .firstOrNull { l -> l.contains("error:", true) || l.contains("e: file:", true) || l.contains("FAILED", true) }
+                        .orEmpty().take(120)
+                    val delta = com.suarez.coder.debug.DeltaDebugger.minimize(
+                        items = code,
+                        maxProbes = 8,
+                        maxDurationMs = 30_000L,
+                    ) { subset ->
+                        val sub = qc.checkVps(hot, repo, branch, subset, selected) ?: return@minimize com.suarez.coder.debug.DeltaDebugger.OracleResult.UNRESOLVED_COMPILE_ERROR
+                        when {
+                            sub.ok -> com.suarez.coder.debug.DeltaDebugger.OracleResult.PASS
+                            failSig.isNotBlank() && sub.report.contains(failSig, ignoreCase = true) -> com.suarez.coder.debug.DeltaDebugger.OracleResult.FAIL_SAME_SIGNATURE
+                            sub.report.contains("Unresolved reference", ignoreCase = true) -> com.suarez.coder.debug.DeltaDebugger.OracleResult.UNRESOLVED_COMPILE_ERROR
+                            else -> com.suarez.coder.debug.DeltaDebugger.OracleResult.FAIL_SAME_SIGNATURE
+                        }
+                    }
+                    if (delta.minimalItems.size < code.size) {
+                        vpsRes = QuickCheck.Result(false, vpsRes.report + "\n" + delta.formatBanner { it.first })
+                    }
+                }
+                vpsRes?.also { agent.span(Span.CLOUD, "hızlı ön kontrol", t0, ok = it.ok) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { null } finally { agent.liveUi?.status(null) }
             if (r != null) { finish(r); return }
             // FAILOVER: VPS uyandırılamadı/erişilemedi → GitHub Actions akışına düş

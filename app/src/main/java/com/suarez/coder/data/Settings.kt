@@ -273,6 +273,16 @@ class Settings(context: Context) {
         get() = bool("tier0_repair_hook", true)
         set(v) = putBool("tier0_repair_hook", v)
 
+    /** Kapalı döngü cihaz çökme onarımı: tekrar eden çökmeyi açılışta otomatik teşhis etsin mi. */
+    var autoCrashRepair: Boolean
+        get() = bool("auto_crash_repair", false)
+        set(v) = putBool("auto_crash_repair", v)
+
+    /** Tembel araç şeması yükleme: ikincil/MCP araç şemalarını discover_tools ile talep anında aç. */
+    var lazyToolSchemas: Boolean
+        get() = bool("lazy_tool_schemas", true)
+        set(v) = putBool("lazy_tool_schemas", v)
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

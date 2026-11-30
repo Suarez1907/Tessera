@@ -1,0 +1,348 @@
+package com.suarez.coder
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.suarez.coder.agent.Agent
+import com.suarez.coder.agent.AgentUi
+import com.suarez.coder.bots.BotMission
+import com.suarez.coder.bots.BotMissionStatus
+import com.suarez.coder.bots.BotProfile
+import com.suarez.coder.bots.BotProfileStore
+import com.suarez.coder.bots.BotQueueStore
+import com.suarez.coder.bots.BotRunnerPool
+import com.suarez.coder.cache.MerkleAstCache
+import com.suarez.coder.data.SessionStore
+import com.suarez.coder.data.Settings
+import com.suarez.coder.evolution.EvolutionBenchmarkGate
+import com.suarez.coder.evolution.SessionTrace
+import com.suarez.coder.execution.ExecutionBackend
+import com.suarez.coder.execution.ExecResult
+import com.suarez.coder.execution.HotSandboxBackend
+import com.suarez.coder.execution.SandboxHttp
+import com.suarez.coder.execution.SandboxResponse
+import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.ToolCall
+import com.suarez.coder.mcp.McpClient
+import com.suarez.coder.mcp.McpHttpResult
+import com.suarez.coder.mcp.McpServerConfig
+import com.suarez.coder.mcp.McpTransport
+import com.suarez.coder.qa.CrashLoopRecorder
+import com.suarez.coder.reflex.ReflexCompiler
+import com.suarez.coder.security.ArchitecturalImmunity
+import com.suarez.coder.tools.GitHub
+import com.suarez.coder.tools.ToolException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.Base64
+import java.util.Collections
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AdvancedUpgradesRegressionTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val savedApi = GitHub.API
+    private lateinit var server: MockWebServer
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        GitHub.API = server.url("/").toString().trimEnd('/')
+        GitHub.ReadCache.clear()
+    }
+
+    @After
+    fun tearDown() {
+        GitHub.API = savedApi
+        server.shutdown()
+    }
+
+    private fun freshSettings(): Settings {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        return Settings(ctx).apply {
+            githubToken = "gh-tok"
+            geminiKey = ""
+            openrouterKey = ""
+            deepseekKey = ""
+            anthropicKey = ""
+            qwenKey = ""
+            smartRouting = false
+            pipelining = false
+            turn0Pack = false
+            quickCheck = false
+            selfReview = false
+            checkpoints = false
+            supplyChainCheck = false
+            differentialVerifyEnabled = false
+            architecturalImmunityEnabled = false
+            executionBackend = "github"
+            sandboxUrl = ""
+        }
+    }
+
+    @Test
+    fun merkleAstCachePersistsAcrossDiskSaveAndLoad() {
+        val file = File(tmp.root, "merkle_ast_cache.json")
+        val c1 = MerkleAstCache()
+        val before = "fun greet(name: String): String { return name }"
+        val after = "fun greet(name: String): String { return name.trim() }"
+        c1.recordVerified(before, after)
+        c1.recordVerified(before, after)
+        c1.save(file)
+
+        val c2 = MerkleAstCache()
+        c2.load(file)
+        assertEquals(1, c2.size())
+        val adapted = c2.tryAdapt("Foo.kt", "fun format(title: String): String { return title }")
+        assertTrue(adapted.hit && adapted.applied)
+        assertEquals("fun format(title: String): String { return title.trim() }", adapted.adaptedCode)
+    }
+
+    @Test
+    fun zeroCostReflexPreflightCommitsWithoutAnyModelKey() = runBlocking {
+        val filesDir = tmp.newFolder("agent-reflex")
+        val settings = freshSettings().apply { contextRepo = "me/app" }
+        val reflex = ReflexCompiler.ReflexProgram(
+            id = "rx-version",
+            name = "Version Patch",
+            intentMatchers = listOf("update version to (?<ver>[0-9.]+)"),
+            requiredParams = listOf("ver"),
+            operations = listOf(
+                ReflexCompiler.ReflexOp(
+                    kind = ReflexCompiler.OpKind.INSERT_AFTER_ANCHOR,
+                    targetPath = "app/config.txt",
+                    anchorOrPattern = "version=1.0",
+                    payloadTemplate = "release={{ver}}",
+                ),
+            ),
+            status = ReflexCompiler.Status.ACTIVE,
+        )
+        ReflexCompiler.saveCatalog(File(filesDir, "evolution/reflexes.json"), listOf(reflex))
+
+        // Mock GitHub readForEdit (raw) + commitFiles (GET ref -> GET commit -> POST tree -> POST commit -> PATCH ref)
+        val commitPaths = Collections.synchronizedList(ArrayList<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    request.method == "GET" && p.contains("/contents/app/config.txt") ->
+                        MockResponse().setResponseCode(200).setBody("version=1.0\n")
+                    request.method == "GET" && p.endsWith("/repos/me/app") ->
+                        MockResponse().setResponseCode(200).setBody("""{"default_branch":"main"}""")
+                    request.method == "GET" && p.contains("/git/ref/heads/") ->
+                        MockResponse().setResponseCode(200).setBody("""{"object":{"sha":"sha-head"}}""")
+                    request.method == "GET" && p.contains("/git/commits/") ->
+                        MockResponse().setResponseCode(200).setBody("""{"tree":{"sha":"sha-tree"}}""")
+                    request.method == "POST" && p.contains("/git/blobs") ->
+                        MockResponse().setResponseCode(201).setBody("""{"sha":"sha-blob"}""")
+                    request.method == "POST" && p.contains("/git/trees") ->
+                        MockResponse().setResponseCode(201).setBody("""{"sha":"sha-tree2"}""")
+                    request.method == "POST" && p.contains("/git/commits") ->
+                        MockResponse().setResponseCode(201).setBody("""{"sha":"sha-new-commit"}""")
+                    request.method == "PATCH" && p.contains("/git/refs/heads/") -> {
+                        commitPaths += p
+                        MockResponse().setResponseCode(200).setBody("""{"object":{"sha":"sha-new-commit"}}""")
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("{}")
+                }
+            }
+        }
+
+        settings.contextRepo = "me/app"
+        settings.contextRef = "feat/x"
+        val agent = Agent(settings, filesDir)
+        val history = mutableListOf<ChatMessage>(ChatMessage.User("update version to 2.5"))
+        val ui = object : AgentUi {
+            override fun update() = Unit
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = true
+        }
+        agent.run(history, ui)
+
+        assertTrue(commitPaths.isNotEmpty())
+        assertTrue(history.filterIsInstance<ChatMessage.Assistant>().any { it.text.contains("$0.0000") && it.text.contains("Version Patch") })
+    }
+
+    @Test
+    fun vpsWorktreeAndLspDiagnosticsEndpointsWorkCleanly() = runBlocking {
+        val seen = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+        val http = SandboxHttp { method, url, _, body, _ ->
+            seen += method to url
+            when {
+                url.endsWith("/health") -> SandboxResponse(200, """{"ok":true}""", 2)
+                url.endsWith("/v1/worktree") -> SandboxResponse(200, """{"ok":true,"worktree_id":"wt1"}""", 5)
+                url.contains("/v1/worktree/") && method == "DELETE" -> SandboxResponse(200, """{"ok":true}""", 3)
+                url.endsWith("/v1/lsp/check") -> SandboxResponse(
+                    200,
+                    """{"ok":false,"tool":"gradle-compile","elapsed_ms":42,"diagnostics":[{"path":"A.kt","line":12,"message":"Unresolved reference: foo","severity":"error"}]}""",
+                    42,
+                )
+                else -> SandboxResponse(404, "{}")
+            }
+        }
+        val fallback = object : ExecutionBackend {
+            override val id = "github"
+            override suspend fun runBuildAndTest(repo: String, branch: String, command: String) = ExecResult("github", true, "gh")
+            override suspend fun runCloudTool(tool: String, scriptPath: String, outputDir: String) = ExecResult("github", true, "gh")
+            override suspend fun captureVisualSnapshots(repo: String, branch: String) = ExecResult("github", true, "gh")
+        }
+        val hot = HotSandboxBackend("https://sandbox.example", "tok", http, fallback, wakeUrl = "")
+        val wt = hot.createWorktree("me/app", "main", "wt1")
+        assertNotNull(wt)
+        assertTrue(wt!!.ok)
+
+        val diag = hot.checkDiagnostics("me/app", "main", mapOf("A.kt" to "fun x() = foo()"), worktreeId = "wt1")
+        assertNotNull(diag)
+        assertFalse(diag!!.ok)
+        assertEquals("gradle-compile", diag.tool)
+        assertEquals(1, diag.diagnostics.size)
+        assertEquals(12, diag.diagnostics.first().line)
+
+        assertTrue(hot.removeWorktree("wt1"))
+        assertTrue(seen.any { it.first == "DELETE" && it.second.endsWith("/v1/worktree/wt1") })
+    }
+
+    @Test
+    fun botRunnerPoolProvisionsAndCleansIsolatedWorktree() = runBlocking {
+        val dir = tmp.newFolder("bot-wt")
+        val qStore = BotQueueStore(File(dir, "q.json"))
+        val pStore = BotProfileStore(File(dir, "p.json"))
+        val sStore = SessionStore(File(dir, "sessions"))
+        pStore.save(BotProfile(id = "b1", name = "Bot1", roleInstruction = "Fix bug", defaultRepo = "me/app", maxSupervisorTurns = 1))
+        val events = Collections.synchronizedList(ArrayList<String>())
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val pool = BotRunnerPool(
+            scope = scope,
+            queueStore = qStore,
+            profileStore = pStore,
+            sessionStore = sStore,
+            worktreeProvisioner = { repo, branch, wtId -> events += "create:$repo@$branch:$wtId" },
+            worktreeCleaner = { wtId -> events += "delete:$wtId" },
+            worker = { _, _, chat -> chat.append(ChatMessage.Assistant("tamamlandı")) },
+        )
+        val m = BotMission(
+            missionId = "mission-123456",
+            botId = "b1",
+            repo = "me/app",
+            branchName = "bot/wt-1",
+            userIdea = "Fix bug",
+            linkedChatId = "chat-1",
+            status = BotMissionStatus.QUEUED,
+        )
+        qStore.enqueue(m)
+        pool.drain()
+        repeat(40) {
+            if (events.size >= 2) return@repeat
+            delay(50)
+        }
+        assertTrue(events.any { it.startsWith("create:me/app@bot/wt-1:bot-") })
+        assertTrue(events.any { it.startsWith("delete:bot-") })
+    }
+
+    @Test
+    fun crashLoopRecorderTracksFingerprintAndLoopLimit() {
+        val dir = tmp.newFolder("crash-qa")
+        CrashLoopRecorder.screen = { "sohbet" }
+        CrashLoopRecorder.repo = { "me/app" }
+        CrashLoopRecorder.version = { "1.0.99" }
+        val ex = IllegalStateException("Crash boom").apply {
+            stackTrace = arrayOf(StackTraceElement("com.suarez.coder.ui.ChatScreenKt", "ChatScreen", "ChatScreen.kt", 142))
+        }
+        CrashLoopRecorder.write(dir, Thread.currentThread(), ex)
+        val rec = CrashLoopRecorder.pending(dir)!!
+        val fp = CrashLoopRecorder.fingerprint(rec)
+        assertTrue(fp.contains("IllegalStateException"))
+        assertTrue(fp.contains("ChatScreen.kt:142"))
+        assertTrue(CrashLoopRecorder.shouldAutoRepair(dir, rec))
+        CrashLoopRecorder.recordRepairAttempt(dir, fp)
+        assertTrue(CrashLoopRecorder.shouldAutoRepair(dir, rec))
+        CrashLoopRecorder.recordRepairAttempt(dir, fp)
+        assertFalse(CrashLoopRecorder.shouldAutoRepair(dir, rec))
+    }
+
+    @Test
+    fun evolutionBenchmarkGateRejectsFalsePositiveImmunityRule() {
+        val goodTrace = SessionTrace(
+            id = "t1", sessionId = "s1", repo = "me/app", at = 100L, request = "ok",
+            modelsUsed = listOf("m"), turnCount = 1, cacheHitPercent = 50, totalCostUsd = 0.01,
+            diffErrorCount = 0, diffErrorSamples = emptyList(), ciFailureCount = 0, ciSignatures = emptyList(),
+            escalations = emptyList(), routing = null, upgradedToArchitect = false, stopped = false,
+            failureWindows = listOf("runCatching { loadConfig() }"),
+        )
+        val badRule = ArchitecturalImmunity.ImmunityRule(
+            id = "r1",
+            triggerPattern = "loadConfig",
+            forbiddenAntiPattern = "runCatching",
+            suggestedFix = "avoid",
+            confidence = 0.9,
+        )
+        val reject = EvolutionBenchmarkGate.evaluateImmunityRule(badRule, listOf(goodTrace))
+        assertFalse(reject.approved)
+        assertEquals(1, reject.falsePositives)
+
+        val failTrace = goodTrace.copy(id = "t2", ciFailureCount = 1, ciSignatures = listOf("GlobalScope.launch"))
+        val goodRule = ArchitecturalImmunity.ImmunityRule(
+            id = "r2",
+            triggerPattern = "GlobalScope",
+            forbiddenAntiPattern = "GlobalScope\\.launch",
+            suggestedFix = "viewModelScope",
+            confidence = 0.85,
+        )
+        val accept = EvolutionBenchmarkGate.evaluateImmunityRule(goodRule, listOf(goodTrace, failTrace))
+        assertTrue(accept.approved)
+        assertEquals(1, accept.caughtFailures)
+    }
+
+    @Test
+    fun mcpSessionIdPropagatesAndLazyToolSchemasExpandOnDemand() = runBlocking {
+        val methodsSeen = ArrayList<Pair<String, String?>>()
+        val transport = McpTransport { _, body, headers, _ ->
+            val m = JSONObject(body).optString("method")
+            methodsSeen += m to headers["Mcp-Session-Id"]
+            when (m) {
+                "initialize" -> McpHttpResult(200, """{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}""", sessionId = "sess-42")
+                "notifications/initialized" -> McpHttpResult(202, "")
+                "tools/list" -> McpHttpResult(200, """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search_issues","description":"Search issues"}]}}""")
+                else -> McpHttpResult(200, """{"jsonrpc":"2.0","id":3,"result":{"content":[{"text":"ok"}]}}""")
+            }
+        }
+        val client = McpClient(transport)
+        val srv = McpServerConfig("gh", "https://mcp.example/rpc", enabled = true)
+        val tools = client.discoverTools(srv)
+        assertEquals(1, tools.size)
+        assertEquals("tools/list", methodsSeen[2].first)
+        assertEquals("sess-42", methodsSeen[2].second)
+
+        val settings = freshSettings().apply { lazyToolSchemas = true }
+        val registry = com.suarez.coder.tools.ToolRegistry(settings)
+        val initialNames = registry.activeSpecs(writer = true).map { it.name }
+        assertTrue("discover_tools" in initialNames)
+        assertFalse("build_apk" in initialNames)
+        assertTrue(registry.compactDeferredCatalog(writer = true).contains("ops("))
+
+        val out = registry.execute(ToolCall("id1", "discover_tools", JSONObject().put("query", "ops")))
+        assertTrue(out.contains("ops"))
+        val expandedNames = registry.activeSpecs(writer = true).map { it.name }
+        assertTrue("build_apk" in expandedNames)
+    }
+}

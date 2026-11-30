@@ -11,6 +11,7 @@ import java.io.StringWriter
 object CrashLoopRecorder {
     const val BANNER = "Önceki oturumda çökme yakalandı"
     const val FIX = "Kök Nedeni Düzelt"
+    const val MAX_AUTO_REPAIR_ATTEMPTS = 2
 
     data class Record(val at: Long, val screen: String, val repo: String, val version: String, val trace: String)
 
@@ -100,8 +101,54 @@ object CrashLoopRecorder {
         return out.distinctBy { "${it.file}:${it.line}:${it.symbol}" }
     }
 
+    fun affectedFiles(record: Record): List<String> =
+        parseCrashTrace(record.trace).map { it.file }.filter { it.isNotBlank() }.distinct()
+
+    fun fingerprint(record: Record): String {
+        val head = record.trace.lineSequence()
+            .firstOrNull { it.contains("Exception") || it.contains("Error") }
+            ?.substringBefore(':')
+            ?.trim()
+            .orEmpty()
+        val top = parseCrashTrace(record.trace).firstOrNull()?.let { "${it.file}:${it.line}" }.orEmpty()
+        return "$head@$top".ifBlank { "unknown" }
+    }
+
+    fun repairAttempts(filesDir: File, fp: String): Int {
+        val f = File(filesDir, "crash-loop/attempts.txt")
+        if (!f.exists()) return 0
+        return runCatching {
+            f.readLines().firstOrNull { it.startsWith("$fp=") }?.substringAfter('=')?.toIntOrNull() ?: 0
+        }.getOrDefault(0)
+    }
+
+    fun recordRepairAttempt(filesDir: File, fp: String): Int {
+        val f = File(filesDir, "crash-loop/attempts.txt")
+        f.parentFile?.mkdirs()
+        val map = LinkedHashMap<String, Int>()
+        if (f.exists()) {
+            runCatching {
+                f.readLines().forEach { line ->
+                    val k = line.substringBefore('=', "")
+                    val v = line.substringAfter('=', "").toIntOrNull()
+                    if (k.isNotBlank() && v != null) map[k] = v
+                }
+            }
+        }
+        val next = (map[fp] ?: 0) + 1
+        map[fp] = next
+        f.writeText(map.entries.joinToString("\n") { "${it.key}=${it.value}" })
+        return next
+    }
+
+    fun shouldAutoRepair(filesDir: File, record: Record): Boolean {
+        if (record.repo.isBlank() || affectedFiles(record).isEmpty()) return false
+        return repairAttempts(filesDir, fingerprint(record)) < MAX_AUTO_REPAIR_ATTEMPTS
+    }
+
     fun prompt(record: Record): String = buildString {
-        append("Önceki oturum çökmesini kök nedeninden düzelt.\n")
+        append("Önceki oturum çökmesini kök nedeninden düzelt ve aynı hatayı yakalayan bir regresyon testi ekle.\n")
+        append("Parmak izi: ").append(fingerprint(record)).append('\n')
         append("Ekran: ").append(record.screen.ifBlank { "?" }).append('\n')
         append("Repo: ").append(record.repo.ifBlank { "?" }).append('\n')
         append("Sürüm: ").append(record.version.ifBlank { "?" }).append('\n')

@@ -80,6 +80,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Depo bazlı hibrit hafıza deposu (app içinde MemoryRuntime ile paylaşılır). */
     var memoryStore: com.suarez.coder.memory.HybridMemoryStore? =
         filesDir?.let { com.suarez.coder.memory.HybridMemoryStore(java.io.File(it, "memory")) }
+    /** Faz 8B — Merkle-AST semantik önbelleği (CI-yeşil yamaları kaydedip $0 tekrar uygular). */
+    val merkleAstCache = com.suarez.coder.cache.MerkleAstCache().also { c ->
+        filesDir?.let { c.load(java.io.File(it, "merkle_ast_cache.json")) }
+    }
+    /** Faz 7A — Refleks kataloğu sağlayıcısı (aktif refleksleri $0 LLM-öncesi çalıştırır). */
+    var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
+    private fun loadReflexCatalog(): List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram> =
+        reflexCatalogProvider?.invoke()
+            ?: filesDir?.let { com.suarez.coder.reflex.ReflexCompiler.loadCatalog(java.io.File(it, "evolution/reflexes.json")) }.orEmpty()
     private val costToGreen = filesDir?.let { com.suarez.coder.evolution.CostToGreenScorer(java.io.File(it, "cost-to-green.json")) }
     private var watchdogProse = false
     val repoMaps = com.suarez.coder.repomap.RepoMapService(tools.github, filesDir)
@@ -123,6 +132,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 runCatching { tools.skills?.invalidate(repo) }
                 com.suarez.coder.skills.SkillSync.notice(paths)?.let { n -> if (!isEvolutionSession) liveHistory?.add(ChatMessage.Notice(n)) }
             }
+        }
+        tools.onCommittedDiffs = { _, _, staged ->
+            var changed = false
+            staged.forEach { (path, before, after) ->
+                if (!isEvolutionSession && before != null && after != null && before != after &&
+                    !path.endsWith(".md", true) && !path.endsWith(".json", true)
+                ) {
+                    merkleAstCache.recordVerified(before, after)
+                    changed = true
+                }
+            }
+            if (changed) filesDir?.let { merkleAstCache.save(java.io.File(it, "merkle_ast_cache.json")) }
         }
     }
 
@@ -1029,6 +1050,104 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Entry point ----
 
+    /**
+     * Faz 7A/8B — Sıfır-maliyetli ön geçiş: ana LLM çağrısından önce aktif Refleks kataloğunu ve
+     * Merkle-AST semantik önbelleğini dener. Kesin eşleşme + tüm önkoşul/kanıt kapıları geçerse
+     * $0.0000 LLM maliyetiyle commit atar; aksi halde sessizce normal LLM döngüsüne devreder.
+     */
+    internal suspend fun tryZeroCostPreflight(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        requestText: String,
+    ): Boolean {
+        val rawRepo = context.repo.takeIf { it.isNotBlank() } ?: return false
+        val repo = tools.normalizeRepo(rawRepo)
+        val activeCatalog = loadReflexCatalog().filter { it.status == com.suarez.coder.reflex.ReflexCompiler.Status.ACTIVE }
+        val mentioned = Regex("[\\w./-]+\\.[A-Za-z0-9]{1,8}").findAll(requestText).map { it.value }.toList()
+        val candidatePaths = (settings.contextFiles + mentioned)
+            .map { it.trim().removePrefix("./") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(5)
+        if (activeCatalog.isEmpty() && (merkleAstCache.size() == 0 || candidatePaths.isEmpty())) return false
+
+        val branch = context.ref?.takeIf { it.isNotBlank() } ?: "coder/reflex-${System.currentTimeMillis() / 1000}"
+        val base = context.ref?.takeIf { it.isNotBlank() }
+        val files = LinkedHashMap<String, String>()
+        val targetPaths = (candidatePaths + activeCatalog.flatMap { p -> p.operations.map { it.targetPath } })
+            .filter { !it.contains("{{") && it.isNotBlank() }
+            .distinct()
+            .take(8)
+        for (p in targetPaths) {
+            runCatching { tools.readForEdit(repo, branch, base, p) }.getOrNull()?.let { files[p] = it }
+        }
+        val invariants = runCatching { guards.invariantsForRepo(repo, branch) }.getOrDefault(emptyList())
+
+        // 1) Declarative Reflex IR execution
+        if (activeCatalog.isNotEmpty()) {
+            val res = com.suarez.coder.reflex.ReflexExecutor.tryExecute(requestText, activeCatalog, files, invariants)
+            if (res.matched && res.succeeded && res.staged.edits().isNotEmpty()) {
+                val edits = res.staged.edits()
+                val staged = edits.map { Triple(it.path, it.before, it.after) }
+                val fc = edits.map { com.suarez.coder.tools.GitHub.FileChange(it.path, it.after, it.after == null) }
+                val msg = "reflex(${res.reflexId ?: "auto"}): ${res.reflexName ?: "zero-cost"}"
+                if (commitZeroCostPatch(history, ui, repo, branch, base, msg, staged, fc, res.statusLine(), "reflex")) {
+                    return true
+                }
+            }
+        }
+
+        // 2) Merkle-AST zero-cost isomorphic adaptation on targeted files
+        if (merkleAstCache.size() > 0 && candidatePaths.isNotEmpty()) {
+            val adapted = ArrayList<Triple<String, String, com.suarez.coder.cache.MerkleAstCache.AdaptResult>>()
+            for (p in candidatePaths) {
+                val before = files[p] ?: continue
+                val res = merkleAstCache.tryAdapt(p, before, invariants)
+                if (res.hit && res.applied && res.adaptedCode != null && res.adaptedCode != before) {
+                    adapted += Triple(p, before, res)
+                }
+            }
+            if (adapted.isNotEmpty()) {
+                val staged = adapted.map { (p, before, r) -> Triple(p, before, r.adaptedCode) }
+                val fc = adapted.map { (p, _, r) -> com.suarez.coder.tools.GitHub.FileChange(p, r.adaptedCode, false) }
+                val banner = adapted.first().third.statusLine()
+                if (commitZeroCostPatch(history, ui, repo, branch, base, "merkle-ast: isomorphic zero-cost patch", staged, fc, banner, "merkle-ast")) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private suspend fun commitZeroCostPatch(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        repo: String,
+        branch: String,
+        base: String?,
+        commitMessage: String,
+        staged: List<Triple<String, String?, String?>>,
+        changes: List<com.suarez.coder.tools.GitHub.FileChange>,
+        banner: String,
+        modelTag: String,
+    ): Boolean {
+        val committed = runCatching {
+            tools.preCommit?.invoke(repo, branch, staged)
+            tools.beforeWrite?.invoke(repo, branch)
+            tools.github.commitFiles(repo, branch, commitMessage, changes, base).also { out ->
+                changes.forEach { if (!it.delete) tools.readGate.markRead(it.path) }
+                val newCount = staged.count { it.first.isNotBlank() && it.second == null && it.third != null }
+                tools.afterCommit?.invoke(repo, out, changes.map { it.path }, newCount)
+                tools.onCommittedDiffs?.invoke(repo, branch, staged)
+                tools.onRepoChanged()
+            }
+        }.getOrNull() ?: return false
+        history += ChatMessage.Notice(banner, committed)
+        history += ChatMessage.Assistant("$banner — ${changes.joinToString { it.path }} ($branch) üzerinde doğrulandı.", model = modelTag)
+        ui.update()
+        return true
+    }
+
     /** [override] forces a route for this request (e.g. the user re-runs it in Architect mode). */
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, override: Route? = null) {
         flexDisabledForRun = false
@@ -1038,6 +1157,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.oscillation.reset()
         tools.antiLoop.reset()
         tools.readGate.reset()
+        tools.resetDiscoveredGroups()
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
         tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
@@ -1061,18 +1181,26 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val request = history.getOrNull(requestIndex) as? ChatMessage.User
             // @-mentions and similar earlier tasks go right after the request (the volatile end, not the cached prefix).
             if (request != null && requestIndex >= 0 && !isEvolutionSession) {
+                tools.unlockToolGroupsForText(request.text)
                 var at = requestIndex + 1
                 requestContext.mentionContext(request.text)?.let { history.add(at++, it); ui.update() }
                 val repoNow = tools.activeRepo()
                 if (settings.similarTasks) similarFor?.let { f -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { f(repoNow, request.text) } }?.let {
                     history.add(at++, ChatMessage.ContextBlock(it, "benzer geçmiş görevler"))
                 }
-                tools.mcpTaskContext().takeIf { it.isNotBlank() }?.let {
-                    history.add(at, ChatMessage.ContextBlock(it, "mcp"))
+                val mcpAndLazy = listOfNotNull(
+                    tools.mcpTaskContext().takeIf { it.isNotBlank() },
+                    tools.compactDeferredCatalog(!settings.architectMode).takeIf { it.isNotBlank() },
+                ).joinToString("\n")
+                if (mcpAndLazy.isNotBlank()) {
+                    history.add(at, ChatMessage.ContextBlock(mcpAndLazy, "mcp/tools"))
                 }
             }
             val mode = if (override == null && !isEvolutionSession) activeMode() else null
             if (mode != null) { runMode(history, ui, mode, request?.text.orEmpty()); return }
+            if (override == null && !isEvolutionSession && request != null && tryZeroCostPreflight(history, ui, request.text)) {
+                return
+            }
             var route: Route? = override
             var auto: com.suarez.coder.context.ContextProvider.Loaded? = null
             var autoPaths: List<String> = emptyList()
@@ -1611,8 +1739,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val stable = stableKind?.let { stableContext(it, history, ui) }
             val prepared = HistoryPruner.prepare(history, settings.keepTurns)
             val compressed = if (settings.forensicDiffEnabled) com.suarez.coder.context.TokenBudgetCompressor.compress(prepared.messages) else prepared.messages
+            val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
             val reply = try {
-                callModel(history, compressed, cur, role, system, specs, ui, maxOut = maxOut, thinking = think, stable = stable)
+                callModel(history, compressed, cur, role, system, stepSpecs, ui, maxOut = maxOut, thinking = think, stable = stable)
             } catch (e: com.suarez.coder.llm.WatchdogCut) {
                 watchdogStrikes++
                 history += ChatMessage.User(com.suarez.coder.llm.MidStreamWatchdog.CONSTRAINT, isHarnessInternal = true)

@@ -7,7 +7,9 @@ ENV GRADLE_USER_HOME=/opt/gradle-home \
     SANDBOX_PORT=8787 \
     PYTHONDONTWRITEBYTECODE=1
 
-RUN pip install --no-cache-dir fastapi uvicorn \
+RUN apt-get update && apt-get install -y --no-install-recommends git ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir fastapi uvicorn \
     && mkdir -p /opt/gradle-home /opt/workspaces
 WORKDIR /opt/sandbox
 COPY hot_sandbox_server.py /opt/sandbox/hot_sandbox_server.py

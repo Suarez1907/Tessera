@@ -42,7 +42,11 @@ class RemDreamWorker(context: Context, params: WorkerParameters) : CoroutineWork
             )
             if (report.immunityCandidates.isNotEmpty()) {
                 val immunity = ArchitecturalImmunity.Store(File(ctx.filesDir, "evolution/immunity_rules.json"))
-                report.immunityCandidates.forEach { immunity.upsert(it) }
+                val allTraces = store.traces()
+                report.immunityCandidates.forEach { candidate ->
+                    val verdict = EvolutionBenchmarkGate.evaluateImmunityRule(candidate, allTraces)
+                    if (verdict.approved) immunity.upsert(candidate)
+                }
             }
             if (report.lessons.isNotEmpty()) {
                 val mesh = MultiRepoMesh(File(ctx.filesDir, "evolution/multi_repo_mesh.json"))

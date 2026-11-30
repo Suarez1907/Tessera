@@ -25,7 +25,7 @@ object Http {
     val JSON = "application/json; charset=utf-8".toMediaType()
 
     data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
-                      val etag: String? = null)
+                      val etag: String? = null, val mcpSessionId: String? = null)
 
     /** Executes a request; cancelling the coroutine cancels the HTTP call. */
     suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
@@ -44,7 +44,17 @@ object Http {
                                 if (cont.isActive) cont.resumeWithException(e)
                                 return
                             }
-                            if (cont.isActive) cont.resume(Result(it.code, body, it.header("Content-Type"), it.header("Retry-After"), it.header("Location"), it.header("ETag")))
+                            if (cont.isActive) cont.resume(
+                                Result(
+                                    it.code,
+                                    body,
+                                    it.header("Content-Type"),
+                                    it.header("Retry-After"),
+                                    it.header("Location"),
+                                    it.header("ETag"),
+                                    it.header("Mcp-Session-Id"),
+                                ),
+                            )
                         }
                     }
                 })

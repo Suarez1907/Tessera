@@ -122,4 +122,24 @@ object ReflexCompiler {
         val draft = candidate.copy(status = Status.DRAFT)
         return CompileResult(true, draft, passed, examples.size, "Dry-run %100 geçti ($passed/${examples.size}); DRAFT olarak onay bekliyor.")
     }
+
+    fun loadCatalog(file: java.io.File): List<ReflexProgram> {
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText().ifBlank { "[]" })
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { ReflexProgram.fromJson(it) }?.takeIf { it.id.isNotBlank() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCatalog(file: java.io.File, catalog: List<ReflexProgram>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val arr = JSONArray().also { a -> catalog.forEach { a.put(it.toJson()) } }
+            val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(file)) tmp.copyTo(file, overwrite = true).also { tmp.delete() }
+        }
+    }
 }

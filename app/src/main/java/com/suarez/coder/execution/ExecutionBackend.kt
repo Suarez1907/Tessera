@@ -123,10 +123,109 @@ class HotSandboxBackend(
      * Hızlı ön kontrol: değişen dosya içeriklerini ve derleme/test komutunu tek JSON gövdede /v1/jobs'a yollar.
      * VPS yanıt verirse (geçti veya hata buldu) ExecResult döner; uyandırılamaz/erişilemezse null (GitHub Actions fallback).
      */
-    suspend fun runQuickCheck(repo: String, branch: String, command: String, files: Map<String, String>): ExecResult? {
-        val filesJson = files.entries.joinToString(",") { (k, v) -> "${json(k)}:${json(v)}" }
-        val payload = """{"kind":"quickcheck","repo":${json(repo)},"branch":${json(branch)},"command":${json(command)},"files":{$filesJson},"wait":true}"""
-        return longRemote("/v1/jobs", payload, JOB_TIMEOUT_MS)
+    suspend fun runQuickCheck(
+        repo: String,
+        branch: String,
+        command: String,
+        files: Map<String, String>,
+        worktreeId: String? = null,
+    ): ExecResult? {
+        val obj = JSONObject()
+            .put("kind", "quickcheck")
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("command", command)
+            .put("files", JSONObject().also { f -> files.forEach { (k, v) -> f.put(k, v) } })
+            .put("wait", true)
+        if (!worktreeId.isNullOrBlank()) obj.put("worktree_id", worktreeId)
+        return longRemote("/v1/jobs", obj.toString(), JOB_TIMEOUT_MS)
+    }
+
+    data class DiagnosticItem(
+        val path: String,
+        val line: Int,
+        val message: String,
+        val severity: String,
+    )
+
+    data class DiagnosticsResult(
+        val ok: Boolean,
+        val tool: String,
+        val elapsedMs: Long,
+        val summary: String,
+        val diagnostics: List<DiagnosticItem> = emptyList(),
+    )
+
+    /** Kalıcı git worktree oluşturur veya mevcut worktree'yi hedef dala günceller (kopyasız hızlı izole çalışma alanı). */
+    suspend fun createWorktree(repo: String, branch: String, worktreeId: String): ExecResult? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("worktree_id", worktreeId)
+            .toString()
+        val res = runCatching { http.request("POST", endpoint("/v1/worktree"), token, payload, LSP_TIMEOUT_MS) }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        return ExecResult(id, ok = true, output = res.body, elapsedMs = res.elapsedMs)
+    }
+
+    /** İşi biten geçici veya swarm worktree çalışma alanını temizler. */
+    suspend fun removeWorktree(worktreeId: String): Boolean {
+        if (!health().ok) return false
+        val res = runCatching {
+            http.request("DELETE", endpoint("/v1/worktree/$worktreeId"), token, null, SHORT_TIMEOUT_MS)
+        }.getOrNull() ?: return false
+        return res.code in 200..299
+    }
+
+    /**
+     * Edit-anında canlı derleyici/LSP doğrulaması (POST /v1/lsp/check).
+     * Sunucu desteklemiyorsa (404/ulaşılamaz) sessizce null döner; destekliyorsa yapısal hata listesi döndürür.
+     */
+    suspend fun checkDiagnostics(
+        repo: String,
+        branch: String,
+        files: Map<String, String>,
+        worktreeId: String? = null,
+    ): DiagnosticsResult? {
+        if (files.isEmpty()) return null
+        if (!health().ok) return null
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("branch", branch)
+            .put("files", JSONObject().also { f -> files.forEach { (k, v) -> f.put(k, v) } })
+        if (!worktreeId.isNullOrBlank()) payload.put("worktree_id", worktreeId)
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/lsp/check"), token, payload.toString(), LSP_TIMEOUT_MS)
+        }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        val arr = obj.optJSONArray("diagnostics")
+        val diags = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val d = arr.optJSONObject(i) ?: continue
+                    add(
+                        DiagnosticItem(
+                            path = d.optString("path"),
+                            line = d.optInt("line", 0),
+                            message = d.optString("message"),
+                            severity = d.optString("severity", "error"),
+                        ),
+                    )
+                }
+            }
+        }
+        val ok = obj.optBoolean("ok", true) && diags.none { it.severity == "error" }
+        val tool = obj.optString("tool", "lsp")
+        val elapsedMs = obj.optLong("elapsed_ms", res.elapsedMs)
+        val summary = if (diags.isNotEmpty()) {
+            diags.joinToString("\n") { "${it.path}:${it.line} [${it.severity}] ${it.message}" }
+        } else {
+            obj.optString("raw", "").trim().take(2_000)
+        }
+        return DiagnosticsResult(ok = ok, tool = tool, elapsedMs = elapsedMs, summary = summary, diagnostics = diags)
     }
 
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
@@ -256,6 +355,7 @@ class HotSandboxBackend(
     companion object {
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
         const val SHORT_TIMEOUT_MS = 4_000L
+        const val LSP_TIMEOUT_MS = 45_000L
         const val APK_TIMEOUT_MS = 240_000L
         const val JOB_TIMEOUT_MS = 180_000L
         const val WAKE_TIMEOUT_MS = 60_000L
@@ -270,7 +370,11 @@ fun defaultSandboxHttp(): SandboxHttp = SandboxHttp { method, url, token, body, 
         .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     val b = Request.Builder().url(url).header("Authorization", "Bearer $token")
-    val req = if (method.equals("POST", true)) b.post((body ?: "{}").toRequestBody(Http.JSON)).build() else b.get().build()
+    val req = when {
+        method.equals("POST", true) -> b.post((body ?: "{}").toRequestBody(Http.JSON)).build()
+        method.equals("DELETE", true) -> b.delete(body?.toRequestBody(Http.JSON)).build()
+        else -> b.get().build()
+    }
     val started = System.nanoTime()
     val r = Http.execute(req, client)
     SandboxResponse(r.code, r.body, (System.nanoTime() - started) / 1_000_000)

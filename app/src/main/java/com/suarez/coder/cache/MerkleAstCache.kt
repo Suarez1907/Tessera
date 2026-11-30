@@ -170,6 +170,48 @@ class MerkleAstCache(private val maxEntries: Int = MAX_ENTRIES) {
     @Synchronized fun size(): Int = store.size
     @Synchronized fun clear() = store.clear()
 
+    /** Atomically writes the cache to disk as JSON for cross-session zero-cost reuse. */
+    @Synchronized
+    fun save(file: java.io.File) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val arr = org.json.JSONArray()
+            store.values.forEach { e ->
+                arr.put(
+                    org.json.JSONObject()
+                        .put("beforeAstHash", e.beforeAstHash)
+                        .put("afterCanonicalPatch", e.afterCanonicalPatch)
+                        .put("verifiedCount", e.verifiedCount)
+                        .put("lastUsedMs", e.lastUsedMs),
+                )
+            }
+            val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(arr.toString())
+            if (!tmp.renameTo(file)) tmp.copyTo(file, overwrite = true).also { tmp.delete() }
+        }
+    }
+
+    /** Loads persisted entries from disk (additive, capped at [maxEntries]). */
+    @Synchronized
+    fun load(file: java.io.File) {
+        if (!file.isFile) return
+        runCatching {
+            val arr = org.json.JSONArray(file.readText().ifBlank { "[]" })
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val hash = o.optString("beforeAstHash").takeIf { it.isNotBlank() } ?: continue
+                val patch = o.optString("afterCanonicalPatch").takeIf { it.isNotBlank() } ?: continue
+                store[hash] = CacheEntry(
+                    beforeAstHash = hash,
+                    afterCanonicalPatch = patch,
+                    verifiedCount = o.optInt("verifiedCount", 1).coerceAtLeast(1),
+                    lastUsedMs = o.optLong("lastUsedMs", 0L),
+                )
+            }
+            evictIfNeeded()
+        }
+    }
+
     private fun evictIfNeeded() {
         while (store.size > maxEntries) {
             val victim = store.entries.minWithOrNull(
