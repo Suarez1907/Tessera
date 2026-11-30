@@ -21,7 +21,12 @@ EOF
 
 if [ ! -f "$CADDYFILE" ] || ! cmp -s "$TMP" "$CADDYFILE"; then
   mv "$TMP" "$CADDYFILE"
-  systemctl reload caddy 2>/dev/null || systemctl restart caddy 2>/dev/null || true
+  chmod 644 "$CADDYFILE"
+  # Use --no-block and only when caddy is already active to avoid Before=caddy.service boot deadlock.
+  if systemctl is-active --quiet caddy; then
+    systemctl reload --no-block caddy 2>/dev/null || systemctl restart --no-block caddy 2>/dev/null || true
+  fi
 else
+  chmod 644 "$CADDYFILE" 2>/dev/null || true
   rm -f "$TMP"
 fi

@@ -31,6 +31,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable coder-caddy-sync.service
 sudo systemctl enable --now coder-autosleep.timer
 sudo systemctl restart coder-sandbox
+sudo systemctl restart caddy || true
 VMEOF
 }
 
