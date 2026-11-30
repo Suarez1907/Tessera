@@ -217,6 +217,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentSessionId = latest?.id ?: sessionStore.newId()
         if (latest != null) messages.addAll(sessionStore.load(latest.id))
         messages.addAll(com.suarez.coder.security.Guard.closeDangling(messages))
+        // Yarım kalan sıkıştırma (orphan START) bu oturumda kurtarıldıysa mevcut notice kanalıyla bildir.
         val recovered = runCatching { compactionJournal.recoverOrphans() }.getOrDefault(emptySet())
         compactionJournal.recoveryNotice(recovered)?.let { messages += ChatMessage.Notice(it) }
         sessions = sessionStore.list()
@@ -572,6 +573,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             block()
             runCatching { compactionJournal.summary(sessionId, "özet üretildi") }
         } finally {
+            // Hata, iptal veya durdurma: kilit her yolda END ile kapanır; orphan START kalmaz.
             runCatching { compactionJournal.end(sessionId) }
         }
     }
@@ -753,6 +755,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             messages.addAll(slice)
             sessions = sessionStore.list()
             preview = null
+            timeline = emptyList()
             activePlan = null
             pauseRequested = false
             refreshBackground()

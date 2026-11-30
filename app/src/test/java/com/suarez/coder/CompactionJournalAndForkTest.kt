@@ -25,7 +25,7 @@ class CompactionJournalAndForkTest {
         j.begin("s1")
         j.end("s1")
         assertFalse(j.isLocked("s1"))
-        assertFalse(j.recoverOrphans().isNotEmpty())
+        assertTrue(j.recoverOrphans().isEmpty())
     }
 
     @Test
@@ -80,6 +80,10 @@ class CompactionJournalAndForkTest {
         assertEquals("m0", copy.first())
         assertEquals("m4", copy.last())
 
+        assertEquals(1, copyMessagesForFork(messages, 0)!!.size)
+        assertEquals(10, copyMessagesForFork(messages, 9)!!.size)
+        assertEquals(1, copyMessagesForFork(messages, 0)!!.size)
+        assertEquals(10, copyMessagesForFork(messages, 9)!!.size)
         assertNull(copyMessagesForFork(messages, -1))
         assertNull(copyMessagesForFork(messages, 10))
     }

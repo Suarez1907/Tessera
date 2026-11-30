@@ -840,12 +840,12 @@ private fun UserBubble(text: String, images: List<String> = emptyList(), onRewin
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
                     text = { Text("Buraya Geri Sar", style = Mono.small) },
-                    leadingIcon = { Icon(Icons.Outlined.History, null) },
+                    leadingIcon = { Icon(Icons.Outlined.History, "Geri sar") },
                     onClick = { menu = false; onRewind() },
                 )
                 DropdownMenuItem(
                     text = { Text("Buradan Çatalla (Fork)", style = Mono.small) },
-                    leadingIcon = { Icon(Icons.Outlined.AccountTree, null) },
+                    leadingIcon = { Icon(Icons.Outlined.AccountTree, "Çatalla") },
                     onClick = { menu = false; onFork() },
                 )
             }

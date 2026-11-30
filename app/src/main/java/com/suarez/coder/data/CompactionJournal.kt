@@ -32,8 +32,10 @@ class CompactionJournal(private val file: File) {
         }.getOrElse { "" }
         synchronized(this) {
             runCatching {
-                file.parentFile?.mkdirs()
-                file.appendText(line + "\n")
+                if (line.isNotEmpty()) {
+                    file.parentFile?.mkdirs()
+                    file.appendText(line + "\n")
+                }
             }
         }
         return e
@@ -81,6 +83,7 @@ class CompactionJournal(private val file: File) {
         return orphans
     }
 
+    @Synchronized
     fun recoveryNotice(sessionIds: Set<String>): String? =
         if (sessionIds.isEmpty()) null
         else "Yarım kalan sıkıştırma kurtarıldı: " + sessionIds.joinToString(", ")
