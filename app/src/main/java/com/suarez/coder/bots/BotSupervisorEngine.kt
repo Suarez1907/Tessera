@@ -10,6 +10,10 @@ import com.suarez.coder.notifications.MissionSnapshot
 class BotSupervisorEngine(
     private val profileStore: BotProfileStore? = null,
     private val onNotify: ((MissionSnapshot) -> Unit)? = null,
+    private val playbookStore: BotPlaybookStore? = null,
+    private val walletGuard: BotWalletGuard? = null,
+    private val researchSkillLoader: ResearchSkillLoader? = null,
+    private val researchReportStore: ResearchReportStore? = null,
 ) {
     sealed class SupervisorOutcome {
         data class Continue(val nextPrompt: String) : SupervisorOutcome()
@@ -55,19 +59,38 @@ class BotSupervisorEngine(
         val effectivePolicy = if (freeOnlyMode) WorkerModelPolicy.FREE_ONLY else safe.workerModelPolicy
         return buildString {
             appendLine("[BOT GÖREV BRİFİ]")
-            appendLine("Bot: ${safe.name}")
+            appendLine("Bot: ${safe.name} (${safe.handle} · ${safe.role})")
             appendLine("Repo: $repo")
             appendLine("Dal Ön Eki: ${safe.branchPrefix}")
             appendLine("Worker Model Politikası: ${effectivePolicy.name}")
             appendLine("Öncelikli Skill Kategorileri: $skillsLine")
+            if (safe.readOnly) {
+                appendLine("Salt-Okunur Kuralı: YALNIZCA araştırma ve okuma araçları (fetch_md, web_search, research_load_skill, research_save_report, GitHub read). Kod yazma/PR/merge kesinlikle yasak.")
+            }
             if (safe.roleInstruction.isNotBlank()) {
                 appendLine("Rol Talimatı: ${safe.roleInstruction}")
+            }
+            playbookStore?.readSync(safe.id, safe.name)?.takeIf { it.isNotBlank() }?.let { pb ->
+                appendLine("Yaşayan Playbook Özeti:")
+                appendLine(pb.lines().take(12).joinToString("\n"))
             }
             if (safe.persistentMemory.isNotEmpty()) {
                 appendLine("Kalıcı Bot Belleği:")
                 safe.persistentMemory.takeLast(8).forEach { appendLine("- ${it.text}") }
             }
-            appendLine("Güvenlik: PR açabilirsin ama merge edemezsin; kilitli Mimar değiştirilemez.")
+            if (safe.readOnly) {
+                researchSkillLoader?.buildPromptIndexBlock(userIdea)?.let { idxBlock ->
+                    appendLine()
+                    appendLine(idxBlock)
+                }
+            } else {
+                researchReportStore?.latestContextForCoders(2)?.takeIf { it.isNotBlank() }?.let { ctxBlock ->
+                    appendLine()
+                    appendLine("Araştırmacı Bot Son Bulguları (Salt-Okunur Bağlam):")
+                    appendLine(ctxBlock)
+                }
+            }
+            appendLine("Güvenlik: ${if (safe.readOnly) "Salt-okunur; dosya yazamaz ve repo değiştiremezsin." else "PR açabilirsin ama merge edemezsin; kilitli Mimar değiştirilemez."}")
             appendLine()
             appendLine("Kullanıcı Fikri:")
             append(userIdea.trim())
@@ -144,13 +167,22 @@ class BotSupervisorEngine(
                 ),
             )
             snapshot.learnedFacts.forEach { fact -> profileStore?.addMemoryFact(safe.id, fact) }
+            playbookStore?.let { store ->
+                val newSteps = store.extractReusableSteps(completed, report)
+                store.proposeAndAppendStepsSync(safe.id, safe.name, newSteps)
+            }
             val phase = if (report.artifactInfo != null) MissionSnapshot.Phase.APK_READY else MissionSnapshot.Phase.PR_READY
             notifyIfAllowed(safe, completed, phase, report.summary.take(120))
             return completed to SupervisorOutcome.CompleteWithReport(report)
         }
 
-        // 4. Budget / turn limit check via PolicyGateway before taking another active step.
-        val gateVerdict = BotPolicyGateway.evaluate(safe, current, BotPolicyGateway.BotAction.ContinueWork("next"))
+        // 4. Budget / daily wallet / turn limit check via PolicyGateway before taking another active step.
+        val gateVerdict = BotPolicyGateway.evaluate(
+            safe,
+            current,
+            BotPolicyGateway.BotAction.ContinueWork("next"),
+            walletGuard = walletGuard,
+        )
         if (!gateVerdict.allowed) {
             val paused = BotPolicyGateway.applyViolation(current, gateVerdict)
             notifyIfAllowed(safe, paused, MissionSnapshot.Phase.RUNNING, gateVerdict.reason)

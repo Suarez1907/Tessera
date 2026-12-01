@@ -30,11 +30,22 @@ class BotProfileStore(private val file: File) {
             writeAll(seeded)
             return seeded
         }
+        if (parsed.none { it.id == ResearcherBotProfile.BOT_ID }) {
+            val upgraded = parsed + ResearcherBotProfile.create()
+            writeAll(upgraded)
+            return upgraded
+        }
         return parsed
     }
 
     @Synchronized
     fun get(id: String): BotProfile? = all().firstOrNull { it.id == id }
+
+    @Synchronized
+    fun findByHandle(handle: String): BotProfile? {
+        val norm = BotIdentityProfile.normalizeHandle(handle)
+        return all().firstOrNull { it.handle.equals(norm, ignoreCase = true) }
+    }
 
     @Synchronized
     fun save(profile: BotProfile): BotProfile {
@@ -110,6 +121,8 @@ class BotProfileStore(private val file: File) {
             BotProfile(
                 id = "template-feature-builder",
                 name = "Feature Builder Bot",
+                handle = "@kodcu",
+                role = "Kod Geliştirici",
                 roleInstruction = "Kullanıcı fikrini uçtan uca çalışan, testli ve temiz bir özelliğe dönüştür; PR aç ve CI yeşil olmadan bitirme.",
                 defaultRepo = "",
                 branchPrefix = "feat/",
@@ -128,6 +141,8 @@ class BotProfileStore(private val file: File) {
             BotProfile(
                 id = "template-self-evo-free",
                 name = "Self-Evo Free Bot",
+                handle = "@evrim",
+                role = "Öz-Evrim Uzmanı",
                 roleInstruction = "Sıfır maliyetli modellerle öz-evrim iyileştirmeleri geliştir; evo/ dalında çalış, ProofGate'i asla atlama.",
                 defaultRepo = "",
                 branchPrefix = "evo/",
@@ -146,6 +161,8 @@ class BotProfileStore(private val file: File) {
             BotProfile(
                 id = "template-ci-bug-fixer",
                 name = "CI & Bug Fixer Bot",
+                handle = "@ci",
+                role = "CI & Hata Çözücü",
                 roleInstruction = "Kırmızı CI ve derleme/test hatalarını kök nedeninden çöz; en az kod değişikliğiyle yeşile döndür.",
                 defaultRepo = "",
                 branchPrefix = "bot/",
@@ -161,6 +178,27 @@ class BotProfileStore(private val file: File) {
                 notifyOnlyOnFinalOrPause = true,
                 allowAutoMerge = false,
             ),
+            BotProfile(
+                id = "template-test-qa",
+                name = "Test & QA Bot",
+                handle = "@testci",
+                role = "Test & Doğrulama",
+                roleInstruction = "PR taslaklarını ve kritik yolları birim/regresyon testleriyle doğrula; kırılan kontratları raporla, asla auto-merge yapma.",
+                defaultRepo = "",
+                branchPrefix = "test/",
+                supervisorModelId = "",
+                workerModelPolicy = WorkerModelPolicy.BALANCED,
+                autonomyLevel = AutonomyLevel.AUTONOMOUS,
+                maxBudgetUsd = 1.00,
+                maxSupervisorTurns = 12,
+                autoAskArchitect = true,
+                architectEscalationFailures = 2,
+                maxCiRetries = 3,
+                preferredSkillCategories = setOf(SkillCategory.TESTING, SkillCategory.SECURITY),
+                notifyOnlyOnFinalOrPause = true,
+                allowAutoMerge = false,
+            ),
+            ResearcherBotProfile.create(),
         )
     }
 }

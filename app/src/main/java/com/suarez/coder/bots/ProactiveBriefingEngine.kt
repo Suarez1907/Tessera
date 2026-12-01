@@ -1,0 +1,107 @@
+package com.suarez.coder.bots
+
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * Claude Duet: Proaktif Sabah/Akşam Brifing Motoru.
+ * Arka planda biten bot işlerini, bekleyen onay kartlarını, kırılan CI'ları ve Araştırmacı Bot'un
+ * son bulgularını tek bir kompakt brifing kartında toplar.
+ */
+object ProactiveBriefingEngine {
+
+    data class BriefingCard(
+        val title: String,
+        val periodLabel: String,
+        val generatedAt: Long,
+        val completedCount: Int,
+        val pendingApprovalCount: Int,
+        val failedCiCount: Int,
+        val researchFindingsCount: Int,
+        val highlights: List<String>,
+        val compactSummary: String,
+    )
+
+    fun buildBriefing(
+        missions: List<BotMission>,
+        researchReports: List<ResearchReport> = emptyList(),
+        roomMessages: List<MailMessage> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        hourOfDay: Int = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY),
+    ): BriefingCard {
+        val isMorning = hourOfDay < 15
+        val periodLabel = if (isMorning) "Sabah Brifingi" else "Akşam Brifingi"
+        val completed = missions.filter { it.status == BotMissionStatus.COMPLETED }
+        val pendingApprovals = missions.filter {
+            it.status == BotMissionStatus.PAUSED_FOR_USER || it.status == BotMissionStatus.WAITING_ARCHITECT
+        }
+        val failedCIs = missions.filter {
+            it.status == BotMissionStatus.FAILED ||
+                it.decisionLog.any { d -> d.type == SupervisorDecisionType.RETRY_WITH_HINT }
+        }
+        val unreadWalletWarnings = roomMessages.count {
+            !it.acked && it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX)
+        }
+
+        val highlights = buildList {
+            if (pendingApprovals.isNotEmpty()) {
+                add("Onay bekleyen ${pendingApprovals.size} görev: ${pendingApprovals.first().userIdea.take(70)}")
+            }
+            if (unreadWalletWarnings > 0) {
+                add("$unreadWalletWarnings adet cüzdan tavanı onay kartı bekliyor.")
+            }
+            if (failedCIs.isNotEmpty()) {
+                add("${failedCIs.size} görevde CI hatası/tekrarı görüldü.")
+            }
+            if (completed.isNotEmpty()) {
+                add("Tamamlanan ${completed.size} görev: ${completed.last().finalReport?.summary?.take(70) ?: completed.last().userIdea.take(70)}")
+            }
+            if (researchReports.isNotEmpty()) {
+                val latest = researchReports.maxByOrNull { it.createdAt }!!
+                add("Son araştırma (${latest.confidence}): ${latest.title.take(70)}")
+            }
+            if (isEmpty()) {
+                add("Tüm bot slotları sakin; bekleyen onay veya kırık CI yok.")
+            }
+        }
+
+        val compact = String.format(
+            Locale.US,
+            "%s · %d tamamlandı · %d onay bekliyor · %d CI uyarısı · %d araştırma",
+            periodLabel,
+            completed.size,
+            pendingApprovals.size + unreadWalletWarnings,
+            failedCIs.size,
+            researchReports.size,
+        )
+
+        return BriefingCard(
+            title = periodLabel,
+            periodLabel = periodLabel,
+            generatedAt = nowMs,
+            completedCount = completed.size,
+            pendingApprovalCount = pendingApprovals.size + unreadWalletWarnings,
+            failedCiCount = failedCIs.size,
+            researchFindingsCount = researchReports.size,
+            highlights = highlights,
+            compactSummary = compact,
+        )
+    }
+
+    fun shouldSendScheduledNotification(
+        enabled: Boolean,
+        configuredHour: Int,
+        lastNotifiedDayHourKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<Boolean, String> {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val day = cal.get(Calendar.DAY_OF_YEAR)
+        val year = cal.get(Calendar.YEAR)
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val key = "$year-$day-$hour"
+        if (!enabled) return false to key
+        if (hour != configuredHour.coerceIn(0, 23)) return false to key
+        if (lastNotifiedDayHourKey == key) return false to key
+        return true to key
+    }
+}

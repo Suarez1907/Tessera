@@ -74,17 +74,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.bots.AttentionTriageFilter
 import com.suarez.coder.bots.BoardTask
 import com.suarez.coder.bots.BoardTaskStatus
 import com.suarez.coder.bots.BotMission
 import com.suarez.coder.bots.BotMissionStatus
 import com.suarez.coder.bots.BotProfile
-import com.suarez.coder.bots.BotProfileStore
-import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotSupervisorEngine
-import com.suarez.coder.bots.DurableMailbox
+import com.suarez.coder.bots.BotWalletGuard
 import com.suarez.coder.bots.MailMessage
-import com.suarez.coder.bots.SharedTaskBoard
+import com.suarez.coder.bots.ProactiveBriefingEngine
+import com.suarez.coder.bots.ResearcherBotProfile
 import com.suarez.coder.bots.SupervisorDecision
 import com.suarez.coder.bots.SupervisorDecisionType
 import com.suarez.coder.bots.WorkerModelPolicy
@@ -112,9 +112,17 @@ fun BotsScreen(
     onOpenSettings: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val profileStore = remember(ctx) { BotProfileStore(File(ctx.filesDir, "bot_profiles.json")) }
-    val queueStore = remember(ctx) { BotQueueStore(File(ctx.filesDir, "bot_queue.json")) }
-    val engine = remember(profileStore) { BotSupervisorEngine(profileStore = profileStore) }
+    val profileStore = vm.botProfileStore
+    val queueStore = vm.botQueueStore
+    val engine = remember(profileStore, vm.botPlaybookStore, vm.botWalletGuard) {
+        BotSupervisorEngine(
+            profileStore = profileStore,
+            playbookStore = vm.botPlaybookStore,
+            walletGuard = vm.botWalletGuard,
+            researchSkillLoader = vm.researchSkillLoader,
+            researchReportStore = vm.researchReportStore,
+        )
+    }
     val taskBoard = vm.sharedTaskBoard
     val mailbox = vm.botMailbox
 
@@ -122,12 +130,15 @@ fun BotsScreen(
     var missions by remember { mutableStateOf<List<BotMission>>(emptyList()) }
     val boardTasks by taskBoard.stream.collectAsState()
     val roomMessages by mailbox.stream.collectAsState()
+    val researchReports by vm.researchReportStore.stream.collectAsState()
+    val dotJobs by vm.ongoingDotStore.stream.collectAsState()
     val ioScope = rememberCoroutineScope()
     var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id.orEmpty()) }
     var ideaText by remember { mutableStateOf("") }
     var editingBot by remember { mutableStateOf<Pair<BotProfile, Boolean>?>(null) }
     var reassignMission by remember { mutableStateOf<BotMission?>(null) }
     var manualRefresh by remember { mutableStateOf(0) }
+    var activeTab by remember { mutableStateOf("ODA") }
 
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -139,6 +150,16 @@ fun BotsScreen(
 
     val boardSummary = remember(boardTasks) { boardTasks.groupingBy { it.status }.eachCount() }
     val unreadMailCount = remember(roomMessages) { roomMessages.count { !it.acked } }
+    val briefingCard = remember(missions, researchReports, roomMessages) {
+        ProactiveBriefingEngine.buildBriefing(
+            missions = missions,
+            researchReports = researchReports,
+            roomMessages = roomMessages,
+        )
+    }
+    val triageResult = remember(missions, boardTasks, roomMessages, bots) {
+        AttentionTriageFilter.triage(missions, boardTasks, roomMessages, bots)
+    }
 
     fun refreshAll() { manualRefresh++ }
 
@@ -258,6 +279,76 @@ fun BotsScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Transparent Data View Tabs (ChatGPT Dots)
+            item(key = "data-tabs") {
+                val tabs = listOf(
+                    "ODA" to "Oda & Botlar",
+                    "GOREVLER" to "Görevler (${boardTasks.size + dotJobs.size})",
+                    "PLAYBOOK" to "Playbook'lar",
+                    "RAPORLAR" to "Raporlar (${researchReports.size})",
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    tabs.forEach { (key, label) ->
+                        val selected = activeTab == key
+                        Surface(
+                            onClick = { activeTab = key },
+                            shape = CircleShape,
+                            color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, if (selected) SapphirePalette.SapphireAccent else rule),
+                        ) {
+                            Text(
+                                label,
+                                style = SapphireType.numericStyle.copy(fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                color = if (selected) SapphirePalette.SapphireAccent else dim,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeTab == "GOREVLER") {
+                item(key = "tab-tasks") {
+                    TransparentTasksAndDotsSection(
+                        boardTasks = boardTasks,
+                        bots = bots,
+                        dotJobs = dotJobs,
+                        dotStore = vm.ongoingDotStore,
+                        defaultRepo = vm.settings.defaultRepo,
+                        onRefresh = { refreshAll() },
+                    )
+                }
+            } else if (activeTab == "PLAYBOOK") {
+                item(key = "tab-playbooks") {
+                    TransparentPlaybooksSection(
+                        bots = bots,
+                        playbookStore = vm.botPlaybookStore,
+                    )
+                }
+            } else if (activeTab == "RAPORLAR") {
+                item(key = "tab-reports") {
+                    TransparentResearchReportsSection(
+                        reports = researchReports,
+                        skillLoader = vm.researchSkillLoader,
+                        reportStore = vm.researchReportStore,
+                        onSyncSkills = { cb -> vm.syncResearchSkills(cb) },
+                        onRefresh = { refreshAll() },
+                    )
+                }
+            } else {
+            // 0a. Proactive Morning/Evening Briefing Card (Claude Duet)
+            item(key = "proactive-briefing") {
+                ProactiveBriefingCard(
+                    briefing = briefingCard,
+                    onTestNotification = { vm.triggerBriefingNotificationNow() },
+                )
+            }
+
             // 0. 5-Slot Live Telemetry Strip
             item(key = "parallel-slots") {
                 ParallelSlotsTelemetryStrip(
@@ -406,22 +497,30 @@ fun BotsScreen(
                 )
             }
 
-            // 2b. Live Bot Group Room (SharedTaskBoard + DurableMailbox StateFlow stream)
-            if (activeMissions.isNotEmpty() || boardTasks.isNotEmpty() || roomMessages.isNotEmpty()) {
-                item(key = "board-badges") {
-                    BotGroupRoomCard(
-                        boardSummary = boardSummary,
-                        boardTasks = boardTasks,
-                        roomMessages = roomMessages,
-                        unreadMailCount = unreadMailCount,
-                        bots = bots,
-                        onMarkAllRead = {
-                            ioScope.launch(Dispatchers.IO) {
-                                roomMessages.filter { !it.acked }.forEach { mailbox.ack(it.id) }
-                            }
-                        },
-                    )
-                }
+            // 2b. Live Bot Group Room (Always visible for @mention routing, Attention Triage & inline Wallet Cards)
+            item(key = "board-badges") {
+                BotGroupRoomCard(
+                    boardSummary = boardSummary,
+                    boardTasks = boardTasks,
+                    roomMessages = roomMessages,
+                    triageResult = triageResult,
+                    unreadMailCount = unreadMailCount,
+                    bots = bots,
+                    onSendMention = { msg -> vm.sendBotRoomMention(msg) },
+                    onIncreaseWalletLimit = { botId, missionId -> vm.increaseBotWalletLimit(botId, missionId) },
+                    onStopWalletMission = { msg ->
+                        ioScope.launch(Dispatchers.IO) {
+                            mailbox.ack(msg.id)
+                            if (msg.missionId.isNotBlank()) queueStore.stop(msg.missionId)
+                            withContext(Dispatchers.Main) { refreshAll() }
+                        }
+                    },
+                    onMarkAllRead = {
+                        ioScope.launch(Dispatchers.IO) {
+                            roomMessages.filter { !it.acked }.forEach { mailbox.ack(it.id) }
+                        }
+                    },
+                )
             }
 
             // 3. Active / Live Missions
@@ -450,14 +549,18 @@ fun BotsScreen(
                         },
                         onApprove = {
                             ioScope.launch(Dispatchers.IO) {
-                                queueStore.resume(mission.missionId)
-                                mailbox.post(
-                                    toBotId = mission.botId,
-                                    fromBotId = "user",
-                                    body = "Onaylandı: kullanıcı devam izni verdi.",
-                                    missionId = mission.missionId,
-                                )
-                                vm.botPool.kick()
+                                if (mission.pauseOptions.contains(BotWalletGuard.OPTION_INCREASE_LIMIT)) {
+                                    vm.increaseBotWalletLimit(mission.botId, mission.missionId)
+                                } else {
+                                    queueStore.resume(mission.missionId)
+                                    mailbox.post(
+                                        toBotId = mission.botId,
+                                        fromBotId = "user",
+                                        body = "Onaylandı: kullanıcı devam izni verdi.",
+                                        missionId = mission.missionId,
+                                    )
+                                    vm.botPool.kick()
+                                }
                                 withContext(Dispatchers.Main) { refreshAll() }
                             }
                         },
@@ -521,6 +624,7 @@ fun BotsScreen(
                         onOpenChat = { onOpenChatSession(mission.linkedChatId) },
                     )
                 }
+            }
             }
         }
     }
@@ -609,13 +713,20 @@ private fun BotProfileCard(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
-                    Text(bot.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(bot.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                        Text(bot.handle, style = Mono.micro, color = SapphirePalette.SapphireAccent)
+                        if (bot.readOnly) {
+                            Text("Salt-Okunur", style = Mono.micro, color = Color(0xFF10B981))
+                        }
+                    }
                     Text(
                         String.format(
                             Locale.US,
-                            "%s · $%.2f · %d tur · %s",
+                            "%s · $%.2f (Günlük $%.2f) · %d tur · %s",
                             bot.workerModelPolicy.label,
                             bot.maxBudgetUsd,
+                            bot.dailyUsdCap,
                             bot.maxSupervisorTurns,
                             bot.branchPrefix,
                         ),
@@ -688,11 +799,14 @@ private fun ParallelSlotsTelemetryStrip(
                         BotMissionStatus.PAUSED_FOR_USER, BotMissionStatus.FAILED -> AuraState.ALERT
                         else -> AuraState.IDLE
                     }
-                    val roleBadge = when (bot?.workerModelPolicy) {
-                        WorkerModelPolicy.FREE_ONLY -> "FREE"
-                        WorkerModelPolicy.FRONTIER -> "Mimar"
-                        WorkerModelPolicy.BALANCED -> "Qwen 4"
-                        null -> "Boşta"
+                    val slotBot = bot ?: bots.getOrNull(slot)
+                    val roleBadge = when {
+                        slotBot?.readOnly == true || slotBot?.id == ResearcherBotProfile.BOT_ID -> "Araştırma"
+                        slotBot?.workerModelPolicy == WorkerModelPolicy.FREE_ONLY -> "FREE"
+                        slotBot?.workerModelPolicy == WorkerModelPolicy.FRONTIER -> "Mimar"
+                        slotBot?.workerModelPolicy == WorkerModelPolicy.BALANCED && m != null -> "Qwen 4"
+                        slotBot != null -> slotBot.handle
+                        else -> "Boşta"
                     }
                     val turns = m?.decisionLog?.size ?: 0
                     val maxTurns = (bot?.maxSupervisorTurns ?: 15).coerceAtLeast(1)
@@ -755,8 +869,12 @@ private fun BotGroupRoomCard(
     boardSummary: Map<BoardTaskStatus, Int>,
     boardTasks: List<BoardTask>,
     roomMessages: List<MailMessage>,
+    triageResult: AttentionTriageFilter.TriageResult,
     unreadMailCount: Int,
     bots: List<BotProfile>,
+    onSendMention: (String) -> Unit,
+    onIncreaseWalletLimit: (botId: String, missionId: String?) -> Unit,
+    onStopWalletMission: (MailMessage) -> Unit,
     onMarkAllRead: () -> Unit,
 ) {
     val isDark = LocalIsDark.current
@@ -768,13 +886,16 @@ private fun BotGroupRoomCard(
         (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
     val doneCount = boardSummary[BoardTaskStatus.DONE] ?: 0
     val blockedCount = boardSummary[BoardTaskStatus.BLOCKED] ?: 0
+    var mentionDraft by remember { mutableStateOf("") }
+    var showRoutineLogs by remember { mutableStateOf(false) }
 
     fun botLabel(id: String?): String = when (id) {
         null, "" -> "atanmadı"
         "user" -> "Kullanıcı"
         "architect" -> "Kilitli Mimar"
         "supervisor" -> "Supervisor"
-        else -> bots.firstOrNull { it.id == id }?.name ?: id.take(10)
+        "sentry" -> "Nöbetçi"
+        else -> bots.firstOrNull { it.id == id }?.let { "${it.handle} (${it.name})" } ?: id.take(10)
     }
 
     Surface(
@@ -792,7 +913,7 @@ private fun BotGroupRoomCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Bot Grup Odası", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                Text("Bot Grup Odası (@Mention & Triage)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 if (unreadMailCount > 0) {
                     TextButton(onClick = onMarkAllRead, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Text("Okundu ($unreadMailCount)", style = Mono.micro)
@@ -804,6 +925,88 @@ private fun BotGroupRoomCard(
                 style = SapphireType.numericStyle.copy(fontSize = 11.sp),
                 color = dim,
             )
+
+            // Attention Triage: HIGH items pinned on top (Approval Card, Wallet Warning, Architectural Conflict)
+            if (triageResult.pinnedHigh.isNotEmpty()) {
+                HorizontalDivider(color = rule)
+                Text(
+                    "HIGH · Dikkat Gerektirenler (${triageResult.pinnedHigh.size})",
+                    style = Mono.tiny,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFBBF24),
+                )
+                triageResult.pinnedHigh.take(4).forEach { item ->
+                    Surface(
+                        shape = SapphireShapes.ChipShape,
+                        color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.88f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("[${item.tag}] ${item.title}", style = Mono.micro, fontWeight = FontWeight.SemiBold, color = Color(0xFFFBBF24))
+                            Text(item.body, style = Mono.micro, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (item.isWalletCard && item.botId != null) {
+                                val matchingMsg = roomMessages.firstOrNull { !it.acked && it.fromBotId == item.botId && it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ActionChipButton(
+                                        icon = Icons.Outlined.Check,
+                                        label = BotWalletGuard.OPTION_INCREASE_LIMIT,
+                                        accent = Color(0xFF10B981),
+                                        onClick = { onIncreaseWalletLimit(item.botId, item.missionId ?: matchingMsg?.missionId) },
+                                    )
+                                    if (matchingMsg != null) {
+                                        ActionChipButton(
+                                            icon = Icons.Outlined.Stop,
+                                            label = BotWalletGuard.OPTION_STOP,
+                                            accent = Color(0xFFFB7185),
+                                            onClick = { onStopWalletMission(matchingMsg) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // @Mention Routing Composer
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                bots.forEach { b ->
+                    FilterChip(
+                        selected = mentionDraft.startsWith(b.handle, ignoreCase = true),
+                        onClick = {
+                            val rest = mentionDraft.replaceFirst(Regex("^@\\S+\\s*"), "")
+                            mentionDraft = "${b.handle} $rest"
+                        },
+                        label = { Text(b.handle, style = Mono.micro) },
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = mentionDraft,
+                    onValueChange = { mentionDraft = it },
+                    placeholder = { Text("@arastirmaci son 30 günün Android AGSL yeniliklerini tara", style = Mono.micro) },
+                    singleLine = true,
+                    textStyle = Mono.tiny,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = mentionDraft.isNotBlank(),
+                    onClick = {
+                        val txt = mentionDraft.trim()
+                        mentionDraft = ""
+                        onSendMention(txt)
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text("Gönder", style = Mono.micro)
+                }
+            }
+
             val recentTasks = boardTasks.sortedByDescending { it.updatedAt }.take(4)
             if (recentTasks.isNotEmpty()) {
                 HorizontalDivider(color = rule)
@@ -817,14 +1020,27 @@ private fun BotGroupRoomCard(
                     )
                 }
             }
-            val recentMail = roomMessages.takeLast(5).reversed()
-            if (recentMail.isNotEmpty()) {
-                HorizontalDivider(color = rule)
-                recentMail.forEach { msg ->
+
+            val routineMail = (triageResult.normal + if (showRoutineLogs) triageResult.low else emptyList()).take(5)
+            if (triageResult.low.isNotEmpty()) {
+                TextButton(
+                    onClick = { showRoutineLogs = !showRoutineLogs },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
                     Text(
-                        "${botLabel(msg.fromBotId)} -> ${botLabel(msg.toBotId)}: ${msg.body}",
+                        if (showRoutineLogs) "Rutin logları gizle" else "Rutin logları göster (${triageResult.low.size})",
                         style = Mono.micro,
-                        color = if (msg.acked) dim else ink,
+                        color = dim,
+                    )
+                }
+            }
+            if (routineMail.isNotEmpty()) {
+                HorizontalDivider(color = rule)
+                routineMail.forEach { item ->
+                    Text(
+                        "${item.title}: ${item.body}",
+                        style = Mono.micro,
+                        color = if (item.priority == AttentionTriageFilter.Priority.LOW) dim else ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -935,7 +1151,7 @@ private fun LiveMissionCard(
                         ) {
                             ActionChipButton(
                                 icon = Icons.Outlined.Check,
-                                label = "Onayla",
+                                label = if (mission.pauseOptions.contains(BotWalletGuard.OPTION_INCREASE_LIMIT)) BotWalletGuard.OPTION_INCREASE_LIMIT else "Onayla",
                                 accent = emerald,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

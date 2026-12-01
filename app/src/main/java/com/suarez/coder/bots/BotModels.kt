@@ -62,9 +62,19 @@ data class BotProfile(
     val notifyOnlyOnFinalOrPause: Boolean = true,
     val allowAutoMerge: Boolean = false,
     val persistentMemory: List<BotMemoryFact> = emptyList(),
+    val handle: String = "",
+    val role: String = "",
+    val readOnly: Boolean = false,
+    val allowedTools: Set<String> = emptySet(),
+    val dailyTokenCap: Long = DEFAULT_DAILY_TOKEN_CAP,
+    val dailyUsdCap: Double = DEFAULT_DAILY_USD_CAP,
+    val walletSpentToday: Double = 0.0,
+    val tokensSpentToday: Long = 0L,
+    val walletDayKey: String = "",
 ) {
     /** Clamps numeric bounds and enforces immutable safety invariants (allowAutoMerge is ALWAYS false). */
     fun sanitized(): BotProfile {
+        val isResearcher = id == ResearcherBotProfile.BOT_ID || readOnly
         val clampedBudget = if (workerModelPolicy == WorkerModelPolicy.FREE_ONLY) {
             0.0
         } else {
@@ -73,14 +83,57 @@ data class BotProfile(
         val cleanPrefix = branchPrefix.trim().ifBlank { "bot/" }.let {
             if (it.endsWith("/")) it else "$it/"
         }
+        val cleanName = name.trim().ifBlank { "Otonom Bot" }
+        val cleanHandle = BotIdentityProfile.normalizeHandle(
+            handle.ifBlank { cleanName },
+        )
+        val clampedDailyUsd = if (workerModelPolicy == WorkerModelPolicy.FREE_ONLY) {
+            0.0
+        } else {
+            dailyUsdCap.coerceIn(MIN_BUDGET_USD, MAX_DAILY_USD_CAP)
+        }
+        val clampedTokenCap = dailyTokenCap.coerceIn(MIN_DAILY_TOKEN_CAP, MAX_DAILY_TOKEN_CAP)
+        val safeAllowedTools = if (id == ResearcherBotProfile.BOT_ID) {
+            ResearcherBotProfile.ALLOWED_TOOLS
+        } else if (isResearcher) {
+            allowedTools.filterNot { it in ResearcherBotProfile.FORBIDDEN_WRITE_TOOLS }.toSet()
+                .ifEmpty { ResearcherBotProfile.ALLOWED_TOOLS }
+        } else {
+            allowedTools
+        }
         return copy(
-            name = name.trim().ifBlank { "Otonom Bot" },
+            name = cleanName,
             branchPrefix = cleanPrefix,
             maxBudgetUsd = clampedBudget,
             maxSupervisorTurns = maxSupervisorTurns.coerceIn(MIN_SUPERVISOR_TURNS, MAX_SUPERVISOR_TURNS),
             architectEscalationFailures = architectEscalationFailures.coerceIn(MIN_ARCHITECT_FAILURES, MAX_ARCHITECT_FAILURES),
             maxCiRetries = maxCiRetries.coerceIn(MIN_CI_RETRIES, MAX_CI_RETRIES),
             allowAutoMerge = false,
+            handle = cleanHandle,
+            role = role.trim().ifBlank { if (isResearcher) "Salt-Okunur Araştırmacı" else cleanName },
+            readOnly = isResearcher,
+            allowedTools = safeAllowedTools,
+            dailyTokenCap = clampedTokenCap,
+            dailyUsdCap = clampedDailyUsd,
+            walletSpentToday = walletSpentToday.coerceAtLeast(0.0),
+            tokensSpentToday = tokensSpentToday.coerceAtLeast(0L),
+        )
+    }
+
+    fun toIdentityProfile(): BotIdentityProfile {
+        val safe = sanitized()
+        return BotIdentityProfile(
+            id = safe.id,
+            handle = safe.handle,
+            displayName = safe.name,
+            role = safe.role,
+            readOnly = safe.readOnly,
+            allowedTools = safe.allowedTools,
+            dailyTokenCap = safe.dailyTokenCap,
+            dailyUsdCap = safe.dailyUsdCap,
+            walletSpentToday = safe.walletSpentToday,
+            tokensSpentToday = safe.tokensSpentToday,
+            walletDayKey = safe.walletDayKey,
         )
     }
 
@@ -104,11 +157,25 @@ data class BotProfile(
             .put("notifyOnlyOnFinalOrPause", safe.notifyOnlyOnFinalOrPause)
             .put("allowAutoMerge", false) // Hardcoded false on serialize
             .put("persistentMemory", JSONArray().apply { safe.persistentMemory.forEach { put(it.toJson()) } })
+            .put("handle", safe.handle)
+            .put("role", safe.role)
+            .put("readOnly", safe.readOnly)
+            .put("allowedTools", JSONArray(safe.allowedTools.sorted()))
+            .put("dailyTokenCap", safe.dailyTokenCap)
+            .put("dailyUsdCap", safe.dailyUsdCap)
+            .put("walletSpentToday", safe.walletSpentToday)
+            .put("tokensSpentToday", safe.tokensSpentToday)
+            .put("walletDayKey", safe.walletDayKey)
     }
 
     companion object {
         const val MIN_BUDGET_USD = 0.0
         const val MAX_BUDGET_USD = 10.0
+        const val DEFAULT_DAILY_USD_CAP = 3.0
+        const val MAX_DAILY_USD_CAP = 50.0
+        const val DEFAULT_DAILY_TOKEN_CAP = 300_000L
+        const val MIN_DAILY_TOKEN_CAP = 5_000L
+        const val MAX_DAILY_TOKEN_CAP = 5_000_000L
         const val MIN_SUPERVISOR_TURNS = 4
         const val MAX_SUPERVISOR_TURNS = 30
         const val MIN_ARCHITECT_FAILURES = 1
@@ -139,6 +206,14 @@ data class BotProfile(
                     }
                 }
             }
+            val allowedTools = buildSet {
+                val arr = obj.optJSONArray("allowedTools")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
             return BotProfile(
                 id = obj.optString("id").ifBlank { UUID.randomUUID().toString().take(12) },
                 name = obj.optString("name", "Otonom Bot"),
@@ -157,6 +232,15 @@ data class BotProfile(
                 notifyOnlyOnFinalOrPause = obj.optBoolean("notifyOnlyOnFinalOrPause", true),
                 allowAutoMerge = false, // Forced false even if JSON contains true
                 persistentMemory = memory,
+                handle = obj.optString("handle", ""),
+                role = obj.optString("role", ""),
+                readOnly = obj.optBoolean("readOnly", false),
+                allowedTools = allowedTools,
+                dailyTokenCap = obj.optLong("dailyTokenCap", DEFAULT_DAILY_TOKEN_CAP),
+                dailyUsdCap = obj.optDouble("dailyUsdCap", DEFAULT_DAILY_USD_CAP),
+                walletSpentToday = obj.optDouble("walletSpentToday", 0.0),
+                tokensSpentToday = obj.optLong("tokensSpentToday", 0L),
+                walletDayKey = obj.optString("walletDayKey", ""),
             ).sanitized()
         }
     }

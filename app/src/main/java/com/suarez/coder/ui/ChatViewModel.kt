@@ -90,15 +90,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val prefetcher = com.suarez.coder.prefetch.SpeculativePrefetcher()
     val sharedTaskBoard = com.suarez.coder.bots.SharedTaskBoard(File(app.filesDir, "bots/taskboard.json"))
     val botMailbox = com.suarez.coder.bots.DurableMailbox(File(app.filesDir, "bots/mailbox.json"))
+    val botProfileStore = BotProfileStore(File(app.filesDir, "bot_profiles.json"))
+    val botQueueStore = BotQueueStore(File(app.filesDir, "bot_queue.json"))
+    val botWalletGuard = com.suarez.coder.bots.BotWalletGuard(File(app.filesDir, "bots/wallets.json"), profileStore = botProfileStore)
+    val botPlaybookStore = com.suarez.coder.bots.BotPlaybookStore(File(app.filesDir, "bots/playbooks"))
+    val researchSkillLoader = com.suarez.coder.bots.ResearchSkillLoader(File(app.filesDir, "bots/research_skills"))
+    val researchReportStore = com.suarez.coder.bots.ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
+    val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
     var botsVersion by mutableStateOf(0)
         private set
 
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool = BotRunnerPool(
         scope = viewModelScope,
-        queueStore = BotQueueStore(File(app.filesDir, "bot_queue.json")),
-        profileStore = BotProfileStore(File(app.filesDir, "bot_profiles.json")),
+        queueStore = botQueueStore,
+        profileStore = botProfileStore,
         sessionStore = sessionStore,
+        walletGuard = botWalletGuard,
+        playbookStore = botPlaybookStore,
+        researchSkillLoader = researchSkillLoader,
+        researchReportStore = researchReportStore,
         maxConcurrent = { settings.maxConcurrentBots },
         rateLimiter = botRateLimiter,
         onChatUpdated = { sessionId, msgs ->
@@ -147,7 +158,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 Agent(settings, app.filesDir).tools.hotBackend().removeWorktree(worktreeId)
             }
         },
-        worker = { mission, profile, chat -> AgentBotWorker(app, botRateLimiter).run(mission, profile, chat) },
+        worker = { mission, profile, chat ->
+            AgentBotWorker(
+                context = app,
+                rateLimiter = botRateLimiter,
+                walletGuard = botWalletGuard,
+                researchSkillLoader = researchSkillLoader,
+                researchReportStore = researchReportStore,
+            ).run(mission, profile, chat)
+        },
     )
     private val ledger = Ledger(File(app.filesDir, "ledger.jsonl"))
     private val loggedKeys = HashSet<String>()
@@ -296,6 +315,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val crashRec = com.suarez.coder.qa.CrashLoopRecorder.pending(app.filesDir)
             if (settings.evoEnabled) com.suarez.coder.evolution.WeeklyWorker.schedule(app, settings.evoWifiOnly)
             if (settings.sentinelEnabled) com.suarez.coder.evolution.RepoSentinelWorker.schedule(app, settings.sentinelHours)
+            com.suarez.coder.bots.OngoingDotScheduler.scheduleAll(app)
+            val (dueBriefing, briefKey) = com.suarez.coder.bots.ProactiveBriefingEngine.shouldSendScheduledNotification(
+                enabled = settings.proactiveBriefingEnabled,
+                configuredHour = settings.proactiveBriefingHour,
+                lastNotifiedDayHourKey = settings.proactiveBriefingLastKey,
+            )
+            if (dueBriefing) {
+                settings.proactiveBriefingLastKey = briefKey
+                val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
+                    missions = botQueueStore.all(),
+                    researchReports = researchReportStore.all(),
+                    roomMessages = botMailbox.inbox("user", unackedOnly = true),
+                )
+                com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(app, card.title, card.compactSummary)
+            }
             withContext(Dispatchers.Main) {
                 sessions = allSessions
                 profiles = loadedProfiles
@@ -2148,8 +2182,95 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     repoNow().ifBlank { "GitHub Webhook" },
                     latest,
                 )
+                com.suarez.coder.bots.BotEventTrigger.parseWebhookSummary(latest, repoNow())?.let { trigger ->
+                    val dispatched = com.suarez.coder.bots.BotEventTrigger.dispatch(
+                        event = trigger,
+                        bots = botProfileStore.all(),
+                        queueStore = botQueueStore,
+                        mailbox = botMailbox,
+                    )
+                    if (dispatched.dispatched) {
+                        botPool.kick()
+                        botsVersion++
+                    }
+                }
             }
             onStatus?.invoke(if (events.isEmpty()) "Bekleyen GitHub webhook olayı yok." else "${events.size} webhook olayı bulundu: $latest")
+        }
+    }
+
+    /** Hot VPS üzerinde ~/.coder_research_skills/ repolarını tek komutla senkronize eder. */
+    fun syncResearchSkills(onStatus: (String) -> Unit) {
+        if (settings.sandboxUrl.isBlank()) {
+            onStatus("Önce Sıcak VPS Sandbox adresini girin.")
+            return
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                agent.tools.hotBackend().syncResearchSkills()
+            }
+            if (res.ok) {
+                withContext(Dispatchers.IO) { researchSkillLoader.replaceIndex(res.skills) }
+                settings.researchSkillsLastSyncAt = System.currentTimeMillis()
+                settings.researchSkillsCount = res.count
+                refreshSettings()
+                onStatus("✓ ${res.count} araştırma becerisi senkronize edildi (lazy indeks hazır).")
+            } else {
+                onStatus("✗ Araştırma skilleri güncellenemedi: ${res.detail}")
+            }
+        }
+    }
+
+    /** Grup odasında @mention (ör. @arastirmaci ...) mesajını doğrudan ilgili bota yönlendirir. */
+    fun sendBotRoomMention(text: String, onStatus: ((String) -> Unit)? = null) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val routed = botPool.dispatchMention(clean, repoNow())
+            if (routed != null) {
+                val (match, mission) = routed
+                withContext(Dispatchers.Main) {
+                    sessions = sessionStore.list()
+                    botsVersion++
+                    onStatus?.invoke("${match.bot.handle} uyandırıldı (${mission.missionId}).")
+                }
+            } else {
+                botMailbox.post(toBotId = "all", fromBotId = "user", body = clean)
+                withContext(Dispatchers.Main) {
+                    botsVersion++
+                    onStatus?.invoke("Mesaj grup odasına bırakıldı.")
+                }
+            }
+        }
+    }
+
+    /** Cüzdan tavanına takılan botun günlük limitini artırıp görevi devam ettirir. */
+    fun increaseBotWalletLimit(botId: String, missionId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val profile = botProfileStore.get(botId) ?: return@launch
+            botWalletGuard.increaseLimit(profile, extraUsd = 1.5, extraTokens = 150_000L)
+            botMailbox.inbox("user", unackedOnly = true)
+                .filter { it.fromBotId == botId && (missionId == null || it.missionId == missionId) }
+                .forEach { botMailbox.ack(it.id) }
+            missionId?.let { mid -> botQueueStore.resume(mid) }
+            botPool.kick()
+            withContext(Dispatchers.Main) { botsVersion++ }
+        }
+    }
+
+    /** İsteğe bağlı olarak Proaktif Brifing yerel bildirimini hemen tetikler. */
+    fun triggerBriefingNotificationNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
+                missions = botQueueStore.all(),
+                researchReports = researchReportStore.all(),
+                roomMessages = botMailbox.inbox("user", unackedOnly = true),
+            )
+            com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(
+                getApplication(),
+                card.title,
+                card.compactSummary,
+            )
         }
     }
 

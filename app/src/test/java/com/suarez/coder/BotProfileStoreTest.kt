@@ -18,14 +18,15 @@ class BotProfileStoreTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun seedsThreeDefaultTemplatesOnFirstOpen() {
+    fun seedsFiveDefaultTemplatesIncludingResearcherBotOnFirstOpen() {
         val file = File(tempFolder.root, "bot_profiles.json")
         val store = BotProfileStore(file)
 
         val bots = store.all()
-        assertEquals(3, bots.size)
+        assertEquals(5, bots.size)
 
         val feature = bots.first { it.name == "Feature Builder Bot" }
+        assertEquals("@kodcu", feature.handle)
         assertEquals(WorkerModelPolicy.BALANCED, feature.workerModelPolicy)
         assertEquals(2.0, feature.maxBudgetUsd, 0.001)
         assertEquals(15, feature.maxSupervisorTurns)
@@ -34,17 +35,28 @@ class BotProfileStoreTest {
         assertFalse(feature.allowAutoMerge)
 
         val evo = bots.first { it.name == "Self-Evo Free Bot" }
+        assertEquals("@evrim", evo.handle)
         assertEquals(WorkerModelPolicy.FREE_ONLY, evo.workerModelPolicy)
         assertEquals(0.0, evo.maxBudgetUsd, 0.001)
         assertEquals(20, evo.maxSupervisorTurns)
         assertEquals("evo/", evo.branchPrefix)
 
         val ci = bots.first { it.name == "CI & Bug Fixer Bot" }
+        assertEquals("@ci", ci.handle)
         assertEquals(WorkerModelPolicy.BALANCED, ci.workerModelPolicy)
         assertEquals(1.0, ci.maxBudgetUsd, 0.001)
         assertEquals(10, ci.maxSupervisorTurns)
         assertTrue(SkillCategory.CI_DEVOPS in ci.preferredSkillCategories)
         assertTrue(SkillCategory.KOTLIN_GRADLE in ci.preferredSkillCategories)
+
+        val testQa = bots.first { it.handle == "@testci" }
+        assertFalse(testQa.readOnly)
+        assertFalse(testQa.allowAutoMerge)
+
+        val researcher = bots.first { it.id == com.suarez.coder.bots.ResearcherBotProfile.BOT_ID }
+        assertEquals("@arastirmaci", researcher.handle)
+        assertTrue(researcher.readOnly)
+        assertFalse(researcher.allowAutoMerge)
     }
 
     @Test

@@ -87,7 +87,17 @@ class BotRunnerPool(
     private val queueStore: BotQueueStore,
     private val profileStore: BotProfileStore,
     private val sessionStore: SessionStore,
-    private val engine: BotSupervisorEngine = BotSupervisorEngine(profileStore = profileStore),
+    private val walletGuard: BotWalletGuard? = null,
+    private val playbookStore: BotPlaybookStore? = null,
+    private val researchSkillLoader: ResearchSkillLoader? = null,
+    private val researchReportStore: ResearchReportStore? = null,
+    private val engine: BotSupervisorEngine = BotSupervisorEngine(
+        profileStore = profileStore,
+        playbookStore = playbookStore,
+        walletGuard = walletGuard,
+        researchSkillLoader = researchSkillLoader,
+        researchReportStore = researchReportStore,
+    ),
     private val maxConcurrent: () -> Int = { 5 },
     val rateLimiter: FreeModelRateLimiter = FreeModelRateLimiter(),
     private val ownerId: String = "pool-" + UUID.randomUUID().toString().take(8),
@@ -185,6 +195,14 @@ class BotRunnerPool(
                 val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
 
                 for (turnIdx in 0 until maxSupervisorLoop) {
+                    val wVerdict = walletGuard?.check(safe)
+                    if (wVerdict != null && !wVerdict.allowed) {
+                        walletGuard.pauseAndNotifyRoom(safe, latest, wVerdict, queueStore, mailbox)
+                        boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                        onMissionChanged?.invoke()
+                        break
+                    }
+
                     val inboxMsgs = mailbox?.inbox(safe.id, unackedOnly = true).orEmpty()
                     if (inboxMsgs.isNotEmpty()) {
                         val notes = inboxMsgs.joinToString("\n") { "- [${it.fromBotId}]: ${it.body}" }
@@ -216,6 +234,11 @@ class BotRunnerPool(
                     if (snapshot.ciGreen) passingTests++
 
                     val spentTurnUsd = delta.filterIsInstance<ChatMessage.UsageRecord>().sumOf { it.actualUsd ?: 0.0 }
+                    val spentTurnTokens = delta.filterIsInstance<ChatMessage.UsageRecord>()
+                        .sumOf { (it.usage.input + it.usage.output + it.usage.thoughts).toLong() }
+                    if (spentTurnTokens > 0L || spentTurnUsd > 0.0) {
+                        walletGuard?.recordSpend(safe, spentTurnTokens, spentTurnUsd)
+                    }
                     val breakerDecision = runwayBreaker.observeTurn(
                         newPassingTests = passingTests,
                         resolvedErrors = resolvedErrors,
@@ -385,6 +408,48 @@ class BotRunnerPool(
             prUrl = prUrl,
             needsUserProductDecision = budgetOrFatal?.text,
         )
+    }
+
+    /**
+     * Grup odasındaki @mention mesajını ilgili bota yönlendirir, görevi kuyruğa alır ve havuzu uyandırır.
+     */
+    fun dispatchMention(
+        message: String,
+        repo: String = "",
+        fromId: String = "user",
+    ): Pair<BotMentionRouter.MentionMatch, BotMission>? {
+        val bots = profileStore.all()
+        val match = BotMentionRouter.resolve(message, bots) ?: return null
+        val target = match.bot
+        val targetRepo = repo.ifBlank { target.defaultRepo }
+        val brief = engine.buildWorkerBrief(target, match.cleanPrompt, targetRepo)
+        val mission = BotMission(
+            botId = target.id,
+            userIdea = match.cleanPrompt,
+            status = BotMissionStatus.QUEUED,
+            repo = targetRepo,
+            branchName = "${target.branchPrefix}mention-${System.currentTimeMillis() % 10000}",
+            decisionLog = listOf(
+                SupervisorDecision(
+                    type = SupervisorDecisionType.CONTINUE,
+                    summary = "@mention yönlendirme (${target.handle}): ${brief.length} karakter brif.",
+                ),
+            ),
+        )
+        queueStore.enqueue(mission)
+        mailbox?.post(
+            toBotId = target.id,
+            fromBotId = fromId,
+            body = "$message",
+            missionId = mission.missionId,
+        )
+        runCatching {
+            val seed = listOf(ChatMessage.User(match.cleanPrompt), ChatMessage.Assistant(brief))
+            sessionStore.save(mission.linkedChatId, seed, targetRepo, 0.0)
+        }
+        kick()
+        onMissionChanged?.invoke()
+        return match to mission
     }
 
     /** Running job count (for diagnostics/tests). */
