@@ -5,7 +5,14 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 
-enum class Provider(val label: String) { GEMINI("Gemini"), DEEPSEEK("DeepSeek"), OPENROUTER("OpenRouter"), ANTHROPIC("Claude"), QWEN("Qwen") }
+enum class Provider(val label: String) {
+    GEMINI("Gemini"),
+    DEEPSEEK("DeepSeek"),
+    OPENROUTER("OpenRouter"),
+    ANTHROPIC("Claude"),
+    QWEN("Qwen"),
+    NVIDIA_NIM("NVIDIA NIM"),
+}
 
 /** Stores API keys and preferences, encrypted on the device. */
 class Settings(context: Context) {
@@ -74,12 +81,34 @@ class Settings(context: Context) {
         get() = str("qwen_base", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
         set(v) = put("qwen_base", v.trim().trimEnd('/'))
 
+    var nvidiaNimKey: String
+        get() = str("nvidia_nim_key")
+        set(v) = put("nvidia_nim_key", v.trim())
+
+    var nvidiaNimModel: String
+        get() = str("nvidia_nim_model", "nvidia/llama-3.3-nemotron-super-49b-v1.5")
+        set(v) = put("nvidia_nim_model", v.trim())
+
+    var nvidiaNimBaseUrl: String
+        get() = str("nvidia_nim_base", "https://integrate.api.nvidia.com/v1")
+        set(v) = put("nvidia_nim_base", v.trim().trimEnd('/').ifBlank { "https://integrate.api.nvidia.com/v1" })
+
+    /** Önbellekli NVIDIA NIM canlı model listesi (satır başına model id) ve zaman damgası. */
+    var nvidiaNimCatalog: List<String>
+        get() = str("nvidia_nim_catalog").lines().filter { it.isNotBlank() }
+        set(v) = put("nvidia_nim_catalog", v.distinct().joinToString("\n"))
+
+    var nvidiaNimCatalogAt: Long
+        get() = prefs.getLong("nvidia_nim_catalog_at", 0L)
+        set(v) = prefs.edit().putLong("nvidia_nim_catalog_at", v).apply()
+
     fun keyFor(p: Provider): String = when (p) {
         Provider.GEMINI -> geminiKey
         Provider.DEEPSEEK -> deepseekKey
         Provider.OPENROUTER -> openrouterKey
         Provider.ANTHROPIC -> anthropicKey
         Provider.QWEN -> qwenKey
+        Provider.NVIDIA_NIM -> nvidiaNimKey
     }
 
     fun modelFor(p: Provider): String = when (p) {
@@ -88,6 +117,7 @@ class Settings(context: Context) {
         Provider.OPENROUTER -> openrouterModel
         Provider.ANTHROPIC -> anthropicModel
         Provider.QWEN -> qwenModel
+        Provider.NVIDIA_NIM -> nvidiaNimModel
     }
 
     fun setModelFor(p: Provider, model: String) = when (p) {
@@ -96,6 +126,49 @@ class Settings(context: Context) {
         Provider.OPENROUTER -> openrouterModel = model
         Provider.ANTHROPIC -> anthropicModel = model
         Provider.QWEN -> qwenModel = model
+        Provider.NVIDIA_NIM -> nvidiaNimModel = model
+    }
+
+    fun baseUrlFor(p: Provider): String = when (p) {
+        Provider.GEMINI -> "https://generativelanguage.googleapis.com"
+        Provider.DEEPSEEK -> deepseekBaseUrl
+        Provider.OPENROUTER -> com.suarez.coder.llm.OpenRouterCatalog.BASE_URL
+        Provider.ANTHROPIC -> anthropicBaseUrl
+        Provider.QWEN -> qwenBaseUrl
+        Provider.NVIDIA_NIM -> nvidiaNimBaseUrl
+    }
+
+    // ---- Per-role independent API + Model + Lock Matrix ----
+
+    var roleRoutingMatrixJson: String
+        get() = str("role_routing_matrix", "{}")
+        set(v) = put("role_routing_matrix", v.ifBlank { "{}" })
+
+    var roleRoutingMatrix: RoleRoutingMatrix
+        get() = RoleRoutingMatrix.fromJson(roleRoutingMatrixJson)
+        set(v) {
+            roleRoutingMatrixJson = v.toJson()
+        }
+
+    fun roleBindingFor(role: AgentRole): RoleEndpointBinding? = roleRoutingMatrix.bindingFor(role)
+
+    fun isRoleLocked(role: AgentRole): Boolean = roleRoutingMatrix.isLocked(role)
+
+    fun setRoleBinding(role: AgentRole, binding: RoleEndpointBinding?) {
+        val next = roleRoutingMatrix.withBinding(role, binding)
+        roleRoutingMatrix = next
+        if (binding != null && binding.modelId.isNotBlank()) {
+            val key = "${binding.provider.name.lowercase()}/${binding.modelId.trim()}"
+            when (role) {
+                AgentRole.ARCHITECT -> architectModel = key
+                AgentRole.IMPLEMENTER -> editorModel = key
+                AgentRole.AGENT -> {
+                    provider = binding.provider
+                    setModelFor(binding.provider, binding.modelId.trim())
+                }
+                else -> Unit
+            }
+        }
     }
 
     var githubToken: String

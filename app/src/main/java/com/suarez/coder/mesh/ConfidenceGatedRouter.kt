@@ -137,4 +137,26 @@ object ConfidenceGatedRouter {
             requiresBlindDiffVerify = lane == Lane.LOCKED_ARCHITECT_FULL || clamped > thresholds.microConsultMax || touchedCore.isNotEmpty() || mergedPaths.size >= 4,
         )
     }
+
+    /**
+     * Sert Kilit Kuralı: Rol kilidi (`locked = true`) varsa önerilen rol ataması kilitli sağlayıcı/modeli ASLA ezemez.
+     */
+    fun enforceRoleLocks(
+        matrix: com.suarez.coder.data.RoleRoutingMatrix,
+        proposed: Map<com.suarez.coder.data.AgentRole, com.suarez.coder.llm.ModelRef>,
+    ): Map<com.suarez.coder.data.AgentRole, com.suarez.coder.llm.ModelRef> {
+        val out = LinkedHashMap(proposed)
+        for (role in com.suarez.coder.data.AgentRole.entries) {
+            val binding = matrix.bindingFor(role)
+            if (binding != null && binding.locked) {
+                binding.toModelRef()?.let { out[role] = it } ?: out.remove(role)
+            }
+        }
+        return out
+    }
+
+    fun maySwitchToArchitect(matrix: com.suarez.coder.data.RoleRoutingMatrix, activeRole: com.suarez.coder.data.AgentRole): Boolean {
+        val binding = matrix.bindingFor(activeRole) ?: return true
+        return !binding.locked
+    }
 }

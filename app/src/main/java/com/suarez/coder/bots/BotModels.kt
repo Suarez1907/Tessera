@@ -1,5 +1,6 @@
 package com.suarez.coder.bots
 
+import com.suarez.coder.data.RoleEndpointBinding
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -71,6 +72,7 @@ data class BotProfile(
     val walletSpentToday: Double = 0.0,
     val tokensSpentToday: Long = 0L,
     val walletDayKey: String = "",
+    val endpointBinding: RoleEndpointBinding? = null,
 ) {
     /** Clamps numeric bounds and enforces immutable safety invariants (allowAutoMerge is ALWAYS false). */
     fun sanitized(): BotProfile {
@@ -117,6 +119,7 @@ data class BotProfile(
             dailyUsdCap = clampedDailyUsd,
             walletSpentToday = walletSpentToday.coerceAtLeast(0.0),
             tokensSpentToday = tokensSpentToday.coerceAtLeast(0L),
+            endpointBinding = endpointBinding?.normalized()?.takeIf { it.modelId.isNotBlank() },
         )
     }
 
@@ -134,6 +137,7 @@ data class BotProfile(
             walletSpentToday = safe.walletSpentToday,
             tokensSpentToday = safe.tokensSpentToday,
             walletDayKey = safe.walletDayKey,
+            endpointBinding = safe.endpointBinding,
         )
     }
 
@@ -166,6 +170,9 @@ data class BotProfile(
             .put("walletSpentToday", safe.walletSpentToday)
             .put("tokensSpentToday", safe.tokensSpentToday)
             .put("walletDayKey", safe.walletDayKey)
+            .apply {
+                safe.endpointBinding?.takeIf { it.modelId.isNotBlank() }?.let { put("endpointBinding", it.toJson()) }
+            }
     }
 
     companion object {
@@ -241,6 +248,7 @@ data class BotProfile(
                 walletSpentToday = obj.optDouble("walletSpentToday", 0.0),
                 tokensSpentToday = obj.optLong("tokensSpentToday", 0L),
                 walletDayKey = obj.optString("walletDayKey", ""),
+                endpointBinding = RoleEndpointBinding.fromJson(obj.optJSONObject("endpointBinding")),
             ).sanitized()
         }
     }

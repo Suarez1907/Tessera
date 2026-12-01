@@ -42,13 +42,20 @@ object CrossModelDiffVerifier {
         }
     }
 
-    /** Yazan modelden farklı ailedeki en düşük maliyetli (tercihen `:free`) inceleyici modeli seçer. */
-    fun pickReviewerRef(writer: ModelRef, candidates: List<ModelRef>): ModelRef? {
+    /** Yazan modelden farklı ailedeki en düşük maliyetli (tercihen `:free`) inceleyici modeli seçer. `lockedVerifier` kilitliyse asla ezilmez. */
+    fun pickReviewerRef(
+        writer: ModelRef,
+        candidates: List<ModelRef>,
+        lockedVerifier: com.suarez.coder.data.RoleEndpointBinding? = null,
+    ): ModelRef? {
+        if (lockedVerifier != null && lockedVerifier.locked) {
+            lockedVerifier.toModelRef()?.let { return it }
+        }
         val writerFamily = modelFamily(writer.key)
         val crossFamily = candidates.filter { modelFamily(it.key) != writerFamily }
         if (crossFamily.isEmpty()) return null
         return crossFamily.firstOrNull { it.model.contains(":free", ignoreCase = true) }
-            ?: crossFamily.firstOrNull { it.provider == Provider.DEEPSEEK || it.provider == Provider.QWEN }
+            ?: crossFamily.firstOrNull { it.provider == Provider.DEEPSEEK || it.provider == Provider.QWEN || it.provider == Provider.NVIDIA_NIM }
             ?: crossFamily.first()
     }
 

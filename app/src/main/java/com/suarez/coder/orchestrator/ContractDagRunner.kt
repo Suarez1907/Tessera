@@ -17,7 +17,10 @@ import java.util.Collections
  */
 class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
-        val architectId = agent.architectRef().key
+        val architectId = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings,
+            com.suarez.coder.data.AgentRole.ARCHITECT,
+        ).ref.key
         val mergeArbitrator = com.suarez.coder.mesh.ParallelMergeArbitrator()
         val orch = ContractDagOrchestrator(architectId, settings.orchMaxParallel.coerceIn(1, 3)).also {
             it.cacheTracker = agent.cacheTtl

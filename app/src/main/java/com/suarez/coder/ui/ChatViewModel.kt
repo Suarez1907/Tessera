@@ -128,6 +128,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         },
         taskBoard = sharedTaskBoard,
         mailbox = botMailbox,
+        settings = settings,
         onMissionChanged = {
             viewModelScope.launch(Dispatchers.Main.immediate) { botsVersion++ }
         },
@@ -493,20 +494,51 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "qwen/qwen3-coder-flash",
             "qwen/qwen3-max",
         )
+        if (settings.nvidiaNimKey.isNotBlank() || settings.nvidiaNimCatalog.isNotEmpty()) {
+            keys += (settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS)
+                .distinct()
+                .map { "nvidia_nim/$it" }
+        }
+        settings.roleRoutingMatrix.bindings.values.forEach { b ->
+            b.toModelRef()?.let { keys += it.key }
+        }
         keys += listOf(
             agent.singleRef(Provider.GEMINI).key,
             agent.singleRef(Provider.DEEPSEEK).key,
             agent.singleRef(Provider.ANTHROPIC).key,
             agent.singleRef(Provider.QWEN).key,
+            agent.singleRef(Provider.NVIDIA_NIM).key,
             settings.architectModel,
             settings.editorModel,
         )
         return keys.mapNotNull { ModelRef.parse(it) }.sortedWith(compareBy({ it.provider.ordinal }, { it.model }))
     }
 
+    fun modelOptionsFor(provider: Provider): List<String> {
+        val fromOptions = modelOptions().filter { it.provider == provider }.map { it.model }
+        val extra = when (provider) {
+            Provider.NVIDIA_NIM -> settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS
+            Provider.ANTHROPIC -> listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001")
+            Provider.QWEN -> listOf("qwen3-coder-plus", "qwen3-coder-flash", "qwen3-max")
+            Provider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
+            Provider.GEMINI -> listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+            Provider.OPENROUTER -> listOf(settings.openrouterModel)
+        }
+        return (listOf(settings.modelFor(provider)) + fromOptions + extra)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
     fun selectSingle(ref: ModelRef) {
         settings.provider = ref.provider
         settings.setModelFor(ref.provider, ref.model)
+        settings.roleBindingFor(com.suarez.coder.data.AgentRole.AGENT)?.let { existing ->
+            settings.setRoleBinding(
+                com.suarez.coder.data.AgentRole.AGENT,
+                existing.copy(provider = ref.provider, modelId = ref.model),
+            )
+        }
         refreshSettings()
     }
 
@@ -515,8 +547,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return String.format(java.util.Locale.US, "$%.2f / $%.2f 1M", p.input, p.output) + if (agent.supportsVision(ref)) " · 🖼" else ""
     }
 
-    fun selectArchitect(ref: ModelRef) { settings.architectModel = ref.key; refreshSettings() }
-    fun selectEditor(ref: ModelRef) { settings.editorModel = ref.key; refreshSettings() }
+    fun selectArchitect(ref: ModelRef) {
+        settings.architectModel = ref.key
+        settings.roleBindingFor(com.suarez.coder.data.AgentRole.ARCHITECT)?.let { existing ->
+            settings.setRoleBinding(
+                com.suarez.coder.data.AgentRole.ARCHITECT,
+                existing.copy(provider = ref.provider, modelId = ref.model),
+            )
+        }
+        refreshSettings()
+    }
+
+    fun selectEditor(ref: ModelRef) {
+        settings.editorModel = ref.key
+        settings.roleBindingFor(com.suarez.coder.data.AgentRole.IMPLEMENTER)?.let { existing ->
+            settings.setRoleBinding(
+                com.suarez.coder.data.AgentRole.IMPLEMENTER,
+                existing.copy(provider = ref.provider, modelId = ref.model),
+            )
+        }
+        refreshSettings()
+    }
     fun setArchitectMode(on: Boolean) { settings.architectMode = on; refreshSettings() }
     fun setThinking(level: String) { settings.thinkingLevel = level; refreshSettings() }
     fun setSmartRouting(on: Boolean) { settings.smartRouting = on; refreshSettings() }
@@ -2316,6 +2367,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     m.startsWith("deepseek/") || (m.contains("deepseek") && !m.contains("/")) -> com.suarez.coder.data.Provider.DEEPSEEK
                     m.startsWith("anthropic/") || m.startsWith("claude") -> com.suarez.coder.data.Provider.ANTHROPIC
                     m.startsWith("qwen/") || m.startsWith("qwen") -> com.suarez.coder.data.Provider.QWEN
+                    m.startsWith("nvidia_nim/") || (settings.nvidiaNimKey.isNotBlank() && (m.startsWith("nvidia/") || m.startsWith("meta/") || m.startsWith("deepseek-ai/"))) -> com.suarez.coder.data.Provider.NVIDIA_NIM
                     else -> com.suarez.coder.data.Provider.OPENROUTER
                 }
             }
@@ -2598,6 +2650,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun fetchModels(provider: Provider): List<String> {
+        if (provider == Provider.NVIDIA_NIM) {
+            return com.suarez.coder.llm.NvidiaNimProvider.fetchModels(settings, forceRefresh = true)
+        }
         val client = agent.client(agent.singleRef(provider))
         if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()
         // OpenRouter lists hundreds of models with prices: keep those that can call tools and remember their prices.
@@ -2643,9 +2698,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Pings the single, architect and editor models. */
+    /** Pings a single configured provider using its current default model. */
+    suspend fun testProviderConnection(provider: Provider): String {
+        if (provider == Provider.NVIDIA_NIM) return com.suarez.coder.llm.NvidiaNimProvider.testConnection(settings)
+        return agent.ping(agent.singleRef(provider))
+    }
+
+    /** Pings the single, architect, editor and any configured role/NVIDIA NIM models. */
     suspend fun testConnections(): String {
-        val refs = listOf(agent.singleRef(), agent.architectRef(), agent.editorRef()).distinctBy { it.key }
+        val roleRefs = com.suarez.coder.data.AgentRole.entries.mapNotNull { role ->
+            val r = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, role).ref
+            if (settings.keyFor(r.provider).isNotBlank()) r else null
+        }
+        val nimRef = if (settings.nvidiaNimKey.isNotBlank()) listOf(agent.singleRef(Provider.NVIDIA_NIM)) else emptyList()
+        val refs = (listOf(agent.singleRef(), agent.architectRef(), agent.editorRef()) + roleRefs + nimRef).distinctBy { it.key }
         return refs.map { agent.ping(it) }.joinToString("\n")
     }
 

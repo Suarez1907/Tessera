@@ -50,9 +50,27 @@ class AgentBotWorker(
         }
 
         val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
+        val freeCands = agent.freeCandidates()
+        val resolvedBot = com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, safe, freeCands)
         val activeModelId: String
-        if (freeOnly) {
-            val freeRef = agent.freeCandidates().firstOrNull()
+        val activeProvider: Provider
+        if (safe.endpointBinding != null && safe.endpointBinding.modelId.isNotBlank()) {
+            if (resolvedBot == null) {
+                chat.append(
+                    ChatMessage.Notice(
+                        "FREE_ONLY bot politikası için kullanılabilir :free veya NVIDIA NIM ücretsiz model anahtarı bulunamadı.",
+                        isError = true,
+                    ),
+                )
+                return
+            }
+            resolvedBot.freeOnlyWarning?.let { chat.append(ChatMessage.Notice(it)) }
+            agent.modelOverride = resolvedBot.ref
+            agent.roleOverrides = mapOf("agent" to resolvedBot.ref, "editor" to resolvedBot.ref)
+            activeModelId = resolvedBot.ref.model
+            activeProvider = resolvedBot.ref.provider
+        } else if (freeOnly) {
+            val freeRef = freeCands.firstOrNull()
                 ?: agent.editorRef().takeIf { agent.isFreeModel(it) }
                 ?: safe.supervisorModelId.takeIf { it.contains(":free", true) && settings.openrouterKey.isNotBlank() }
                     ?.let { ModelRef(Provider.OPENROUTER, it) }
@@ -68,23 +86,33 @@ class AgentBotWorker(
             agent.modelOverride = freeRef
             agent.roleOverrides = mapOf("agent" to freeRef, "editor" to freeRef)
             activeModelId = freeRef.model
+            activeProvider = freeRef.provider
         } else {
-            if (safe.workerModelPolicy == WorkerModelPolicy.BALANCED) {
-                val cheapRef = agent.freeCandidates().firstOrNull() ?: agent.editorRef()
+            val roleDefault = com.suarez.coder.llm.RoleBindingResolver.resolve(
+                settings,
+                com.suarez.coder.data.AgentRole.IMPLEMENTER,
+            )
+            if (!roleDefault.locked && safe.workerModelPolicy == WorkerModelPolicy.BALANCED) {
+                val cheapRef = freeCands.firstOrNull() ?: roleDefault.ref
                 agent.roleOverrides = mapOf("agent" to cheapRef, "editor" to cheapRef)
                 activeModelId = cheapRef.model
+                activeProvider = cheapRef.provider
             } else {
-                activeModelId = agent.editorRef().model
+                agent.roleOverrides = mapOf("agent" to roleDefault.ref, "editor" to roleDefault.ref)
+                activeModelId = roleDefault.ref.model
+                activeProvider = roleDefault.ref.provider
             }
         }
 
         var spent = 0.0
         agent.onUsage = { spent += it }
         agent.beforeCall = {
-            if (freeOnly || rateLimiter.isFreeModel(activeModelId)) {
-                rateLimiter.acquireBlocking(if (freeOnly) "openrouter/free" else activeModelId)
+            if ((freeOnly && activeProvider != Provider.NVIDIA_NIM) || rateLimiter.isFreeModel(activeModelId)) {
+                rateLimiter.acquireBlocking(if (freeOnly && !rateLimiter.isFreeModel(activeModelId)) "openrouter/free" else activeModelId)
             }
-            if (!freeOnly && spent >= safe.maxBudgetUsd) {
+            val usesExplicitPaidLock = freeOnly && safe.endpointBinding?.locked == true &&
+                !com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, activeProvider, activeModelId)
+            if (!freeOnly && !usesExplicitPaidLock && spent >= safe.maxBudgetUsd) {
                 throw StopException("Bot bütçesi (\$%.2f) doldu.".format(safe.maxBudgetUsd))
             }
             walletGuard?.check(safe)?.let { wVerdict ->

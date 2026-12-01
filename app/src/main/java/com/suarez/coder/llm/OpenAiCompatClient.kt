@@ -28,7 +28,13 @@ class OpenAiCompatClient(
     private val json: Boolean = false,
     /** Waits between retries of temporary errors; visible for tests. */
     private val backoffMs: List<Long> = BACKOFF_MS,
+    /** Optional provider + multi-key pool for automatic 429/402 Retry-After key rotation. */
+    private val provider: com.suarez.coder.data.Provider? = null,
+    private val keyPoolRaw: String? = null,
 ) : LlmClient {
+
+    @Volatile
+    private var activeKey: String = apiKey
 
     companion object {
         /** Temporary upstream/proxy failures: retried, never treated as a model mistake. */
@@ -44,20 +50,42 @@ class OpenAiCompatClient(
             header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { (it * 1000).coerceAtMost(MAX_RETRY_AFTER_MS) }
     }
 
+    private fun tryRotateKey(code: Int, retryAfterHeader: String?): Boolean {
+        val prov = provider ?: return false
+        if (code !in setOf(402, 429)) return false
+        CredentialPoolManager.reportQuotaOrRateLimit(prov, activeKey, code, retryAfterHeader)
+        val pool = keyPoolRaw.orEmpty()
+        if (CredentialPoolManager.parseKeys(pool).size <= 1) return false
+        val next = CredentialPoolManager.pickKey(prov, pool)
+        if (next.isNotBlank() && next != activeKey) {
+            activeKey = next
+            return true
+        }
+        return false
+    }
+
     /**
      * Sends [req]; 408/429/5xx/529 and dropped connections are retried after 2s → 5s → 10s (or Retry-After).
-     * These are network/provider problems, so they never reach the edit ladder as a failed attempt.
+     * If a multi-key pool is configured, 429/402 rotates to the next healthy key after recording Retry-After cooldown.
      */
     private suspend fun send(req: Request): Http.Result {
         var attempt = 0
+        var rotations = 0
+        val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
+        var curReq = req
         while (true) {
             val res = try {
-                Http.execute(req)
+                Http.execute(curReq)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
                 if (attempt >= backoffMs.size) throw LlmException("$name bağlantı hatası (${backoffMs.size} yeniden denemeden sonra): ${e.message}")
                 kotlinx.coroutines.delay(backoffMs[attempt++])
+                continue
+            }
+            if (res.code in setOf(402, 429) && rotations < maxRotations && tryRotateKey(res.code, res.retryAfter)) {
+                rotations++
+                curReq = curReq.newBuilder().header("Authorization", "Bearer $activeKey").build()
                 continue
             }
             if (!isTransient(res.code) || attempt >= backoffMs.size) return res
@@ -67,12 +95,12 @@ class OpenAiCompatClient(
     }
 
     private fun Request.Builder.withHeaders(): Request.Builder = apply {
-        header("Authorization", "Bearer $apiKey")
+        header("Authorization", "Bearer $activeKey")
         extraHeaders.forEach { (k, v) -> header(k, v) }
     }
 
     override suspend fun complete(system: String, history: List<ChatMessage>, tools: List<ToolSpec>, options: CallOptions): LlmResponse {
-        if (apiKey.isBlank()) throw LlmException("$name API anahtarı girilmemiş. Ayarlar'dan ekleyin.")
+        if (activeKey.isBlank()) throw LlmException("$name API anahtarı girilmemiş. Ayarlar'dan ekleyin.")
         val body = JSONObject()
             .put("model", model)
             .put("messages", buildMessages(system, history))
@@ -141,7 +169,7 @@ class OpenAiCompatClient(
         }
         if (res.code !in 200..299) {
             val retried = if (isTransient(res.code)) " (${backoffMs.size} yeniden denemeden sonra; geçici sağlayıcı hatası)" else ""
-            throw LlmException("$name hatası (${res.code})$retried: ${errorMessage(res.body)}")
+            throw LlmException("$name hatası (${res.code})$retried: ${errorMessage(res.body)}", res.code, res.retryAfter)
         }
         val json = JSONObject(res.body)
         val u = json.optJSONObject("usage")
@@ -161,22 +189,39 @@ class OpenAiCompatClient(
      * as a normal completion and still passed through the watchdog. Returns null when streaming itself is rejected,
      * so the caller retries the standard request.
      */
-    private class StreamTransientRetry(val waitMs: Long, val code: Int, val msg: String) : Exception(msg)
+    private class StreamTransientRetry(
+        val waitMs: Long,
+        val code: Int,
+        val msg: String,
+        val rotated: Boolean = false,
+        val retryAfter: String? = null,
+        val stripStreamOptions: Boolean = false,
+    ) : Exception(msg)
 
     private suspend fun observe(body: JSONObject, dog: MidStreamWatchdog?, onProgress: ((StreamProgress) -> Unit)?): LlmResponse? {
         body.put("stream", true)
         body.put("stream_options", JSONObject().put("include_usage", true))
-        val req = Request.Builder().url("$baseUrl/chat/completions").withHeaders()
-            .post(body.toString().toRequestBody(Http.JSON)).build()
         var attempt = 0
+        var rotations = 0
+        val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
         while (true) {
+            val req = Request.Builder().url("$baseUrl/chat/completions").withHeaders()
+                .post(body.toString().toRequestBody(Http.JSON)).build()
             try {
-                return observeOnce(req, dog, onProgress, attempt)
+                return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: StreamTransientRetry) {
+                if (e.stripStreamOptions) {
+                    body.remove("stream_options")
+                    continue
+                }
+                if (e.rotated) {
+                    rotations++
+                    continue
+                }
                 if (attempt >= backoffMs.size) {
-                    throw LlmException("$name hatası (${e.code}) (${backoffMs.size} yeniden denemeden sonra; geçici sağlayıcı hatası): ${e.msg}")
+                    throw LlmException("$name hatası (${e.code}) (${backoffMs.size} yeniden denemeden sonra; geçici sağlayıcı hatası): ${e.msg}", e.code, e.retryAfter)
                 }
                 kotlinx.coroutines.delay(e.waitMs)
                 attempt++
@@ -184,7 +229,13 @@ class OpenAiCompatClient(
         }
     }
 
-    private suspend fun observeOnce(req: Request, dog: MidStreamWatchdog?, onProgress: ((StreamProgress) -> Unit)?, attempt: Int): LlmResponse? {
+    private suspend fun observeOnce(
+        req: Request,
+        dog: MidStreamWatchdog?,
+        onProgress: ((StreamProgress) -> Unit)?,
+        attempt: Int,
+        canRotateKey: Boolean,
+    ): LlmResponse? {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = Http.client.newCall(req)
@@ -199,14 +250,20 @@ class OpenAiCompatClient(
                             try {
                                 if (!r.isSuccessful) {
                                     val text = r.body?.string().orEmpty()
-                                    if (r.code == 400 && errorMessage(text).contains("stream", ignoreCase = true)) {
+                                    val errMsg = errorMessage(text)
+                                    val retryAfter = r.header("Retry-After")
+                                    if (r.code == 400 && errMsg.contains("stream_options", ignoreCase = true)) {
+                                        if (cont.isActive) cont.resumeWithException(StreamTransientRetry(0L, r.code, errMsg, stripStreamOptions = true))
+                                    } else if (r.code == 400 && errMsg.contains("stream", ignoreCase = true)) {
                                         if (cont.isActive) cont.resume(null)
+                                    } else if (canRotateKey && r.code in setOf(402, 429) && tryRotateKey(r.code, retryAfter)) {
+                                        if (cont.isActive) cont.resumeWithException(StreamTransientRetry(0L, r.code, errMsg, rotated = true, retryAfter = retryAfter))
                                     } else if (isTransient(r.code) && attempt < backoffMs.size) {
-                                        val wait = retryAfterMs(r.header("Retry-After")) ?: backoffMs[attempt]
-                                        if (cont.isActive) cont.resumeWithException(StreamTransientRetry(wait, r.code, errorMessage(text)))
+                                        val wait = retryAfterMs(retryAfter) ?: backoffMs[attempt]
+                                        if (cont.isActive) cont.resumeWithException(StreamTransientRetry(wait, r.code, errMsg, retryAfter = retryAfter))
                                     } else if (cont.isActive) {
                                         val retried = if (isTransient(r.code)) " (${backoffMs.size} yeniden denemeden sonra; geçici sağlayıcı hatası)" else ""
-                                        cont.resumeWithException(LlmException("$name hatası (${r.code})$retried: ${errorMessage(text)}"))
+                                        cont.resumeWithException(LlmException("$name hatası (${r.code})$retried: $errMsg", r.code, retryAfter))
                                     }
                                     return
                                 }
@@ -455,10 +512,10 @@ class OpenAiCompatClient(
 
     /** Raw body of GET /models (OpenRouter puts prices and capabilities in it). */
     suspend fun modelsBody(): String {
-        if (apiKey.isBlank()) throw LlmException("Önce $name API anahtarını girin.")
+        if (activeKey.isBlank()) throw LlmException("Önce $name API anahtarını girin.")
         val req = Request.Builder().url("$baseUrl/models").withHeaders().get().build()
         val res = send(req)
-        if (res.code !in 200..299) throw LlmException("$name hatası (${res.code}): ${errorMessage(res.body)}")
+        if (res.code !in 200..299) throw LlmException("$name hatası (${res.code}): ${errorMessage(res.body)}", res.code, res.retryAfter)
         return res.body
     }
 

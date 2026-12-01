@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Star
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,7 +89,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
+import com.suarez.coder.data.RoleEndpointBinding
+import com.suarez.coder.llm.CredentialPoolManager
+import com.suarez.coder.llm.NvidiaNimProvider
+import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -102,7 +111,8 @@ private enum class Page(
     val blurb: String,
 ) {
     HOME("Ayarlar", Icons.Outlined.Tune, ""),
-    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, varsayılan modeller, bağlantı testi"),
+    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, NVIDIA NIM, modeller ve bağlantı testi"),
+    ROLE_ROUTING("Rol Bazlı API & Model Yönlendirme", Icons.Outlined.Hub, "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri"),
     ARCHITECT("Mimar & Yönlendirme", Icons.Outlined.Tune, "Düşünme, çıktı sınırları, Decision 1, Flex"),
     CACHE("Önbellek & Bağlam", Icons.Outlined.Layers, "Context Caching, sıkıştırma, geçmiş"),
     GITHUB("GitHub & Bütçe", Icons.Outlined.AccountBalanceWallet, "Token, repo, onay, bütçe ve fiyatlar"),
@@ -159,7 +169,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 when (page) {
                     Page.HOME -> HomePage(vm) { page = it }
                     Page.PROVIDERS -> ProvidersPage(vm)
-                    Page.ARCHITECT -> ArchitectPage(vm)
+                    Page.ROLE_ROUTING -> RoleRoutingPage(vm)
+                    Page.ARCHITECT -> ArchitectPage(vm) { page = it }
                     Page.CACHE -> CachePage(vm)
                     Page.GITHUB -> GitHubPage(vm)
                     Page.TEMPLATES -> TemplatesPage(vm)
@@ -186,6 +197,9 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         "Gemini" to s.geminiKey.isNotBlank(),
         "DeepSeek" to s.deepseekKey.isNotBlank(),
         "OpenRouter" to s.openrouterKey.isNotBlank(),
+        "Claude" to s.anthropicKey.isNotBlank(),
+        "Qwen" to s.qwenKey.isNotBlank(),
+        "NVIDIA NIM" to s.nvidiaNimKey.isNotBlank(),
         "GitHub" to s.githubToken.isNotBlank(),
     )
 
@@ -285,6 +299,7 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
 
     val pageColors = mapOf(
         Page.PROVIDERS to coder.architect,
+        Page.ROLE_ROUTING to SapphirePalette.SapphireAccent,
         Page.ARCHITECT to coder.accentCyan,
         Page.CACHE to coder.cacheGood,
         Page.GITHUB to coder.cacheMid,
@@ -299,7 +314,7 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
             .border(1.dp, coder.border, shape),
     ) {
-        val pages = listOf(Page.PROVIDERS, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
+        val pages = listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
         pages.forEachIndexed { i, p ->
             val tint = pageColors[p] ?: MaterialTheme.colorScheme.primary
             Row(
@@ -363,9 +378,13 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var oModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var aModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var qModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var nModels by remember(s.nvidiaNimCatalog) { mutableStateOf(s.nvidiaNimCatalog) }
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
+    var anthropicPing by remember { mutableStateOf("") }
+    var qwenPing by remember { mutableStateOf("") }
+    var nimPing by remember { mutableStateOf("") }
     var balances by remember { mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList()) }
     var balLoading by remember { mutableStateOf(false) }
 
@@ -386,14 +405,32 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         Title("Varsayılan yapay zekâ", "Mimar Modu kapalıyken tek model ajanın sağlayıcısı.")
-        Segmented(Provider.entries.map { it.name to it.label }, provider.name) {
-            provider = Provider.valueOf(it); s.provider = provider; vm.refreshSettings()
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Provider.entries.forEach { p ->
+                val keyOk = s.keyFor(p).isNotBlank()
+                FilterChip(
+                    selected = provider == p,
+                    onClick = { provider = p; s.provider = p; vm.refreshSettings() },
+                    leadingIcon = {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (keyOk) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
+                        )
+                    },
+                    label = { Text(p.label, style = Mono.tiny) },
+                )
+            }
         }
     }
 
     Group {
         Title("Gemini")
-        TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it }
+        TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
         key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
         ModelFetch(gModels, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
@@ -407,7 +444,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         Title("DeepSeek", "OpenAI uyumlu herhangi bir API de kullanılabilir: adresi değiştirin.")
-        TextSetting("API anahtarı", s.deepseekKey, secret = true) { s.deepseekKey = it }
+        TextSetting("API anahtarı", s.deepseekKey, secret = true) { s.deepseekKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text("Anahtar al: platform.deepseek.com") }
         key(modelVersion) { TextSetting("Model", s.deepseekModel, mono = true) { s.deepseekModel = it.ifBlank { "deepseek-chat" }; vm.refreshSettings() } }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
@@ -439,25 +476,31 @@ private fun ProvidersPage(vm: ChatViewModel) {
         }
     }
     Group {
-        Title("Claude (Anthropic)", "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.")
+        ProviderCardHeader("Claude (Anthropic)", s.anthropicKey, "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.")
         TextSetting("API anahtarı", s.anthropicKey, secret = true) { s.anthropicKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text("Anahtar al: console.anthropic.com") }
         key(modelVersion) {
-            TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-5-20250929") {
-                s.anthropicModel = it.ifBlank { "claude-sonnet-4-5-20250929" }; vm.refreshSettings()
+            TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-6") {
+                s.anthropicModel = it.ifBlank { "claude-sonnet-4-6" }; vm.refreshSettings()
             }
         }
         TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
-        ModelFetch(aModels, onPick = { s.anthropicModel = it; modelVersion++; vm.refreshSettings() }) {
-            scope.launch {
-                fetchStatus = "Claude modelleri alınıyor…"
-                fetchStatus = runCatching { aModels = vm.fetchModels(Provider.ANTHROPIC); vm.mergeCatalog(Provider.ANTHROPIC, aModels); "${aModels.size} Claude modeli" }
-                    .getOrElse { it.message ?: "Hata" }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModelFetch(aModels, onPick = { s.anthropicModel = it; modelVersion++; vm.refreshSettings() }) {
+                scope.launch {
+                    fetchStatus = "Claude modelleri alınıyor…"
+                    fetchStatus = runCatching { aModels = vm.fetchModels(Provider.ANTHROPIC); vm.mergeCatalog(Provider.ANTHROPIC, aModels); "${aModels.size} Claude modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }
+            OutlinedButton(onClick = { scope.launch { anthropicPing = "Test ediliyor…"; anthropicPing = vm.testProviderConnection(Provider.ANTHROPIC) } }) {
+                Text("Bağlantıyı test et")
             }
         }
+        if (anthropicPing.isNotBlank()) Text(anthropicPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
-        Title("Qwen (Alibaba DashScope)", "OpenAI uyumlu DashScope API üzerinden doğrudan Qwen3-Coder ve Qwen3 modelleri.")
+        ProviderCardHeader("Qwen (Alibaba DashScope)", s.qwenKey, "OpenAI uyumlu DashScope API üzerinden doğrudan Qwen3-Coder ve Qwen3 modelleri.")
         TextSetting("API anahtarı", s.qwenKey, secret = true) { s.qwenKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://dashscope.console.aliyun.com/apiKey") }) { Text("Anahtar al: dashscope.console.aliyun.com") }
         key(modelVersion) {
@@ -466,20 +509,131 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         TextSetting("API adresi", s.qwenBaseUrl, mono = true) { s.qwenBaseUrl = it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" } }
-        ModelFetch(qModels, onPick = { s.qwenModel = it; modelVersion++; vm.refreshSettings() }) {
-            scope.launch {
-                fetchStatus = "Qwen modelleri alınıyor…"
-                fetchStatus = runCatching { qModels = vm.fetchModels(Provider.QWEN); vm.mergeCatalog(Provider.QWEN, qModels); "${qModels.size} Qwen modeli" }
-                    .getOrElse { it.message ?: "Hata" }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModelFetch(qModels, onPick = { s.qwenModel = it; modelVersion++; vm.refreshSettings() }) {
+                scope.launch {
+                    fetchStatus = "Qwen modelleri alınıyor…"
+                    fetchStatus = runCatching { qModels = vm.fetchModels(Provider.QWEN); vm.mergeCatalog(Provider.QWEN, qModels); "${qModels.size} Qwen modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }
+            OutlinedButton(onClick = { scope.launch { qwenPing = "Test ediliyor…"; qwenPing = vm.testProviderConnection(Provider.QWEN) } }) {
+                Text("Bağlantıyı test et")
             }
         }
+        if (qwenPing.isNotBlank()) Text(qwenPing, style = Mono.tiny, color = coder.muted)
+    }
+    Group {
+        ProviderCardHeader(
+            "NVIDIA NIM",
+            s.nvidiaNimKey,
+            "Birinci sınıf NVIDIA NIM API (${NvidiaNimProvider.DEFAULT_BASE_URL}). `nvapi-` ile başlayan birden fazla anahtar virgül/satırla girilebilir; 429 hız sınırında Retry-After soğuması ve otomatik yedek anahtar rotasyonu çalışır.",
+        )
+        TextSetting(
+            "API anahtarı (nvapi-... çoklu havuz destekli)",
+            s.nvidiaNimKey,
+            secret = true,
+            placeholder = "nvapi-...",
+        ) { s.nvidiaNimKey = it; vm.refreshSettings() }
+        if (s.nvidiaNimKey.isNotBlank() && !NvidiaNimProvider.hasValidNvapiKey(s.nvidiaNimKey)) {
+            Text("⚠️ NVIDIA NIM anahtarları genellikle 'nvapi-' ile başlar.", style = Mono.tiny, color = coder.warn)
+        }
+        TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text("Anahtar al: build.nvidia.com") }
+        key(modelVersion) {
+            TextSetting("Model", s.nvidiaNimModel, mono = true, placeholder = NvidiaNimProvider.DEFAULT_MODEL) {
+                s.nvidiaNimModel = it.ifBlank { NvidiaNimProvider.DEFAULT_MODEL }; vm.refreshSettings()
+            }
+        }
+        TextSetting("API adresi", s.nvidiaNimBaseUrl, mono = true, placeholder = NvidiaNimProvider.DEFAULT_BASE_URL) {
+            s.nvidiaNimBaseUrl = it.ifBlank { NvidiaNimProvider.DEFAULT_BASE_URL }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    fetchStatus = "NVIDIA NIM modelleri alınıyor…"
+                    fetchStatus = runCatching {
+                        nModels = vm.fetchModels(Provider.NVIDIA_NIM)
+                        vm.mergeCatalog(Provider.NVIDIA_NIM, nModels)
+                        "${nModels.size} NVIDIA NIM modeli"
+                    }.getOrElse { it.message ?: "Hata" }
+                }
+            }) { Text("Modelleri getir") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    nimPing = "Test ediliyor…"
+                    nimPing = vm.testProviderConnection(Provider.NVIDIA_NIM)
+                }
+            }) { Text("Bağlantıyı test et") }
+        }
+        if (nModels.isNotEmpty()) {
+            ModelSearchList(nModels) {
+                s.nvidiaNimModel = it
+                modelVersion++
+                vm.refreshSettings()
+            }
+        }
+        if (nimPing.isNotBlank()) Text(nimPing, style = Mono.tiny, color = coder.muted)
     }
     if (fetchStatus.isNotBlank()) Text(fetchStatus, style = Mono.tiny, color = coder.muted)
 
     Group {
-        Title("Bağlantı", "Tekil, Mimar ve Uygulayıcı modellerine küçük bir istek gönderir; süreyi veya hatayı gösterir.")
-        OutlinedButton(onClick = { scope.launch { ping = "Test ediliyor…"; ping = vm.testConnections() } }) { Text("Bağlantıyı test et") }
+        Title("Bağlantı", "Tekil, Mimar, Uygulayıcı ve atanmış rol modellerine küçük bir istek gönderir; süreyi veya hatayı gösterir.")
+        OutlinedButton(onClick = { scope.launch { ping = "Test ediliyor…"; ping = vm.testConnections() } }) { Text("Tüm bağlantıları test et") }
         if (ping.isNotBlank()) Text(ping, style = Mono.small)
+    }
+}
+
+@Composable
+private fun ProviderCardHeader(title: String, rawKeys: String, info: String) {
+    val keys = CredentialPoolManager.parseKeys(rawKeys)
+    val ok = keys.isNotEmpty()
+    val dotColor = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.45f)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            InfoButton(title, info)
+        }
+        Surface(
+            shape = CircleShape,
+            color = dotColor.copy(alpha = 0.14f),
+            border = BorderStroke(0.8.dp, dotColor.copy(alpha = 0.45f)),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    when {
+                        keys.size > 1 -> "${keys.size}× havuz"
+                        ok -> "Hazır"
+                        else -> "Anahtar yok"
+                    },
+                    style = Mono.micro,
+                    color = if (ok) MaterialTheme.colorScheme.onSurface else coder.muted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelSearchList(models: List<String>, onPick: (String) -> Unit) {
+    var q by remember(models) { mutableStateOf("") }
+    if (models.size > 5) {
+        OutlinedTextField(
+            value = q,
+            onValueChange = { q = it },
+            singleLine = true,
+            placeholder = { Text("Model ara (ör. nemotron, qwen, llama)") },
+            textStyle = Mono.small,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    val shown = models.filter { q.isBlank() || it.contains(q.trim(), ignoreCase = true) }.take(40)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        shown.forEach { m -> AssistChip(onClick = { onPick(m) }, label = { Text(m, style = Mono.tiny) }) }
     }
 }
 
@@ -487,12 +641,230 @@ private fun ProvidersPage(vm: ChatViewModel) {
 private fun ModelFetch(models: List<String>, onPick: (String) -> Unit, onFetch: () -> Unit) {
     OutlinedButton(onClick = onFetch) { Text("Modelleri getir") }
     if (models.isNotEmpty()) {
-        var q by remember { mutableStateOf("") }
-        if (models.size > 20) OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Model ara (ör. claude, qwen)") },
-            textStyle = Mono.small, modifier = Modifier.fillMaxWidth())
-        val shown = models.filter { q.isBlank() || it.contains(q.trim(), ignoreCase = true) }.take(40)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            shown.forEach { m -> AssistChip(onClick = { onPick(m) }, label = { Text(m, style = Mono.tiny) }) }
+        ModelSearchList(models, onPick)
+    }
+}
+
+// ---- 1b. Rol Bazlı API & Model Yönlendirme ----
+
+@Composable
+private fun RoleRoutingPage(vm: ChatViewModel) {
+    val s = vm.settings
+    val matrix = remember(s.roleRoutingMatrixJson, vm.settingsVersion) { s.roleRoutingMatrix }
+
+    Group {
+        Title(
+            "Rol Bazlı API & Model Yönlendirme",
+            "Her rol kendi API anahtarı, Base URL'si ve istemcisi üzerinden eşzamanlı konuşabilir (ör. Mimar Gemini, Uygulayıcı Qwen, Ajan NVIDIA NIM). Kilitli (locked = true) roller ConfidenceGatedRouter, SelfManager, SelfHealingLadder, EvolutionEngine ve CrossModelDiffVerifier tarafından ASLA ezilemez.",
+        )
+        Text(
+            "Aynı görev içinde roller bağımsız uç noktalara yönlendirilir. Kilit anahtarı açıkken otomatik yönlendiriciler o rolün sağlayıcısını veya modelini değiştiremez.",
+            style = MaterialTheme.typography.bodySmall,
+            color = coder.muted,
+        )
+    }
+
+    AgentRole.entries.forEach { role ->
+        val resolved = remember(role, matrix, vm.settingsVersion) {
+            RoleBindingResolver.resolve(s, role)
+        }
+        val explicitBinding = remember(role, matrix) {
+            matrix.bindingFor(role) ?: RoleEndpointBinding(
+                provider = resolved.ref.provider,
+                modelId = resolved.ref.model,
+                effortOverride = resolved.effortOverride,
+                locked = resolved.locked,
+            )
+        }
+        RoleBindingRowCard(
+            role = role,
+            initial = explicitBinding,
+            hasExplicit = matrix.bindingFor(role) != null,
+            vm = vm,
+            onUpdate = { updated ->
+                s.setRoleBinding(role, updated)
+                vm.refreshSettings()
+            },
+            onReset = {
+                s.setRoleBinding(role, null)
+                vm.refreshSettings()
+            },
+        )
+    }
+}
+
+@Composable
+private fun RoleBindingRowCard(
+    role: AgentRole,
+    initial: RoleEndpointBinding,
+    hasExplicit: Boolean,
+    vm: ChatViewModel,
+    onUpdate: (RoleEndpointBinding) -> Unit,
+    onReset: () -> Unit,
+) {
+    val s = vm.settings
+    var selectedProvider by remember(role, initial.provider, initial.modelId, initial.locked) { mutableStateOf(initial.provider) }
+    var modelId by remember(role, initial.provider, initial.modelId, initial.locked) { mutableStateOf(initial.modelId) }
+    var effort by remember(role, initial.effortOverride) { mutableStateOf(initial.effortOverride ?: "auto") }
+    var locked by remember(role, initial.locked) { mutableStateOf(initial.locked) }
+    var modelQuery by remember(role, selectedProvider) { mutableStateOf("") }
+
+    val availableModels = remember(selectedProvider, vm.settingsVersion) {
+        vm.modelOptionsFor(selectedProvider)
+    }
+    val keyConfigured = s.keyFor(selectedProvider).isNotBlank()
+
+    fun commit(
+        nextProvider: Provider = selectedProvider,
+        nextModel: String = modelId,
+        nextEffort: String = effort,
+        nextLocked: Boolean = locked,
+    ) {
+        onUpdate(
+            RoleEndpointBinding(
+                provider = nextProvider,
+                modelId = nextModel.trim(),
+                effortOverride = nextEffort.takeIf { it != "auto" },
+                locked = nextLocked,
+            ),
+        )
+    }
+
+    Group {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        contentDescription = null,
+                        tint = if (locked) SapphirePalette.SapphireAccent else coder.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(role.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = (if (locked) SapphirePalette.SapphireAccent else coder.muted).copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            if (locked) "Kilitli" else "Esnek",
+                            style = Mono.micro,
+                            color = if (locked) SapphirePalette.SapphireAccent else coder.muted,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(role.description, style = MaterialTheme.typography.bodySmall, color = coder.muted)
+            }
+            Switch(
+                checked = locked,
+                onCheckedChange = {
+                    locked = it
+                    commit(nextLocked = it)
+                },
+            )
+        }
+
+        // Provider picker
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Provider.entries.forEach { p ->
+                val hasKey = s.keyFor(p).isNotBlank()
+                FilterChip(
+                    selected = selectedProvider == p,
+                    onClick = {
+                        selectedProvider = p
+                        val defaultForProvider = s.modelFor(p)
+                        modelId = defaultForProvider
+                        commit(nextProvider = p, nextModel = defaultForProvider)
+                    },
+                    leadingIcon = {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (hasKey) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
+                        )
+                    },
+                    label = { Text(p.label, style = Mono.tiny) },
+                )
+            }
+        }
+
+        if (!keyConfigured) {
+            Text("⚠️ ${selectedProvider.label} için API anahtarı girilmemiş.", style = Mono.tiny, color = coder.warn)
+        }
+
+        // Model input & searchable quick-pick chips
+        TextSetting(
+            label = "Model (${selectedProvider.label})",
+            initial = modelId,
+            mono = true,
+            placeholder = s.modelFor(selectedProvider),
+        ) { savedModel ->
+            modelId = savedModel
+            commit(nextModel = savedModel)
+        }
+
+        if (availableModels.size > 6) {
+            OutlinedTextField(
+                value = modelQuery,
+                onValueChange = { modelQuery = it },
+                singleLine = true,
+                placeholder = { Text("Katalogda model ara…") },
+                textStyle = Mono.tiny,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        val filteredModels = availableModels.filter { modelQuery.isBlank() || it.contains(modelQuery.trim(), ignoreCase = true) }.take(20)
+        if (filteredModels.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                filteredModels.forEach { candidate ->
+                    FilterChip(
+                        selected = modelId == candidate,
+                        onClick = {
+                            modelId = candidate
+                            commit(nextModel = candidate)
+                        },
+                        label = { Text(candidate, style = Mono.micro) },
+                    )
+                }
+            }
+        }
+
+        // Effort override & reset
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Efor:", style = Mono.tiny, color = coder.muted)
+            listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (valKey, label) ->
+                FilterChip(
+                    selected = effort == valKey,
+                    onClick = {
+                        effort = valKey
+                        commit(nextEffort = valKey)
+                    },
+                    label = { Text(label, style = Mono.micro) },
+                )
+            }
+            if (hasExplicit) {
+                TextButton(
+                    onClick = onReset,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("Varsayılana Sıfırla", style = Mono.micro, color = coder.muted)
+                }
+            }
         }
     }
 }
@@ -500,9 +872,25 @@ private fun ModelFetch(models: List<String>, onPick: (String) -> Unit, onFetch: 
 // ---- 2. Architect & routing ----
 
 @Composable
-private fun ArchitectPage(vm: ChatViewModel) {
+private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
     val s = vm.settings
     val levels = listOf("minimal", "low", "medium", "high").map { it to it }
+
+    Group {
+        Title("Rol Bazlı API & Model Yönlendirme", "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim için bağımsız sağlayıcı ve sert kilitler.")
+        val lockedSummary = AgentRole.entries.filter { s.isRoleLocked(it) }.joinToString(" · ") { r ->
+            val resolved = RoleBindingResolver.resolve(s, r)
+            "${r.label}: ${resolved.ref.provider.label}"
+        }
+        Text(
+            if (lockedSummary.isBlank()) "Kilitli rol yok" else "🔒 $lockedSummary",
+            style = Mono.tiny,
+            color = SapphirePalette.SapphireAccent,
+        )
+        OutlinedButton(onClick = { openPage(Page.ROLE_ROUTING) }) {
+            Text("Rol Yönlendirme Matrisini Aç")
+        }
+    }
 
     Group {
         Title("Ücretsiz Mod", "Tüm model seçimleri ve otomatik yükseltmeler yalnızca ücretsiz (:free veya \$0) modellerle sınırlanır.")

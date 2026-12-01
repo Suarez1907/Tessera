@@ -280,14 +280,22 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     internal val runCompletedFiles = LinkedHashSet<String>()
     internal val runFailedDigests = ArrayList<String>()
 
-    /** True when [ref] is a free model (`:free` tag or $0 input/output price). */
-    fun isFreeModel(ref: ModelRef): Boolean = Pricing.isFreeModel(ref.model, price(ref.model))
+    /** True when [ref] is a free model (`:free` tag, NVIDIA NIM free tier, or $0 input/output price). */
+    fun isFreeModel(ref: ModelRef): Boolean =
+        com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, ref.provider, ref.model)
 
-    /** Available free models with configured API keys from catalog and OpenRouter metadata. */
+    /** Available free models with configured API keys from catalog, OpenRouter metadata and NVIDIA NIM. */
     fun freeCandidates(): List<ModelRef> {
         val fromCatalog = settings.modelCatalog.mapNotNull { ModelRef.parse(it) }
         val fromOr = openRouterModels().keys.map { ModelRef(Provider.OPENROUTER, it) }
-        return (fromCatalog + fromOr)
+        val fromNim = if (settings.nvidiaNimKey.isNotBlank()) {
+            (listOf(settings.nvidiaNimModel.ifBlank { com.suarez.coder.llm.NvidiaNimProvider.DEFAULT_MODEL }) +
+                settings.nvidiaNimCatalog +
+                com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS)
+                .distinct()
+                .map { ModelRef(Provider.NVIDIA_NIM, it) }
+        } else emptyList()
+        return (fromCatalog + fromOr + fromNim)
             .distinctBy { it.key }
             .filter { settings.keyFor(it.provider).isNotBlank() && isFreeModel(it) }
     }
@@ -300,6 +308,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** The user's ordered stronger models (keys present); falls back to the single escalation model. */
     fun escalationChain(): List<ModelRef> {
         if (modelOverride != null) return emptyList()
+        if (com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER, botProfile?.endpointBinding)) {
+            return emptyList()
+        }
         val chain = Escalation.parse(settings.escalationChain).mapNotNull { ModelRef.parse(it) }
             .filter { settings.keyFor(it.provider).isNotBlank() }
             .filter { !settings.freeOnlyMode || isFreeModel(it) }
@@ -316,7 +327,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui.status("Plan eleştirmeni planı inceliyor")
         val reply = try {
             callModel(history, listOf(ChatMessage.User("PLAN:\n$planText" + (map?.takeIf { it.isNotBlank() }?.let { "\n\nREPO MAP$it" } ?: ""))),
-                routerRef() ?: editorRef(), "critic", PlanCritic.SYSTEM, emptyList(), ui, useCache = false, maxOut = 700, thinking = "low")
+                verifierRef(routerRef() ?: editorRef()), "critic", PlanCritic.SYSTEM, emptyList(), ui, useCache = false, maxOut = 700, thinking = "low")
         } catch (e: CancellationException) { throw e } catch (e: Exception) { return plan } finally { ui.status(null) }
         val v = PlanCritic.parse(reply.text) ?: return plan
         if (v.ok) { history += ChatMessage.Notice("Plan eleştirmeni: eksik bulmadı"); ui.update(); return plan }
@@ -489,14 +500,78 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Models ----
 
-    fun singleRef(p: Provider = settings.provider) = enforceFree(modelOverride ?: ModelRef(p, settings.modelFor(p)))
+    fun agentRef(): ModelRef {
+        modelOverride?.let { return enforceFree(it) }
+        val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings = settings,
+            role = com.suarez.coder.data.AgentRole.AGENT,
+            candidateOverride = roleOverrides["agent"],
+            botBinding = botProfile?.endpointBinding,
+        )
+        return enforceFree(resolved.ref)
+    }
+
+    fun singleRef(): ModelRef = agentRef()
+
+    fun singleRef(p: Provider): ModelRef = enforceFree(modelOverride ?: ModelRef(p, settings.modelFor(p)))
+
     /** Per-request override chosen from Decision 1's difficulty score (cleared after each run). */
     private var architectOverride: ModelRef? = null
     private var architectThinkingOverride: String? = null
 
-    fun architectRef() = enforceFree(modelOverride ?: roleOverrides["architect"] ?: architectOverride ?: ModelRef.parse(settings.architectModel) ?: singleRef())
-    fun architectThinking() = architectThinkingOverride ?: settings.thinkingArchitect
-    fun editorRef() = enforceFree(modelOverride ?: roleOverrides["editor"] ?: ModelRef.parse(settings.editorModel) ?: singleRef())
+    fun architectRef(): ModelRef {
+        modelOverride?.let { return enforceFree(it) }
+        val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings = settings,
+            role = com.suarez.coder.data.AgentRole.ARCHITECT,
+            candidateOverride = roleOverrides["architect"] ?: architectOverride,
+        )
+        return enforceFree(resolved.ref)
+    }
+
+    fun architectThinking(): String =
+        com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT).effortOverride
+            ?: architectThinkingOverride
+            ?: settings.thinkingArchitect
+
+    fun editorRef(): ModelRef {
+        modelOverride?.let { return enforceFree(it) }
+        val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings = settings,
+            role = com.suarez.coder.data.AgentRole.IMPLEMENTER,
+            candidateOverride = roleOverrides["editor"] ?: roleOverrides["implementer"],
+            botBinding = botProfile?.endpointBinding,
+        )
+        return enforceFree(resolved.ref)
+    }
+
+    fun plannerRef(): ModelRef {
+        modelOverride?.let { return enforceFree(it) }
+        val explicit = settings.roleBindingFor(com.suarez.coder.data.AgentRole.PLANNER)
+        if (explicit != null) {
+            val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+                settings = settings,
+                role = com.suarez.coder.data.AgentRole.PLANNER,
+                candidateOverride = roleOverrides["planner"],
+            )
+            return enforceFree(resolved.ref)
+        }
+        return architectRef()
+    }
+
+    fun verifierRef(fallback: ModelRef? = null): ModelRef {
+        modelOverride?.let { return enforceFree(it) }
+        val explicit = settings.roleBindingFor(com.suarez.coder.data.AgentRole.VERIFIER)
+        if (explicit != null) {
+            val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+                settings = settings,
+                role = com.suarez.coder.data.AgentRole.VERIFIER,
+                candidateOverride = roleOverrides["verifier"] ?: roleOverrides["reviewer"],
+            )
+            return enforceFree(resolved.ref)
+        }
+        return fallback ?: escalationRef() ?: editorRef()
+    }
 
     fun cacheProviderKey(): String = when (editorRef().provider) {
         Provider.GEMINI -> "gemini"
@@ -504,6 +579,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.DEEPSEEK -> "deepseek"
         Provider.ANTHROPIC -> "anthropic"
         Provider.QWEN -> "qwen"
+        Provider.NVIDIA_NIM -> "nvidia_nim"
     }
 
     /** Monochrome meta line, only while the provider cache is still warm. */
@@ -514,49 +590,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     private fun activeKeyFor(provider: Provider): String =
         com.suarez.coder.llm.CredentialPoolManager.pickKey(provider, settings.keyFor(provider))
 
-    fun client(ref: ModelRef, explicitKey: String? = null): LlmClient {
-        val preset = if (settings.modelPresetsEnabled) settings.presetFor(ref.model) else null
-        val key = explicitKey ?: activeKeyFor(ref.provider)
-        return when (ref.provider) {
-            Provider.GEMINI -> GeminiClient(key, ref.model)
-            Provider.DEEPSEEK -> OpenAiCompatClient(
-                "DeepSeek",
-                settings.deepseekBaseUrl,
-                key,
-                ref.model,
-                reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
-                json = preset?.supportsStrictJson ?: true,
-            )
-            Provider.OPENROUTER -> {
-                val meta = openRouterModels()[ref.model]
-                OpenAiCompatClient(
-                    "OpenRouter",
-                    OpenRouterCatalog.BASE_URL,
-                    key,
-                    ref.model,
-                    vision = meta?.vision == true,
-                    reasoning = meta?.reasoning ?: (preset != null && preset.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE),
-                    json = meta?.json ?: (preset?.supportsStrictJson == true),
-                    openRouter = true,
-                    cacheControl = (preset?.needsExplicitCacheBreakpoints() == true) || OpenRouterCatalog.needsCacheControl(ref.model),
-                    extraHeaders = mapOf("X-Title" to "Coder"),
-                )
-            }
-            Provider.ANTHROPIC -> AnthropicClient(
-                apiKey = key,
-                model = ref.model,
-                baseUrl = settings.anthropicBaseUrl,
-            )
-            Provider.QWEN -> OpenAiCompatClient(
-                "Qwen",
-                settings.qwenBaseUrl,
-                key,
-                ref.model,
-                reasoning = preset?.let { it.thinkingMode != com.suarez.coder.llm.ThinkingMode.NONE } ?: false,
-                json = preset?.supportsStrictJson ?: true,
-            )
-        }
-    }
+    fun client(ref: ModelRef, explicitKey: String? = null): LlmClient =
+        com.suarez.coder.llm.RoleBindingResolver.buildClient(settings, ref, openRouterModels(), explicitKey)
 
     private var orMetaRaw: String? = null
     private var orMeta: Map<String, OpenRouterModel> = emptyMap()
@@ -575,6 +610,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.OPENROUTER -> openRouterModels()[ref.model]?.vision == true
         Provider.ANTHROPIC -> true
         Provider.QWEN -> ref.model.contains("vl", ignoreCase = true)
+        Provider.NVIDIA_NIM -> ref.model.contains("vision", ignoreCase = true) || ref.model.contains("-vl", ignoreCase = true)
     }
 
     // ---- Cost ----
@@ -615,7 +651,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         for (step in 1..MAX_ARCHITECT_CALLS) {
             val final = step == MAX_ARCHITECT_CALLS
             val prepared = HistoryPruner.prepare(history, settings.keepTurns)
-            val reply = callModel(history, prepared.messages, architectRef(), role, system, tools, ui,
+            val turnRef = if (role == "planner") plannerRef() else architectRef()
+            val reply = callModel(history, prepared.messages, turnRef, role, system, tools, ui,
                 maxOut = settings.maxOutArchitect, thinking = architectThinking(), stable = stable)
             history += reply
             ui.update()
@@ -910,9 +947,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     ): ChatMessage.Assistant {
         var cur = ref
         val tried = HashSet<String>()
+        val roleLocked = com.suarez.coder.llm.RoleBindingResolver.isRoleStringLocked(settings, role, botProfile)
         while (true) {
             tried += cur.key
-            if (settings.zeroCostWaterfallEnabled && role != "architect") {
+            if (settings.zeroCostWaterfallEnabled && role != "architect" && !roleLocked) {
                 waterfall.recordRequest(cur.key)
             }
             val t0 = System.currentTimeMillis()
@@ -927,7 +965,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     waterfall.record429(cur.key)
                 }
                 // Provider failover: an overloaded or failing model hands the same call to the next model in the user's chain.
-                val next = if (settings.failover && isTransient(e) && !isEvolutionSession && modelOverride == null && role !in setOf("router", "decision")) {
+                // Locked roles NEVER fail over to another model/provider (key pool rotation still happens inside the provider).
+                val next = if (!roleLocked && settings.failover && isTransient(e) && !isEvolutionSession && modelOverride == null && role !in setOf("router", "decision")) {
                     waterfallNext(cur, tried, preferFree = role != "architect")
                         ?: (escalationChain() + listOfNotNull(escalationRef())).firstOrNull { it.key !in tried && settings.keyFor(it.provider).isNotBlank() }
                 } else null
@@ -1010,7 +1049,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         var client = client(ref, chosenKey)
         val prefix = stable?.let { listOf(ChatMessage.User(it), ChatMessage.Assistant(STABLE_ACK)) } ?: emptyList()
         val full = prefix + messages
-        val dynamicThinking = thinking ?: com.suarez.coder.cost.FrontierHarnessOptimizer.selectPerTurnEffort(
+        val roleEffort = com.suarez.coder.llm.RoleBindingResolver.resolveByRoleString(settings, role, botProfile).effortOverride
+        val dynamicThinking = thinking ?: roleEffort ?: com.suarez.coder.cost.FrontierHarnessOptimizer.selectPerTurnEffort(
             provider = ref.provider,
             modelId = ref.model,
             userConfiguredThinking = settings.thinkingLevel,
@@ -1080,10 +1120,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 client.complete(system, if (o.cachedContent != null) send else full, toolSpecs, o)
             } catch (e: com.suarez.coder.llm.LlmException) {
                 val msg = e.message.orEmpty()
-                val code = when { "429" in msg -> 429; "402" in msg -> 402; else -> 0 }
+                val code = e.httpCode ?: when { "429" in msg -> 429; "402" in msg -> 402; else -> 0 }
                 val rawKeys = settings.keyFor(ref.provider)
                 if (code != 0 && com.suarez.coder.llm.CredentialPoolManager.parseKeys(rawKeys).size > 1) {
-                    com.suarez.coder.llm.CredentialPoolManager.reportQuotaOrRateLimit(ref.provider, chosenKey, code)
+                    com.suarez.coder.llm.CredentialPoolManager.reportQuotaOrRateLimit(ref.provider, chosenKey, code, e.retryAfter)
                     val nextKey = activeKeyFor(ref.provider)
                     if (nextKey.isNotBlank() && nextKey != chosenKey) {
                         client = client(ref, nextKey)
@@ -1423,9 +1463,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                                 askClarification(history, ui, request.text, d.clarity!!)
                                 return
                             }
-                            // Moderate work does not need the most expensive architect or deep thinking.
+                            // Moderate work does not need the most expensive architect or deep thinking (unless ARCHITECT is locked).
                             val medium = ModelRef.parse(settings.architectModelMedium)
-                            if (d.route == Route.COMPLEX_ARCHITECT && d.complexity != null && d.complexity < mediumThreshold() &&
+                            if (!com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.ARCHITECT) &&
+                                d.route == Route.COMPLEX_ARCHITECT && d.complexity != null && d.complexity < mediumThreshold() &&
                                 medium != null && medium.key != (ModelRef.parse(settings.architectModel)?.key)
                             ) {
                                 architectOverride = medium
@@ -1506,7 +1547,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             if (assessedRisk.lane == com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.LOCKED_ARCHITECT_FULL &&
                 override == null &&
                 route != Route.QUESTION_ONLY &&
-                route != Route.COMPLEX_ARCHITECT
+                route != Route.COMPLEX_ARCHITECT &&
+                com.suarez.coder.mesh.ConfidenceGatedRouter.maySwitchToArchitect(settings.roleRoutingMatrix, com.suarez.coder.data.AgentRole.AGENT)
             ) {
                 route = Route.COMPLEX_ARCHITECT
                 history += ChatMessage.Notice(
@@ -1525,13 +1567,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val ctx = if (modelPicker != null && settings.contextualRouting) routeContext(maxOf(autoPaths.size, settings.contextFiles.size)) else null
             val intent = request?.text.orEmpty()
             modelPicker?.invoke(lastRoute!!, ctx, autoPaths.ifEmpty { settings.contextFiles }, intent)?.takeIf { it.models.isNotEmpty() }?.let { pick ->
-                val picks = pick.models
+                val unlockedPicks = pick.models.filterKeys { roleKey ->
+                    !com.suarez.coder.llm.RoleBindingResolver.isRoleStringLocked(settings, roleKey, botProfile)
+                }
                 lastCtx = pick.ctx; lastProp = pick.prop
-                roleOverrides = picks
-                lastArm = picks.entries.joinToString(";") { "${lastRoute}|${it.key}|${it.value.key}" }
-                history += ChatMessage.Notice("🎯 Yönetici seçimi: " + picks.entries.joinToString(", ") { "${roleLabel(it.key)} ${it.value.model}" },
-                    "Öğrenen model seçimi: geçmiş başarı ve maliyete göre seçildi (arada bir alternatif denenir).")
-                ui.update()
+                roleOverrides = unlockedPicks
+                if (unlockedPicks.isNotEmpty()) {
+                    lastArm = unlockedPicks.entries.joinToString(";") { "${lastRoute}|${it.key}|${it.value.key}" }
+                    history += ChatMessage.Notice("🎯 Yönetici seçimi: " + unlockedPicks.entries.joinToString(", ") { "${roleLabel(it.key)} ${it.value.model}" },
+                        "Öğrenen model seçimi: geçmiş başarı ve maliyete göre seçildi (arada bir alternatif denenir).")
+                    ui.update()
+                }
             }
             val questionSpecs = tools.readOnlySpecs.filter { it.name != "submit_plan" }
             if (forcedReadOnly || botProfile?.readOnly == true) {
@@ -1928,7 +1974,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val u = list.fold(Usage()) { acc, r -> acc + r.usage }
             "${roleLabel(k.first)} (${k.second}), ${list.size} çağrı: giriş ${u.input} (önbellekten ${u.cached}), " +
                 "çıkış ${u.output}, düşünme ${u.thoughts}, maliyet ${money(list.sumOf { costOf(it) })}"
-        } + "\n" + recs.groupBy { if (it.model.contains('/')) "OpenRouter" else if (it.model.startsWith("deepseek")) "DeepSeek" else "Gemini" }.entries.joinToString("\n") { (p, l) ->
+        } + "\n" + recs.groupBy {
+            when {
+                it.model.startsWith("gemini") -> "Gemini"
+                it.model.startsWith("deepseek") && !it.model.contains('/') -> "DeepSeek"
+                it.model.startsWith("claude") -> "Claude"
+                it.model.startsWith("qwen") && !it.model.contains('/') -> "Qwen"
+                it.model.startsWith("nvidia/") || it.model.startsWith("meta/") || it.model.startsWith("deepseek-ai/") -> "NVIDIA NIM"
+                it.model.contains('/') -> "OpenRouter"
+                else -> "Gemini"
+            }
+        }.entries.joinToString("\n") { (p, l) ->
             "$p toplamı: ${money(l.sumOf { costOf(it) })}"
         } + "\nOturum toplamı: ${money(sessionCost(history))}" +
             (if (recs.any { estimated(it.model) }) "\n* Tahmini fiyat: bu model fiyat tablosunda yok; Ayarlar > Fiyat düzeltmeleri'nden girin." else "")
@@ -2101,7 +2157,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 history += ChatMessage.User(com.suarez.coder.llm.MidStreamWatchdog.CONSTRAINT, isHarnessInternal = true)
                 ui.update()
                 if (watchdogStrikes == 1) continue
-                val backup = if (!swappedImplementer && role !in setOf("architect", "planner")) backupImplementer(cur) else null
+                val roleLocked = com.suarez.coder.llm.RoleBindingResolver.isRoleStringLocked(settings, role, botProfile)
+                val backup = if (!swappedImplementer && !roleLocked && role !in setOf("architect", "planner")) backupImplementer(cur) else null
                 if (backup != null) {
                     history += ChatMessage.Notice("Yedek uygulayıcıya geçildi (${backup.model}). Kilitli mimar modeli değişmedi.")
                     cur = backup
@@ -2249,12 +2306,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                             ui.update()
                         }
                     }
-                    // Climb the user's model chain before asking.
-                    Escalation.next(escalationChain(), cur)?.let { up ->
-                        history += ChatMessage.Notice("$MAX_CONSECUTIVE_FAILURES başarısız deneme: daha güçlü modele geçiliyor (${up.model})")
-                        cur = up
-                        consecutiveFailures = 0
-                        ui.update()
+                    // Climb the user's model chain before asking (only if current role is not locked).
+                    if (!com.suarez.coder.llm.RoleBindingResolver.isRoleStringLocked(settings, role, botProfile)) {
+                        Escalation.next(escalationChain(), cur)?.let { up ->
+                            history += ChatMessage.Notice("$MAX_CONSECUTIVE_FAILURES başarısız deneme: daha güçlü modele geçiliyor (${up.model})")
+                            cur = up
+                            consecutiveFailures = 0
+                            ui.update()
+                        }
                     }
                 }
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -2284,6 +2343,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Sıfır-maliyet şelalesi etkinse önce ücretsiz kotalardan, yoksa verimli ücretli adaydan seçer (Mimar kilitli kalır). */
     private fun waterfallNext(current: ModelRef, excluded: Set<String>, preferFree: Boolean = true): ModelRef? {
         if (!settings.zeroCostWaterfallEnabled) return null
+        if (com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER, botProfile?.endpointBinding)) {
+            return null
+        }
         val architect = architectRef()
         val domain = com.suarez.coder.evolution.CostToGreenScorer.classify(emptyList(), "")
         val ctgMap = costToGreen?.scores(domain).orEmpty().associateBy { it.modelId.lowercase() }
@@ -2329,6 +2391,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
      * The locked architect id is never returned.
      */
     private fun backupImplementer(current: ModelRef): ModelRef? {
+        if (com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER, botProfile?.endpointBinding)) {
+            return null
+        }
         val architect = architectRef()
         waterfallNext(current, setOf(current.key), preferFree = settings.freeOnlyMode)?.let { return it }
         val domain = com.suarez.coder.evolution.CostToGreenScorer.classify(emptyList(), "")
@@ -2582,7 +2647,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         history: MutableList<ChatMessage> = liveHistory ?: ArrayList(),
         ui: AgentUi = liveUi ?: NoUi,
     ): com.suarez.coder.repair.SelfHealingLadder.HealingResult {
-        val arch = architectRef()
+        val archResolved = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
+        val arch = archResolved.ref
+        val implResolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings,
+            com.suarez.coder.data.AgentRole.IMPLEMENTER,
+            botBinding = botProfile?.endpointBinding,
+        )
         val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(errorLog)
         val rawPacket = com.suarez.coder.mesh.HandoffPacket(
             taskId = "heal-${errorLog.hashCode().toUInt()}",
@@ -2606,7 +2677,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val ladder = com.suarez.coder.repair.SelfHealingLadder(
             microConsultChannel = microConsultChannel,
             tier3LockedArchitect = { lockedId, err, targetFiles ->
-                val lockedRef = ModelRef.parse(lockedId) ?: arch
+                val lockedRef = if (archResolved.locked) archResolved.ref else (ModelRef.parse(lockedId) ?: arch)
                 val packet = buildString {
                     appendLine("[ESCALATION PACKET]")
                     appendLine(enrichedPacket.toCompactPrompt(maxChars = 1_600))
@@ -2644,7 +2715,23 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val repo = tools.activeRepo()
         val branch = context.ref ?: settings.defaultBranch
         val invariants = runCatching { guards.invariantsForRepo(repo, branch) }.getOrDefault(emptyList())
-        return ladder.heal(errorLog, files, lockedArchitectModelId = arch.key, invariants = invariants, handoffPacket = enrichedPacket).also { res ->
+        val lockedBindings = buildMap {
+            putAll(settings.roleRoutingMatrix.bindings)
+            if (implResolved.locked) {
+                put(
+                    com.suarez.coder.data.AgentRole.IMPLEMENTER,
+                    com.suarez.coder.data.RoleEndpointBinding(implResolved.ref.provider, implResolved.ref.model, implResolved.effortOverride, true),
+                )
+            }
+        }
+        return ladder.heal(
+            errorLog,
+            files,
+            lockedArchitectModelId = arch.key,
+            invariants = invariants,
+            handoffPacket = enrichedPacket,
+            lockedRoleBindings = lockedBindings,
+        ).also { res ->
             if (res.tier == com.suarez.coder.repair.SelfHealingLadder.Tier.TIER_2_5_MICRO_CONSULT) {
                 runMicroConsultUsed = true
             }

@@ -501,6 +501,34 @@ class SystemIntegrationAuditTest {
         assertTrue(briefingKt.contains("selectionVsHeldOutSummary") && briefingKt.contains("metaEvolutionCandidates") && briefingKt.contains("alphaEvolveRecords"))
         assertTrue(botsDataTabsKt2.contains("selectionVsHeldOutSummary") && ongoingDotKt.contains("lineageArchive") && chatVmKt.contains("evoMetaCandidates"))
         assertTrue(velocityCardKt.contains("lineageNodesCount") && velocityCardKt.contains("alphaEvolveRecordsCount"))
+
+        // First-class NVIDIA NIM + Per-Role & Per-Bot API/Model Lock Matrix zero-orphan live wiring
+        val settingsKt = File(root, "data/Settings.kt").readText()
+        val nvidiaNimKt = File(root, "llm/NvidiaNimProvider.kt").readText()
+        val openAiCompatKt = File(root, "llm/OpenAiCompatClient.kt").readText()
+        val presetRegKt = File(root, "llm/ModelPresetRegistry.kt").readText()
+        val roleMatrixKt = File(root, "data/RoleRoutingMatrix.kt").readText()
+        val roleResolverKt = File(root, "llm/RoleBindingResolver.kt").readText()
+        val architectEditorKt = File(root, "agent/ArchitectEditor.kt").readText()
+        val dagRunnerKt2 = File(root, "orchestrator/ContractDagRunner.kt").readText()
+        val selfManagerKt = File(root, "evolution/SelfManager.kt").readText()
+        val crossVerifierKt = File(root, "mesh/CrossModelDiffVerifier.kt").readText()
+        val botIdProfileKt = File(root, "bots/BotIdentityProfile.kt").readText()
+
+        assertTrue(settingsKt.contains("NVIDIA_NIM") && settingsKt.contains("roleRoutingMatrix"))
+        assertTrue(nvidiaNimKt.contains("https://integrate.api.nvidia.com/v1") && nvidiaNimKt.contains("CredentialPoolManager"))
+        assertTrue(openAiCompatKt.contains("tryRotateKey") && openAiCompatKt.contains("CredentialPoolManager"))
+        assertTrue(presetRegKt.contains("normalizeNvidiaNimId") && presetRegKt.contains("nvidia_nim/"))
+        assertTrue(roleMatrixKt.contains("RoleEndpointBinding") && roleMatrixKt.contains("ARCHITECT"))
+        assertTrue(roleResolverKt.contains("resolveForBot") && roleResolverKt.contains("buildClient"))
+        assertTrue(agentKt.contains("RoleBindingResolver") && architectEditorKt.contains("RoleBindingResolver"))
+        assertTrue(dagRunnerKt2.contains("RoleBindingResolver") && ladderKt.contains("lockedRoleBindings"))
+        assertTrue(confidenceRouterKt.contains("enforceRoleLocks") && selfManagerKt.contains("RoleBindingResolver"))
+        assertTrue(crossVerifierKt.contains("lockedVerifier") && evoEngineKt.contains("RoleBindingResolver"))
+        assertTrue(botIdProfileKt.contains("endpointBinding") && botPoolKt.contains("resolveBotEndpoint"))
+        assertTrue(agentBotWorkerKt.contains("resolveForBot") && botsScreenKt.contains("API / Model Kilitle"))
+        assertTrue(settingsScreenKt.contains("NVIDIA NIM") && settingsScreenKt.contains("Rol Bazlı API & Model Yönlendirme"))
+        assertTrue(settingsScreenKt.contains("testProviderConnection"))
     }
 
     @Test

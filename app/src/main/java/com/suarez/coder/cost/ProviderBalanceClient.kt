@@ -60,7 +60,7 @@ object ProviderBalanceClient {
             when (provider) {
                 Provider.OPENROUTER -> fetchOpenRouter(firstKey, openRouterUrl, lowThresholdUsd, localSpentUsd)
                 Provider.DEEPSEEK -> fetchDeepSeek(firstKey, deepSeekBalanceUrl, lowThresholdUsd, localSpentUsd)
-                Provider.GEMINI, Provider.ANTHROPIC, Provider.QWEN -> localFallback(provider, localSpentUsd)
+                Provider.GEMINI, Provider.ANTHROPIC, Provider.QWEN, Provider.NVIDIA_NIM -> localFallback(provider, localSpentUsd)
             }
         }
         cache[provider] = fresh

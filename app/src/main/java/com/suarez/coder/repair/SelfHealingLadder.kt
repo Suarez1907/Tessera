@@ -55,7 +55,15 @@ class SelfHealingLadder(
         oscillationDetected: Boolean = false,
         verifyFix: (StagedTransaction) -> Boolean = { it.edits().isNotEmpty() },
         handoffPacket: com.suarez.coder.mesh.HandoffPacket? = null,
+        lockedRoleBindings: Map<com.suarez.coder.data.AgentRole, com.suarez.coder.data.RoleEndpointBinding> = emptyMap(),
     ): HealingResult {
+        val lockedArchBinding = lockedRoleBindings[com.suarez.coder.data.AgentRole.ARCHITECT]
+        val effectiveArchitectId = if (lockedArchBinding != null && lockedArchBinding.locked && lockedArchBinding.modelId.isNotBlank()) {
+            lockedArchBinding.toModelRef()?.key ?: lockedArchitectModelId
+        } else {
+            lockedArchitectModelId
+        }
+        val implementerLocked = lockedRoleBindings[com.suarez.coder.data.AgentRole.IMPLEMENTER]?.locked == true
         var llmCalls = 0
         var totalCost = 0.0
 
@@ -90,13 +98,13 @@ class SelfHealingLadder(
         val t2 = tier2PaidImplementer
         val t3 = tier3LockedArchitect
 
-        // Tier 1 ($0): ZeroCostWaterfall / local Tier-0
-        if (!oscillationDetected && t1 != null) {
+        // Tier 1 ($0): ZeroCostWaterfall / local Tier-0 (skipped when IMPLEMENTER is explicitly locked)
+        if (!oscillationDetected && !implementerLocked && t1 != null) {
             llmCalls++
             val cand = runCatching { t1.invoke(errorLog, files) }.getOrNull()
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_1_FREE_QUOTA, tx, llmCalls, 0.0, lockedArchitectModelId, "Ücretsiz kota/yerel katman ile çözüldü")
+                    return HealingResult(true, Tier.TIER_1_FREE_QUOTA, tx, llmCalls, 0.0, effectiveArchitectId, "Ücretsiz kota/yerel katman ile çözüldü")
                 }
             }
         }
@@ -108,14 +116,14 @@ class SelfHealingLadder(
             totalCost += cost.coerceAtLeast(0.0)
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_2_PAID_IMPLEMENTER, tx, llmCalls, totalCost, lockedArchitectModelId, "Uygulayıcı modeli ile çözüldü")
+                    return HealingResult(true, Tier.TIER_2_PAID_IMPLEMENTER, tx, llmCalls, totalCost, effectiveArchitectId, "Uygulayıcı modeli ile çözüldü")
                 }
             }
         }
 
         // Tier 2.5 (MicroConsult): Kilitli Mimardan ~250 token cerrahi yönlendirme alıp ucuz uygulayıcıya tamamlama
         val mc = microConsultChannel
-        if (!oscillationDetected && mc != null && t2 != null && lockedArchitectModelId.isNotBlank()) {
+        if (!oscillationDetected && mc != null && t2 != null && effectiveArchitectId.isNotBlank()) {
             val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(errorLog)
             val basePacket = (handoffPacket ?: com.suarez.coder.mesh.HandoffPacket(
                 taskId = "heal-${errorLog.hashCode().toUInt()}",
@@ -124,17 +132,17 @@ class SelfHealingLadder(
                 rootCauseDigest = digest,
             )).let { if (it.rootCauseDigest.isBlank()) it.copy(rootCauseDigest = digest) else it }
             val consult = runCatching {
-                mc.requestSurgicalGuidance(lockedArchitectModelId, basePacket, files)
+                mc.requestSurgicalGuidance(effectiveArchitectId, basePacket, files)
             }.getOrNull()
             if (consult != null && consult.guidance.isNotBlank()) {
                 llmCalls += 2
                 totalCost += consult.costUsd.coerceAtLeast(0.0)
-                val guidedError = "$errorLog\n\n[Tier-2.5 MicroConsult ($lockedArchitectModelId)]\n${consult.guidance}"
+                val guidedError = "$errorLog\n\n[Tier-2.5 MicroConsult ($effectiveArchitectId)]\n${consult.guidance}"
                 val (cand, cost) = runCatching { t2.invoke(guidedError, files) }.getOrDefault(null to 0.0)
                 totalCost += cost.coerceAtLeast(0.0)
                 if (cand != null) {
                     validateTx(cand)?.let { tx ->
-                        return HealingResult(true, Tier.TIER_2_5_MICRO_CONSULT, tx, llmCalls, totalCost, lockedArchitectModelId, "Kademe 2.5 MicroConsult ($lockedArchitectModelId) yönlendirmesiyle uygulayıcı çözdü")
+                        return HealingResult(true, Tier.TIER_2_5_MICRO_CONSULT, tx, llmCalls, totalCost, effectiveArchitectId, "Kademe 2.5 MicroConsult ($effectiveArchitectId) yönlendirmesiyle uygulayıcı çözdü")
                     }
                 }
             }
@@ -143,15 +151,15 @@ class SelfHealingLadder(
         // Tier 3 (Final resolution): User's locked Architect model
         if (t3 != null) {
             llmCalls++
-            val (cand, cost) = runCatching { t3.invoke(lockedArchitectModelId, errorLog, files) }.getOrDefault(null to 0.0)
+            val (cand, cost) = runCatching { t3.invoke(effectiveArchitectId, errorLog, files) }.getOrDefault(null to 0.0)
             totalCost += cost.coerceAtLeast(0.0)
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_3_LOCKED_ARCHITECT, tx, llmCalls, totalCost, lockedArchitectModelId, "Kilitli Mimar ($lockedArchitectModelId) ile kesin çözüldü")
+                    return HealingResult(true, Tier.TIER_3_LOCKED_ARCHITECT, tx, llmCalls, totalCost, effectiveArchitectId, "Kilitli Mimar ($effectiveArchitectId) ile kesin çözüldü")
                 }
             }
         }
 
-        return HealingResult(false, Tier.UNRESOLVED, StagedTransaction(), llmCalls, totalCost, lockedArchitectModelId, "4 kademede de çözülemedi.")
+        return HealingResult(false, Tier.UNRESOLVED, StagedTransaction(), llmCalls, totalCost, effectiveArchitectId, "4 kademede de çözülemedi.")
     }
 }

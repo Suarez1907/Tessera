@@ -249,7 +249,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             if (ci != null) append("\n\nCI SONUCU:\n").append(ci.take(8_000))
         }
         // After planning the architect is not woken again: review runs on an executor-class model.
-        val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.escalationRef() ?: agent.editorRef(), "reviewer", REVIEWER_SYSTEM,
+        val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.verifierRef(), "reviewer", REVIEWER_SYSTEM,
             listOf(OrchestratorTools.submitReview), ui, useCache = false, maxOut = settings.maxOutArchitect, thinking = "low")
         return OrchestratorTools.parseReview(reply.toolCalls.firstOrNull { it.name == "submit_review" }, reply.text)
     }

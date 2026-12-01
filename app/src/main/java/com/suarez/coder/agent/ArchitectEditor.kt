@@ -441,8 +441,14 @@ class ArchitectEditor(private val agent: Agent) {
             } else {
                 convo = arrayListOf(ChatMessage.User(buildPrompt(planText, pending, state, feedback)))
             }
+            val implEffort = com.suarez.coder.llm.RoleBindingResolver.resolve(
+                agent.settings,
+                com.suarez.coder.data.AgentRole.IMPLEMENTER,
+                botBinding = agent.botProfile?.endpointBinding,
+            ).effortOverride
             val thinking = when {
                 step.role == "architect" -> agent.architectThinking()
+                implEffort != null -> implEffort
                 // Adaptive budget: the first try is cheap; repairs think at the configured level.
                 agent.settings.adaptiveBudget && attempt == 0 && agent.settings.thinkingEditor in setOf("medium", "high", "xhigh") -> "low"
                 else -> agent.settings.thinkingEditor
