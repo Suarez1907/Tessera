@@ -34,6 +34,10 @@ class EvolutionEngine(
         DeterministicTrajectoryRecorder(File(context.filesDir, "trajectories.jsonl"))
     val synthesizer: ToolAndSkillSynthesizer = ToolAndSkillSynthesizer(ToolAndSkillSynthesizer.defaultFile(store.dir))
     val researchBridge: ResearchToEvolutionBridge = ResearchToEvolutionBridge(ResearchToEvolutionBridge.defaultFile(store.dir))
+    val mapElitesArchive: MapElitesEvolutionArchive =
+        MapElitesEvolutionArchive(MapElitesEvolutionArchive.defaultFile(store.dir))
+    val memoryConsolidator: com.suarez.coder.memory.MemoryConsolidator =
+        com.suarez.coder.memory.MemoryConsolidator(com.suarez.coder.memory.MemoryConsolidator.defaultStatsFile(context.filesDir))
 
     fun createParetoGate(): ParetoEvolutionGate {
         val driver: ParetoEvolutionGate.WorktreeDriver =
@@ -97,16 +101,20 @@ class EvolutionEngine(
 
     /**
      * Kapalı-döngü bileşik öz-gelişim döngüsü (API maliyeti $0 veya ücretsiz/ucuz model havuzu):
-     *  1. `DeterministicTrajectoryRecorder` -> `GoldenEvalSuite` anonim senaryo beslemesi
+     *  1. `DeterministicTrajectoryRecorder` -> `GoldenEvalSuite` & `SemanticDecisionCache` beslemesi
      *  2. `TrajectoryGuidedOptimizer` -> `ParetoEvolutionGate` ile eşik/sıkıştırıcı/kural optimizasyonu
-     *  3. `ToolAndSkillSynthesizer` -> 3+ tekrarlayan hata için deterministik SKILL.md / salt-okunur kural sentezi
-     *  4. `ResearchToEvolutionBridge` -> Araştırmacı Bot önerilerinin izole `evo/...` Pareto testi
+     *  3. `MapElitesEvolutionArchive` -> 2D niş ızgarasında şampiyon çaprazlama + izole `evo/...` Pareto testi
+     *  4. `AdversarialEvalGenerator` -> Pass@1 > %90 platosunda L1→L2→L3 salt-okunur zorluk artırımı
+     *  5. `MemoryConsolidator` -> Uyku konsolidasyonu (3+ ders sıkıştırma + `superseded = true` + UNIVERSAL transfer)
+     *  6. `ToolAndSkillSynthesizer` & `ResearchToEvolutionBridge`
      */
     suspend fun runCompoundingCycle(onStatus: (String) -> Unit = {}): String = withContext(Dispatchers.IO) {
         check(!allowAutoMerge) { "allowAutoMerge must always remain false" }
         onStatus("GoldenEvalSuite & Pareto döngüsü")
         val trajectories = trajectoryRecorder.readAllBlocking()
         val addedGolden = goldenSuite.ingestFromTrajectories(trajectoryRecorder)
+        val decisionCache = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(context)
+        runCatching { decisionCache.syncFromTrajectories(trajectoryRecorder) }
         val gate = createParetoGate()
         val repo = settings.contextRepo.ifBlank { settings.defaultRepo }.ifBlank { EvolutionGuard.SELF_REPO }
 
@@ -122,6 +130,53 @@ class EvolutionEngine(
                 EvoTier.HARNESS,
                 "ParetoOptimizer (${optOutcome.winners.size}/${optOutcome.candidatesEvaluated} kazanan): " +
                     optOutcome.appliedSummary.joinToString("; ").take(240),
+            )
+        }
+
+        // V2 Bileşen 3: MAP-Elites Çeşitlilik Arşivi çaprazlama evrimi (yalnızca hedef hücre rekorunu kırarsa yazar)
+        val crossover = runCatching { mapElitesArchive.runNightlyCrossover(repo, goldenSuite, gate) }.getOrNull()
+        if (crossover != null && crossover.promoted) {
+            store.addLog(EvoTier.HARNESS, crossover.summary)
+        }
+
+        // V2 Bileşen 4: Otomatik Zorluk Artırıcı (Pass@1 > %90 platosunda sentetik L1→L2→L3 senaryolar)
+        val latestPassRate = optOutcome.winners.lastOrNull()?.candidate?.passAt1Rate
+            ?: gate.historyBlocking().lastOrNull()?.candidate?.passAt1Rate
+            ?: goldenSuite.evaluate { sc ->
+                GoldenEvalSuite.ScenarioOutcome(
+                    sc.id,
+                    passed = sc.category == GoldenEvalSuite.ScenarioCategory.CORE_FIXTURE,
+                    costUsd = sc.baselineCostUsd,
+                    turns = sc.baselineTurns,
+                )
+            }.passAt1Rate
+        val recentReports = runCatching {
+            com.suarez.coder.bots.ResearchReportStore(File(context.filesDir, "bots/research_reports.json")).all()
+        }.getOrDefault(emptyList())
+        val adversarial = runCatching {
+            AdversarialEvalGenerator.escalateIfPlateaued(
+                suite = goldenSuite,
+                passAt1Rate = latestPassRate,
+                trajectories = trajectories,
+                researchReports = recentReports,
+            )
+        }.getOrNull()
+        if (adversarial != null && adversarial.generatedScenarios.isNotEmpty()) {
+            store.addLog(EvoTier.EXAM, adversarial.reason)
+        }
+
+        // V2 Bileşen 2: Gece Uyku Hafıza Konsolidasyonu
+        val consolidation = runCatching {
+            memoryConsolidator.consolidateSleepCycle(
+                memory = com.suarez.coder.memory.MemoryRuntime.multimodal(context),
+                hybridStore = com.suarez.coder.memory.MemoryRuntime.store(context),
+                embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(context),
+            )
+        }.getOrNull()
+        if (consolidation != null && consolidation.principlesCreated.isNotEmpty()) {
+            store.addLog(
+                EvoTier.MEMORY,
+                "Uyku Konsolidasyonu: ${consolidation.principlesCreated.size} prensip sentezlendi (${consolidation.supersededCount} eski kayıt superseded, ${consolidation.universalCount} evrensel).",
             )
         }
 
@@ -146,6 +201,9 @@ class EvolutionEngine(
         buildList {
             if (addedGolden.isNotEmpty()) add("${addedGolden.size} golden senaryo eklendi")
             if (optOutcome.winners.isNotEmpty()) add("${optOutcome.winners.size} Pareto iyileştirme")
+            if (crossover?.promoted == true) add("MAP-Elites yeni hücre şampiyonu")
+            if ((adversarial?.generatedScenarios?.size ?: 0) > 0) add("${adversarial!!.generatedScenarios.size} sentetik ${adversarial.targetDifficulty.name} senaryo")
+            if ((consolidation?.principlesCreated?.size ?: 0) > 0) add("${consolidation!!.principlesCreated.size} prensip konsolide edildi")
             if (synth.synthesizedRules.isNotEmpty()) add("${synth.synthesizedRules.size} kural sentezlendi")
             if (researchWinners > 0) add("$researchWinners araştırma adayı hazır")
         }.joinToString(", ")

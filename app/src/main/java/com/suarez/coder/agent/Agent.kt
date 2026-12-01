@@ -237,6 +237,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     internal val callGraphBundler by lazy { com.suarez.coder.mesh.CallGraphContextBundler(tools.dependencyGraph, tools.symbolIndex) }
     internal val trajectoryRecorder: com.suarez.coder.mesh.DeterministicTrajectoryRecorder? =
         filesDir?.let { com.suarez.coder.mesh.DeterministicTrajectoryRecorder(java.io.File(it, "trajectories.jsonl")) }
+    internal var semanticDecisionCache: com.suarez.coder.mesh.SemanticDecisionCache? =
+        filesDir?.let { dir ->
+            com.suarez.coder.mesh.SemanticDecisionCache(
+                storeFile = com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(dir),
+                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir),
+                ),
+            )
+        }
+    internal var lastCachedDecision: com.suarez.coder.mesh.SemanticDecisionCache.CacheHit? = null
     internal val microConsultChannel by lazy {
         com.suarez.coder.mesh.MicroConsultChannel { lockedId, surgicalPrompt ->
             val ref = ModelRef.parse(lockedId) ?: architectRef()
@@ -1299,6 +1309,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runCostBreakerTripped = false
         runCompletedFiles.clear()
         runFailedDigests.clear()
+        lastCachedDecision = null
         val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
@@ -1348,6 +1359,39 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             var route: Route? = override
             var auto: com.suarez.coder.context.ContextProvider.Loaded? = null
             var autoPaths: List<String> = emptyList()
+            val cachedDecision = if (!isEvolutionSession && request != null) {
+                runCatching {
+                    semanticDecisionCache?.lookup(
+                        queryText = request.text,
+                        repo = tools.activeRepo(),
+                        kind = com.suarez.coder.mesh.SemanticDecisionCache.RequestKind.TASK,
+                    )
+                }.getOrNull()
+            } else null
+            lastCachedDecision = cachedDecision
+            if (cachedDecision != null && requestIndex >= 0 && request != null) {
+                val turn0Packet = semanticDecisionCache?.injectIntoHandoff(
+                    com.suarez.coder.mesh.HandoffPacket(
+                        taskId = "turn0-${System.currentTimeMillis() % 100000}",
+                        goalSummary = request.text.take(220),
+                    ),
+                    cachedDecision,
+                )
+                if (turn0Packet != null) {
+                    val atHandoff = (requestIndex + 1 until history.size).lastOrNull { history[it] is ChatMessage.ContextBlock }
+                        ?: requestIndex
+                    history.add(
+                        atHandoff + 1,
+                        ChatMessage.ContextBlock(
+                            turn0Packet.toCompactPrompt(maxChars = 1_600),
+                            "0-token NPU karar önbelleği (${cachedDecision.backendUsed}, ${cachedDecision.latencyMs}ms)",
+                        ),
+                    )
+                }
+                if (autoPaths.isEmpty() && cachedDecision.targetFiles.isNotEmpty()) {
+                    autoPaths = cachedDecision.targetFiles
+                }
+            }
             if (override != null) {
                 history += ChatMessage.RouteInfo("↻ Kullanıcı kararı geçersiz kıldı → Mimar Modu (${architectRef().model} + ${editorRef().model})",
                     null, override.name, false)
@@ -1434,7 +1478,14 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 if (!repoForRules.isNullOrBlank() && rulePaths.isNotEmpty()) ruleText = context.matchingRulesBlock(repoForRules, rulePaths)
             }
             val packed = if (request != null && requestIndex >= 0) {
-                prepareTurn0(history, requestIndex, request, route, autoPaths, ruleText)
+                prepareTurn0(
+                    history,
+                    requestIndex,
+                    request,
+                    route,
+                    (autoPaths + cachedDecision?.targetFiles.orEmpty()).distinct(),
+                    ruleText,
+                )
             } else false
             if (!packed && ruleText != null && requestIndex >= 0) {
                 val at = (requestIndex + 1 until history.size).lastOrNull { history[it] is ChatMessage.ContextBlock }
@@ -1449,6 +1500,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 targetPaths = (autoPaths + settings.contextFiles).distinct(),
                 oscillationCount = tools.oscillation.escalations,
                 graph = tools.dependencyGraph,
+                cachedDecision = cachedDecision,
             )
             runRiskScore = assessedRisk.score
             if (assessedRisk.lane == com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.LOCKED_ARCHITECT_FULL &&
@@ -1530,6 +1582,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 }
                 val usedModels = history.drop(start).filterIsInstance<ChatMessage.UsageRecord>().map { it.model }.distinct()
                 val runDeltaCost = (sessionCost(history) - runStartCostUsd).coerceAtLeast(0.0)
+                val firstPass = ciGreen && runFailedDigests.isEmpty()
+                val completedPaths = runCompletedFiles.toList()
+                val failedList = runFailedDigests.toList()
                 runCatching {
                     trajectoryRecorder?.record(
                         com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TrajectoryEntry(
@@ -1539,10 +1594,36 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                             riskScore = runRiskScore,
                             microConsultUsed = runMicroConsultUsed,
                             costBreakerTripped = runCostBreakerTripped,
-                            firstPassGreen = ciGreen && runFailedDigests.isEmpty(),
+                            firstPassGreen = firstPass,
                             costUsd = runDeltaCost,
+                            goalSummary = activeUserGoal,
+                            targetFiles = completedPaths,
+                            failedHypotheses = failedList,
                         ),
                     )
+                }
+                if (firstPass && activeUserGoal.isNotBlank() && completedPaths.isNotEmpty()) {
+                    val learnedLane = when {
+                        runRiskScore > com.suarez.coder.mesh.ConfidenceGatedRouter.activeThresholds.microConsultMax ->
+                            com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.LOCKED_ARCHITECT_FULL
+                        runMicroConsultUsed || runRiskScore > com.suarez.coder.mesh.ConfidenceGatedRouter.activeThresholds.fastCheapMax ->
+                            com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.MICRO_CONSULT
+                        else -> com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.FAST_CHEAP
+                    }
+                    runCatching {
+                        semanticDecisionCache?.recordDecision(
+                            id = "run-${System.currentTimeMillis()}",
+                            repo = tools.activeRepo(),
+                            kind = com.suarez.coder.mesh.SemanticDecisionCache.RequestKind.TASK,
+                            queryText = activeUserGoal,
+                            targetFiles = completedPaths,
+                            failedHypotheses = failedList,
+                            recommendedLane = learnedLane,
+                            riskScore = runRiskScore,
+                            firstPassGreen = true,
+                            costUsd = runDeltaCost,
+                        )
+                    }
                 }
                 val nudge = com.suarez.coder.skills.ProactiveSkillNudger.evaluateTurn(
                     totalSuccessfulTurns = successfulTurnCount,
@@ -2509,9 +2590,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             targetFiles = files.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
             rootCauseDigest = digest,
         )
-        val enrichedPacket = runCatching {
+        val basePacket = runCatching {
             callGraphBundler.bundle(rawPacket, focusSymbols = files.keys.map { it.substringAfterLast('/').substringBefore('.') })
         }.getOrDefault(rawPacket)
+        val errCacheHit = runCatching {
+            semanticDecisionCache?.lookup(
+                queryText = digest.ifBlank { errorLog.take(400) },
+                repo = tools.activeRepo(),
+                kind = com.suarez.coder.mesh.SemanticDecisionCache.RequestKind.COMPILE_ERROR,
+            )
+        }.getOrNull()
+        val enrichedPacket = if (errCacheHit != null) {
+            semanticDecisionCache?.injectIntoHandoff(basePacket, errCacheHit) ?: basePacket
+        } else basePacket
         val ladder = com.suarez.coder.repair.SelfHealingLadder(
             microConsultChannel = microConsultChannel,
             tier3LockedArchitect = { lockedId, err, targetFiles ->

@@ -176,6 +176,12 @@ object MemoryRuntime {
     private var multimodalInstance: MultimodalSemanticMemory? = null
 
     @Volatile
+    private var decisionCacheInstance: com.suarez.coder.mesh.SemanticDecisionCache? = null
+
+    @Volatile
+    private var visualRegressionInstance: com.suarez.coder.qa.VisualRegressionMemory? = null
+
+    @Volatile
     private var vpsBridgeRef: MultimodalSemanticMemory.VpsMemoryBridge? = null
 
     fun store(context: android.content.Context? = null): HybridMemoryStore {
@@ -221,6 +227,29 @@ object MemoryRuntime {
             vpsBridge = vpsBridgeRef,
         )
         multimodalInstance = created
+        return created
+    }
+
+    fun semanticDecisionCache(context: android.content.Context? = null): com.suarez.coder.mesh.SemanticDecisionCache {
+        decisionCacheInstance?.let { return it }
+        val file = context?.let { com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(it.filesDir) }
+        val created = com.suarez.coder.mesh.SemanticDecisionCache(
+            storeFile = file,
+            embeddingManager = embeddingManager(context),
+        )
+        decisionCacheInstance = created
+        return created
+    }
+
+    fun visualRegressionMemory(context: android.content.Context? = null): com.suarez.coder.qa.VisualRegressionMemory {
+        visualRegressionInstance?.let { return it }
+        val file = context?.let { com.suarez.coder.qa.VisualRegressionMemory.defaultFile(it.filesDir) }
+        val created = com.suarez.coder.qa.VisualRegressionMemory(
+            storeFile = file,
+            multimodalMemory = multimodal(context),
+            embeddingManager = embeddingManager(context),
+        )
+        visualRegressionInstance = created
         return created
     }
 

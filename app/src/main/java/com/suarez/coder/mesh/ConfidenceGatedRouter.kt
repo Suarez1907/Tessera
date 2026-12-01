@@ -72,21 +72,25 @@ object ConfidenceGatedRouter {
         recentFailures: Int = 0,
         graph: RepoDependencyGraph? = null,
         changes: List<Triple<String, String?, String?>> = emptyList(),
+        cachedDecision: SemanticDecisionCache.CacheHit? = null,
     ): RiskAssessment {
         var score = 10
         val reasons = ArrayList<String>()
 
-        val fileNames = targetPaths.map { it.substringAfterLast('/') }.toSet()
+        val mergedPaths = if (cachedDecision != null) {
+            (targetPaths + cachedDecision.targetFiles).distinct()
+        } else targetPaths
+        val fileNames = mergedPaths.map { it.substringAfterLast('/') }.toSet()
         val touchedCore = fileNames.filter { it in CORE_FILES }
         if (touchedCore.isNotEmpty()) {
             score += 40
             reasons += "Çekirdek dosya (${touchedCore.joinToString()})"
         }
 
-        if (targetPaths.size >= 4) {
+        if (mergedPaths.size >= 4) {
             score += 20
-            reasons += "${targetPaths.size} dosya değişikliği"
-        } else if (targetPaths.size >= 2) {
+            reasons += "${mergedPaths.size} dosya değişikliği"
+        } else if (mergedPaths.size >= 2) {
             score += 8
         }
 
@@ -115,16 +119,22 @@ object ConfidenceGatedRouter {
 
         val thresholds = activeThresholds
         val clamped = score.coerceIn(0, 100)
-        val lane = when {
+        var lane = when {
             clamped <= thresholds.fastCheapMax -> Lane.FAST_CHEAP
             clamped <= thresholds.microConsultMax -> Lane.MICRO_CONSULT
             else -> Lane.LOCKED_ARCHITECT_FULL
+        }
+        if (cachedDecision != null) {
+            if (cachedDecision.recommendedMinLane.ordinal > lane.ordinal) {
+                lane = cachedDecision.recommendedMinLane
+            }
+            reasons += "0-token NPU önbellek (${cachedDecision.backendUsed}, sim=${"%.2f".format(java.util.Locale.US, cachedDecision.similarity)} → min ${cachedDecision.recommendedMinLane.name})"
         }
         return RiskAssessment(
             score = clamped,
             lane = lane,
             reasons = reasons.ifEmpty { listOf("Düşük riskli kapsam") },
-            requiresBlindDiffVerify = clamped > thresholds.microConsultMax || touchedCore.isNotEmpty() || targetPaths.size >= 4,
+            requiresBlindDiffVerify = lane == Lane.LOCKED_ARCHITECT_FULL || clamped > thresholds.microConsultMax || touchedCore.isNotEmpty() || mergedPaths.size >= 4,
         )
     }
 }
