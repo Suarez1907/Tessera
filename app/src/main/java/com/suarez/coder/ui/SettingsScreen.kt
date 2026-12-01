@@ -1021,8 +1021,41 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 ping = "Otonom teşhis başlatılıyor…"
                 vm.triggerAutofixNow { ping = it }
             }) { Text("Otonom Teşhis") }
+            OutlinedButton(onClick = {
+                ping = "Araştırma skilleri senkronize ediliyor…"
+                vm.syncResearchSkills { ping = it }
+            }) { Text("Araştırma Skillerini Güncelle") }
+        }
+        if (s.researchSkillsCount > 0) {
+            Text("İndeksli araştırma becerisi: ${s.researchSkillsCount} (lazy)", style = Mono.tiny, color = coder.muted)
         }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
+    }
+
+    Group {
+        Title("Proaktif Brifing & Bildirim", "Sabah/Akşam bot brifingini ve gece sürekli görev bildirimlerini yönetir.")
+        SwitchSetting("Proaktif Brifing Bildirimi", "Tamamlanan işler, bekleyen onaylar ve Araştırmacı bulguları", s.proactiveBriefingEnabled) {
+            s.proactiveBriefingEnabled = it; vm.refreshSettings()
+        }
+        var briefHour by remember(s.proactiveBriefingHour) { mutableIntStateOf(s.proactiveBriefingHour) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Brifing Saati: ${String.format(java.util.Locale.US, "%02d:00", briefHour)}", style = Mono.small)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(8, 9, 18, 21).forEach { h ->
+                    OutlinedButton(
+                        onClick = {
+                            briefHour = h
+                            s.proactiveBriefingHour = h
+                            vm.refreshSettings()
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("${h}:00", style = Mono.tiny) }
+                }
+            }
+        }
+        OutlinedButton(onClick = { vm.triggerBriefingNotificationNow() }) {
+            Text("Brifing Bildirimini Şimdi Test Et")
+        }
     }
 
     // Live VPS, LSP & Advanced Tools Cockpit Card (shared Sapphire component)

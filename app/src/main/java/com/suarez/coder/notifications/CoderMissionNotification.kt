@@ -37,7 +37,9 @@ object MissionBus {
 
 object CoderMissionNotification {
     const val CHANNEL = "coder_mission"
+    const val BRIEFING_CHANNEL = "coder_briefing"
     const val NOTIFICATION_ID = 4201
+    const val BRIEFING_NOTIFICATION_ID = 4202
     const val ACTION_STOP = "com.suarez.coder.mission.STOP"
     const val ACTION_MERGE = "com.suarez.coder.mission.MERGE"
     const val ACTION_REVIEW = "com.suarez.coder.mission.REVIEW"
@@ -47,6 +49,29 @@ object CoderMissionNotification {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Uzun görev", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(BRIEFING_CHANNEL, "Proaktif Brifing", NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    fun notifyBriefing(ctx: Context, title: String, summary: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val notif = NotificationCompat.Builder(ctx, BRIEFING_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(title.ifBlank { "Coder Brifingi" })
+            .setContentText(summary.take(120))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setAutoCancel(true)
+            .setContentIntent(activity(ctx))
+            .build()
+        runCatching { nm.notify(BRIEFING_NOTIFICATION_ID, notif) }
     }
 
     fun build(ctx: Context, snap: MissionSnapshot): Notification {

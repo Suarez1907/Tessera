@@ -298,6 +298,27 @@ class Settings(context: Context) {
         get() = bool("store_compliance_gate", false)
         set(v) = putBool("store_compliance_gate", v)
 
+    /** Claude Duet: Proaktif Sabah/Akşam Brifingi Android yerel bildirimi. */
+    var proactiveBriefingEnabled: Boolean
+        get() = bool("proactive_briefing_enabled", true)
+        set(v) = putBool("proactive_briefing_enabled", v)
+
+    var proactiveBriefingHour: Int
+        get() = prefs.getInt("proactive_briefing_hour", 9).coerceIn(0, 23)
+        set(v) = prefs.edit().putInt("proactive_briefing_hour", v.coerceIn(0, 23)).apply()
+
+    var proactiveBriefingLastKey: String
+        get() = str("proactive_briefing_last_key")
+        set(v) = put("proactive_briefing_last_key", v)
+
+    var researchSkillsLastSyncAt: Long
+        get() = prefs.getLong("research_skills_last_sync_at", 0L)
+        set(v) = prefs.edit().putLong("research_skills_last_sync_at", v).apply()
+
+    var researchSkillsCount: Int
+        get() = prefs.getInt("research_skills_count", 0)
+        set(v) = prefs.edit().putInt("research_skills_count", v).apply()
+
     var usdTry: Double
         get() = str("usd_try", "42.0").toDoubleOrNull() ?: 42.0
         set(v) = put("usd_try", v.toString())

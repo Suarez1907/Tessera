@@ -72,6 +72,7 @@ fun BotEditorSheet(
     val rule = MaterialTheme.colorScheme.outlineVariant
 
     var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var handle by remember(initial.id) { mutableStateOf(initial.handle) }
     var roleInstruction by remember(initial.id) { mutableStateOf(initial.roleInstruction) }
     var defaultRepo by remember(initial.id) { mutableStateOf(initial.defaultRepo) }
     var branchPrefix by remember(initial.id) { mutableStateOf(initial.branchPrefix) }
@@ -79,6 +80,8 @@ fun BotEditorSheet(
     var workerPolicy by remember(initial.id) { mutableStateOf(initial.workerModelPolicy) }
     var autonomyLevel by remember(initial.id) { mutableStateOf(initial.autonomyLevel) }
     var maxBudgetUsd by remember(initial.id) { mutableDoubleStateOf(initial.maxBudgetUsd) }
+    var dailyUsdCap by remember(initial.id) { mutableDoubleStateOf(initial.dailyUsdCap) }
+    var dailyTokenCap by remember(initial.id) { mutableIntStateOf((initial.dailyTokenCap / 1000L).toInt().coerceAtLeast(10)) }
     var maxTurns by remember(initial.id) { mutableIntStateOf(initial.maxSupervisorTurns) }
     var autoAskArchitect by remember(initial.id) { mutableStateOf(initial.autoAskArchitect) }
     var escalationFailures by remember(initial.id) { mutableIntStateOf(initial.architectEscalationFailures) }
@@ -107,13 +110,24 @@ fun BotEditorSheet(
             }
         }
 
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Bot Adı") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Bot Adı") },
+                singleLine = true,
+                modifier = Modifier.weight(1.4f),
+            )
+            OutlinedTextField(
+                value = handle,
+                onValueChange = { handle = it },
+                label = { Text("@Handle") },
+                placeholder = { Text("@kodcu", style = Mono.tiny) },
+                enabled = !initial.readOnly,
+                singleLine = true,
+                modifier = Modifier.weight(0.9f),
+            )
+        }
 
         OutlinedTextField(
             value = roleInstruction,
@@ -195,6 +209,30 @@ fun BotEditorSheet(
                 onValueChange = { maxBudgetUsd = (it * 4f).roundToInt() / 4.0 },
                 valueRange = 0f..10f,
                 enabled = workerPolicy != WorkerModelPolicy.FREE_ONLY,
+            )
+        }
+
+        // Daily Wallet Cap (Manus Cue)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Günlük Cüzdan Tavanı (USD / K Token)", style = MaterialTheme.typography.labelMedium, color = dim)
+                val shownDailyUsd = if (workerPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else dailyUsdCap
+                Text(
+                    String.format(Locale.US, "$%.2f · %dK tok", shownDailyUsd, dailyTokenCap),
+                    style = Mono.small,
+                    color = ink,
+                )
+            }
+            Slider(
+                value = (if (workerPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else dailyUsdCap).toFloat(),
+                onValueChange = { dailyUsdCap = (it * 2f).roundToInt() / 2.0 },
+                valueRange = 0f..20f,
+                enabled = workerPolicy != WorkerModelPolicy.FREE_ONLY,
+            )
+            Slider(
+                value = dailyTokenCap.toFloat(),
+                onValueChange = { dailyTokenCap = (it / 25f).roundToInt().coerceAtLeast(1) * 25 },
+                valueRange = 25f..1000f,
             )
         }
 
@@ -334,6 +372,9 @@ fun BotEditorSheet(
             SafetyRuleBadge(Icons.Outlined.Lock, "Mimar Kilitli")
             SafetyRuleBadge(Icons.Outlined.Shield, "Auto-Merge Kapalı")
             SafetyRuleBadge(Icons.Outlined.VerifiedUser, "ProofGate Aktif")
+            if (initial.readOnly) {
+                SafetyRuleBadge(Icons.Outlined.Lock, "Salt-Okunur (ResearcherBot)")
+            }
         }
 
         Spacer(Modifier.height(4.dp))
@@ -357,6 +398,7 @@ fun BotEditorSheet(
                 onClick = {
                     val saved = initial.copy(
                         name = name,
+                        handle = handle,
                         roleInstruction = roleInstruction,
                         defaultRepo = defaultRepo.trim(),
                         branchPrefix = branchPrefix.trim(),
@@ -364,6 +406,8 @@ fun BotEditorSheet(
                         workerModelPolicy = workerPolicy,
                         autonomyLevel = autonomyLevel,
                         maxBudgetUsd = maxBudgetUsd,
+                        dailyUsdCap = dailyUsdCap,
+                        dailyTokenCap = dailyTokenCap * 1000L,
                         maxSupervisorTurns = maxTurns,
                         autoAskArchitect = autoAskArchitect,
                         architectEscalationFailures = escalationFailures,

@@ -330,7 +330,7 @@ def health(authorization: str | None = Header(default=None)):
             "lsp_active": lsp_active,
             "webhook_events": ev_count,
             "autofix_active": sum(1 for v in AUTO_FIX_JOBS.values() if v.get("status") == "running"),
-            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix", "fetch_md"],
+            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix", "fetch_md", "research_skills"],
         })
     return base
 
@@ -1510,6 +1510,119 @@ def list_events(limit: int = 20, authorization: str | None = Header(default=None
         except Exception:
             pass
     return {"events": out}
+
+
+RESEARCH_SKILLS_DIR = os.path.expanduser(os.environ.get("CODER_RESEARCH_SKILLS_DIR", "~/.coder_research_skills"))
+RESEARCH_SKILL_REPOS = [
+    ("last30days-skill", "https://github.com/mvanhorn/last30days-skill.git"),
+    ("scientific-agent-skills", "https://github.com/K-Dense-AI/scientific-agent-skills.git"),
+]
+
+
+def _extract_skill_meta(skill_md_path: str, repo_slug: str, root_dir: str) -> dict | None:
+    try:
+        with open(skill_md_path, encoding="utf-8", errors="replace") as fh:
+            raw = fh.read(16_384)
+    except Exception:
+        return None
+    name = os.path.basename(os.path.dirname(skill_md_path)) or repo_slug
+    desc = ""
+    if raw.lstrip().startswith("---"):
+        parts = raw.lstrip().split("---", 2)
+        if len(parts) >= 3:
+            for line in parts[1].splitlines():
+                m_name = re.match(r"^\s*name\s*:\s*(.+)$", line, re.IGNORECASE)
+                m_desc = re.match(r"^\s*description\s*:\s*(.+)$", line, re.IGNORECASE)
+                if m_name:
+                    name = m_name.group(1).strip().strip("\"'")
+                elif m_desc:
+                    desc = m_desc.group(1).strip().strip("\"'")
+    if not desc:
+        for line in raw.splitlines():
+            s = line.strip().lstrip("#").strip()
+            if s and not s.startswith("---"):
+                desc = s
+                break
+    rel_path = os.path.relpath(skill_md_path, root_dir).replace("\\", "/")
+    return {
+        "name": name[:80],
+        "repo": repo_slug,
+        "description": desc[:140] or name,
+        "rel_path": rel_path,
+    }
+
+
+def _scan_research_skills(root_dir: str) -> list[dict]:
+    entries: list[dict] = []
+    if not os.path.isdir(root_dir):
+        return entries
+    for slug, _ in RESEARCH_SKILL_REPOS:
+        repo_dir = os.path.join(root_dir, slug)
+        if not os.path.isdir(repo_dir):
+            continue
+        for dirpath, dirnames, filenames in os.walk(repo_dir):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for fn in filenames:
+                if fn.lower() == "skill.md":
+                    meta = _extract_skill_meta(os.path.join(dirpath, fn), slug, root_dir)
+                    if meta:
+                        entries.append(meta)
+    entries.sort(key=lambda e: (e["name"].lower(), e["repo"]))
+    return entries
+
+
+@app.post("/v1/research_skills/sync")
+def sync_research_skills(payload: dict | None = None, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    os.makedirs(RESEARCH_SKILLS_DIR, exist_ok=True)
+    synced: list[dict] = []
+    for slug, url in RESEARCH_SKILL_REPOS:
+        target = os.path.join(RESEARCH_SKILLS_DIR, slug)
+        if os.path.isdir(os.path.join(target, ".git")):
+            p = subprocess.run(["git", "-C", target, "pull", "--ff-only"], capture_output=True, text=True, timeout=90)
+            synced.append({"repo": slug, "action": "pull", "ok": p.returncode == 0, "detail": (p.stdout or p.stderr)[-200:]})
+        else:
+            if os.path.isdir(target):
+                shutil.rmtree(target, ignore_errors=True)
+            p = subprocess.run(["git", "clone", "--depth", "1", url, target], capture_output=True, text=True, timeout=120)
+            synced.append({"repo": slug, "action": "clone", "ok": p.returncode == 0, "detail": (p.stdout or p.stderr)[-200:]})
+    skills = _scan_research_skills(RESEARCH_SKILLS_DIR)
+    idx_file = os.path.join(RESEARCH_SKILLS_DIR, "index.json")
+    with open(idx_file, "w", encoding="utf-8") as fh:
+        json.dump(skills, fh, ensure_ascii=False, indent=2)
+    return {"ok": any(s["ok"] for s in synced), "root": RESEARCH_SKILLS_DIR, "count": len(skills), "repos": synced, "skills": skills}
+
+
+@app.get("/v1/research_skills/index")
+def research_skills_index(authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    idx_file = os.path.join(RESEARCH_SKILLS_DIR, "index.json")
+    if os.path.isfile(idx_file):
+        try:
+            with open(idx_file, encoding="utf-8") as fh:
+                return {"ok": True, "skills": json.load(fh)}
+        except Exception:
+            pass
+    skills = _scan_research_skills(RESEARCH_SKILLS_DIR)
+    return {"ok": True, "skills": skills}
+
+
+@app.post("/v1/research_skills/read")
+def read_research_skill(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    rel_path = str(payload.get("rel_path") or "").strip().lstrip("/")
+    if not rel_path:
+        raise HTTPException(status_code=400, detail="rel_path gerekli")
+    root_real = os.path.realpath(RESEARCH_SKILLS_DIR)
+    target_real = os.path.realpath(os.path.join(root_real, rel_path))
+    if not target_real.startswith(root_real + os.sep) or not os.path.isfile(target_real):
+        raise HTTPException(status_code=404, detail="araştırma becerisi bulunamadı")
+    with open(target_real, encoding="utf-8", errors="replace") as fh:
+        content = fh.read(24_000)
+    return {"ok": True, "rel_path": rel_path, "content": content}
 
 
 @app.get("/v1/jobs/{job_id}/artifacts/{name}")

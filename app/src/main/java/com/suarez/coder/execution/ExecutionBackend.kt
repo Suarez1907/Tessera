@@ -424,6 +424,73 @@ class HotSandboxBackend(
         return ExecResult(id, ok = true, output = md, elapsedMs = res.elapsedMs)
     }
 
+    data class ResearchSkillSyncResult(
+        val ok: Boolean,
+        val count: Int,
+        val skills: List<com.suarez.coder.bots.ResearchSkillIndexEntry>,
+        val detail: String = "",
+    )
+
+    /** Hot VPS üzerinde `~/.coder_research_skills/` repolarını tek komutla senkronize eder (`POST /v1/research_skills/sync`). */
+    suspend fun syncResearchSkills(): ResearchSkillSyncResult {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return ResearchSkillSyncResult(ok = false, count = 0, skills = emptyList(), detail = "Sıcak VPS erişilemedi")
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/research_skills/sync"), token, "{}", JOB_TIMEOUT_MS)
+        }.getOrNull() ?: return ResearchSkillSyncResult(ok = false, count = 0, skills = emptyList(), detail = "İstek başarısız")
+        if (res.code !in 200..299) {
+            return ResearchSkillSyncResult(ok = false, count = 0, skills = emptyList(), detail = "HTTP ${res.code}")
+        }
+        val obj = runCatching { JSONObject(res.body) }.getOrNull()
+            ?: return ResearchSkillSyncResult(ok = false, count = 0, skills = emptyList(), detail = "Geçersiz JSON")
+        val arr = obj.optJSONArray("skills")
+        val entries = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { com.suarez.coder.bots.ResearchSkillIndexEntry.fromJson(it) }?.let { add(it) }
+                }
+            }
+        }
+        return ResearchSkillSyncResult(
+            ok = obj.optBoolean("ok", entries.isNotEmpty()),
+            count = obj.optInt("count", entries.size),
+            skills = entries,
+            detail = "${entries.size} araştırma becerisi indekslendi",
+        )
+    }
+
+    /** İzole araştırma beceri indeksini getirir (`GET /v1/research_skills/index`). */
+    suspend fun fetchResearchSkillIndex(): List<com.suarez.coder.bots.ResearchSkillIndexEntry> {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return emptyList()
+        val res = runCatching {
+            http.request("GET", endpoint("/v1/research_skills/index"), token, null, SHORT_TIMEOUT_MS * 3)
+        }.getOrNull() ?: return emptyList()
+        if (res.code !in 200..299) return emptyList()
+        val arr = runCatching { JSONObject(res.body).optJSONArray("skills") }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { com.suarez.coder.bots.ResearchSkillIndexEntry.fromJson(it) }?.let { add(it) }
+            }
+        }
+    }
+
+    /** Tek bir araştırma becerisinin `SKILL.md` içeriğini tembel olarak okur (`POST /v1/research_skills/read`). */
+    suspend fun readResearchSkill(relPath: String): String? {
+        val h = ensureAwakeAndHealthy()
+        if (!h.ok) return null
+        val payload = JSONObject().put("rel_path", relPath).toString()
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/research_skills/read"), token, payload, SHORT_TIMEOUT_MS * 3)
+        }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return null
+        return if (obj.optBoolean("ok", false)) obj.optString("content").takeIf { it.isNotBlank() } else null
+    }
+
+    /** Uyanık değilse Cloud Run wakeUrl ile VPS'yi uyandırır (OngoingDotScheduler vb. arka plan işçileri için). */
+    suspend fun wakeIfNeeded(): Boolean = ensureAwakeAndHealthy().ok
+
     data class WorkflowResult(
         val ok: Boolean,
         val stdout: String,

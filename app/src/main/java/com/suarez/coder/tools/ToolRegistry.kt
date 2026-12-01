@@ -324,6 +324,20 @@ class ToolRegistry(private val settings: Settings) {
     private val fetchMdSpec = ToolSpec("fetch_md",
         "Verilen URL'yi önce Sıcak VPS (/v1/fetch_md) üzerinden SSRF korumalı temiz Markdown'a çevirir, VPS kapalıysa yerel HTTP fallback kullanır.",
         obj("url" to str("Tam http(s) URL"), required = listOf("url")))
+    private val researchLoadSkillSpec = ToolSpec("research_load_skill",
+        "İzole araştırma beceri indeksinden konuya en alakalı 1-3 SKILL.md dosyasını tembel olarak yükler (sıfır token şişmesi).",
+        obj("topic" to str("Araştırma konusu veya beceri anahtar kelimesi"), "max_skills" to int("En fazla beceri (1-3)"), required = listOf("topic")))
+    private val researchSaveReportSpec = ToolSpec("research_save_report",
+        "Doğrulanmış Araştırma Raporunu kaynak URL'leri, tarih ve güven derecesiyle kaydeder (kod yazan botlar salt-okunur bağlam olarak okur).",
+        obj(
+            "title" to str("Rapor başlığı"),
+            "query" to str("Araştırma sorusu"),
+            "summary" to str("Kısa özet"),
+            "findings_markdown" to str("Detaylı bulgular (Markdown)"),
+            "source_urls" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "Kaynak URL listesi"),
+            "confidence" to str("YÜKSEK | ORTA | DÜŞÜK"),
+            required = listOf("title", "summary"),
+        ))
     private val storeComplianceAuditSpec = ToolSpec("store_compliance_audit",
         "Repodaki AndroidManifest, Gradle, ağ güvenliği ve iOS Info.plist dosyalarını Play Store / App Store ret kurallarına göre BLOCKER/WARN/PASS olarak denetler.",
         obj("repo" to str(repoDesc), "ref" to str("Branch"), required = emptyList()))
@@ -397,7 +411,7 @@ class ToolRegistry(private val settings: Settings) {
             "codemod", "mutation_test", "run_batch_script", "parallel_swarm") -> "refactor"
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
             "read_symbol", "semantic_search", "lsp_query", "parallel_subagents") -> "intel"
-        name in setOf("fetch_live_docs", "lookup_docs", "fetch_md") -> "docs"
+        name in setOf("fetch_live_docs", "lookup_docs", "fetch_md", "research_load_skill", "research_save_report") -> "docs"
         name in setOf("run_cloud_tool", "vps_visual_qa") -> "cloud"
         name == "browser_action" -> "browser"
         else -> "core"
@@ -414,6 +428,8 @@ class ToolRegistry(private val settings: Settings) {
     /** Optional tools, in a fixed order so the tool list (part of the cached prefix) only changes with the settings. */
     private fun extraSpecs(writer: Boolean): List<ToolSpec> = buildList {
         add(fetchMdSpec)
+        add(researchLoadSkillSpec)
+        add(researchSaveReportSpec)
         add(storeComplianceAuditSpec)
         if (settings.docsLookup) add(fetchLiveDocs)
         add(listSymbols)
@@ -469,6 +485,10 @@ class ToolRegistry(private val settings: Settings) {
 
     /** Exam runs: the repo to use when a tool call names none. */
     var repoOverride: String? = null
+    /** Active bot profile when invoked from BotRunnerPool / AgentBotWorker (enforces ResearcherBot read-only hard policy). */
+    var activeBotProfile: com.suarez.coder.bots.BotProfile? = null
+    var researchSkillLoader: com.suarez.coder.bots.ResearchSkillLoader? = null
+    var researchReportStore: com.suarez.coder.bots.ResearchReportStore? = null
 
     private val needMoreInfo = ToolSpec("need_more_info",
         "Plan için harita ve bağlam yetmiyorsa çağır: istediğin dosyalar (en fazla 3) verilir ve okuma/GitHub araçların açılır.",
@@ -510,7 +530,8 @@ class ToolRegistry(private val settings: Settings) {
         val OPS_TOOLS = setOf("github_create_branch", "github_create_pull_request", "github_merge_pull_request", "github_run_workflow", "ci_wait", "github_api")
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
-            "lookup_docs", "fetch_live_docs", "fetch_md", "store_compliance_audit", "semantic_search", "update_todos", "find_references",
+            "lookup_docs", "fetch_live_docs", "fetch_md", "research_load_skill", "research_save_report",
+            "store_compliance_audit", "semantic_search", "update_todos", "find_references",
             "read_symbol", "github_find_impact", "github_list_symbols", "discover_tools", "lsp_query", "parallel_subagents")
 
         /**
@@ -575,6 +596,9 @@ class ToolRegistry(private val settings: Settings) {
         fun repo(): String {
             val r = s("repo") ?: repoOverride ?: settings.defaultRepo.takeIf { it.isNotBlank() } ?: throw ToolException("'repo' parametresi gerekli")
             return normalizeRepo(r)
+        }
+        activeBotProfile?.let { profile ->
+            com.suarez.coder.bots.BotPolicyGateway.enforceToolAllowedOrThrow(profile, call.name, s("method"))
         }
         if (call.name.startsWith("mcp_")) {
             if (mcpRegistry().needsApproval(call.name) && (readOnly || role in ARCHITECT_ROLES)) {
@@ -693,6 +717,32 @@ class ToolRegistry(private val settings: Settings) {
                 liveDocs().fetch(req("library"), req("topic"), s("version"), settings.context7Key, settings.docsLlmsUrl.ifBlank { null }),
             )
             "fetch_md" -> runFetchMd(req("url"))
+            "research_load_skill" -> {
+                val topic = req("topic")
+                val maxSkills = (i("max_skills") ?: 3).coerceIn(1, 3)
+                val loader = researchSkillLoader ?: return@execute "Araştırma beceri yükleyicisi bağlı değil."
+                loader.loadSkillsOnDemand(topic, maxSkills) { relPath ->
+                    if (vpsSelected()) hotBackend().readResearchSkill(relPath) else null
+                }
+            }
+            "research_save_report" -> {
+                val title = req("title")
+                val summary = req("summary")
+                val query = s("query") ?: title
+                val findings = s("findings_markdown") ?: summary
+                val urls = Args.stringList(a, "source_urls").orEmpty()
+                val conf = (s("confidence") ?: "ORTA").uppercase()
+                val report = com.suarez.coder.bots.ResearchReport(
+                    title = title,
+                    query = query,
+                    summary = summary,
+                    findingsMarkdown = findings,
+                    sourceUrls = urls,
+                    confidence = conf,
+                )
+                researchReportStore?.save(report)
+                "Araştırma Raporu kaydedildi (${report.id}): ${report.title} · ${urls.size} kaynak · Güven: $conf"
+            }
             "store_compliance_audit" -> auditStoreCompliance(repo(), s("ref")).summary()
             "github_list_symbols" -> listSymbols(repo(), s("ref"), req("path"))
             "github_find_impact" -> findImpact(repo(), s("ref"), req("path"), s("symbolName") ?: s("symbol"))

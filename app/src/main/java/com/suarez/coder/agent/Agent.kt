@@ -212,6 +212,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     fun questionSystem() = prompts.questionSystem()
     fun securityQuestion(call: ToolCall, method: String?) = safety.securityQuestion(call, method)
     fun unattendedDenied(name: String, method: String?) = safety.unattendedDenied(name, method)
+    /** Set by AgentBotWorker for read-only ResearcherBot so write flows and write tools are physically impossible. */
+    var forcedReadOnly: Boolean = false
+    var botProfile: com.suarez.coder.bots.BotProfile? = null
+
     /** Set by the app: a hint from similar successful earlier tasks, or null. */
     var similarFor: ((repo: String, request: String) -> String?)? = null
     /** CI error → fix memory (shared file; null without app storage). */
@@ -1468,7 +1472,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 ui.update()
             }
             val questionSpecs = tools.readOnlySpecs.filter { it.name != "submit_plan" }
-            when (route) {
+            if (forcedReadOnly || botProfile?.readOnly == true) {
+                val allowedNames = botProfile?.allowedTools?.takeIf { it.isNotEmpty() }
+                    ?: com.suarez.coder.bots.ResearcherBotProfile.ALLOWED_TOOLS
+                val researchSpecs = questionSpecs.filter { it.name in allowedNames }
+                agentLoop(
+                    history, ui, singleRef(), "agent", questionSystem(), "agent",
+                    researchSpecs, readOnly = true, stopTool = null,
+                    maxOut = settings.maxOutAgent, thinking = settings.thinkingLevel,
+                )
+            } else when (route) {
                 Route.COMPLEX_ARCHITECT -> architectFlow(history, ui)
                 Route.SIMPLE_EDIT ->
                     agentLoop(history, ui, editorRef(), "agent", agentSystem(), "agent", tools.specs, readOnly = false, stopTool = null,
@@ -2255,6 +2268,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         })
         return try {
             val method = call.args.optString("method").ifBlank { null }
+            botProfile?.let { profile ->
+                com.suarez.coder.bots.BotPolicyGateway.enforceToolAllowedOrThrow(profile, call.name, method)
+            }
             if (unattended) unattendedDenied(call.name, method)?.let { return ChatMessage.ToolResult(call.id, call.name, it, true) to false }
             // Hard rules (prompt injection, auto-approve): dangerous API calls and writes to unknown repos always ask.
             securityQuestion(call, method)?.let { (title, body) ->

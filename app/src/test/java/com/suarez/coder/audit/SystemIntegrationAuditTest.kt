@@ -415,5 +415,28 @@ class SystemIntegrationAuditTest {
         assertTrue(agentKt.contains("RunwayCostCircuitBreaker") && botPoolKt.contains("RunwayCostCircuitBreaker"))
         assertTrue(agentKt.contains("PostMortemLessonExtractor"))
         assertTrue(agentKt.contains("DeterministicTrajectoryRecorder") && cockpitKt.contains("harnessTelemetry"))
+
+        // Proactive Bots v2 + ResearcherBot zero-orphan live wiring
+        val botSupervisorKt = File(root, "bots/BotSupervisorEngine.kt").readText()
+        val agentBotWorkerKt = File(root, "bots/AgentBotWorker.kt").readText()
+        val botPolicyKt = File(root, "bots/BotPolicyGateway.kt").readText()
+        val ongoingDotKt = File(root, "bots/OngoingDotScheduler.kt").readText()
+        val backendKtFull = File(root, "execution/ExecutionBackend.kt").readText()
+        val vpsPy = File(repoRoot(), "runner/hot_sandbox_server.py").readText()
+        val botsScreenKt = File(root, "ui/BotsScreen.kt").readText()
+        val botsDataTabsKt = File(root, "ui/BotsDataTabs.kt").readText()
+        val chatVmKt = File(root, "ui/ChatViewModel.kt").readText()
+        val settingsScreenKt = File(root, "ui/SettingsScreen.kt").readText()
+
+        assertTrue(chatVmKt.contains("BotWalletGuard") && botPoolKt.contains("walletGuard") && botsScreenKt.contains("increaseBotWalletLimit"))
+        assertTrue(botsScreenKt.contains("sendBotRoomMention") && botPoolKt.contains("BotMentionRouter"))
+        assertTrue(chatVmKt.contains("BotPlaybookStore") && botSupervisorKt.contains("playbookStore") && botsDataTabsKt.contains("TransparentPlaybooksSection"))
+        assertTrue(chatVmKt.contains("BotEventTrigger") && ongoingDotKt.contains("BotEventTrigger"))
+        assertTrue(botsScreenKt.contains("ProactiveBriefingEngine") && chatVmKt.contains("ProactiveBriefingEngine") && settingsScreenKt.contains("proactiveBriefingEnabled"))
+        assertTrue(botsScreenKt.contains("AttentionTriageFilter"))
+        assertTrue(chatVmKt.contains("OngoingDotScheduler") && ongoingDotKt.contains("PeriodicWorkRequestBuilder") && ongoingDotKt.contains("wakeIfNeeded"))
+        assertTrue(botPolicyKt.contains("RULE_READ_ONLY_VIOLATION") && agentBotWorkerKt.contains("forcedReadOnly") && toolRegistryKt.contains("activeBotProfile"))
+        assertTrue(vpsPy.contains("/v1/research_skills/sync") && backendKtFull.contains("syncResearchSkills"))
+        assertTrue(toolRegistryKt.contains("research_load_skill") && botsDataTabsKt.contains("Araştırma Skillerini Güncelle") && settingsScreenKt.contains("Araştırma Skillerini Güncelle"))
     }
 }
