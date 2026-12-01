@@ -37,6 +37,8 @@ class OpenAiCompatClient(
     private var activeKey: String = apiKey
 
     companion object {
+        const val THINKING_MIN_OUTPUT_TOKENS = 8_192
+        const val TRUNCATED_RETRY_MIN_TOKENS = 16_384
         /** Temporary upstream/proxy failures: retried, never treated as a model mistake. */
         val TRANSIENT_CODES = setOf(408, 429, 500, 502, 503, 504, 520, 522, 524, 529)
         /** Retry waits; tests shorten them. */
@@ -99,12 +101,41 @@ class OpenAiCompatClient(
         extraHeaders.forEach { (k, v) -> header(k, v) }
     }
 
+    private fun isThinkingCapable(options: CallOptions): Boolean =
+        reasoning || options.thinkingLevel != null || (options.reasoningMaxTokens ?: 0) > 0 ||
+            ModelPresetRegistry.supportsThinking(model)
+
+    internal fun effectiveMaxTokens(requested: Int?, options: CallOptions = CallOptions()): Int? {
+        if (requested == null) return null
+        return if (isThinkingCapable(options)) {
+            maxOf(requested, THINKING_MIN_OUTPUT_TOKENS)
+        } else {
+            requested.coerceAtLeast(1)
+        }
+    }
+
     override suspend fun complete(system: String, history: List<ChatMessage>, tools: List<ToolSpec>, options: CallOptions): LlmResponse {
+        val firstMax = effectiveMaxTokens(options.maxOutputTokens, options)
+        val firstOpts = options.copy(maxOutputTokens = firstMax)
+        val first = completeOnce(system, history, tools, firstOpts)
+        if (!first.truncated) return first
+        val ceiling = ModelPresetRegistry.resolve(model).maxOutputTokens.coerceAtLeast(TRUNCATED_RETRY_MIN_TOKENS)
+        val retryMax = when {
+            firstMax == null -> ceiling
+            firstMax < ceiling -> maxOf(firstMax * 2, TRUNCATED_RETRY_MIN_TOKENS).coerceAtMost(ceiling)
+            else -> return first
+        }
+        val second = completeOnce(system, history, tools, firstOpts.copy(maxOutputTokens = retryMax))
+        val totalCost = listOfNotNull(first.costUsd, second.costUsd).takeIf { it.isNotEmpty() }?.sum()
+        return second.copy(usage = first.usage + second.usage, costUsd = totalCost)
+    }
+
+    private suspend fun completeOnce(system: String, history: List<ChatMessage>, tools: List<ToolSpec>, options: CallOptions): LlmResponse {
         if (activeKey.isBlank()) throw LlmException("$name API anahtarı girilmemiş. Ayarlar'dan ekleyin.")
         val body = JSONObject()
             .put("model", model)
             .put("messages", buildMessages(system, history))
-        options.maxOutputTokens?.let { body.put("max_tokens", it) }
+        effectiveMaxTokens(options.maxOutputTokens, options)?.let { body.put("max_tokens", it) }
         options.temperature?.let { body.put("temperature", it) }
         options.topP?.let { body.put("top_p", it) }
         if (openRouter) body.put("usage", JSONObject().put("include", true))

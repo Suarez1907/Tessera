@@ -139,6 +139,7 @@ class OutputStats(private val file: File) {
         const val MIN_SAMPLES = 15
         const val CODING_FLOOR = 8_192
         const val CODING_THINKING_FLOOR = 12_288
+        const val RETRY_MIN_FLOOR = 16_384
         const val RETRY_CAP_DEFAULT = 65_536
         val CODING_ROLES = setOf("agent", "editor")
 
@@ -149,11 +150,12 @@ class OutputStats(private val file: File) {
                 defaultFloor
             }
 
-        /** Computes the retry cap after a truncated response: 2x current, capped by model maxOutputTokens (or 65536). */
+        /** Computes the retry cap after a truncated response: 2x current (at least 16384), capped by model maxOutputTokens (or 65536). */
         fun truncatedRetryCap(currentCap: Int, configured: Int?, modelMaxOutput: Int?): Int {
             val ceiling = (modelMaxOutput?.takeIf { it > 0 } ?: RETRY_CAP_DEFAULT).coerceAtLeast(1)
             val doubled = (currentCap.toLong() * 2L).coerceAtMost(ceiling.toLong()).toInt()
-            val base = maxOf(doubled, (configured ?: 0).coerceAtMost(ceiling))
+            val minRetry = RETRY_MIN_FLOOR.coerceAtMost(ceiling)
+            val base = maxOf(doubled, minRetry, (configured ?: 0).coerceAtMost(ceiling))
             return base.coerceIn(1, ceiling)
         }
 

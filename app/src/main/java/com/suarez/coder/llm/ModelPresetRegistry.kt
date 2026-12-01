@@ -754,7 +754,7 @@ object ModelPresetRegistry {
             id = "qwen/qwen3.8-coder",
             displayName = "Qwen 3.8 Coder / Flash",
             family = ModelFamily.QWEN,
-            aliases = listOf("qwen/qwen3.8-flash", "qwen3.8-flash", "qwen3.8-coder", "qwen/qwen3-coder-plus", "qwen3-coder-plus", "qwen3-coder-flash"),
+            aliases = listOf("qwen/qwen3.8-flash", "qwen3.8-flash", "qwen3.8-coder", "qwen/qwen3-coder-plus", "qwen3-coder-plus", "qwen3-coder-flash", "qwen4-max", "qwen/qwen4-max", "qwen-4-max", "qwen/qwen-4-max", "qwen3-max"),
             contextWindow = 262_144,
             maxOutputTokens = 65_536,
             defaultArchitectMaxOut = 16_384,
@@ -1383,6 +1383,22 @@ object ModelPresetRegistry {
         return base.withOverride(ov)
     }
 
+    /** True when [modelId] supports thinking/reasoning tokens (Gemini 4/3/2.5, DeepSeek V4/R1/R2, Qwen 4 Max, Opus/Sonnet, etc.). */
+    fun supportsThinking(modelId: String): Boolean {
+        val m = modelId.lowercase().trim()
+        if (m.isBlank()) return false
+        if (m.contains("tts") || m.contains("image") || m.contains("embedding")) return false
+        if (resolve(modelId).thinkingMode != ThinkingMode.NONE) return true
+        return m.contains("gemini-4") ||
+            m.contains("gemini-3") ||
+            m.contains("gemini-2.5") ||
+            (m.contains("deepseek") && (m.contains("v4") || m.contains("r1") || m.contains("r2") || m.contains("reason") || m.contains("think"))) ||
+            (m.contains("qwen") && (m.contains("qwen4") || m.contains("qwen-4") || m.contains("qwen3-max") || m.contains("thinking") || m.contains("qwq"))) ||
+            (m.contains("claude") && (m.contains("opus") || m.contains("sonnet"))) ||
+            m.contains("thinking") ||
+            m.contains("reason")
+    }
+
     /** Synthesizes a family-aware safe preset for unseen future model versions. */
     private fun synthesizeFallback(norm: String): ModelPreset = when {
         norm.contains("claude") || norm.startsWith("anthropic/") ->
@@ -1397,11 +1413,13 @@ object ModelPresetRegistry {
             PRESETS.first { it.id == "gemini-3.8-flash" }.copy(id = norm, displayName = norm)
         norm.contains("gemini") ->
             PRESETS.first { it.id == "gemini-2.5-flash" }.copy(id = norm, displayName = norm)
-        norm.contains("deepseek") && (norm.contains("r1") || norm.contains("r2") || norm.contains("reason")) ->
-            PRESETS.first { it.id == "deepseek/deepseek-reasoner" }.copy(id = norm, displayName = norm)
+        norm.contains("deepseek") && (norm.contains("v4") || norm.contains("r1") || norm.contains("r2") || norm.contains("reason")) ->
+            PRESETS.first { it.id == "deepseek/deepseek-v4-pro" }.copy(id = norm, displayName = norm)
         norm.contains("deepseek") ->
             PRESETS.first { it.id == "deepseek/deepseek-chat" }.copy(id = norm, displayName = norm)
-        norm.contains("qwen") || norm.contains("qwq") ->
+        norm.contains("qwen4") || norm.contains("qwen-4") || norm.contains("qwen3-max") || norm.contains("thinking") || norm.contains("qwq") ->
+            PRESETS.first { it.id == "qwen/qwen3.8-coder" }.copy(id = norm, displayName = norm)
+        norm.contains("qwen") ->
             PRESETS.first { it.id == "qwen/qwen3-coder" }.copy(id = norm, displayName = norm)
         norm.contains("glm") || norm.startsWith("z-ai/") || norm.startsWith("thudm/") ->
             PRESETS.first { it.id == "z-ai/glm-4.7" }.copy(id = norm, displayName = norm)

@@ -74,6 +74,7 @@ class ContractDagOrchestrator(
     suspend fun execute(
         nodes: List<DagNode>,
         validate: (StagedTransaction) -> List<String> = { emptyList() },
+        initiallyDone: Set<String> = emptySet(),
         worker: suspend (DagNode, TaskContract) -> NodeResult,
     ): DagRun {
         val contract = lock(nodes)
@@ -86,8 +87,8 @@ class ContractDagOrchestrator(
         val failures = HashMap<String, Int>()
         val flight = AtomicInteger(0)
         val maxFlight = AtomicInteger(0)
-        var pending = nodes.map { it.id }.toMutableSet()
-        val done = HashSet<String>()
+        val done = initiallyDone.toHashSet()
+        val pending = nodes.map { it.id }.filterNot { it in done }.toMutableSet()
         var guard = 0
         while (pending.isNotEmpty() && errors.none { it.startsWith("durdu") } && guard++ < nodes.size * 6 + 2) {
             val ready = nodes.filter { n -> n.id in pending && n.dependsOn.all { it in done } }
@@ -139,9 +140,7 @@ class ContractDagOrchestrator(
             if (needFallback && !sequential) {
                 sequential = true
                 fellBack = true
-                tx.clear()
-                done.clear()
-                pending = nodes.map { it.id }.toMutableSet()
+                // Tamamlanan düğümler (done) ve staged yamaları (tx) korunur; yalnızca başarısız ve bekleyen düğümler sırayla devam eder.
                 failures.clear()
                 errors += "sıralı moda düşüldü"
             }
@@ -171,6 +170,7 @@ class ContractDagOrchestrator(
             errors = errors,
             staged = tx,
             preferCompact = pace.preferCompactAndTurn0,
+            completedNodes = done.toSet(),
         )
     }
 
@@ -247,4 +247,5 @@ data class DagRun(
     val staged: StagedTransaction,
     /** Cache had expired: the caller should compact and pack Turn-0 before the next cold write. */
     val preferCompact: Boolean = false,
+    val completedNodes: Set<String> = emptySet(),
 )

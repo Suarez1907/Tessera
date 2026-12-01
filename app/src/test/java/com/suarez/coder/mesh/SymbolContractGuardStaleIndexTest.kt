@@ -90,4 +90,63 @@ class SymbolContractGuardStaleIndexTest {
         )
         assertTrue(report.blocked)
     }
+
+    @Test
+    fun indexesFunctionAndTypealiasDeclarationsFromBranchAndPatchLive() {
+        val (graph, indexer) = indexed()
+        val guard = SymbolContractGuard(graph, indexer)
+        val branchFiles = mapOf(
+            "app/src/main/java/com/suarez/coder/t1/UiParts.kt" to
+                "package com.suarez.coder.t1\n@Composable fun FreshCard() {}\ntypealias FreshAlias = String",
+        )
+        val report = guard.check(
+            changes = listOf(
+                Triple(
+                    "app/src/main/java/com/suarez/coder/t4/Screen.kt",
+                    null,
+                    "package com.suarez.coder.t4\nimport com.suarez.coder.t1.FreshCard\nimport com.suarez.coder.t1.FreshAlias\nclass Screen",
+                ),
+            ),
+            extraSources = branchFiles,
+        )
+        assertFalse(report.blocked)
+        assertTrue(indexer.searchSymbol("FreshCard").contains("com.suarez.coder.t1.FreshCard"))
+        assertTrue(indexer.searchSymbol("FreshAlias").contains("com.suarez.coder.t1.FreshAlias"))
+    }
+
+    @Test
+    fun atomicPatchTransactionWarnsInsteadOfBlockingOnStaleOrEmptyRootCause() = kotlinx.coroutines.runBlocking {
+        val staleGraph = RepoDependencyGraph()
+        val tx = AtomicPatchTransaction(
+            symbolGuard = SymbolContractGuard(staleGraph, SymbolIndexer(staleGraph)),
+        )
+        val res = tx.execute(
+            listOf(
+                Triple(
+                    "app/src/main/java/com/suarez/coder/t4/Use.kt",
+                    null,
+                    "package com.suarez.coder.t4\nimport com.suarez.coder.unknown.Missing\nclass Use",
+                ),
+            ),
+        )
+        assertTrue(res.committed)
+        assertFalse(res.rolledBack)
+        assertTrue(res.warnings.isNotEmpty())
+
+        // Violation with no line number produces empty root cause (konum=- test=-) -> degrades to warning, does not block
+        val (knownGraph, knownIndexer) = indexed()
+        val lspNoLineGuard = SymbolContractGuard(knownGraph, knownIndexer, lspVerify = { _, _ -> listOf("unanchored lsp hint") })
+        val txNoLoc = AtomicPatchTransaction(symbolGuard = lspNoLineGuard)
+        val resNoLoc = txNoLoc.execute(
+            listOf(
+                Triple(
+                    "app/src/main/java/com/suarez/coder/t4/Use.kt",
+                    null,
+                    "package com.suarez.coder.t4\nclass Use",
+                ),
+            ),
+        )
+        assertTrue(resNoLoc.committed)
+        assertTrue(resNoLoc.warnings.any { it.contains("unanchored lsp hint") })
+    }
 }
