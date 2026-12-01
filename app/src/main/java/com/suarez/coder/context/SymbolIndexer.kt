@@ -11,16 +11,22 @@ class SymbolIndexer(val graph: RepoDependencyGraph = RepoDependencyGraph()) {
         return graph.update(path, sha, text)
     }
 
-    /** Adı tam eşleşen (case-sensitive) sembollerin tam adlarını (pkg.Name) tüm bilinen path'lerden toplar. */
+    /** Adı tam eşleşen (case-sensitive) sınıf/tip/fonksiyon sembollerinin tam adlarını (pkg.Name) toplar. */
     fun searchSymbol(name: String): List<String> {
         val out = ArrayList<String>()
-        val declRe = Regex("(class|interface|object|enum class)\\s+" + Regex.escape(name) + "\\b")
-        for ((path, text) in texts) {
+        val esc = Regex.escape(name)
+        val declRe = Regex(
+            "(?:class|interface|object|enum\\s+class|typealias)\\s+$esc\\b|" +
+                "\\bfun\\s+(?:<[^>]+>\\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\\.)?$esc\\s*\\(",
+        )
+        val allSources = LinkedHashMap<String, String>(graph.sources())
+        allSources.putAll(texts)
+        for ((_, text) in allSources) {
             if (!declRe.containsMatchIn(text)) continue
             val pkg = text.lineSequence()
                 .firstOrNull { it.trim().startsWith("package ") }
-                ?.trim()?.substringAfter("package ")?.trim()?.trim(';').orEmpty()
-            out.add(if (pkg.isBlank()) name else pkg + "." + name)
+                ?.trim()?.substringAfter("package ")?.substringBefore("//")?.trim()?.trim(';').orEmpty()
+            out.add(if (pkg.isBlank()) name else "$pkg.$name")
         }
         return out.distinct()
     }

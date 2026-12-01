@@ -36,18 +36,34 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         val serial = SerialUi(ui)
         val nodeLocals: MutableMap<String, MutableList<ChatMessage>> = Collections.synchronizedMap(LinkedHashMap())
         val nodeCosts: MutableMap<String, Double> = Collections.synchronizedMap(HashMap())
+        val completedEdits: MutableMap<String, List<FileEdit>> = Collections.synchronizedMap(LinkedHashMap())
+        val initiallyDone = start.tasks
+            .filter { it.status == TaskStatus.DONE || it.status == TaskStatus.SKIPPED }
+            .map { it.id }
+            .toSet()
         var plan = save(start.copy(state = PlanState.RUNNING, note = "Kontrat kilitli. Mimar: $architectId"), ui)
         val run = try {
             agent.budgetDeferred = true
-            orch.execute(nodes, worker = { node, locked ->
-                editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
-            }, validate = { tx ->
+            orch.execute(nodes, validate = { tx ->
                 val local = tx.edits().flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
                 val gate = PreFlightValidator.signatureGate(agent.tools.dependencyGraph, tx)
                 val sym = agent.tools.symbolContractGuard.check(tx.edits().map { Triple(it.path, it.before, it.after) })
+                val symErrors = if (sym.blocked && !sym.isStale) {
+                    val d = com.suarez.coder.mesh.FailureRootCauseExtractor.extractStructured(sym.summary())
+                    if (d.location == "-" && d.failingTest == "-") emptyList() else listOf(sym.summary())
+                } else emptyList()
                 local +
                     (if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()) +
-                    (if (sym.blocked) listOf(sym.summary()) else emptyList())
+                    symErrors
+            }, initiallyDone = initiallyDone, worker = { node, locked ->
+                val res = editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
+                if (res is NodeResult.Ok) {
+                    completedEdits[node.id] = res.edits
+                    res.edits.forEach { e ->
+                        if (e.after != null) agent.tools.symbolContractGuard.indexFile(e.path, e.after)
+                    }
+                }
+                res
             })
         } finally {
             agent.budgetDeferred = false
@@ -62,15 +78,77 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             }
         }
         if (!run.committed) {
+            // Tamamlanan düğümleri koru: bağımlılıkları sağlanmış biten düğümlerin yamalarını dalda tut ve DONE olarak bırak.
+            val preservedDone = LinkedHashSet(initiallyDone)
+            val candidateIds = completedEdits.keys.toList()
+            val candidatePrefix = LinkedHashSet<String>()
+            var grew = true
+            while (grew) {
+                grew = false
+                for (id in candidateIds) {
+                    if (id in candidatePrefix || id in preservedDone) continue
+                    val deps = plan.task(id)?.dependsOn.orEmpty()
+                    if (deps.all { it in preservedDone || it in candidatePrefix }) {
+                        candidatePrefix += id
+                        grew = true
+                    }
+                }
+            }
+            if (candidatePrefix.isNotEmpty()) {
+                val prefixEdits = candidatePrefix.flatMap { completedEdits[it].orEmpty() }
+                if (prefixEdits.isEmpty()) {
+                    preservedDone += candidatePrefix
+                } else {
+                    val committedPartial = try {
+                        val staged = prefixEdits.map { Triple(it.path, it.before, it.after) }
+                        val changes = prefixEdits.map { GitHub.FileChange(it.path, it.after, it.after == null) }
+                        agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
+                        agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
+                        val res = agent.tools.github.commitFiles(
+                            plan.repo,
+                            plan.branch,
+                            "${plan.commitMessage} (tamamlanan DAG düğümleri: ${candidatePrefix.joinToString(",")})",
+                            changes,
+                            plan.base,
+                        )
+                        agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, prefixEdits.count { it.after != null && it.before == null })
+                        agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
+                        agent.tools.onRepoChanged()
+                        history += ChatMessage.Notice("Tamamlanan DAG düğümleri korundu (${candidatePrefix.joinToString()})", res)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (committedPartial) preservedDone += candidatePrefix
+                }
+            }
+
             history += ChatMessage.Notice(
-                "Kontratlı DAG atomik commit atmadı. Sıralı moda geçildi. Mimar: $architectId" +
+                "Kontratlı DAG atomik commit atmadı. Sıralı moda geçildi (tamamlanan düğümler korundu). Mimar: $architectId" +
                     run.errors.take(3).joinToString("; ").let { if (it.isBlank()) "" else "\n$it" },
             )
             ui.update()
-            val reset = plan.copy(
-                tasks = plan.tasks.map { if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.PENDING, error = run.errors.firstOrNull()) },
-                note = "Sıralı tamamlanma. Mimar kilitli: $architectId",
-            )
+            val failedById = run.errors.mapNotNull { err ->
+                val id = err.substringBefore(':').trim()
+                if (plan.task(id) != null) id to err.substringAfter(':').trim() else null
+            }.toMap()
+            val fallbackTasks = plan.tasks.map { t ->
+                when {
+                    t.status == TaskStatus.DONE || t.status == TaskStatus.SKIPPED -> t
+                    t.id in preservedDone -> {
+                        val editsForTask = completedEdits[t.id].orEmpty()
+                        val summary = if (editsForTask.isEmpty()) "tamamlandı" else editsForTask.joinToString(", ") { it.path }
+                        t.copy(status = TaskStatus.DONE, error = null, handoff = t.handoff ?: OrchestratorTools.handoffFor(t, summary))
+                    }
+                    else -> t.copy(status = TaskStatus.PENDING, error = failedById[t.id] ?: t.error)
+                }
+            }
+            val reset = save(plan.copy(
+                tasks = fallbackTasks,
+                note = "Sıralı tamamlanma (tamamlanan düğümler korundu). Mimar kilitli: $architectId",
+            ), ui)
             return SequentialOrchestrator(agent, hooks).run(history, ui, reset)
         }
         val edits = run.staged.edits()
@@ -102,7 +180,7 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
                 history += ChatMessage.Notice("Atomik commit başarısız, sıralı moda geçildi: ${e.message?.take(200)}")
                 ui.update()
                 return SequentialOrchestrator(agent, hooks).run(history, ui, plan.copy(tasks = plan.tasks.map {
-                    if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.PENDING)
+                    if (it.status == TaskStatus.DONE || it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.PENDING)
                 }))
             }
         }
@@ -205,10 +283,12 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
             val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
             val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
+            val stagedTriples = edits.map { Triple(it.path, it.before, it.after) }
+            runCatching { agent.guards.refreshBranchSymbols(plan.repo, plan.base ?: plan.branch, stagedTriples) }
             val atomicTx = com.suarez.coder.mesh.AtomicPatchTransaction(
                 checkpoints = agent.speculativeStack,
                 symbolGuard = agent.tools.symbolContractGuard,
-            ).execute(edits.map { Triple(it.path, it.before, it.after) })
+            ).execute(stagedTriples)
             if (preflightErrors.isEmpty() && atomicTx.committed) {
                 val diag = if (wtId != null) {
                     runCatching {

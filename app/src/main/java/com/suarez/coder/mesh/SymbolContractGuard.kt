@@ -20,12 +20,14 @@ class SymbolContractGuard(
         val symbolOrImport: String,
         val detail: String,
         val suggestion: String = "",
+        val line: Int = 0,
     )
 
     data class Report(
         val violations: List<Violation>,
         /** Bayat/eksik indeksten gelen notlar: commit DURDURULMAZ, doğrulama VPS derlemesine bırakılır. */
         val warnings: List<String> = emptyList(),
+        val isStale: Boolean = false,
     ) {
         val blocked: Boolean get() = violations.isNotEmpty()
 
@@ -33,7 +35,8 @@ class SymbolContractGuard(
             if (violations.isNotEmpty()) {
                 appendLine("SymbolContractGuard (${violations.size} imza/sembol ihlali):")
                 violations.take(10).forEach { v ->
-                    appendLine("- ${v.path} [${v.symbolOrImport}]: ${v.detail}")
+                    val loc = if (v.line > 0) "${v.path}:${v.line}:" else v.path
+                    appendLine("- $loc [${v.symbolOrImport}]: ${v.detail}")
                     if (v.suggestion.isNotBlank()) appendLine("  Öneri: ${v.suggestion}")
                 }
             }
@@ -44,38 +47,63 @@ class SymbolContractGuard(
         }.trim()
     }
 
-    fun check(changes: List<Triple<String, String?, String?>>): Report {
-        if (changes.isEmpty()) return Report(emptyList())
-        // Yamadan ÖNCEKİ indeks boşsa indeks bayat/eksik: yanlış-red vermemek için yalnızca uyarılır.
-        val stale = graph.sources().isEmpty()
+    /** Tek bir yeni/değişmiş Kotlin veya Java dosyasını (paket, sınıf ve fonksiyon bildirimleri) anlık indeksler. */
+    fun indexFile(path: String, text: String, sha: String = "patch:${text.hashCode()}") {
+        if (!isJvmSource(path)) return
+        runCatching { indexer.update(path, sha, text) }
+    }
 
-        // 1) Aynı yamadaki yeni/değişmiş Kotlin/Java dosyalarını ANLIK indeksle: aynı dalda eklenen
-        //    sınıflar "tanımsız" sanılıp commit bloklanmaz. Sahte sha, gerçek blob sha'sından farklıdır;
-        //    bir sonraki gerçek tazeleme dosyayı yeniden ayrıştırır.
+    /** Dal üzerindeki yeni/değişmiş tüm dosyaları toplu olarak anlık indekse ekler. */
+    fun indexBranchSources(sources: Map<String, String>) {
+        for ((path, src) in sources) {
+            indexFile(path, src)
+        }
+    }
+
+    fun check(
+        changes: List<Triple<String, String?, String?>>,
+        extraSources: Map<String, String> = emptyMap(),
+        staleHint: Boolean = false,
+    ): Report {
+        if (changes.isEmpty()) return Report(emptyList())
+        // Yamadan ÖNCEKİ indeks boşsa (ve dal kaynağı da verilmediyse) indeks bayat/eksik: yalnızca uyarılır.
+        val stale = staleHint || (graph.sources().isEmpty() && extraSources.isEmpty())
+
+        // 1) Aynı dal ve yamadaki yeni/değişmiş Kotlin/Java dosyalarının paket, sınıf ve fonksiyon
+        //    bildirimlerini ANLIK indeksle: yeni eklenen sınıflar/fonksiyonlar tanımsız sanılıp bloklanmaz.
+        indexBranchSources(extraSources)
         for ((path, _, after) in changes) {
-            if (after == null || (!path.endsWith(".kt", true) && !path.endsWith(".java", true))) continue
-            runCatching { indexer.update(path, "patch:${after.hashCode()}", after) }
+            if (after == null) continue
+            indexFile(path, after)
         }
 
         val out = ArrayList<Violation>()
         val warns = ArrayList<String>()
         if (stale) {
-            warns += "Sembol indeksi boş/bayat (0 dosya); içe aktarma doğrulaması VPS derlemesine (compileDebugKotlin/QuickCheck) bırakıldı."
+            warns += "Sembol indeksi boş/bayat; içe aktarma doğrulaması VPS derlemesine (compileDebugKotlin/QuickCheck) bırakıldı."
         }
 
-        // 2) Paket + tip sözlüğü (indeks + aynı yamadaki dosyalar): import yolu bunun üstünden doğrulanır.
+        // 2) Paket + tip/fonksiyon sözlüğü (indeks + aynı dal/yamadaki dosyalar): import yolu bunun üstünden doğrulanır.
         val symbolsByPkg = HashMap<String, MutableSet<String>>()
         val knownPkgs = HashSet<String>()
-        for ((path, src) in graph.sources()) {
-            if (path.isBlank() || src.isBlank()) continue
+        val combinedSources = LinkedHashMap<String, String>(graph.sources())
+        for ((path, src) in extraSources) {
+            if (path.isNotBlank() && src.isNotBlank()) combinedSources[path] = src
+        }
+        for ((path, _, after) in changes) {
+            if (path.isNotBlank() && !after.isNullOrBlank()) combinedSources[path] = after
+        }
+        for ((path, src) in combinedSources) {
+            if (path.isBlank() || src.isBlank() || !isJvmSource(path)) continue
             val pkg = src.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("package ") }
                 ?.removePrefix("package ")?.substringBefore("//")?.trim()?.trimEnd(';').orEmpty()
             if (pkg.isNotBlank()) knownPkgs += pkg
-            for (m in TYPE_DECL.findAll(src)) {
-                symbolsByPkg.getOrPut(m.groupValues[2]) { LinkedHashSet() }.add(
-                    if (pkg.isBlank()) m.groupValues[2] else "$pkg.${m.groupValues[2]}",
-                )
+            fun registerSymbol(sym: String) {
+                if (sym.isBlank()) return
+                symbolsByPkg.getOrPut(sym) { LinkedHashSet() }.add(if (pkg.isBlank()) sym else "$pkg.$sym")
             }
+            for (m in TYPE_DECL.findAll(src)) registerSymbol(m.groupValues[2])
+            for (m in FUN_DECL.findAll(src)) registerSymbol(m.groupValues[1])
         }
 
         // 3) İsteğe bağlı LSP doğrulaması (tüm yamalanan dosyalar).
@@ -88,15 +116,16 @@ class SymbolContractGuard(
 
         // 4) Proje içi import kontrolü (`import com.suarez.coder...`)
         for ((path, _, after) in changes) {
-            if (after == null || (!path.endsWith(".kt", true) && !path.endsWith(".java", true))) continue
-            for (line in after.lineSequence()) {
+            if (after == null || !isJvmSource(path)) continue
+            after.lineSequence().forEachIndexed { idx, line ->
                 val trimmed = line.trim()
-                if (!trimmed.startsWith("import com.suarez.coder.")) continue
+                if (!trimmed.startsWith("import com.suarez.coder.")) return@forEachIndexed
                 val clean = trimmed.removePrefix("import ").substringBefore(" as ").trim().trimEnd(';')
-                if (clean.endsWith(".*")) continue
+                if (clean.endsWith(".*")) return@forEachIndexed
                 val leaf = clean.substringAfterLast('.')
-                // Üst düzey fonksiyon/extension importlarını ve üretilen sınıfları atla
-                if (leaf.firstOrNull()?.isLowerCase() == true || leaf == "R" || leaf == "BuildConfig") continue
+                // Üst düzey küçük-harfli fonksiyon/extension importlarını ve üretilen sınıfları atla
+                if (leaf.firstOrNull()?.isLowerCase() == true || leaf == "R" || leaf == "BuildConfig") return@forEachIndexed
+                val lineNo = idx + 1
                 val pkgOfImport = clean.substringBeforeLast('.')
                 val allMatches = (indexer.searchSymbol(leaf) + symbolsByPkg[leaf].orEmpty()).distinct()
                 if (allMatches.isNotEmpty() && clean !in allMatches) {
@@ -105,8 +134,9 @@ class SymbolContractGuard(
                         symbolOrImport = clean,
                         detail = "'$clean' proje sembol indeksinde bulunamadı.",
                         suggestion = "Doğru paket: ${allMatches.joinToString(" veya ")}",
+                        line = lineNo,
                     )
-                    continue
+                    return@forEachIndexed
                 }
                 if (allMatches.isEmpty() && pkgOfImport in knownPkgs) {
                     out += Violation(
@@ -114,25 +144,34 @@ class SymbolContractGuard(
                         symbolOrImport = clean,
                         detail = "'$clean' proje sembol indeksinde bulunamadı.",
                         suggestion = "Mevcut pakette bu adla bir tip tanımlı değil.",
+                        line = lineNo,
                     )
-                    continue
+                    return@forEachIndexed
                 }
                 // Paket indekste hiç yok: bayat indeks olabilir; körlemesine engellemek yerine derlemeye bırak.
                 if (allMatches.isEmpty()) {
-                    warns += "$path: '$clean' doğrulanamadı (hedef paket indekste yok); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
+                    warns += "$path:$lineNo: '$clean' doğrulanamadı (hedef paket indekste yok); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
                 }
             }
         }
 
         // İndeks boş/bayat: bulgular bloklamaz, uyarıya döner (yanlış-red önlenir).
         return if (stale) {
-            Report(emptyList(), warns + out.map { "${it.path}: ${it.symbolOrImport} - ${it.detail} (indeks bayat: derleme sonucu bekleniyor)" })
+            Report(
+                violations = emptyList(),
+                warnings = warns + out.map { "${it.path}: ${it.symbolOrImport} - ${it.detail} (indeks bayat: derleme sonucu bekleniyor)" },
+                isStale = true,
+            )
         } else {
-            Report(out, warns)
+            Report(out, warns, isStale = false)
         }
     }
 
     companion object {
-        private val TYPE_DECL = Regex("""\b(class|interface|object|enum\s+class)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        private val TYPE_DECL = Regex("""\b(class|interface|object|enum\s+class|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        private val FUN_DECL = Regex("""\bfun\s+(?:<[^>]+>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
+
+        private fun isJvmSource(path: String): Boolean =
+            path.endsWith(".kt", true) || path.endsWith(".kts", true) || path.endsWith(".java", true)
     }
 }

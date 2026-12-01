@@ -139,16 +139,80 @@ internal class CommitGuards(private val agent: Agent) {
         throw com.suarez.coder.tools.ToolException(res.message)
     }
 
+    /** Mevcut yamadaki ve daldaki yeni/değişmiş Kotlin/Java dosyalarını anında sembol indeksine ekler. */
+    internal suspend fun refreshBranchSymbols(
+        repo: String,
+        branch: String,
+        changes: List<Triple<String, String?, String?>>,
+    ): Boolean {
+        for ((path, _, after) in changes) {
+            if (after != null) tools.symbolContractGuard.indexFile(path, after)
+        }
+        if (repo.isBlank()) return tools.dependencyGraph.sources().isEmpty()
+        val ref = branch.ifBlank { null }
+        val tree = runCatching { tools.filteredTree(repo, ref) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching { tools.filteredTree(repo, null) }.getOrNull()
+            ?: return true
+        val importedPkgDirs = changes.asSequence()
+            .mapNotNull { it.third }
+            .flatMap { it.lineSequence() }
+            .map { it.trim() }
+            .filter { it.startsWith("import com.suarez.coder.") }
+            .map { it.removePrefix("import ").substringBefore(" as ").substringBeforeLast('.').replace('.', '/') }
+            .toSet()
+        val jvmFiles = tree.filter { e ->
+            val ext = e.path.substringAfterLast('.', "").lowercase()
+            ext in setOf("kt", "kts", "java") && e.size in 1..250_000
+        }
+        val needImported = jvmFiles.filter { e ->
+            importedPkgDirs.any { dir -> e.path.contains("/$dir/") || e.path.startsWith("$dir/") } &&
+                tools.dependencyGraph.needs(e.path, e.sha.ifBlank { e.path })
+        }
+        val needRest = jvmFiles.filter { e ->
+            e !in needImported && tools.dependencyGraph.needs(e.path, e.sha.ifBlank { e.path })
+        }
+        val toFetch = (needImported + needRest).take(40)
+        var incomplete = needImported.size > toFetch.size
+        for (e in toFetch) {
+            val text = runCatching { tools.github.readFileRaw(repo, e.path, ref) }.getOrNull()
+                ?: runCatching { tools.github.readFileRaw(repo, e.path, null) }.getOrNull()
+            if (text == null) {
+                if (e in needImported) incomplete = true
+                continue
+            }
+            tools.symbolContractGuard.indexFile(e.path, text, e.sha.ifBlank { text.hashCode().toString() })
+        }
+        return incomplete
+    }
+
     /** Harness v5 #4: 0-Token sembol, import ve imza doğrulaması (uydurulan API'leri derlemeden önce engeller). */
+    internal suspend fun symbolContract(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        if (agent.isEvolutionSession || changes.isEmpty()) return
+        val staleHint = refreshBranchSymbols(repo, branch, changes)
+        evaluateSymbolContract(changes, staleHint)
+    }
+
     internal fun symbolContract(changes: List<Triple<String, String?, String?>>) {
         if (agent.isEvolutionSession || changes.isEmpty()) return
-        val report = tools.symbolContractGuard.check(changes)
+        evaluateSymbolContract(changes, staleHint = false)
+    }
+
+    private fun evaluateSymbolContract(changes: List<Triple<String, String?, String?>>, staleHint: Boolean) {
+        val report = tools.symbolContractGuard.check(changes, staleHint = staleHint)
         if (report.warnings.isNotEmpty()) {
             // Bayat/eksik indeks veya indekste olmayan hedef paket: körlemesine bloklama yok, VPS derlemesi karar verir.
             agent.liveHistory?.add(ChatMessage.Notice("Sembol Sözleşmesi uyarısı (commit durdurulmadı)", report.summary()))
         }
         if (!report.blocked) return
         val summary = report.summary()
+        val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extractStructured(summary)
+        if (report.isStale || (digest.location == "-" && digest.failingTest == "-")) {
+            agent.liveHistory?.add(
+                ChatMessage.Notice("Sembol Sözleşmesi uyarısı (boş kök-neden/bayat indeks; doğrulama derlemeye bırakıldı)", summary),
+            )
+            return
+        }
         agent.liveHistory?.add(ChatMessage.Notice("Sembol Sözleşmesi commit'i durdurdu", summary, isError = true))
         throw com.suarez.coder.tools.ToolException(summary)
     }
@@ -156,6 +220,7 @@ internal class CommitGuards(private val agent: Agent) {
     /** Harness v5 #6: Atomik Yama İşlemi (Checkpoint + SymbolContract + TestIntegrity + VPS hızlı derleme). */
     internal suspend fun atomicPatch(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (agent.isEvolutionSession || changes.isEmpty()) return
+        refreshBranchSymbols(repo, branch, changes)
         val explicitTestEdit = agent.activeUserGoal.contains("test", ignoreCase = true) ||
             agent.activeUserGoal.contains("assertion", ignoreCase = true)
         val sandboxActive = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
@@ -179,6 +244,11 @@ internal class CommitGuards(private val agent: Agent) {
             },
         )
         val res = tx.execute(changes)
+        if (res.warnings.isNotEmpty() && res.committed) {
+            agent.liveHistory?.add(
+                ChatMessage.Notice("⚛️ Atomik Yama uyarısı (commit durdurulmadı)", res.warnings.joinToString("\n")),
+            )
+        }
         if (!res.committed) {
             agent.liveHistory?.add(
                 ChatMessage.Notice("⚛️ Atomik Yama İşlemi geri alındı (${res.stage})", res.rootCauseDigest, isError = true),

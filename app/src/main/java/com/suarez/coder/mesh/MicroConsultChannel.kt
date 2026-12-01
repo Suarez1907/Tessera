@@ -65,10 +65,20 @@ class MicroConsultChannel(
     }.trim().take(MAX_PROMPT_CHARS)
 
     companion object {
-        /** ~600 token tavanı (~2400 karakter). */
+        /** ~600 token girdi tavanı (~2400 karakter). */
         const val MAX_PROMPT_CHARS = 2_400
 
-        /** ~250 token yanıt tavanı (~1000 karakter). */
+        /** ~250 token yanıt metni tavanı (~1000 karakter); kısalık maxOutputTokens yerine prompt talimatıyla sağlanır. */
         const val MAX_GUIDANCE_CHARS = 1_000
+
+        /** Thinking destekli modellerde düşünme tokenlarının cevabı boğmaması için minimum çıkış tavanı. */
+        const val THINKING_MIN_OUTPUT_TOKENS = 8_192
+
+        fun resolveMaxOutputTokens(modelId: String, requested: Int? = null): Int? =
+            if (com.suarez.coder.llm.ModelPresetRegistry.supportsThinking(modelId)) {
+                maxOf(requested ?: THINKING_MIN_OUTPUT_TOKENS, THINKING_MIN_OUTPUT_TOKENS)
+            } else {
+                requested
+            }
     }
 }

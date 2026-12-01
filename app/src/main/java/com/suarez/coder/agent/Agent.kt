@@ -154,7 +154,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.preCommit = { repo, branch, changes ->
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
-            guards.symbolContract(changes)
+            guards.symbolContract(repo, branch, changes)
             guards.testIntegrity(changes)
             guards.impactRadius(changes)
             guards.architecturalImmunity(changes)
@@ -187,6 +187,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.onCommittedDiffs = { _, _, staged ->
             var changed = false
             staged.forEach { (path, before, after) ->
+                if (after == null) {
+                    tools.dependencyGraph.remove(path)
+                } else {
+                    tools.symbolIndex.update(path, after.hashCode().toString(), after)
+                }
                 if (!isEvolutionSession && before != null && after != null && before != after &&
                     !path.endsWith(".md", true) && !path.endsWith(".json", true)
                 ) {
@@ -260,7 +265,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 toolSpecs = emptyList(),
                 ui = liveUi ?: NoUi,
                 useCache = false,
-                maxOut = 320,
+                maxOut = com.suarez.coder.mesh.MicroConsultChannel.resolveMaxOutputTokens(ref.model, settings.maxOutArchitect),
                 thinking = "high",
             )
             runMicroConsultUsed = true
@@ -998,9 +1003,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         return outputStats?.cap(role, ceiling, effectiveFloor) ?: ceiling
     }
 
-    /** Raises the in-session floor immediately (2x, bounded by model maxOutputTokens or 65536) after truncation. */
+    /** Raises the in-session floor immediately (2x and >=16384, bounded by model maxOutputTokens or 65536) after truncation. */
     fun noteTruncatedOutput(role: String, currentCap: Int, configured: Int?, modelId: String): Int {
-        val modelMaxOut = com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId).maxOutputTokens
+        val rawMaxOut = com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId).maxOutputTokens
+        val modelMaxOut = if (modelId.contains("gemini", ignoreCase = true)) {
+            rawMaxOut.coerceAtMost(GeminiClient.MAX_OUTPUT_TOKENS_CEILING)
+        } else rawMaxOut
         val bigger = com.suarez.coder.cost.OutputStats.truncatedRetryCap(currentCap, configured, modelMaxOut)
         sessionFloorByRole[role] = maxOf(sessionFloorByRole[role] ?: 0, bigger)
         return bigger
@@ -1024,7 +1032,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         temperature: Double? = null,
     ): ChatMessage.Assistant {
         val learned = learnedMaxOut(role, maxOutConfigured, thinking)
-        val maxOut = if (settings.outputDietEnabled && learned != null && role in setOf("agent", "editor", "escalation")) {
+        val rawMaxOut = if (settings.outputDietEnabled && learned != null && role in setOf("agent", "editor", "escalation")) {
             val thinkingOn = !thinking.isNullOrBlank() && thinking != "minimal" && thinking != "none"
             val floor = maxOf(com.suarez.coder.cost.OutputStats.floorFor(role, thinkingOn), sessionFloorByRole[role] ?: 0)
             val difficulty = when {
@@ -1040,9 +1048,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 isReadWriteToolTurn = toolSpecs.isNotEmpty(),
                 reasoningHeadroom = if (thinkingOn) 2.5 else 1.0,
                 minOutputFloor = floor,
+                modelId = ref.model,
             )
             minOf(learned, diet.maxOutputTokens).coerceAtLeast(floor)
         } else learned
+        val flooredMaxOut = if (rawMaxOut != null && com.suarez.coder.llm.ModelPresetRegistry.supportsThinking(ref.model)) {
+            maxOf(rawMaxOut, com.suarez.coder.llm.OutputDietController.THINKING_MIN_OUTPUT_TOKENS)
+        } else rawMaxOut
+        val maxOut = if (flooredMaxOut != null && ref.provider == Provider.GEMINI) {
+            flooredMaxOut.coerceAtMost(GeminiClient.MAX_OUTPUT_TOKENS_CEILING)
+        } else flooredMaxOut
         beforeCall?.invoke()
         checkBudget(history, ui)
         val chosenKey = activeKeyFor(ref.provider)
@@ -1217,10 +1232,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
         var resp = timed(opts)
         record(resp, opts)
-        if (resp.truncated && maxOut != null && maxOut >= 64) {
-            // A cut-off answer is useless (and a cut-off diff is dangerous): retry once with a larger cap and raise session floor.
-            val bigger = noteTruncatedOutput(role, maxOut, maxOutConfigured, ref.model)
-            history += ChatMessage.Notice("✂️ ${roleLabel(role)} yanıtı çıktı sınırına ($maxOut token) takıldı; $bigger ile bir kez yeniden deneniyor.")
+        if (resp.truncated && (maxOut == null || maxOut >= 64)) {
+            // A cut-off answer is useless (and a cut-off diff is dangerous): retry once with >=16384 and raise session floor.
+            val currentCap = maxOut ?: com.suarez.coder.llm.OutputDietController.THINKING_MIN_OUTPUT_TOKENS
+            val bigger = noteTruncatedOutput(role, currentCap, maxOutConfigured, ref.model)
+                .let { if (ref.provider == Provider.GEMINI) it.coerceAtMost(GeminiClient.MAX_OUTPUT_TOKENS_CEILING) else it }
+            history += ChatMessage.Notice("✂️ ${roleLabel(role)} yanıtı çıktı sınırına ($currentCap token) takıldı; $bigger ile bir kez yeniden deneniyor.")
             ui.update()
             val o2 = opts.copy(maxOutputTokens = bigger)
             resp = timed(o2)
@@ -1730,7 +1747,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     val sha = code.firstOrNull { it.path == path }?.sha?.ifBlank { null } ?: path
                     if (!tools.dependencyGraph.needs(path, sha)) continue
                     val text = runCatching { tools.github.readFileRaw(repo, path, context.ref) }.getOrNull() ?: continue
-                    tools.dependencyGraph.update(path, sha, text)
+                    tools.symbolIndex.update(path, sha, text)
                     tools.readGate.markRead(path)
                 }
             }

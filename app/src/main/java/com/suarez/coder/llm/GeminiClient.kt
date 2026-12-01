@@ -20,8 +20,12 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class GeminiClient(private val apiKey: String, override val model: String) : LlmClient {
-    private val base = "https://generativelanguage.googleapis.com/v1beta"
+class GeminiClient(
+    private val apiKey: String,
+    override val model: String,
+    private val baseUrl: String = DEFAULT_BASE_URL,
+) : LlmClient {
+    private val base = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
 
     data class CacheInfo(val name: String, val expireAtMillis: Long, val tokens: Long)
 
@@ -35,8 +39,12 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
     class StallException(message: String) : Exception(message)
 
     companion object {
+        const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         /** Google's official pass-through for a functionCall whose thought signature never came from Gemini. */
         internal const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+        const val THINKING_MIN_OUTPUT_TOKENS = 8_192
+        const val MAX_OUTPUT_TOKENS_CEILING = 65_536
+        const val TRUNCATED_RETRY_MIN_TOKENS = 16_384
         /** Models that rejected our thinkingConfig; we stop sending it to them. */
         private val noThinkingConfig = HashSet<String>()
 
@@ -161,6 +169,26 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
         return JSONArray().put(JSONObject().put("functionDeclarations", decls))
     }
 
+    /** Clamps `maxOutputTokens` to Gemini 4's 65536 ceiling and enforces >=8192 for thinking-capable models. */
+    internal fun effectiveMaxOutputTokens(requested: Int?): Int? {
+        if (requested == null) return null
+        val clamped = requested.coerceAtMost(MAX_OUTPUT_TOKENS_CEILING)
+        return if (ModelPresetRegistry.supportsThinking(model)) {
+            clamped.coerceAtLeast(THINKING_MIN_OUTPUT_TOKENS)
+        } else {
+            clamped.coerceAtLeast(1)
+        }
+    }
+
+    /** Visible for tests. */
+    internal fun requestBodyForTest(
+        system: String,
+        history: List<ChatMessage>,
+        tools: List<ToolSpec> = emptyList(),
+        options: CallOptions = CallOptions(),
+        withThinking: Boolean = true,
+    ): JSONObject = requestBody(system, history, tools, options, withThinking)
+
     private fun requestBody(system: String, history: List<ChatMessage>, tools: List<ToolSpec>, options: CallOptions, withThinking: Boolean): JSONObject {
         val body = JSONObject().put("contents", buildContents(history))
         if (options.cachedContent != null) {
@@ -175,7 +203,7 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
             if (options.onProgress != null && !options.minimalThinking) it.put("includeThoughts", true)
             gen.put("thinkingConfig", it)
         }
-        options.maxOutputTokens?.let { gen.put("maxOutputTokens", it) }
+        effectiveMaxOutputTokens(options.maxOutputTokens)?.let { gen.put("maxOutputTokens", it) }
         options.temperature?.let { gen.put("temperature", it) }
         options.topP?.let { gen.put("topP", it) }
         if (gen.length() > 0) body.put("generationConfig", gen)
@@ -186,48 +214,70 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
     override suspend fun complete(system: String, history: List<ChatMessage>, tools: List<ToolSpec>, options: CallOptions): LlmResponse {
         checkKey()
         val flex = options.serviceTier == "flex"
-        var opts = options
+        var opts = options.copy(maxOutputTokens = effectiveMaxOutputTokens(options.maxOutputTokens))
         var withThinking = true
-        val hops = ArrayList<JSONObject>()
-        var token: String? = null
-        // Long decode: while the model reports CONTINUATION, resend the same request with the latest token and join the hops.
+        var retriedTruncation = false
+        var priorUsage = Usage()
         while (true) {
-            val body = requestBody(system, history, tools, opts, withThinking)
-            token?.let { body.put("continuationToken", it) }
-            var res = hop(body, flex, opts)
-            if (hops.isEmpty() && res.code == 400) {
-                val msg = errorMessage(res.body)
-                if ((opts.thinkingLevel != null || opts.minimalThinking) && msg.contains("think", ignoreCase = true)) {
-                    // This model does not accept our thinking setting: remember and retry without it.
-                    noThinkingConfig += model
-                    withThinking = false
-                    res = hop(requestBody(system, history, tools, opts, false), flex, opts)
-                } else if ((opts.maxOutputTokens ?: 0) > SINGLE_HOP_CAP_SMALL && Regex("max.?output|output.?tokens|continuation", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
-                    // Some models reject a total above their single-request cap on the first hop: fall back to that cap.
-                    opts = opts.copy(maxOutputTokens = SINGLE_HOP_CAP_SMALL)
-                    res = hop(requestBody(system, history, tools, opts, withThinking), flex, opts)
+            val hops = ArrayList<JSONObject>()
+            var token: String? = null
+            // Long decode: while the model reports CONTINUATION, resend the same request with the latest token and join the hops.
+            while (true) {
+                val body = requestBody(system, history, tools, opts, withThinking)
+                token?.let { body.put("continuationToken", it) }
+                var res = hop(body, flex, opts)
+                if (hops.isEmpty() && res.code == 400) {
+                    val msg = errorMessage(res.body)
+                    if ((opts.thinkingLevel != null || opts.minimalThinking) && msg.contains("think", ignoreCase = true)) {
+                        // This model does not accept our thinking setting: remember and retry without it.
+                        noThinkingConfig += model
+                        withThinking = false
+                        res = hop(requestBody(system, history, tools, opts, false), flex, opts)
+                    } else if ((opts.maxOutputTokens ?: 0) > SINGLE_HOP_CAP_SMALL && Regex("max.?output|output.?tokens|continuation", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+                        // Some models reject a total above their single-request cap on the first hop: fall back to that cap.
+                        opts = opts.copy(maxOutputTokens = SINGLE_HOP_CAP_SMALL)
+                        res = hop(requestBody(system, history, tools, opts, withThinking), flex, opts)
+                    }
                 }
+                if (opts.cachedContent != null && res.code in setOf(400, 403, 404) &&
+                    errorMessage(res.body).contains("cach", ignoreCase = true)
+                ) throw CacheRejectedException(errorMessage(res.body))
+                if (res.code !in 200..299) {
+                    val partial = if (hops.isNotEmpty()) " (${hops.size} parça alındıktan sonra)" else ""
+                    throw LlmException("Gemini hatası (${res.code})$partial: ${errorMessage(res.body)}")
+                }
+                val json = JSONObject(res.body)
+                hops += json
+                val cand = json.optJSONArray("candidates")?.optJSONObject(0)
+                val next = cand?.optString("continuationToken")?.takeIf { it.isNotBlank() }
+                if (cand?.optString("finishReason") != "CONTINUATION" || next == null || hops.size >= MAX_HOPS) break
+                token = next
+                opts.onHop?.invoke(hops.size + 1)
             }
-            if (opts.cachedContent != null && res.code in setOf(400, 403, 404) &&
-                errorMessage(res.body).contains("cach", ignoreCase = true)
-            ) throw CacheRejectedException(errorMessage(res.body))
-            if (res.code !in 200..299) {
-                val partial = if (hops.isNotEmpty()) " (${hops.size} parça alındıktan sonra)" else ""
-                throw LlmException("Gemini hatası (${res.code})$partial: ${errorMessage(res.body)}")
+            val merged = mergeHops(hops)
+            val finish = merged.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason") ?: ""
+            val hopUsage = parseUsage(merged.optJSONObject("usageMetadata"))
+            val totalUsage = priorUsage + hopUsage
+            val currentMax = effectiveMaxOutputTokens(opts.maxOutputTokens)
+            if (finish == "MAX_TOKENS" && !retriedTruncation && (currentMax == null || currentMax < MAX_OUTPUT_TOKENS_CEILING)) {
+                retriedTruncation = true
+                priorUsage = totalUsage
+                val bumped = if (currentMax == null) {
+                    MAX_OUTPUT_TOKENS_CEILING
+                } else {
+                    maxOf(currentMax * 2, TRUNCATED_RETRY_MIN_TOKENS).coerceAtMost(MAX_OUTPUT_TOKENS_CEILING)
+                }
+                opts = opts.copy(maxOutputTokens = bumped)
+                continue
             }
-            val json = JSONObject(res.body)
-            hops += json
-            val cand = json.optJSONArray("candidates")?.optJSONObject(0)
-            val next = cand?.optString("continuationToken")?.takeIf { it.isNotBlank() }
-            if (cand?.optString("finishReason") != "CONTINUATION" || next == null || hops.size >= MAX_HOPS) break
-            token = next
-            opts.onHop?.invoke(hops.size + 1)
+            val tier = merged.optString("serviceTier").takeIf { it.isNotBlank() }?.lowercase()
+            return LlmResponse(
+                parse(merged),
+                totalUsage,
+                truncated = finish == "MAX_TOKENS" || finish == "CONTINUATION",
+                serviceTier = tier,
+            )
         }
-        val merged = mergeHops(hops)
-        val finish = merged.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason") ?: ""
-        val tier = merged.optString("serviceTier").takeIf { it.isNotBlank() }?.lowercase()
-        return LlmResponse(parse(merged), parseUsage(merged.optJSONObject("usageMetadata")),
-            truncated = finish == "MAX_TOKENS" || finish == "CONTINUATION", serviceTier = tier)
     }
 
     private suspend fun hop(body: JSONObject, flex: Boolean, o: CallOptions): Http.Result {
@@ -399,7 +449,7 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
                         val fc = JSONObject().put("name", c.name).put("args", c.args)
                         if (!c.id.startsWith("gen_")) fc.put("id", c.id)
                         val p = JSONObject().put("functionCall", fc)
-                        c.signature?.let { p.put("thoughtSignature", it) }
+                        c.signature?.takeIf { it.isNotBlank() }?.let { p.put("thoughtSignature", it) }
                         parts.put(p)
                     }
                     if (parts.length() == 0) parts.put(JSONObject().put("text", " "))

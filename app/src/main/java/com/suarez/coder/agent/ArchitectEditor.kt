@@ -239,6 +239,7 @@ class ArchitectEditor(private val agent: Agent) {
         val withNotes = agent.tools.attachNotes?.invoke(repo, branch, changes) ?: changes
         val result = agent.tools.github.commitFiles(repo, branch, message, withNotes, base)
         agent.tools.afterCommit?.invoke(repo, result, changes.map { it.path }, changes.count { !it.delete && originals[it.path] == null })
+        agent.tools.onCommittedDiffs?.invoke(repo, branch, changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) })
         agent.tools.onRepoChanged()
         val notes = agent.tools.commitNotes.joinToString("\n").also { agent.tools.commitNotes.clear() }
         // Keep the applied blocks in the conversation so later turns know the new code without re-reading it.

@@ -126,10 +126,12 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
         val (changes, summary) = editor.changesFor(t.files.map { it.path to (it.action == "delete") }, originals, state)
         if (changes.isEmpty()) return t.copy(status = TaskStatus.DONE, handoff = OrchestratorTools.handoffFor(t, "değişiklik gerekmedi"))
         return try {
-            agent.tools.preCommit?.invoke(plan.repo, plan.branch, changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) })
+            val staged = changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) }
+            agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
             agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
             val res = agent.tools.github.commitFiles(plan.repo, plan.branch, "${plan.commitMessage} — ${t.title}", changes, plan.base)
             agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, changes.count { !it.delete && originals[it.path] == null })
+            agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
             agent.tools.onRepoChanged()
             history += ChatMessage.Notice("✅ ${t.id} commit edildi", "$res\n$summary")
             t.copy(status = TaskStatus.DONE, handoff = OrchestratorTools.handoffFor(t, summary))
