@@ -150,12 +150,14 @@ fun BotsScreen(
 
     val boardSummary = remember(boardTasks) { boardTasks.groupingBy { it.status }.eachCount() }
     val unreadMailCount = remember(roomMessages) { roomMessages.count { !it.acked } }
-    val briefingCard = remember(missions, researchReports, roomMessages, vm.evoParetoCandidates) {
+    val briefingCard = remember(missions, researchReports, roomMessages, vm.evoParetoCandidates, vm.evoMetaCandidates, vm.evoAlphaRecords) {
         ProactiveBriefingEngine.buildBriefing(
             missions = missions,
             researchReports = researchReports,
             roomMessages = roomMessages,
             evolutionCandidates = vm.evoParetoCandidates,
+            metaEvolutionCandidates = vm.evoMetaCandidates,
+            alphaEvolveRecords = vm.evoAlphaRecords,
         )
     }
     val triageResult = remember(missions, boardTasks, roomMessages, bots) {

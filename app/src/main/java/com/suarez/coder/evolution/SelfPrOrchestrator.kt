@@ -55,6 +55,8 @@ class SelfPrOrchestrator(private val agent: Agent, private val onStatus: (String
             if (files.isEmpty()) return null to "Planda kaynak dosya yok."
             val all = listOf(test) + files
             EvolutionGuard.checkPlan(all.map { it.path }, o.toString())?.let { return null to it }
+            val coreCheck = ImmutableCoreGuard.validate(all.map { it.path }, o.toString(), requireWhitelist = false)
+            if (!coreCheck.allowed) return null to coreCheck.violationReason
             if (all.any { it.action == "delete" }) return null to "Self-PR dosya silemez."
             return SelfPlan(o.optString("title").ifBlank { "Coder düzeltmesi" }, o.optString("root_cause"), o.optString("change_summary"), all) to null
         }

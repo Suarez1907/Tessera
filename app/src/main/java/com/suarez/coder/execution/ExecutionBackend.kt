@@ -234,6 +234,27 @@ class HotSandboxBackend(
         return res.code in 200..299
     }
 
+    /** AlphaEvolve deterministik sayısal mikro-benchmark değerlendiricisi (`POST /v1/alpha_evolve/benchmark`). */
+    suspend fun runAlphaEvolveBenchmark(
+        kernel: String,
+        candidateParams: Map<String, Double> = emptyMap(),
+        worktreeId: String? = null,
+    ): JSONObject? {
+        if (!health().ok) return null
+        val paramsObj = JSONObject().also { o ->
+            candidateParams.forEach { (k, v) -> o.put(k, v) }
+        }
+        val payload = JSONObject()
+            .put("kernel", kernel)
+            .put("candidate_params", paramsObj)
+        if (!worktreeId.isNullOrBlank()) payload.put("worktree_id", worktreeId)
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/alpha_evolve/benchmark"), token, payload.toString(), SHORT_TIMEOUT_MS)
+        }.getOrNull() ?: return null
+        if (res.code !in 200..299) return null
+        return runCatching { JSONObject(res.body) }.getOrNull()?.takeIf { it.optBoolean("ok", false) }
+    }
+
     /**
      * Edit-anında canlı derleyici/LSP doğrulaması (POST /v1/lsp/check).
      * Sunucu desteklemiyorsa (404/ulaşılamaz) sessizce null döner; destekliyorsa yapısal hata listesi döndürür.

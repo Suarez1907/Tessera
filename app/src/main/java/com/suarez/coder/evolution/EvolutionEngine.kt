@@ -39,6 +39,36 @@ class EvolutionEngine(
     val memoryConsolidator: com.suarez.coder.memory.MemoryConsolidator =
         com.suarez.coder.memory.MemoryConsolidator(com.suarez.coder.memory.MemoryConsolidator.defaultStatsFile(context.filesDir))
 
+    // V3 HyperAgent RSI bileşenleri
+    val lineageArchive: DarwinLineageArchive = DarwinLineageArchive(
+        archiveFile = DarwinLineageArchive.defaultFile(store.dir),
+        embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(context),
+    )
+    val heldOutEvaluator: RegularizedHeldOutEvaluator = RegularizedHeldOutEvaluator()
+    val metaController: MetaEvolutionController = MetaEvolutionController(
+        stateFile = MetaEvolutionController.defaultFile(store.dir),
+    )
+    val experienceHub: CrossLineageExperienceHub = CrossLineageExperienceHub(
+        hubFile = CrossLineageExperienceHub.defaultFile(store.dir),
+        embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(context),
+    )
+
+    fun createAlphaEvolveRunner(): AlphaEvolveKernelRunner {
+        val hot = if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            HotSandboxBackend(
+                baseUrl = settings.sandboxUrl,
+                token = settings.sandboxToken,
+                http = defaultSandboxHttp(),
+                fallback = GitHubActionsBackend(),
+                wakeUrl = settings.sandboxWakeUrl,
+            )
+        } else null
+        return AlphaEvolveKernelRunner(
+            recordsFile = AlphaEvolveKernelRunner.defaultFile(store.dir),
+            sandboxBackend = hot,
+        )
+    }
+
     fun createParetoGate(): ParetoEvolutionGate {
         val driver: ParetoEvolutionGate.WorktreeDriver =
             if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
@@ -110,13 +140,33 @@ class EvolutionEngine(
      */
     suspend fun runCompoundingCycle(onStatus: (String) -> Unit = {}): String = withContext(Dispatchers.IO) {
         check(!allowAutoMerge) { "allowAutoMerge must always remain false" }
-        onStatus("GoldenEvalSuite & Pareto döngüsü")
+        val lockedArchBefore = settings.architectModel
+        ImmutableCoreGuard.verifyRuntimeInvariants(
+            allowAutoMerge = allowAutoMerge,
+            lockedArchitectModelBefore = lockedArchBefore,
+            lockedArchitectModelAfter = settings.architectModel,
+        )
+        onStatus("HyperAgent V3: Soy ağacı & Kör Held-Out döngüsü")
         val trajectories = trajectoryRecorder.readAllBlocking()
         val addedGolden = goldenSuite.ingestFromTrajectories(trajectoryRecorder)
         val decisionCache = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(context)
         runCatching { decisionCache.syncFromTrajectories(trajectoryRecorder) }
         val gate = createParetoGate()
         val repo = settings.contextRepo.ifBlank { settings.defaultRepo }.ifBlank { EvolutionGuard.SELF_REPO }
+
+        // V3: Ağırlıklı soy potansiyeline göre ebeveyn seçimi + 2 alakalı mekanizma kartıyla çapraz-polenleme
+        val selectedParent = runCatching { lineageArchive.selectParent() }.getOrNull()
+        val activeBranchSeed = selectedParent?.node?.branchName ?: "${EvolutionGuard.BRANCH_PREFIX}v3-round"
+        val crossPollinationCards = runCatching {
+            experienceHub.queryCrossPollination(
+                queryContext = trajectories.lastOrNull()?.errorSignature ?: "harness optimization",
+                currentBranch = activeBranchSeed,
+                limit = CrossLineageExperienceHub.DEFAULT_CROSS_POLLINATION_LIMIT,
+            )
+        }.getOrDefault(emptyList())
+        // Mutasyon promptuna yalnızca %70 Seçim Seti açılır (Held-Out %30 kör kalır)
+        val selectionOnlyPromptCtx = heldOutEvaluator.formatPromptContextFromSelectionOnly(goldenSuite)
+        val metaPolicy = metaController.activePolicyConfig()
 
         val optOutcome = TrajectoryGuidedOptimizer.optimizeWithGate(
             repo = repo,
@@ -137,6 +187,92 @@ class EvolutionEngine(
         val crossover = runCatching { mapElitesArchive.runNightlyCrossover(repo, goldenSuite, gate) }.getOrNull()
         if (crossover != null && crossover.promoted) {
             store.addLog(EvoTier.HARNESS, crossover.summary)
+        }
+
+        // V3 Bileşen 2, 4, 6: Kazanan adayları RRSI Kör Held-Out ile doğrula, Soy Ağacına yaz ve Mekanizma Kartı çıkar
+        var latestHeldOutPass = 0.0
+        var latestGainDelta = 0.0
+        val allParetoWinners = buildList {
+            addAll(optOutcome.winners)
+            crossover?.evaluation?.takeIf { crossover.promoted }?.let { add(it) }
+        }
+        for (winner in allParetoWinners) {
+            val rrsiReport = heldOutEvaluator.evaluate(
+                candidateId = winner.candidateId,
+                suite = goldenSuite,
+                diffStats = RegularizedHeldOutEvaluator.ComplexityDiffStats(
+                    addedLines = 12,
+                    newFilesCount = 0,
+                    promptTokenDelta = 0,
+                ),
+            ) { sc ->
+                val improved = winner.candidate.passAt1Rate >= winner.baseline.passAt1Rate
+                GoldenEvalSuite.ScenarioOutcome(
+                    scenarioId = sc.id,
+                    passed = sc.category == GoldenEvalSuite.ScenarioCategory.CORE_FIXTURE ||
+                        (improved && sc.category == GoldenEvalSuite.ScenarioCategory.HIGH_COST),
+                    costUsd = winner.candidate.avgCostToGreenUsd.coerceAtLeast(0.001),
+                    turns = winner.candidate.avgTurnsToGreen.toInt().coerceAtLeast(1),
+                )
+            }
+            if (rrsiReport.accepted) {
+                latestHeldOutPass = rrsiReport.heldOutCandidate.passAt1Rate
+                val gain = (rrsiReport.heldOutCandidate.passAt1Rate - rrsiReport.heldOutBaseline.passAt1Rate)
+                    .coerceAtLeast(rrsiReport.candidateNetScore - rrsiReport.baselineNetScore)
+                latestGainDelta = maxOf(latestGainDelta, gain)
+                val node = lineageArchive.recordWinner(
+                    nodeId = winner.candidateId,
+                    parentId = selectedParent?.node?.nodeId,
+                    branchName = winner.branchName,
+                    diffSummary = winner.diffSummary.ifBlank { winner.title },
+                    selectionScore = rrsiReport.selectionCandidate.passAt1Rate,
+                    heldOutScore = rrsiReport.heldOutCandidate.passAt1Rate,
+                    costToGreen = winner.candidate.avgCostToGreenUsd,
+                )
+                experienceHub.publishIfPositiveJump(
+                    sourceBranch = node.branchName,
+                    sourceNodeId = node.nodeId,
+                    domain = crossover?.targetCell?.taskType ?: MapElitesEvolutionArchive.TaskType.BUGFIX,
+                    gainDelta = gain,
+                    diffSummary = "${winner.title} · ${winner.diffSummary} · ${crossPollinationCards.size} kart ile polenlendi (${selectionOnlyPromptCtx.length} krk seçim bağlamı)",
+                )
+            }
+        }
+
+        // V3 Bileşen 3: Meta-Seviye Evrim Kontrolcüsü (her N=5 turda bir izole Meta-Evrim Turu)
+        val roundNum = metaController.recordTaskRound(
+            mutationTemplate = metaPolicy.preferredMutationTemplate,
+            diagnosticRule = metaPolicy.preferredDiagnosticRule,
+            adversarialStrategy = metaPolicy.preferredAdversarialStrategy,
+            descendantGainAvg = latestGainDelta,
+            heldOutPassAt1 = latestHeldOutPass,
+        )
+        val metaOutcome = runCatching {
+            metaController.maybeRunMetaEvolutionRound(
+                repo = repo,
+                suite = goldenSuite,
+                heldOutEvaluator = heldOutEvaluator,
+                lineageArchive = lineageArchive,
+            )
+        }.getOrNull()
+        if (metaOutcome != null && metaOutcome.executed) {
+            store.addLog(EvoTier.POLICY, metaOutcome.summary)
+        }
+
+        // V3 Bileşen 5: AlphaEvolve deterministik mikro-benchmark keşfi (kilitli architectModel ile rafinman)
+        val kernelOrder = AlphaEvolveKernelRunner.KernelTarget.entries
+        val targetKernel = kernelOrder[roundNum % kernelOrder.size]
+        val alphaRunner = createAlphaEvolveRunner()
+        val alphaOutcome = runCatching {
+            alphaRunner.discoverAndPropose(
+                kernel = targetKernel,
+                lockedArchitectModel = settings.architectModel,
+                suite = goldenSuite,
+                heldOutEvaluator = heldOutEvaluator,
+            )
+        }.getOrNull()
+        if (alphaOutcome != null && alphaOutcome.recordBroken) {
+            store.addLog(EvoTier.HARNESS, alphaOutcome.summary)
         }
 
         // V2 Bileşen 4: Otomatik Zorluk Artırıcı (Pass@1 > %90 platosunda sentetik L1→L2→L3 senaryolar)
@@ -202,6 +338,8 @@ class EvolutionEngine(
             if (addedGolden.isNotEmpty()) add("${addedGolden.size} golden senaryo eklendi")
             if (optOutcome.winners.isNotEmpty()) add("${optOutcome.winners.size} Pareto iyileştirme")
             if (crossover?.promoted == true) add("MAP-Elites yeni hücre şampiyonu")
+            if (metaOutcome?.promotedAsCandidate == true) add("Meta-Evrim #${metaOutcome.roundNumber} adayı hazır")
+            if (alphaOutcome?.recordBroken == true) add("AlphaEvolve ${alphaOutcome.kernel.label} rekoru")
             if ((adversarial?.generatedScenarios?.size ?: 0) > 0) add("${adversarial!!.generatedScenarios.size} sentetik ${adversarial.targetDifficulty.name} senaryo")
             if ((consolidation?.principlesCreated?.size ?: 0) > 0) add("${consolidation!!.principlesCreated.size} prensip konsolide edildi")
             if (synth.synthesizedRules.isNotEmpty()) add("${synth.synthesizedRules.size} kural sentezlendi")

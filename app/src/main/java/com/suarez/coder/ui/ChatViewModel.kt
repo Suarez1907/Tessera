@@ -181,6 +181,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var evoPending by mutableStateOf<PendingSelfPr?>(null)
     var evoParetoCandidates by mutableStateOf<List<com.suarez.coder.evolution.ParetoEvolutionGate.CandidateEvaluation>>(emptyList())
         private set
+    var evoMetaCandidates by mutableStateOf<List<com.suarez.coder.evolution.MetaEvolutionController.MetaCandidateRecord>>(emptyList())
+        private set
+    var evoAlphaRecords by mutableStateOf<List<com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelRecord>>(emptyList())
+        private set
     var evoClusters by mutableStateOf<List<com.suarez.coder.evolution.ErrorCluster>>(emptyList())
     var evoRules by mutableStateOf<List<com.suarez.coder.evolution.ScopedRule>>(emptyList())
     var evoCtg by mutableStateOf<List<com.suarez.coder.evolution.CostToGreenScorer.Score>>(emptyList())
@@ -331,6 +335,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
             val paretoGate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
             val pendingEvoWinners = paretoGate.pendingWinnerCandidates()
+            val pendingMeta = com.suarez.coder.evolution.MetaEvolutionController(
+                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+            ).pendingMetaCandidates()
+            val alphaRecs = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+            ).allRecordsBlocking().values.toList()
             com.suarez.coder.evolution.ToolAndSkillSynthesizer(
                 com.suarez.coder.evolution.ToolAndSkillSynthesizer.defaultFile(evoStore.dir),
             ).installActiveRulesIntoPreFlight()
@@ -341,6 +351,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     researchReports = researchReportStore.all(),
                     roomMessages = botMailbox.inbox("user", unackedOnly = true),
                     evolutionCandidates = pendingEvoWinners,
+                    metaEvolutionCandidates = pendingMeta,
+                    alphaEvolveRecords = alphaRecs,
                 )
                 com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(app, card.title, card.compactSummary)
             }
@@ -1120,6 +1132,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     com.suarez.coder.evolution.GoldenEvalSuite.defaultFile(evoStore.dir),
                 )
                 val framesCount = com.suarez.coder.memory.MemoryRuntime.visualRegressionMemory(app).allFrames().size
+                val lineageCount = com.suarez.coder.evolution.DarwinLineageArchive(
+                    com.suarez.coder.evolution.DarwinLineageArchive.defaultFile(evoStore.dir),
+                ).allNodesBlocking().size
+                val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
+                    com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+                )
+                val alphaCount = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                    com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+                ).allRecordsBlocking().size
+                val expCount = com.suarez.coder.evolution.CrossLineageExperienceHub(
+                    com.suarez.coder.evolution.CrossLineageExperienceHub.defaultFile(evoStore.dir),
+                ).allCardsBlocking().size
                 EvolutionVelocitySnapshot.collect(
                     paretoEvals = evals,
                     cacheStats = cacheStats,
@@ -1128,6 +1152,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     embeddingState = embeddingManager.state.value,
                     goldenSuite = goldenSuite,
                     visualFramesCount = framesCount,
+                    lineageNodesCount = lineageCount,
+                    metaRoundsCount = metaCtrl.currentRoundCount(),
+                    alphaEvolveRecordsCount = alphaCount,
+                    experienceCardsCount = expCount,
                 )
             }
             evolutionVelocity = snapshot
@@ -1721,6 +1749,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val paretoWinners = com.suarez.coder.evolution.ParetoEvolutionGate(
                 java.io.File(evoStore.dir, "pareto_candidates.json"),
             ).pendingWinnerCandidates()
+            val metaPending = com.suarez.coder.evolution.MetaEvolutionController(
+                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+            ).pendingMetaCandidates()
+            val alphaRecords = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+            ).allRecordsBlocking().values.toList()
             val summary = mapOf(
                 "İncelenen seans" to evoStore.counter("reviewed").toString(),
                 "Öğrenilen kural" to evoStore.lessonCount().toString(),
@@ -1744,6 +1778,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 evoHarnessTunes = tunes
                 evoReplayReport = replay
                 evoParetoCandidates = paretoWinners
+                evoMetaCandidates = metaPending
+                evoAlphaRecords = alphaRecords
                 evoSummaryCache = summary
             }
         }
@@ -1755,10 +1791,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
             val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
             gate.updateCandidateStatus(candidateId, "APPROVED")
+            val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
+                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+            )
+            val approvedMeta = metaCtrl.approveMetaCandidate(candidateId)
             if (target != null) {
                 evoStore.addLog(
                     EvoTier.SELF_PR,
                     "Kullanıcı Evrim Adayı #${target.candidateId} için PR onayı verdi (${target.branchName}; allowAutoMerge=false).",
+                )
+            } else if (approvedMeta != null) {
+                evoStore.addLog(
+                    EvoTier.POLICY,
+                    "Kullanıcı Meta-Evrim Adayı #$candidateId politika güncellemesini onayladı (diversity=${approvedMeta.mutationDiversity}; allowAutoMerge=false).",
                 )
             }
             refreshEvolution()
@@ -1771,9 +1816,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
             val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
             gate.updateCandidateStatus(candidateId, "REJECTED")
+            val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
+                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+            )
+            val rejectedMeta = metaCtrl.rejectMetaCandidate(candidateId)
             if (target != null) {
                 evoStore.reject(target.title)
                 evoStore.addLog(EvoTier.INFO, "Kullanıcı Evrim Adayı #${target.candidateId} reddetti (${target.branchName}).")
+            } else if (rejectedMeta) {
+                evoStore.addLog(EvoTier.INFO, "Kullanıcı Meta-Evrim Adayı #$candidateId reddetti.")
             }
             refreshEvolution()
             withContext(Dispatchers.Main) { botsVersion++ }
@@ -2388,11 +2439,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 com.suarez.coder.evolution.MapElitesEvolutionArchive.defaultFile(evoStore.dir),
             ).occupancyStats()
             val cacheStats = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(app).stats()
+            val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
+                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+            )
+            val lineageNodes = com.suarez.coder.evolution.DarwinLineageArchive(
+                com.suarez.coder.evolution.DarwinLineageArchive.defaultFile(evoStore.dir),
+            ).allNodesBlocking()
+            val alphaRecords = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+            ).allRecordsBlocking().values.toList()
+            val expCards = com.suarez.coder.evolution.CrossLineageExperienceHub(
+                com.suarez.coder.evolution.CrossLineageExperienceHub.defaultFile(evoStore.dir),
+            ).allCardsBlocking()
             val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
                 missions = botQueueStore.all(),
                 researchReports = researchReportStore.all(),
                 roomMessages = botMailbox.inbox("user", unackedOnly = true),
                 evolutionCandidates = evoParetoCandidates,
+                metaEvolutionCandidates = metaCtrl.pendingMetaCandidates(),
+                alphaEvolveRecords = alphaRecords,
                 consolidationSummary = consStats.takeIf { it.activePrinciples > 0 || it.supersededItems > 0 }?.let {
                     "Uyku Konsolidasyonu: ${it.activePrinciples} aktif / ${it.supersededItems} superseded (${it.universalPrinciples} evrensel)"
                 },
@@ -2402,6 +2467,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 velocityHighlight = cacheStats.takeIf { it.totalLookups > 0 }?.let {
                     "0-Token Önbellek: %${it.hitRatePercent} isabet"
                 },
+                lineageSummary = lineageNodes.takeIf { it.isNotEmpty() }?.let {
+                    "Darwin Soy Ağacı: ${it.size} düğüm · Meta-Tur #${metaCtrl.currentRoundCount()}"
+                },
+                crossPollinationCount = expCards.size,
             )
             com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(
                 getApplication(),

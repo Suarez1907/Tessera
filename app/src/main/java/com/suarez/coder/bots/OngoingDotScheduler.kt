@@ -356,17 +356,23 @@ class OngoingDotWorker(
         }.getOrNull()
         val mapOccupancy = runCatching { evoEngine.mapElitesArchive.occupancyStats() }.getOrNull()
         val cacheStats = runCatching { com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(ctx).stats() }.getOrNull()
+        val lineageNodes = runCatching { evoEngine.lineageArchive.allNodesBlocking() }.getOrDefault(emptyList())
+        val metaPending = runCatching { evoEngine.metaController.pendingMetaCandidates() }.getOrDefault(emptyList())
+        val alphaRecords = runCatching { evoEngine.createAlphaEvolveRunner().allRecordsBlocking().values.toList() }.getOrDefault(emptyList())
+        val expCardsCount = runCatching { evoEngine.experienceHub.allCardsBlocking().size }.getOrDefault(0)
 
         val pendingWinners = runCatching {
             evoEngine.createParetoGate().pendingWinnerCandidates()
         }.getOrDefault(emptyList())
 
-        if (settings.proactiveBriefingEnabled && (executedSummaries.isNotEmpty() || pendingWinners.isNotEmpty())) {
+        if (settings.proactiveBriefingEnabled && (executedSummaries.isNotEmpty() || pendingWinners.isNotEmpty() || metaPending.isNotEmpty() || alphaRecords.isNotEmpty())) {
             val card = ProactiveBriefingEngine.buildBriefing(
                 missions = queueStore.all(),
                 researchReports = reportStore.all(),
                 roomMessages = mailbox.inbox("user", unackedOnly = true),
                 evolutionCandidates = pendingWinners,
+                metaEvolutionCandidates = metaPending,
+                alphaEvolveRecords = alphaRecords,
                 consolidationSummary = consolidationStats?.takeIf { it.activePrinciples > 0 || it.supersededItems > 0 }?.let {
                     "Uyku Konsolidasyonu: ${it.activePrinciples} aktif / ${it.supersededItems} superseded prensip (${it.universalPrinciples} evrensel)"
                 },
@@ -376,6 +382,10 @@ class OngoingDotWorker(
                 velocityHighlight = cacheStats?.takeIf { it.totalLookups > 0 }?.let {
                     "0-Token Önbellek İsabeti: %${it.hitRatePercent} (${it.cacheHits}/${it.totalLookups})"
                 },
+                lineageSummary = lineageNodes.takeIf { it.isNotEmpty() }?.let {
+                    "Darwin Soy Ağacı: ${it.size} düğüm · Meta-Tur #${evoEngine.metaController.currentRoundCount()}"
+                },
+                crossPollinationCount = expCardsCount,
             )
             CoderMissionNotification.notifyBriefing(
                 ctx,

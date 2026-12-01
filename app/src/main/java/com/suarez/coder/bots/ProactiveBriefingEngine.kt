@@ -1,5 +1,7 @@
 package com.suarez.coder.bots
 
+import com.suarez.coder.evolution.AlphaEvolveKernelRunner
+import com.suarez.coder.evolution.MetaEvolutionController
 import com.suarez.coder.evolution.ParetoEvolutionGate
 import java.util.Calendar
 import java.util.Locale
@@ -7,8 +9,8 @@ import java.util.Locale
 /**
  * Claude Duet: Proaktif Sabah/Akşam Brifing Motoru.
  * Arka planda biten bot işlerini, bekleyen onay kartlarını, kırılan CI'ları, Araştırmacı Bot'un
- * son bulgularını ve Pareto kapısını geçmiş Evrim Adaylarını (insan onayı zorunlu, allowAutoMerge=false)
- * tek bir kompakt brifing kartında toplar.
+ * son bulgularını, Pareto + RRSI Kör Held-Out kapısını geçmiş Evrim / Meta-Evrim / AlphaEvolve
+ * adaylarını (insan onayı zorunlu, allowAutoMerge=false) tek bir kompakt brifing kartında toplar.
  */
 object ProactiveBriefingEngine {
 
@@ -22,6 +24,7 @@ object ProactiveBriefingEngine {
         val prNumber: Int? = null,
         val prUrl: String? = null,
         val allowAutoMerge: Boolean = false,
+        val selectionVsHeldOutSummary: String = "",
     )
 
     data class BriefingCard(
@@ -47,6 +50,10 @@ object ProactiveBriefingEngine {
         consolidationSummary: String? = null,
         mapElitesSummary: String? = null,
         velocityHighlight: String? = null,
+        metaEvolutionCandidates: List<MetaEvolutionController.MetaCandidateRecord> = emptyList(),
+        alphaEvolveRecords: List<AlphaEvolveKernelRunner.KernelRecord> = emptyList(),
+        lineageSummary: String? = null,
+        crossPollinationCount: Int = 0,
     ): BriefingCard {
         val isMorning = hourOfDay < 15
         val periodLabel = if (isMorning) "Sabah Brifingi" else "Akşam Brifingi"
@@ -61,25 +68,89 @@ object ProactiveBriefingEngine {
         val unreadWalletWarnings = roomMessages.count {
             !it.acked && it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX)
         }
-        val winnerEvolution = evolutionCandidates
-            .filter { it.verdict == ParetoEvolutionGate.Verdict.WINNER && it.status == "PENDING_USER" }
-            .mapIndexed { idx, c ->
-                EvolutionEvidenceCard(
-                    candidateId = c.candidateId,
-                    indexNumber = idx + 1,
-                    title = c.title,
-                    branchName = c.branchName,
-                    summaryLine = c.formatEvidenceLine(idx + 1),
-                    diffSummary = c.diffSummary.ifBlank { c.reason },
-                    prNumber = c.prNumber,
-                    prUrl = c.prUrl,
-                    allowAutoMerge = false,
-                )
-            }
+        val seenIds = HashSet<String>()
+        val winnerEvolution = buildList {
+            evolutionCandidates
+                .filter { it.verdict == ParetoEvolutionGate.Verdict.WINNER && it.status == "PENDING_USER" }
+                .forEach { c ->
+                    seenIds += c.candidateId
+                    val idx = size + 1
+                    add(
+                        EvolutionEvidenceCard(
+                            candidateId = c.candidateId,
+                            indexNumber = idx,
+                            title = c.title,
+                            branchName = c.branchName,
+                            summaryLine = c.formatEvidenceLine(idx),
+                            diffSummary = c.diffSummary.ifBlank { c.reason },
+                            prNumber = c.prNumber,
+                            prUrl = c.prUrl,
+                            allowAutoMerge = false,
+                            selectionVsHeldOutSummary = c.formatSelectionVsHeldOut(),
+                        ),
+                    )
+                }
+            metaEvolutionCandidates
+                .filter { it.status == "PENDING_USER" && it.candidateId !in seenIds }
+                .forEach { m ->
+                    seenIds += m.candidateId
+                    val idx = size + 1
+                    val cmp = String.format(
+                        Locale.US,
+                        "Selection: %%%d | Held-Out: %%%d · Net: %.3f → %.3f",
+                        m.selectionPassAt1Pct,
+                        m.heldOutPassAt1Pct,
+                        m.baselineNetScore,
+                        m.candidateNetScore,
+                    )
+                    add(
+                        EvolutionEvidenceCard(
+                            candidateId = m.candidateId,
+                            indexNumber = idx,
+                            title = "Meta-Evrim Tur #${m.roundNumber} (${m.proposedConfig.preferredMutationTemplate})",
+                            branchName = m.branchName,
+                            summaryLine = "Meta-Evrim Adayı #$idx — $cmp",
+                            diffSummary = "diversity=${m.proposedConfig.mutationDiversity}, snippet=${m.proposedConfig.contextSnippetLines}, cluster=${m.proposedConfig.errorClusterThreshold}",
+                            allowAutoMerge = false,
+                            selectionVsHeldOutSummary = cmp,
+                        ),
+                    )
+                }
+            alphaEvolveRecords
+                .filter { it.bestCandidateId.isNotBlank() && it.bestCandidateId !in seenIds }
+                .forEach { a ->
+                    seenIds += a.bestCandidateId
+                    val idx = size + 1
+                    val scoreLine = String.format(
+                        Locale.US,
+                        "AlphaEvolve [%s] Skor: %.3f (%s) · Mimar: %s",
+                        a.kernel.label,
+                        a.score.compositeScore,
+                        a.score.source,
+                        a.architectModelUsed,
+                    )
+                    add(
+                        EvolutionEvidenceCard(
+                            candidateId = a.bestCandidateId,
+                            indexNumber = idx,
+                            title = "AlphaEvolve ${a.kernel.label}",
+                            branchName = a.branchName,
+                            summaryLine = "AlphaEvolve Adayı #$idx — $scoreLine",
+                            diffSummary = a.diffSummary,
+                            allowAutoMerge = false,
+                            selectionVsHeldOutSummary = scoreLine,
+                        ),
+                    )
+                }
+        }
 
         val highlights = buildList {
             if (winnerEvolution.isNotEmpty()) {
                 winnerEvolution.take(2).forEach { add(it.summaryLine) }
+            }
+            lineageSummary?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (crossPollinationCount > 0) {
+                add("Çapraz-Polenleme: $crossPollinationCount mekanizma kartı dallar arası paylaşımda.")
             }
             mapElitesSummary?.takeIf { it.isNotBlank() }?.let { add(it) }
             consolidationSummary?.takeIf { it.isNotBlank() }?.let { add(it) }
