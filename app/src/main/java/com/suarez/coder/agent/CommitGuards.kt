@@ -143,6 +143,10 @@ internal class CommitGuards(private val agent: Agent) {
     internal fun symbolContract(changes: List<Triple<String, String?, String?>>) {
         if (agent.isEvolutionSession || changes.isEmpty()) return
         val report = tools.symbolContractGuard.check(changes)
+        if (report.warnings.isNotEmpty()) {
+            // Bayat/eksik indeks veya indekste olmayan hedef paket: körlemesine bloklama yok, VPS derlemesi karar verir.
+            agent.liveHistory?.add(ChatMessage.Notice("Sembol Sözleşmesi uyarısı (commit durdurulmadı)", report.summary()))
+        }
         if (!report.blocked) return
         val summary = report.summary()
         agent.liveHistory?.add(ChatMessage.Notice("Sembol Sözleşmesi commit'i durdurdu", summary, isError = true))
