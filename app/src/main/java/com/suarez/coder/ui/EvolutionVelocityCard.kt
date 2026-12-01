@@ -180,14 +180,11 @@ fun EvolutionVelocityCard(
 
     Surface(
         shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.80f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, SapphirePalette.SapphireIris.copy(alpha = 0.34f)),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(SapphireShapes.CardShape)
-            .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.05f) else it },
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -316,10 +313,10 @@ private fun VelocityMetricChip(
     textStyle: androidx.compose.ui.text.TextStyle,
     modifier: Modifier = Modifier,
 ) {
+    val isDark = LocalIsDark.current
     Surface(
         shape = SapphireShapes.ChipShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
-        border = BorderStroke(0.8.dp, coder.border),
+        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         modifier = modifier,
     ) {
         Column(

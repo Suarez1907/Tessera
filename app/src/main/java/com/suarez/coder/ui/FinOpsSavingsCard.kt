@@ -28,11 +28,11 @@ import com.suarez.coder.cost.Pricing
 /** Monochrome savings card on the cost dashboard. No emoji; monospace tabular figures. */
 @Composable
 fun FinOpsSavingsCard(summary: FinOpsReport.Summary) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, shape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(0.5.dp, coder.border, shape).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("FinOps Tasarrufları", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
         RowLine(Icons.Outlined.Analytics, "Turn-0 Paketleyici",

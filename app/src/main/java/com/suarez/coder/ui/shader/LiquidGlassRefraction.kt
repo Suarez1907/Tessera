@@ -64,18 +64,18 @@ half4 main(float2 fragCoord) {
     float2 res = max(iResolution, float2(1.0, 1.0));
     float2 uv = fragCoord / res;
 
-    half3 deepSmoke = half3(0.0588, 0.0824, 0.1333);
-    half3 sapphireSheen = half3(0.110, 0.195, 0.340);
+    half3 deepSmoke = half3(0.0588, 0.0784, 0.1255);
+    half3 sapphireSheen = half3(0.090, 0.125, 0.215);
     float diag = clamp(1.0 - (uv.x * 0.45 + uv.y * 0.75), 0.0, 1.0);
-    float refractBand = sin(uv.x * 6.283185 + uRefraction) * 0.035;
-    half3 col = mix(deepSmoke, sapphireSheen, half(clamp(diag * 0.32 + refractBand, 0.0, 0.45)));
+    float refractBand = sin(uv.x * 6.283185 + uRefraction) * 0.025;
+    half3 col = mix(deepSmoke, sapphireSheen, half(clamp(diag * 0.26 + refractBand, 0.0, 0.36)));
 
-    // İnce üst speküler cam kenar ışığı (1.5px)
-    half spec = half(1.0 - smoothstep(0.0, 2.2, fragCoord.y));
-    half3 specColor = half3(0.647, 0.882, 1.0);
-    col += specColor * (spec * half(0.26));
+    // Ultra-subtle top specular rim highlight (#FFFFFF @ 6% + whisper of sapphire)
+    half spec = half(1.0 - smoothstep(0.0, 1.5, fragCoord.y));
+    half3 specColor = half3(0.85, 0.94, 1.0);
+    col += specColor * (spec * half(0.09));
 
-    half alpha = half(0.84);
+    half alpha = half(0.88);
     return half4(col * alpha, alpha);
 }
 """

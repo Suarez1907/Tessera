@@ -59,9 +59,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.suarez.coder.diff.DiffFile
 import com.suarez.coder.diff.DiffLine
 import com.suarez.coder.diff.DiffLines
+import com.suarez.coder.ui.motion.TesseraMotion
+import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
 import com.suarez.coder.ui.shader.touchCaustic
-import com.suarez.coder.ui.theme.SapphireMotion
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
@@ -209,11 +210,12 @@ fun DiffViewer(files: List<DiffFile>, onDismiss: () -> Unit) {
                                     Surface(
                                         shape = SapphireShapes.ChipShape,
                                         color = cardBg,
-                                        border = BorderStroke(0.8.dp, if (isDark) SapphirePalette.SapphireAccent.copy(alpha = 0.24f) else coder.border),
+                                        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .animateContentSize()
+                                            .animateContentSize(animationSpec = TesseraMotion.expandSpring)
                                             .clip(SapphireShapes.ChipShape)
+                                            .pressScale(targetScale = 0.985f, hapticOnPress = false)
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 expanded[row.fileIndex] = !row.expanded

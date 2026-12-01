@@ -84,14 +84,11 @@ fun ProactiveBriefingCard(
 
     Surface(
         shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.82f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, SapphirePalette.SapphireIris.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SapphireShapes.CardShape)
-            .let { if (isDark) it.liquidGlass(blurRadius = 16.dp, refractionPx = 1.0f) else it },
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(16.dp))
@@ -109,9 +106,8 @@ fun ProactiveBriefingCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 briefing.evolutionCards.forEach { evo ->
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
