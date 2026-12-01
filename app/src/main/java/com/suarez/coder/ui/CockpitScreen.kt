@@ -296,7 +296,10 @@ fun CockpitScreen(
                 }
 
                 item(key = "cockpit-evolution-velocity") {
-                    EvolutionVelocityCard(snapshot = vm.evolutionVelocity)
+                    EvolutionVelocityCard(
+                        snapshot = vm.evolutionVelocity,
+                        onRunBenchmark = { vm.benchmarkEmbeddings() },
+                    )
                 }
             }
         }

@@ -1459,11 +1459,37 @@ private fun ExecutionPage(vm: ChatViewModel) {
             "Ağırlıklar ASLA APK içine gömülmez; isteğe bağlı olarak filesDir/models/embeddinggemma2/ klasörüne indirilir. İki modül de ortak 256-dim Matryoshka vektör uzayını paylaşır.",
         )
         val embState by vm.embeddingManager.state.collectAsState()
+        val embBadge = embState.activeBadgeLabel
+        val embSizeText = if (embState.totalDownloadedBytes > 0L) {
+            String.format(java.util.Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
+        } else {
+            "0 MB (İndirilmedi)"
+        }
+        val embBenchText = embState.lastBenchmarkMs?.let { "${it} ms" } ?: "Henüz ölçülmedi"
         Text(
-            "Aktif Hızlandırıcı: ${embState.activeAccelerator.detailLabel} · Öncelik: NPU (NeuroPilot) → GPU (OpenCL) → CPU · Boyut: ${embState.vectorDim}-dim",
+            "Aktif Hızlandırıcı: $embBadge (${embState.activeAccelerator.detailLabel}) · Model: $embSizeText · Boyut: ${embState.vectorDim}-dim",
             style = Mono.tiny,
             color = coder.muted,
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (embState.benchmarkSummary.isNotBlank()) "Son Test: ${embState.benchmarkSummary}"
+                else "Öncelik: NPU → GPU (OpenCL) → CPU → BM25 Yedek · Süre: $embBenchText",
+                style = Mono.tiny,
+                color = coder.muted,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            OutlinedButton(
+                onClick = { vm.benchmarkEmbeddings() },
+                enabled = !embState.isBenchmarking,
+            ) {
+                Text(if (embState.isBenchmarking) "Test..." else "Canlı Test / Benchmark (ms)")
+            }
+        }
         EmbeddingGemmaModuleCard(
             title = "1. Metin + Kod Çekirdeği (270M)",
             subtitle = "~191 MB RAM · LiteRT · Kod parçaları, PostMortem dersleri, playbook.md ve sohbet hafızası",

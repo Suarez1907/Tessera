@@ -205,9 +205,14 @@ object MemoryRuntime {
 
     fun embeddingManager(context: android.content.Context? = null): OnDeviceEmbeddingManager {
         embeddingInstance?.let { return it }
-        val dir = context?.let { OnDeviceEmbeddingManager.defaultDir(it.filesDir) }
+        val appCtx = context?.applicationContext ?: context
+        val dir = appCtx?.let { OnDeviceEmbeddingManager.defaultDir(it.filesDir) }
             ?: File(System.getProperty("java.io.tmpdir", "."), "embeddinggemma2")
-        val created = OnDeviceEmbeddingManager(dir)
+        val created = OnDeviceEmbeddingManager(
+            modelsDir = dir,
+            runtime = LiteRtEmbeddingEngine(context = appCtx),
+            context = appCtx,
+        )
         embeddingInstance = created
         return created
     }

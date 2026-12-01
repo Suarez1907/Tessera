@@ -1067,6 +1067,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
+    /** Ayarlar ve Kokpit üzerinden tek dokunuşla LiteRT NPU/GPU/CPU/BM25 benchmark çalıştırır. */
+    fun benchmarkEmbeddings(
+        onResult: ((com.suarez.coder.memory.LiteRtEmbeddingEngine.BenchmarkResult) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val result = embeddingManager.runLiveBenchmark()
+            loadEvolutionVelocity()
+            onResult?.invoke(result)
+        }
+    }
+
     fun clearDocsCache() {
         java.io.File(getApplication<Application>().filesDir, "live-docs").listFiles()?.forEach { it.delete() }
     }
