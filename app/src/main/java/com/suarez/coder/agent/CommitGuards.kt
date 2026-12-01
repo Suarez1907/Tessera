@@ -139,6 +139,94 @@ internal class CommitGuards(private val agent: Agent) {
         throw com.suarez.coder.tools.ToolException(res.message)
     }
 
+    /** Harness v5 #4: 0-Token sembol, import ve imza doğrulaması (uydurulan API'leri derlemeden önce engeller). */
+    internal fun symbolContract(changes: List<Triple<String, String?, String?>>) {
+        if (agent.isEvolutionSession || changes.isEmpty()) return
+        val report = tools.symbolContractGuard.check(changes)
+        if (!report.blocked) return
+        val summary = report.summary()
+        agent.liveHistory?.add(ChatMessage.Notice("Sembol Sözleşmesi commit'i durdurdu", summary, isError = true))
+        throw com.suarez.coder.tools.ToolException(summary)
+    }
+
+    /** Harness v5 #6: Atomik Yama İşlemi (Checkpoint + SymbolContract + TestIntegrity + VPS hızlı derleme). */
+    internal suspend fun atomicPatch(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        if (agent.isEvolutionSession || changes.isEmpty()) return
+        val explicitTestEdit = agent.activeUserGoal.contains("test", ignoreCase = true) ||
+            agent.activeUserGoal.contains("assertion", ignoreCase = true)
+        val sandboxActive = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+        val tx = com.suarez.coder.mesh.AtomicPatchTransaction(
+            checkpoints = agent.speculativeStack,
+            symbolGuard = tools.symbolContractGuard,
+            userExplicitTestEdit = explicitTestEdit,
+            fastCompile = if (!sandboxActive) null else { files ->
+                val hot = com.suarez.coder.execution.HotSandboxBackend(
+                    settings.sandboxUrl, settings.sandboxToken,
+                    tools.sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
+                    com.suarez.coder.execution.GitHubActionsBackend(),
+                    wakeUrl = settings.sandboxWakeUrl,
+                )
+                val res = runCatching { hot.fastCompile(repo, branch, files) }.getOrNull()
+                if (res == null || res.notice == com.suarez.coder.execution.HotSandboxBackend.FAILOVER) {
+                    com.suarez.coder.mesh.AtomicPatchTransaction.CompileCheck(ok = true)
+                } else {
+                    com.suarez.coder.mesh.AtomicPatchTransaction.CompileCheck(ok = res.ok, rawLog = res.output)
+                }
+            },
+        )
+        val res = tx.execute(changes)
+        if (!res.committed) {
+            agent.liveHistory?.add(
+                ChatMessage.Notice("⚛️ Atomik Yama İşlemi geri alındı (${res.stage})", res.rootCauseDigest, isError = true),
+            )
+            throw com.suarez.coder.tools.ToolException(
+                "Atomik Yama İşlemi (${res.stage}) başarısız oldu" +
+                    (if (res.rolledBack) " ve çalışma ağacı geri alındı" else "") +
+                    ":\n${res.rootCauseDigest}",
+            )
+        }
+    }
+
+    /** Harness v5 #9: >=4 dosya veya çekirdek dosyalarda farklı model ailesiyle kör diff denetimi. */
+    internal suspend fun crossModelDiffVerify(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
+        if (!settings.selfReview || agent.isEvolutionSession || changes.isEmpty()) return
+        val touched = changes.map { it.first }
+        if (!com.suarez.coder.mesh.CrossModelDiffVerifier.shouldTrigger(touched)) return
+        val key = ("blind|" + changes.joinToString("|") { "${it.first}:${it.third.hashCode()}" }).hashCode()
+        if (!reviewedOnce.add(key)) return
+
+        val writer = agent.editorRef()
+        val candidates = (agent.freeCandidates() + agent.escalationChain() + listOfNotNull(agent.escalationRef(), agent.architectRef()))
+            .distinctBy { it.key }
+            .filter { settings.keyFor(it.provider).isNotBlank() }
+        val reviewer = com.suarez.coder.mesh.CrossModelDiffVerifier.pickReviewerRef(writer, candidates) ?: return
+
+        val packet = com.suarez.coder.mesh.HandoffPacket(
+            taskId = "diff-$repo@$branch",
+            goalSummary = agent.activeUserGoal.ifBlank { "Commit diff denetimi" },
+            targetFiles = touched.take(6).map { com.suarez.coder.mesh.TargetRange(it, 1, 120) },
+        )
+        val prompt = com.suarez.coder.mesh.CrossModelDiffVerifier.buildBlindAuditPrompt(packet, SelfReview.view(changes))
+        val history = agent.liveHistory ?: ArrayList()
+        agent.liveUi?.status("Çapraz-model kör diff denetimi (${reviewer.model})")
+        val reply = try {
+            agent.callModel(history, listOf(ChatMessage.User(prompt)), reviewer, "reviewer",
+                "Yalnızca diff ve HandoffPacket inceleyen bağımsız denetçisin.", emptyList(), Agent.NoUi,
+                useCache = false, maxOut = 320, thinking = "low")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        } finally {
+            agent.liveUi?.status(null)
+        }
+        val verdict = com.suarez.coder.mesh.CrossModelDiffVerifier.parseVerdict(reviewer.key, reply.text)
+        if (verdict.blocked) {
+            agent.liveHistory?.add(ChatMessage.Notice("🛡️ Çapraz-Model Kör Denetim (${reviewer.model}) durdurdu", verdict.findings.joinToString("\n"), isError = true))
+            throw com.suarez.coder.tools.ToolException(verdict.fixPrompt)
+        }
+    }
+
     /** Evolution v2: executes $0 deterministic compiled guards synthesized from failure genomes & lessons. */
     internal suspend fun compiledGuards(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (!settings.evoV2Enabled || !settings.compiledGuardsEnabled || agent.isEvolutionSession) return

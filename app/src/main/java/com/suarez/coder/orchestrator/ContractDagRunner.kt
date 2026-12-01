@@ -18,6 +18,7 @@ import java.util.Collections
 class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         val architectId = agent.architectRef().key
+        val mergeArbitrator = com.suarez.coder.mesh.ParallelMergeArbitrator()
         val orch = ContractDagOrchestrator(architectId, settings.orchMaxParallel.coerceIn(1, 3)).also {
             it.cacheTracker = agent.cacheTtl
             it.cacheProvider = agent.cacheProviderKey()
@@ -36,11 +37,14 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         val run = try {
             agent.budgetDeferred = true
             orch.execute(nodes, worker = { node, locked ->
-                editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts)
+                editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
             }, validate = { tx ->
                 val local = tx.edits().flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
                 val gate = PreFlightValidator.signatureGate(agent.tools.dependencyGraph, tx)
-                local + if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()
+                val sym = agent.tools.symbolContractGuard.check(tx.edits().map { Triple(it.path, it.before, it.after) })
+                local +
+                    (if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()) +
+                    (if (sym.blocked) listOf(sym.summary()) else emptyList())
             })
         } finally {
             agent.budgetDeferred = false
@@ -121,11 +125,19 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         architectId: String,
         nodeLocals: MutableMap<String, MutableList<ChatMessage>>,
         nodeCosts: MutableMap<String, Double>,
+        mergeArbitrator: com.suarez.coder.mesh.ParallelMergeArbitrator,
     ): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
+        val acquiredLocks = task.ownedFiles.map { path -> path to mergeArbitrator.acquire(node.id, path) }
+        val conflictOwner = acquiredLocks.firstOrNull { !it.second }?.first
+        if (conflictOwner != null) {
+            mergeArbitrator.releaseOwner(node.id)
+            return NodeResult.Fail("Paralel dosya sahipliği çakışması: $conflictOwner", conflict = true)
+        }
         val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
         var lastError = ""
+        val failedHypotheses = ArrayList<String>()
         val nodeMsgs = nodeLocals.getOrPut(node.id) { Collections.synchronizedList(ArrayList()) }
         val wtId = if (agent.tools.vpsSelected()) {
             "dag-" + node.id.replace(Regex("[^A-Za-z0-9_.-]"), "-").take(20)
@@ -139,13 +151,28 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             val originals = HashMap<String, String?>()
             val state = HashMap<String, String?>()
             val handoffs = ArrayList<String>()
+            val basePacket = com.suarez.coder.mesh.HandoffPacket(
+                taskId = node.id,
+                goalSummary = "${task.title}: ${task.description}".take(240),
+                targetFiles = task.ownedFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 120) },
+                failedHypotheses = failedHypotheses.toList(),
+                rootCauseDigest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError),
+                acceptanceChecks = task.acceptance.filter { it.isNotBlank() },
+            )
+            val bundledPacket = runCatching {
+                agent.callGraphBundler.bundle(basePacket, focusSymbols = task.ownedFiles.map { it.substringAfterLast('/').substringBefore('.') })
+            }.getOrDefault(basePacket)
+            handoffs += bundledPacket.toCompactPrompt()
             if (attempt == 1 && lastError.isNotBlank()) {
-                handoffs += "Önceki deneme hatası (doğrudan düzelt ve tekrar uygula): ${lastError.take(1_500)}"
+                handoffs += "Kök-neden özeti (doğrudan düzelt ve tekrar uygula): ${com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError)}"
             } else if (attempt >= 2 && lastError.isNotBlank()) {
-                val guidance = consultLockedArchitect(local, ui, plan, task, lastError)
-                handoffs += "Önceki deneme hatası: ${lastError.take(1_000)}"
+                val consult = runCatching {
+                    agent.microConsultChannel.requestSurgicalGuidance(architectId, bundledPacket, emptyMap())
+                }.getOrNull()
+                val guidance = consult?.guidance?.ifBlank { consultLockedArchitect(local, ui, plan, task, lastError) }
+                    ?: consultLockedArchitect(local, ui, plan, task, lastError)
                 if (guidance.isNotBlank()) {
-                    handoffs += "Kilitli Mimar ($architectId) çözümü:\n${guidance.take(2_000)}"
+                    handoffs += "Kilitli Mimar ($architectId) MicroConsult çözümü:\n${guidance.take(1_600)}"
                 }
             }
             val edited = try {
@@ -154,6 +181,7 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
                 throw e
             } catch (e: Exception) {
                 val msg = e.message ?: "alt görev hatası"
+                failedHypotheses += msg.take(120)
                 nodeMsgs.addAll(local)
                 val c = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
                 synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + c }
@@ -167,13 +195,18 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + attemptCost }
             if (!edited.ok) {
                 lastError = edited.text.take(600)
+                failedHypotheses += lastError.take(120)
                 if (attempt < maxRetries && stopReason(local) == null) continue
                 return NodeResult.Fail(lastError.take(300))
             }
             val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
             val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
             val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
-            if (preflightErrors.isEmpty()) {
+            val atomicTx = com.suarez.coder.mesh.AtomicPatchTransaction(
+                checkpoints = agent.speculativeStack,
+                symbolGuard = agent.tools.symbolContractGuard,
+            ).execute(edits.map { Triple(it.path, it.before, it.after) })
+            if (preflightErrors.isEmpty() && atomicTx.committed) {
                 val diag = if (wtId != null) {
                     runCatching {
                         agent.tools.checkDiagnosticsOnVps(
@@ -189,13 +222,17 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
                 }
                 lastError = "VPS worktree doğrulaması (${diag.tool}): ${diag.summary.take(500)}"
             } else {
-                lastError = preflightErrors.joinToString("; ").take(600)
+                lastError = if (!atomicTx.committed) {
+                    "Atomik Yama (${atomicTx.stage}): ${atomicTx.rootCauseDigest}"
+                } else preflightErrors.joinToString("; ").take(600)
             }
+            failedHypotheses += lastError.take(120)
             if (attempt < maxRetries && stopReason(local) == null) continue
             return NodeResult.Fail(lastError.take(300))
         }
         return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
         } finally {
+            mergeArbitrator.releaseOwner(node.id)
             if (wtId != null) {
                 withContext(NonCancellable) { runCatching { agent.tools.hotBackend().removeWorktree(wtId) } }
             }

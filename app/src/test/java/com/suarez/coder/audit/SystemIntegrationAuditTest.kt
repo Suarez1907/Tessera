@@ -384,4 +384,36 @@ class SystemIntegrationAuditTest {
         assertEquals("anthropic/claude-opus-5-5", architectSeen)
         assertEquals("anthropic/claude-opus-5-5", res.lockedArchitectModelId)
     }
+
+    @Test
+    fun harnessV5MeshClassesAreWiredIntoLiveProductionPathsWithoutOrphans() {
+        val root = java.io.File(System.getProperty("user.dir") ?: ".").let {
+            if (it.name == "app") java.io.File(it, "src/main/java/com/suarez/coder") else java.io.File(it, "app/src/main/java/com/suarez/coder")
+        }
+        val mainActivity = java.io.File(root, "MainActivity.kt").readText()
+        assertTrue(mainActivity.contains("WindowInsets(0, 0, 0, 0)"))
+        assertTrue(mainActivity.contains("consumeWindowInsets(WindowInsets.navigationBars)"))
+
+        val agentKt = java.io.File(root, "agent/Agent.kt").readText()
+        val commitGuardsKt = java.io.File(root, "agent/CommitGuards.kt").readText()
+        val ladderKt = java.io.File(root, "repair/SelfHealingLadder.kt").readText()
+        val toolRegistryKt = java.io.File(root, "tools/ToolRegistry.kt").readText()
+        val backendKt = java.io.File(root, "execution/ExecutionBackend.kt").readText()
+        val dagRunnerKt = java.io.File(root, "orchestrator/ContractDagRunner.kt").readText()
+        val botPoolKt = java.io.File(root, "bots/BotRunnerPool.kt").readText()
+        val cockpitKt = java.io.File(root, "ui/CockpitScreen.kt").readText()
+
+        assertTrue(dagRunnerKt.contains("HandoffPacket") && botPoolKt.contains("HandoffPacket"))
+        assertTrue(agentKt.contains("CallGraphContextBundler") && dagRunnerKt.contains("callGraphBundler"))
+        assertTrue(ladderKt.contains("TIER_2_5_MICRO_CONSULT") && agentKt.contains("microConsultChannel"))
+        assertTrue(toolRegistryKt.contains("SymbolContractGuard") && commitGuardsKt.contains("symbolContract"))
+        assertTrue(dagRunnerKt.contains("ParallelMergeArbitrator") && botPoolKt.contains("ParallelMergeArbitrator"))
+        assertTrue(commitGuardsKt.contains("AtomicPatchTransaction") && backendKt.contains("suspend fun fastCompile"))
+        assertTrue(agentKt.contains("ConfidenceGatedRouter"))
+        assertTrue(toolRegistryKt.contains("SmartToolOutputCompressor") && agentKt.contains("FailureRootCauseExtractor"))
+        assertTrue(commitGuardsKt.contains("CrossModelDiffVerifier"))
+        assertTrue(agentKt.contains("RunwayCostCircuitBreaker") && botPoolKt.contains("RunwayCostCircuitBreaker"))
+        assertTrue(agentKt.contains("PostMortemLessonExtractor"))
+        assertTrue(agentKt.contains("DeterministicTrajectoryRecorder") && cockpitKt.contains("harnessTelemetry"))
+    }
 }

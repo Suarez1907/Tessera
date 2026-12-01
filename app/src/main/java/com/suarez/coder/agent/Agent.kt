@@ -144,13 +144,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.preCommit = { repo, branch, changes ->
             guards.supplyChain(repo, branch, changes) // no model call: cheapest first
             guards.differentialVerify(changes)
+            guards.symbolContract(changes)
             guards.testIntegrity(changes)
             guards.impactRadius(changes)
             guards.architecturalImmunity(changes)
             guards.compiledGuards(repo, branch, changes)
+            guards.atomicPatch(repo, branch, changes)
+            guards.crossModelDiffVerify(repo, branch, changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
             guards.proofGate(repo, branch, changes)
+            changes.forEach { (p, _, a) -> if (a != null) runCompletedFiles += p }
         }
         tools.beforeWrite = { repo, branch ->
             guards.checkpoint(repo, branch)
@@ -214,6 +218,43 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     val fixMemory: FixMemory? = filesDir?.let { FixMemory(java.io.File(it, "fixes.json")) }
     /** CI ders defteri: aynı hata tekrar gelince sınıf + çözüm ipucu (null depolama yoksa). */
     val ciKnowledge: com.suarez.coder.ci.CiKnowledgeBase? = filesDir?.let { com.suarez.coder.ci.CiKnowledgeBase(java.io.File(it, "ci-lessons.json")) }
+
+    /** Harness v5: 1-hop çağrı grafiği bağlam paketleyicisi, Tier-2.5 MicroConsult ve telemetri kayıtçısı. */
+    internal val callGraphBundler by lazy { com.suarez.coder.mesh.CallGraphContextBundler(tools.dependencyGraph, tools.symbolIndex) }
+    internal val trajectoryRecorder: com.suarez.coder.mesh.DeterministicTrajectoryRecorder? =
+        filesDir?.let { com.suarez.coder.mesh.DeterministicTrajectoryRecorder(java.io.File(it, "trajectories.jsonl")) }
+    internal val microConsultChannel by lazy {
+        com.suarez.coder.mesh.MicroConsultChannel { lockedId, surgicalPrompt ->
+            val ref = ModelRef.parse(lockedId) ?: architectRef()
+            val scratch = ArrayList<ChatMessage>()
+            val reply = callModel(
+                history = liveHistory ?: ArrayList(),
+                messages = scratch + ChatMessage.User(surgicalPrompt),
+                ref = ref,
+                role = "architect",
+                system = "Kilitli Mimar (Tier-2.5 MicroConsult): yalnızca kesin imza/düzeltme yönlendirmesi ver (<=250 token).",
+                toolSpecs = emptyList(),
+                ui = liveUi ?: NoUi,
+                useCache = false,
+                maxOut = 320,
+                thinking = "high",
+            )
+            runMicroConsultUsed = true
+            val cost = scratch.filterIsInstance<ChatMessage.UsageRecord>().sumOf { costOf(it) }
+            com.suarez.coder.mesh.MicroConsultChannel.ConsultResult(
+                resolved = reply.text.isNotBlank(),
+                guidance = reply.text,
+                lockedArchitectId = lockedId,
+                promptChars = surgicalPrompt.length,
+                costUsd = cost,
+            )
+        }
+    }
+    internal var runRiskScore = 0
+    internal var runMicroConsultUsed = false
+    internal var runCostBreakerTripped = false
+    internal val runCompletedFiles = LinkedHashSet<String>()
+    internal val runFailedDigests = ArrayList<String>()
 
     /** True when [ref] is a free model (`:free` tag or $0 input/output price). */
     fun isFreeModel(ref: ModelRef): Boolean = Pricing.isFreeModel(ref.model, price(ref.model))
@@ -1239,6 +1280,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         tools.resetDiscoveredGroups()
         steerQueue.clear()
         runCompletedSteps.clear()
+        runRiskScore = 0
+        runMicroConsultUsed = false
+        runCostBreakerTripped = false
+        runCompletedFiles.clear()
+        runFailedDigests.clear()
+        val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
@@ -1383,6 +1430,30 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 } else history.add(requestIndex + 1, ChatMessage.ContextBlock(ruleText, "proje kuralları"))
             }
             // Learned model choice for this run (the user's pool; otherwise their fixed models).
+            val assessedRisk = com.suarez.coder.mesh.ConfidenceGatedRouter.assess(
+                goalText = activeUserGoal,
+                targetPaths = (autoPaths + settings.contextFiles).distinct(),
+                oscillationCount = tools.oscillation.escalations,
+                graph = tools.dependencyGraph,
+            )
+            runRiskScore = assessedRisk.score
+            if (assessedRisk.lane == com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.LOCKED_ARCHITECT_FULL &&
+                override == null &&
+                route != Route.QUESTION_ONLY &&
+                route != Route.COMPLEX_ARCHITECT
+            ) {
+                route = Route.COMPLEX_ARCHITECT
+                history += ChatMessage.Notice(
+                    "🛡️ ConfidenceGatedRouter (Risk ${assessedRisk.score}/100 → Kilitli Mimar)",
+                    assessedRisk.reasons.joinToString(" · "),
+                )
+                ui.update()
+            } else if (assessedRisk.lane == com.suarez.coder.mesh.ConfidenceGatedRouter.Lane.MICRO_CONSULT) {
+                history += ChatMessage.Notice(
+                    "⚖️ ConfidenceGatedRouter (Risk ${assessedRisk.score}/100 · MicroConsult hazır)",
+                    assessedRisk.reasons.joinToString(" · ").ifBlank { null },
+                )
+            }
             lastRoute = (route ?: if (settings.architectMode) Route.COMPLEX_ARCHITECT else Route.SIMPLE_EDIT).name
             lastCtx = null; lastProp = null
             val ctx = if (modelPicker != null && settings.contextualRouting) routeContext(maxOf(autoPaths.size, settings.contextFiles.size)) else null
@@ -1419,9 +1490,39 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             warm?.cancel()
             if (!isEvolutionSession) {
                 successfulTurnCount++
+                val ciGreen = runCompletedSteps.any { it.contains("CI geçti") }
+                if (ciGreen && runFailedDigests.isNotEmpty()) {
+                    val lastDigest = runFailedDigests.last()
+                    runCatching {
+                        com.suarez.coder.mesh.PostMortemLessonExtractor.recordIfResolved(
+                            store = memoryStore,
+                            repoKey = tools.activeRepo(),
+                            tierTag = if (runMicroConsultUsed) "MicroConsult" else "AgentLoop",
+                            errorDigest = lastDigest,
+                            fixSummary = runCompletedSteps.lastOrNull() ?: "CI geçti",
+                            relatedFiles = runCompletedFiles.toList(),
+                        )
+                    }
+                }
+                val usedModels = history.drop(start).filterIsInstance<ChatMessage.UsageRecord>().map { it.model }.distinct()
+                val runDeltaCost = (sessionCost(history) - runStartCostUsd).coerceAtLeast(0.0)
+                runCatching {
+                    trajectoryRecorder?.record(
+                        com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TrajectoryEntry(
+                            taskId = "run-${System.currentTimeMillis()}",
+                            repo = tools.activeRepo(),
+                            modelChain = usedModels,
+                            riskScore = runRiskScore,
+                            microConsultUsed = runMicroConsultUsed,
+                            costBreakerTripped = runCostBreakerTripped,
+                            firstPassGreen = ciGreen && runFailedDigests.isEmpty(),
+                            costUsd = runDeltaCost,
+                        ),
+                    )
+                }
                 val nudge = com.suarez.coder.skills.ProactiveSkillNudger.evaluateTurn(
                     totalSuccessfulTurns = successfulTurnCount,
-                    resolvedCriticalFailure = runCompletedSteps.any { it.contains("CI geçti") },
+                    resolvedCriticalFailure = ciGreen,
                     requestSummary = activeUserGoal,
                 )
                 if (nudge.shouldSuggest) {
@@ -1791,6 +1892,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         var swappedImplementer = false
         watchdogProse = !readOnly && role in setOf("agent", "editor", "escalation")
         val ci = CiController.CiState()
+        val runwayBreaker = com.suarez.coder.mesh.RunwayCostCircuitBreaker(budgetUsd = settings.budgetUsd)
+        val loopStartCostUsd = sessionCost(history)
+        var loopPassingTests = 0
+        var loopResolvedErrors = 0
         // Yetki kurtarma: yazma niyetli görevde salt okunur yanıt gelirse oturumu bir kez READ_WRITE'a yükselt.
         var ro = readOnly
         var specs = toolSpecs
@@ -1954,6 +2059,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                             }
                         }
                     } else {
+                        loopPassingTests++
                         runCompletedSteps += "CI geçti"
                     }
                     if (next == null) {
@@ -1981,7 +2087,41 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     ui.update()
                     return null
                 }
+                val wasFailing = consecutiveFailures > 0
                 consecutiveFailures = if (result.isError && !rejected) consecutiveFailures + 1 else 0
+                if (wasFailing && consecutiveFailures == 0) loopResolvedErrors++
+                if (result.isError && !rejected) {
+                    val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(result.content)
+                    if (digest.isNotBlank()) runFailedDigests += digest
+                }
+                val breakerDecision = runwayBreaker.observeTurn(
+                    newPassingTests = loopPassingTests,
+                    resolvedErrors = loopResolvedErrors,
+                    newlyCompletedFiles = runCompletedFiles,
+                    spentUsd = (sessionCost(history) - loopStartCostUsd).coerceAtLeast(0.0),
+                )
+                if (breakerDecision.tripped && !isEvolutionSession) {
+                    runCostBreakerTripped = true
+                    val handoffToArchitect = if (unattended) {
+                        true
+                    } else {
+                        ui.confirm(
+                            "⚡ Maliyet Sigortası",
+                            "${breakerDecision.summary}\n\nKilitli Mimara (${architectRef().model}) devredilsin mi?",
+                            "Kilitli Mimara Devret",
+                            "Durdur",
+                        )
+                    }
+                    if (!handoffToArchitect) {
+                        calls.drop(i + 1).forEach { history += ChatMessage.ToolResult(it.id, it.name, "İptal edildi: maliyet sigortası.", true) }
+                        history += ChatMessage.Notice("🛑 Maliyet sigortası: kullanıcı durdurdu.", breakerDecision.summary)
+                        return null
+                    }
+                    cur = architectRef()
+                    think = architectThinking()
+                    history += ChatMessage.Notice("⚡ Maliyet sigortası: Kilitli Mimara (${cur.model}) devredildi", breakerDecision.summary)
+                    ui.update()
+                }
                 if (consecutiveFailures >= 2) raiseThinking("üst üste hata")
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && !isEvolutionSession) {
                     // Önce SelfHealingLadder ile kademeli onarım + gerekirse Kilitli Mimar devralması (EscalationPacket + high-think)
@@ -2325,12 +2465,23 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui: AgentUi = liveUi ?: NoUi,
     ): com.suarez.coder.repair.SelfHealingLadder.HealingResult {
         val arch = architectRef()
+        val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(errorLog)
+        val rawPacket = com.suarez.coder.mesh.HandoffPacket(
+            taskId = "heal-${errorLog.hashCode().toUInt()}",
+            goalSummary = activeUserGoal.ifBlank { "Otonom onarım" },
+            targetFiles = files.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+            rootCauseDigest = digest,
+        )
+        val enrichedPacket = runCatching {
+            callGraphBundler.bundle(rawPacket, focusSymbols = files.keys.map { it.substringAfterLast('/').substringBefore('.') })
+        }.getOrDefault(rawPacket)
         val ladder = com.suarez.coder.repair.SelfHealingLadder(
+            microConsultChannel = microConsultChannel,
             tier3LockedArchitect = { lockedId, err, targetFiles ->
                 val lockedRef = ModelRef.parse(lockedId) ?: arch
                 val packet = buildString {
                     appendLine("[ESCALATION PACKET]")
-                    appendLine("Asıl Hedef: ${activeUserGoal.ifBlank { "-" }}")
+                    appendLine(enrichedPacket.toCompactPrompt(maxChars = 1_600))
                     appendLine("Hata / Stderr:\n${err.take(2_500)}")
                     if (targetFiles.isNotEmpty()) {
                         appendLine("Dosyalar:")
@@ -2365,7 +2516,21 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val repo = tools.activeRepo()
         val branch = context.ref ?: settings.defaultBranch
         val invariants = runCatching { guards.invariantsForRepo(repo, branch) }.getOrDefault(emptyList())
-        return ladder.heal(errorLog, files, lockedArchitectModelId = arch.key, invariants = invariants)
+        return ladder.heal(errorLog, files, lockedArchitectModelId = arch.key, invariants = invariants, handoffPacket = enrichedPacket).also { res ->
+            if (res.tier == com.suarez.coder.repair.SelfHealingLadder.Tier.TIER_2_5_MICRO_CONSULT) {
+                runMicroConsultUsed = true
+            }
+            if (res.resolved) {
+                com.suarez.coder.mesh.PostMortemLessonExtractor.recordIfResolved(
+                    store = memoryStore,
+                    repoKey = repo,
+                    tierTag = res.tier.label,
+                    errorDigest = digest,
+                    fixSummary = res.summary,
+                    relatedFiles = files.keys.take(4).toList(),
+                )
+            }
+        }
     }
 
     /** Sends a tiny request to a model and reports latency or the error, to diagnose hangs and wrong settings. */

@@ -303,4 +303,46 @@ object MemoryInjector {
         if (kept.isEmpty()) return ""
         return (listOf(HEADER) + kept).joinToString("\n")
     }
+
+    /**
+     * Kendi kendini iyileştiren ders kaydı: mükerrer ve kapasite tavanını aşmayan tek satırlık
+     * soyut kuralları [HybridMemoryStore] içine işler (Turn-0 hatırlamasında doğrudan görünür).
+     */
+    fun recordLesson(
+        store: HybridMemoryStore,
+        repoKey: String,
+        title: String,
+        summary: String,
+        relatedFiles: List<String> = emptyList(),
+        maxActivePerRepo: Int = 40,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val cleanRepo = repoKey.trim()
+        val cleanTitle = MemoryEntry.clampSummary(title).take(90)
+        val cleanSummary = MemoryEntry.clampSummary(summary)
+        if (cleanRepo.isBlank() || cleanTitle.isBlank() || cleanSummary.isBlank()) return false
+
+        val existing = store.entries(cleanRepo).filter { it.status == MemoryStatus.ACTIVE }
+        val normNew = cleanSummary.lowercase().replace(Regex("[^a-z0-9çğıöşü ]"), " ").trim()
+        if (existing.any { it.summary.lowercase().replace(Regex("[^a-z0-9çğıöşü ]"), " ").trim() == normNew }) {
+            return false
+        }
+        if (existing.size >= maxActivePerRepo && existing.none { it.title.equals(cleanTitle, ignoreCase = true) }) {
+            return false
+        }
+        store.upsertWithSupersede(
+            MemoryEntry(
+                id = "",
+                repoKey = cleanRepo,
+                kind = MemoryKind.BUG_TRAP_ROOT_CAUSE,
+                title = cleanTitle,
+                summary = cleanSummary,
+                relatedFiles = relatedFiles.distinct().take(6),
+                tags = listOf("post-mortem", "harness-v5"),
+                confidence = 0.85,
+                createdAt = now,
+            ),
+        )
+        return true
+    }
 }

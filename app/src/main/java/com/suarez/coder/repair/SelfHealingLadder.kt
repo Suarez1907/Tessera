@@ -21,12 +21,14 @@ class SelfHealingLadder(
     private val tier1FreeRepair: (suspend (errorLog: String, files: Map<String, String>) -> Map<String, String>?)? = null,
     private val tier2PaidImplementer: (suspend (errorLog: String, files: Map<String, String>) -> Pair<Map<String, String>?, Double>)? = null,
     private val tier3LockedArchitect: (suspend (lockedArchitectId: String, errorLog: String, files: Map<String, String>) -> Pair<Map<String, String>?, Double>)? = null,
+    private val microConsultChannel: com.suarez.coder.mesh.MicroConsultChannel? = null,
 ) {
 
     enum class Tier(val index: Int, val label: String, val zeroCost: Boolean) {
         TIER_0_DETERMINISTIC(0, "Kademe 0 ($0.00)", true),
         TIER_1_FREE_QUOTA(1, "Kademe 1 ($0.00)", true),
         TIER_2_PAID_IMPLEMENTER(2, "Kademe 2 (Uygulayıcı)", false),
+        TIER_2_5_MICRO_CONSULT(25, "Kademe 2.5 (MicroConsult)", false),
         TIER_3_LOCKED_ARCHITECT(3, "Kademe 3 (Kilitli Mimar)", false),
         UNRESOLVED(-1, "Çözülemedi", false),
     }
@@ -52,6 +54,7 @@ class SelfHealingLadder(
         invariants: List<InvariantMiner.Invariant> = emptyList(),
         oscillationDetected: Boolean = false,
         verifyFix: (StagedTransaction) -> Boolean = { it.edits().isNotEmpty() },
+        handoffPacket: com.suarez.coder.mesh.HandoffPacket? = null,
     ): HealingResult {
         var llmCalls = 0
         var totalCost = 0.0
@@ -106,6 +109,33 @@ class SelfHealingLadder(
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
                     return HealingResult(true, Tier.TIER_2_PAID_IMPLEMENTER, tx, llmCalls, totalCost, lockedArchitectModelId, "Uygulayıcı modeli ile çözüldü")
+                }
+            }
+        }
+
+        // Tier 2.5 (MicroConsult): Kilitli Mimardan ~250 token cerrahi yönlendirme alıp ucuz uygulayıcıya tamamlama
+        val mc = microConsultChannel
+        if (!oscillationDetected && mc != null && t2 != null && lockedArchitectModelId.isNotBlank()) {
+            val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(errorLog)
+            val basePacket = (handoffPacket ?: com.suarez.coder.mesh.HandoffPacket(
+                taskId = "heal-${errorLog.hashCode().toUInt()}",
+                goalSummary = "Kademe 2 sonrası derleme/test onarımı",
+                targetFiles = files.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+                rootCauseDigest = digest,
+            )).let { if (it.rootCauseDigest.isBlank()) it.copy(rootCauseDigest = digest) else it }
+            val consult = runCatching {
+                mc.requestSurgicalGuidance(lockedArchitectModelId, basePacket, files)
+            }.getOrNull()
+            if (consult != null && consult.guidance.isNotBlank()) {
+                llmCalls += 2
+                totalCost += consult.costUsd.coerceAtLeast(0.0)
+                val guidedError = "$errorLog\n\n[Tier-2.5 MicroConsult ($lockedArchitectModelId)]\n${consult.guidance}"
+                val (cand, cost) = runCatching { t2.invoke(guidedError, files) }.getOrDefault(null to 0.0)
+                totalCost += cost.coerceAtLeast(0.0)
+                if (cand != null) {
+                    validateTx(cand)?.let { tx ->
+                        return HealingResult(true, Tier.TIER_2_5_MICRO_CONSULT, tx, llmCalls, totalCost, lockedArchitectModelId, "Kademe 2.5 MicroConsult ($lockedArchitectModelId) yönlendirmesiyle uygulayıcı çözdü")
+                    }
                 }
             }
         }

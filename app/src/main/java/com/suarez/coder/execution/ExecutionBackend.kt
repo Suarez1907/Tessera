@@ -176,6 +176,26 @@ class HotSandboxBackend(
         return longRemote("/v1/jobs", obj.toString(), JOB_TIMEOUT_MS)
     }
 
+    /** Atomik yama işlemi sonrası VPS'te hızlı tip/derleme kontrolü çalıştırır. */
+    suspend fun fastCompile(
+        repo: String,
+        branch: String,
+        files: Map<String, String>,
+        worktreeId: String? = null,
+    ): ExecResult? {
+        val paths = files.keys
+        val cmd = when {
+            paths.any { it.endsWith(".kt") || it.endsWith(".kts") || it.endsWith(".java") } ->
+                "./gradlew :app:compileDebugKotlin --no-daemon -q"
+            paths.any { it.endsWith(".py") } ->
+                "python3 -m py_compile " + paths.filter { it.endsWith(".py") }.joinToString(" ")
+            paths.any { it.endsWith(".ts") || it.endsWith(".tsx") } ->
+                "npx tsc --noEmit"
+            else -> "./gradlew :app:compileDebugKotlin --no-daemon -q"
+        }
+        return runQuickCheck(repo, branch, cmd, files, worktreeId)
+    }
+
     data class DiagnosticItem(
         val path: String,
         val line: Int,

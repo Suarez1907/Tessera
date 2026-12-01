@@ -233,6 +233,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var providerBalances by mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList())
         private set
+    var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
+        private set
     var preview by mutableStateOf<String?>(null)
         private set
     /** What the agent is waiting for and since when (for the live timer). */
@@ -998,6 +1000,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             vpsTelemetry = t
             onResult(t)
+        }
+    }
+
+    /** Harness v5: okunmuş yörünge telemetrisini Dispatchers.IO üzerinde Kokpit'e yükler. */
+    fun loadHarnessTelemetry(
+        onResult: ((com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                agent.trajectoryRecorder?.readSummary(limit = 200)
+                    ?: com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary(0, 0, 0, 0.0, 0, 0)
+            }
+            harnessTelemetry = summary
+            onResult?.invoke(summary)
         }
     }
 
