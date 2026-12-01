@@ -35,6 +35,8 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
     class StallException(message: String) : Exception(message)
 
     companion object {
+        /** Google's official pass-through for a functionCall whose thought signature never came from Gemini. */
+        internal const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
         /** Models that rejected our thinkingConfig; we stop sending it to them. */
         private val noThinkingConfig = HashSet<String>()
 
@@ -401,6 +403,7 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
                         parts.put(p)
                     }
                     if (parts.length() == 0) parts.put(JSONObject().put("text", " "))
+                    stampMissingThoughtSignature(parts)
                     contents.put(JSONObject().put("role", "model").put("parts", parts))
                 }
                 is ChatMessage.ToolResult -> {
@@ -428,6 +431,21 @@ class GeminiClient(private val apiKey: String, override val model: String) : Llm
         }
         flush()
         return contents
+    }
+
+    /**
+     * Cross-provider history: turns produced by qwen4-max, DeepSeek, NVIDIA NIM or Claude (or turns whose signature
+     * was lost) carry no Gemini `thoughtSignature`. Gemini then rejects the whole request, so the first functionCall
+     * part of such a turn gets Google's official pass-through value. Valid signatures stay untouched; parallel sibling
+     * calls and functionResponse parts never get the marker.
+     */
+    private fun stampMissingThoughtSignature(parts: JSONArray) {
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (!part.has("functionCall")) continue
+            if (part.optString("thoughtSignature").isBlank()) part.put("thoughtSignature", SKIP_THOUGHT_SIGNATURE)
+            return
+        }
     }
 
     private fun parse(json: JSONObject): ChatMessage.Assistant {

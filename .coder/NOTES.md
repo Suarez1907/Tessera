@@ -2,7 +2,7 @@
 ## Proje kuralları
 - [*] AGSL shaders in `ui/shader/` must use `half4 main(float2 fragCoord)` with `uniform float2 iResolution` and `uniform shader content` + `content.eval(...)` syntax
 - [*] Android 13+ (API 33+) is required for `RuntimeShader` + `RenderEffect`; no Filament or native libraries allowed
+- [*] LiteRT-LM SDK entegrasyonu için `app/build.gradle.kts`'e `implementation("com.google.ai.litert:litert-lm:1.0.0")` ve `AndroidManifest.xml`'e `<uses-feature android:name="android.hardware.npu" android:required="false"/>` 
+- [*] MediaTek MT6993 NPU desteği için `LiteRtEmbeddingEngine.kt`'de `MediaTekNpuDelegate` kullanımı ve `OnDeviceEmbeddingManager.kt`'de model yolu `.litertlm` uzantılı olmalı
+- [*] SEARCH/REPLACE yamalarında dosya yolu SEARCH satırının hemen üstünde olmalı (örn. `app/build.gradle.kts` satırı SEARCH'ten önce)
 <!-- /coder-scoped-rules -->
-
-## AGSL Sapphire Studio
-AGSL Sapphire Studio: ui/shader (5 shader, RuntimeShader runCatching + Brush fallback, SDK>=33), ShaderTelemetryState/ClockPolicy (0 FPS kilidi: IDLE/powerSave/animatorScale==0), Settings.agslQualityMode kalıcılığı, ui/theme/SapphireTheme (OLED palet + SapphireMotion). Filament/native bağımlılık YOK, APK +0 MB.
