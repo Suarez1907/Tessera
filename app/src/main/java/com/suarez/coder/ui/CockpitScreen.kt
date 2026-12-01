@@ -103,6 +103,7 @@ fun CockpitScreen(
             balances = list
             balLoading = false
         }
+        vm.loadHarnessTelemetry()
     }
 
     val scrollOffset by remember {
@@ -208,6 +209,38 @@ fun CockpitScreen(
                             }
                         },
                     )
+                }
+
+                item(key = "cockpit-harness-mesh") {
+                    val mesh = vm.harnessTelemetry
+                    Surface(
+                        shape = SapphireShapes.CardShape,
+                        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.30f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(SapphireShapes.CardShape)
+                            .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it },
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Harness v5 — Atomik Mesh Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            val totalRuns = mesh?.totalRuns ?: 0
+                            val greenPct = mesh?.firstPassGreenPercent ?: 0
+                            val avgUsd = mesh?.avgCostUsd ?: 0.0
+                            val mcSaves = mesh?.microConsultSaves ?: 0
+                            val breakers = mesh?.circuitBreaks ?: 0
+                            Text(
+                                "Toplam Görev: $totalRuns · İlk Seferde Yeşil: %$greenPct · Ort. Maliyet: $${"%.4f".format(avgUsd)}",
+                                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                                color = SapphirePalette.SapphireAccent,
+                            )
+                            Text(
+                                "Tier-2.5 MicroConsult Kurtarma: $mcSaves · Maliyet Sigortası: $breakers · Sembol İndeksi: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
+                                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                                color = coder.muted,
+                            )
+                        }
+                    }
                 }
 
                 item(key = "cockpit-agsl") {

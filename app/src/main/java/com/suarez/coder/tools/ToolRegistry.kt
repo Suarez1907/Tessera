@@ -443,6 +443,7 @@ class ToolRegistry(private val settings: Settings) {
     /** Local import/call graph. Signature checks read it; they do not call a model. */
     val dependencyGraph = com.suarez.coder.context.RepoDependencyGraph()
     val symbolIndex = com.suarez.coder.context.SymbolIndexer(dependencyGraph)
+    val symbolContractGuard by lazy { com.suarez.coder.mesh.SymbolContractGuard(dependencyGraph, symbolIndex) }
 
     /** Runs before a commit with (path, before, after); throws ToolException to block it (self-review). */
     var preCommit: (suspend (repo: String, branch: String, changes: List<Triple<String, String?, String?>>) -> Unit)? = null
@@ -741,7 +742,11 @@ class ToolRegistry(private val settings: Settings) {
                 "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "parallel_swarm") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
-        return result
+        val finalResult = if (call.name in setOf("github_read_file", "github_read_files", "github_search_code")) {
+            val focus = listOfNotNull(s("query"), s("path"), s("symbol"))
+            com.suarez.coder.mesh.SmartToolOutputCompressor.compressIfLarge(call.name, result, focus)
+        } else result
+        return finalResult
     }
 
     /** Satır aralığı değişimi: okunmamış dosyada engellenir, yerel kontrol bozulursa hiç yazılmaz. */

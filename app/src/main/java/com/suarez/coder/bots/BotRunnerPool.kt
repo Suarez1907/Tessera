@@ -98,6 +98,8 @@ class BotRunnerPool(
     private val architectResponder: (suspend (BotMission, BotProfile, String) -> String)? = null,
     private val worktreeProvisioner: (suspend (repo: String, branch: String, worktreeId: String) -> Unit)? = null,
     private val worktreeCleaner: (suspend (worktreeId: String) -> Unit)? = null,
+    private val mergeArbitrator: com.suarez.coder.mesh.ParallelMergeArbitrator = com.suarez.coder.mesh.ParallelMergeArbitrator(),
+    private val trajectoryRecorder: com.suarez.coder.mesh.DeterministicTrajectoryRecorder? = null,
     private val worker: suspend (BotMission, BotProfile, MissionChat) -> Unit,
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -168,7 +170,13 @@ class BotRunnerPool(
             onMissionChanged?.invoke()
 
             val worktreeId = "bot-" + mission.missionId.replace(Regex("[^A-Za-z0-9_.-]"), "").take(16)
+            val targetFiles = boardTask?.targetFiles.orEmpty()
+            val runwayBreaker = com.suarez.coder.mesh.RunwayCostCircuitBreaker(budgetUsd = 2.0)
+            var breakerTripped = false
+            var resolvedErrors = 0
+            var passingTests = 0
             try {
+                targetFiles.forEach { p -> mergeArbitrator.acquire(safe.id, p) }
                 if (repo.isNotBlank() && worktreeProvisioner != null) {
                     runCatching { worktreeProvisioner.invoke(repo, latest.branchName, worktreeId) }
                 }
@@ -202,7 +210,31 @@ class BotRunnerPool(
 
                     val delta = chat.messages.drop(turnStart)
                     val snapshot = buildSnapshot(delta, consecutiveFailures)
+                    val prevFails = consecutiveFailures
                     consecutiveFailures = if (snapshot.ciFailed) consecutiveFailures + 1 else 0
+                    if (prevFails > 0 && consecutiveFailures == 0) resolvedErrors++
+                    if (snapshot.ciGreen) passingTests++
+
+                    val spentTurnUsd = delta.filterIsInstance<ChatMessage.UsageRecord>().sumOf { it.actualUsd ?: 0.0 }
+                    val breakerDecision = runwayBreaker.observeTurn(
+                        newPassingTests = passingTests,
+                        resolvedErrors = resolvedErrors,
+                        newlyCompletedFiles = if (snapshot.ciGreen) targetFiles else emptyList(),
+                        spentUsd = spentTurnUsd,
+                    )
+                    if (breakerDecision.tripped) {
+                        breakerTripped = true
+                        val paused = latest.copy(
+                            status = BotMissionStatus.PAUSED_FOR_USER,
+                            ownerId = null,
+                            pauseReason = breakerDecision.summary,
+                            pauseOptions = breakerDecision.actions,
+                        )
+                        queueStore.update(paused)
+                        boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                        onMissionChanged?.invoke()
+                        break
+                    }
 
                     val (nextMission, outcome) = engine.decideNextStep(
                         safe,
@@ -217,7 +249,13 @@ class BotRunnerPool(
                         is BotSupervisorEngine.SupervisorOutcome.CompleteWithReport -> {
                             queueStore.update(latest.copy(ownerId = null))
                             boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.DONE)) }
-                            mailbox?.post("supervisor", safe.id, outcome.report.summary.take(240), latest.missionId)
+                            val donePacket = com.suarez.coder.mesh.HandoffPacket(
+                                taskId = latest.missionId,
+                                goalSummary = latest.userIdea.take(200),
+                                targetFiles = targetFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+                                rootCauseDigest = outcome.report.summary.take(240),
+                            )
+                            mailbox?.post("supervisor", safe.id, donePacket.toCompactPrompt(maxChars = 600), latest.missionId)
                             onMissionChanged?.invoke()
                             break
                         }
@@ -234,16 +272,29 @@ class BotRunnerPool(
                         }
                         is BotSupervisorEngine.SupervisorOutcome.RetryWithHint -> {
                             queueStore.update(latest)
+                            val rootCause = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(outcome.ciErrorSummary)
+                            val retryPacket = com.suarez.coder.mesh.HandoffPacket(
+                                taskId = latest.missionId,
+                                goalSummary = latest.userIdea.take(200),
+                                targetFiles = targetFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+                                rootCauseDigest = rootCause,
+                            )
                             chat.append(
                                 ChatMessage.User(
-                                    "CI hatası tespit edildi; yalnızca şu hatayı düzeltip tekrar doğrula:\n${outcome.ciErrorSummary}",
+                                    retryPacket.toCompactPrompt(maxChars = 1_200),
                                     isHarnessInternal = true,
                                 ),
                             )
                             onMissionChanged?.invoke()
                         }
                         is BotSupervisorEngine.SupervisorOutcome.AskLockedArchitect -> {
-                            mailbox?.post("architect", safe.id, outcome.question, latest.missionId)
+                            val askPacket = com.suarez.coder.mesh.HandoffPacket(
+                                taskId = latest.missionId,
+                                goalSummary = latest.userIdea.take(200),
+                                targetFiles = targetFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+                                rootCauseDigest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(outcome.question),
+                            )
+                            mailbox?.post("architect", safe.id, askPacket.toCompactPrompt(maxChars = 600), latest.missionId)
                             val guidance = runCatching { architectResponder?.invoke(latest, safe, outcome.question) }.getOrNull().orEmpty().trim()
                             if (guidance.isNotBlank()) {
                                 latest = latest.copy(status = BotMissionStatus.RUNNING)
@@ -276,6 +327,21 @@ class BotRunnerPool(
                 boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
                 onMissionChanged?.invoke()
             } finally {
+                mergeArbitrator.releaseOwner(safe.id)
+                runCatching {
+                    trajectoryRecorder?.record(
+                        com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TrajectoryEntry(
+                            taskId = latest.missionId,
+                            repo = repo,
+                            modelChain = listOfNotNull(safe.supervisorModelId.takeIf { it.isNotBlank() } ?: safe.workerModelPolicy.name),
+                            riskScore = 0,
+                            microConsultUsed = false,
+                            costBreakerTripped = breakerTripped,
+                            firstPassGreen = passingTests > 0 && resolvedErrors == 0 && !breakerTripped,
+                            costUsd = 0.0,
+                        ),
+                    )
+                }
                 if (repo.isNotBlank() && worktreeCleaner != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         runCatching { worktreeCleaner.invoke(worktreeId) }
