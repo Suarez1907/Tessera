@@ -9,12 +9,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import com.suarez.coder.ui.shader.AgslQualityMode
+import com.suarez.coder.ui.shader.AuraState
+import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
+import com.suarez.coder.ui.shader.ShaderTelemetryState
+import com.suarez.coder.ui.shader.touchCaustic
+import com.suarez.coder.ui.shader.conicAura
+import com.suarez.coder.ui.shader.rememberShaderTelemetryState
+import com.suarez.coder.ui.shader.streamingTypeReveal
+import com.suarez.coder.ui.theme.SapphireMotion
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.SapphireShapes
+import com.suarez.coder.ui.theme.SapphireType
 import com.suarez.coder.apk.ApkInstaller
 import com.suarez.coder.apk.ApkLinks
 import com.suarez.coder.media.ImagePrep
@@ -186,10 +205,40 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val isDark = LocalIsDark.current
     @Suppress("UNUSED_VARIABLE") val version = vm.settingsVersion // recompose when settings change
 
-    val items by remember { derivedStateOf { buildItems(vm.messages) } }
-    val userTurnByMsg by remember {
+    val telemetry = rememberShaderTelemetryState(vm.settings)
+    LaunchedEffect(vm.settingsVersion) {
+        telemetry.qualityMode = vm.settings.agslQualityMode
+    }
+    LaunchedEffect(vm.settings.sandboxUrl) {
+        if (vm.settings.sandboxUrl.isNotBlank() && vm.vpsTelemetry == null) {
+            vm.fetchSandboxTelemetry {}
+        }
+    }
+    val activeAura = when {
+        vm.pending != null || vm.crashBanner != null -> AuraState.ALERT
+        vm.running && vm.settings.architectMode &&
+            (vm.status?.contains("Mimar", ignoreCase = true) == true || vm.agent.isEvolutionSession) -> AuraState.ARCHITECT_TAKEOVER
+        vm.running -> AuraState.STREAMING
+        else -> AuraState.IDLE
+    }
+    LaunchedEffect(activeAura) { telemetry.phase = activeAura.name }
+
+    val scrollOffset by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex * 0.14f + (listState.firstVisibleItemScrollOffset / 1800f)
+        }
+    }
+    val topScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12
+        }
+    }
+
+    val items by remember(vm.messages) { derivedStateOf { buildItems(vm.messages) } }
+    val userTurnByMsg by remember(vm.messages) {
         derivedStateOf {
             val map = java.util.IdentityHashMap<ChatMessage, Int>()
             var turn = 0
@@ -199,7 +248,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             map
         }
     }
-    val lastRoute by remember { derivedStateOf { vm.messages.lastOrNull { it is ChatMessage.RouteInfo } } }
+    val lastRoute by remember(vm.messages) { derivedStateOf { vm.messages.lastOrNull { it is ChatMessage.RouteInfo } } }
     val lastToolsKey = items.lastOrNull { it is DItem.Tools }?.key
     // APK links already shown on an assistant bubble; the tool-output card must not repeat them.
     val shownApkUrls = remember(items) {
@@ -213,6 +262,14 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (isDark) Modifier.obsidianNebula(telemetry, scrollOffset = scrollOffset, aura = activeAura)
+                else Modifier.background(MaterialTheme.colorScheme.background),
+            ),
+    ) {
     ModalNavigationDrawer(
         drawerState = drawer,
         gesturesEnabled = drawer.isOpen,
@@ -224,8 +281,18 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
         },
     ) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = { ChatTopBar(vm, onOpenSettings, onMenu = { scope.launch { drawer.open() } }, onRepo = { showProfiles = true }) },
+        containerColor = Color.Transparent,
+        topBar = {
+            ChatTopBar(
+                vm = vm,
+                telemetry = telemetry,
+                aura = activeAura,
+                scrolled = topScrolled,
+                onOpenSettings = onOpenSettings,
+                onMenu = { scope.launch { drawer.open() } },
+                onRepo = { showProfiles = true },
+            )
+        },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
             LazyColumn(
@@ -272,15 +339,39 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                 vm.activePlan?.let { plan -> item(key = "plan-${plan.id}") { PlanCard(vm, plan) } }
                 val liveStream = vm.streamingText
                 if (vm.running && !liveStream.isNullOrBlank()) {
-                    item(key = "streaming-assistant") { MarkdownText(liveStream) }
+                    item(key = "streaming-assistant") {
+                        StreamingAssistantCard(
+                            text = liveStream,
+                            aura = if (activeAura == AuraState.IDLE) AuraState.STREAMING else activeAura,
+                            qualityMode = telemetry.qualityMode,
+                        )
+                    }
                 }
                 if (vm.running) item(key = "running") { RunningRow(vm) }
             }
-            vm.preview?.let {
-                Text(it, style = Mono.tiny, color = coder.muted, maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+            vm.pending?.let { p ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    GlassApprovalCard(
+                        pending = p,
+                        architectShort = shortModel(vm.agent.architectRef().model),
+                        architectOpinion = vm.architectOpinion,
+                        askingArchitect = vm.askingArchitect,
+                        onApprove = { vm.answer(true) },
+                        onAskArchitect = { vm.askLockedArchitectOnPending() },
+                        onReject = { vm.answer(false) },
+                    )
+                }
             }
-            ControlBar(vm) { showSheet = true }
+            val composerElevation by animateDpAsState(
+                targetValue = if (vm.running || input.isNotBlank()) 10.dp else 4.dp,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                label = "composerLift",
+            )
+            val glowAlpha by animateFloatAsState(
+                targetValue = if (vm.running || input.isNotBlank()) 0.36f else 0.16f,
+                animationSpec = SapphireMotion.snappy,
+                label = "composerGlow",
+            )
             val context = LocalContext.current
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImagePrep.MAX_IMAGES)) { uris ->
                 vm.addImages(uris)
@@ -293,27 +384,56 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                     vm.onInputChanged(input)
                 }
             }
-            if (vm.attachments.isNotEmpty()) AttachmentRow(vm.attachments) { vm.removeImage(it) }
-            SlashSuggestions(input, vm.settings.promptTemplates) { text -> input = text; vm.onInputChanged(text) }
-            InputRow(input, running = vm.running, hasAttachments = vm.attachments.isNotEmpty(),
-                onChange = { input = it; vm.onInputChanged(it) },
-                onSend = { vm.send(input); if (vm.visionWarning == null) input = "" },
-                onStop = { vm.stop() },
-                onPick = {
-                    if (vm.attachments.size >= ImagePrep.MAX_IMAGES) Toast.makeText(context, "En fazla ${ImagePrep.MAX_IMAGES} görsel", Toast.LENGTH_SHORT).show()
-                    else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onMic = {
-                    val lang = if (Locale.getDefault().language == "tr") "tr-TR" else Locale.getDefault().toLanguageTag()
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-                        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Görevini söyle")
-                    try { speech.launch(intent) } catch (e: ActivityNotFoundException) {
-                        Toast.makeText(context, "Bu cihazda ses tanıma bulunamadı", Toast.LENGTH_SHORT).show()
+            Surface(
+                shape = RoundedCornerShape(topStart = SapphireShapes.LargeCorner, topEnd = SapphireShapes.LargeCorner),
+                color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.84f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = glowAlpha)),
+                shadowElevation = composerElevation,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { if (isDark) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it }
+                    .let { if (vm.running && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS) it.conicAura(state = activeAura, cornerRadius = SapphireShapes.LargeCorner, borderWidth = 1.1.dp) else it }
+                    .navigationBarsPadding(),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp)) {
+                    vm.preview?.let {
+                        Text(
+                            it,
+                            style = Mono.tiny,
+                            color = coder.muted,
+                            maxLines = 2,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                        )
                     }
-                })
+                    ControlBar(vm) { showSheet = true }
+                    if (vm.attachments.isNotEmpty()) AttachmentRow(vm.attachments) { vm.removeImage(it) }
+                    SlashSuggestions(input, vm.settings.promptTemplates) { text -> input = text; vm.onInputChanged(text) }
+                    InputRow(
+                        text = input,
+                        running = vm.running,
+                        hasAttachments = vm.attachments.isNotEmpty(),
+                        onChange = { input = it; vm.onInputChanged(it) },
+                        onSend = { vm.send(input); if (vm.visionWarning == null) input = "" },
+                        onStop = { vm.stop() },
+                        onPick = {
+                            if (vm.attachments.size >= ImagePrep.MAX_IMAGES) Toast.makeText(context, "En fazla ${ImagePrep.MAX_IMAGES} görsel", Toast.LENGTH_SHORT).show()
+                            else picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        onMic = {
+                            val lang = if (Locale.getDefault().language == "tr") "tr-TR" else Locale.getDefault().toLanguageTag()
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Görevini söyle")
+                            try { speech.launch(intent) } catch (e: ActivityNotFoundException) {
+                                Toast.makeText(context, "Bu cihazda ses tanıma bulunamadı", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+            }
         }
+    }
     }
     }
 
@@ -346,7 +466,6 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
             if (android.os.Build.VERSION.SDK_INT >= 33) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    vm.pending?.let { p -> ConfirmDialog(p, onAnswer = { vm.answer(it) }) }
     vm.visionWarning?.let { w ->
         AlertDialog(
             onDismissRequest = { vm.answerVisionWarning(false) },
@@ -361,106 +480,274 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatTopBar(vm: ChatViewModel, onOpenSettings: () -> Unit, onMenu: () -> Unit = {}, onRepo: () -> Unit = {}) {
+private fun ChatTopBar(
+    vm: ChatViewModel,
+    telemetry: ShaderTelemetryState,
+    aura: AuraState,
+    scrolled: Boolean,
+    onOpenSettings: () -> Unit,
+    onMenu: () -> Unit = {},
+    onRepo: () -> Unit = {},
+) {
     val s = vm.settings
+    val isDark = LocalIsDark.current
     val repo = s.contextRepo.ifBlank { s.defaultRepo }.substringAfterLast('/').ifBlank { null }
     val cost = vm.agent.sessionCost(vm.messages)
     val calls = vm.messages.filterIsInstance<ChatMessage.UsageRecord>().filter { it.role != "cache" && it.role != "decision" }
     val hit = vm.agent.cacheHitRate(calls)
     val warm = vm.agent.cacheWarmLabel(hit?.let { (it * 100).toInt() })
+    val latencyMs = vm.vpsTelemetry?.elapsedMs?.takeIf { it > 0 }
     val subtitle = buildString {
         append(Pricing.formatUsd(cost))
-        append(" · ").append(Pricing.formatTry(cost * s.usdTry))
         if (warm != null) append(" · ").append(warm)
         else if (hit != null) append(" · Önbellek %").append((hit * 100).toInt())
-        vm.runBackend.value?.let { append(" · ").append(it) } // aktif ortam rozeti: VPS / GH
+        latencyMs?.let { append(" · ").append(it).append(" ms") }
+        vm.runBackend.value?.let { append(" · ").append(it) }
     }
     val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+    val ledPulse = if (telemetry.clockRunning) {
+        (0.55f + 0.45f * kotlin.math.sin(telemetry.frameTimeSec * 4.5).toFloat()).coerceIn(0.45f, 1f)
+    } else {
+        1f
+    }
+    val barBorderColor = when {
+        aura != AuraState.IDLE -> aura.colorA.copy(alpha = 0.42f)
+        scrolled -> SapphirePalette.SapphireAccent.copy(alpha = 0.34f)
+        else -> coder.border
+    }
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Surface(
+            shape = SapphireShapes.RowShape,
+            color = if (isDark) SapphirePalette.Glass.copy(alpha = if (scrolled) 0.90f else 0.78f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, barBorderColor),
+            shadowElevation = if (scrolled) 8.dp else 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { if (isDark) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it },
         ) {
-            Surface(
-                onClick = onMenu,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, coder.border),
-                modifier = Modifier.size(38.dp),
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                Surface(
+                    onClick = onMenu,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, coder.border),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
                 }
-            }
-            Surface(
-                onClick = onRepo,
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, coder.border),
-                modifier = Modifier.weight(1f),
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            (repo ?: "Repo seç") + " ▾",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (repo != null) MaterialTheme.colorScheme.onSurface else coder.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        val badgeColor = if (isVps) coder.cacheGood else coder.muted
-                        Surface(
-                            shape = CircleShape,
-                            color = badgeColor.copy(alpha = 0.14f),
-                            border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.4f)),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    onClick = onRepo,
+                    shape = SapphireShapes.CardShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                    border = BorderStroke(0.8.dp, coder.border),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (repo ?: "Repo seç") + " ▾",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (repo != null) MaterialTheme.colorScheme.onSurface else coder.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            val badgeColor = when {
+                                aura != AuraState.IDLE -> aura.colorA
+                                isVps -> coder.cacheGood
+                                else -> coder.muted
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = badgeColor.copy(alpha = 0.14f),
+                                border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.45f)),
                             ) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(badgeColor))
-                                Text(
-                                    if (isVps) "VPS" else "GH",
-                                    style = Mono.micro,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeColor,
-                                    maxLines = 1,
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).alpha(ledPulse).clip(CircleShape).background(badgeColor))
+                                    Text(
+                                        if (isVps) "VPS" else "GH",
+                                        style = SapphireType.numericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                        color = badgeColor,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
+                        Text(
+                            subtitle,
+                            style = SapphireType.numericStyle.copy(fontSize = 10.sp),
+                            color = coder.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(subtitle, style = Mono.micro, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            }
-            Surface(
-                onClick = { vm.newChat() },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, coder.border),
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Surface(
+                    onClick = { vm.newChat() },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, coder.border),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                    }
                 }
-            }
-            Surface(
-                onClick = onOpenSettings,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, coder.border),
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                Surface(
+                    onClick = onOpenSettings,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, coder.border),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
-        HorizontalDivider(color = coder.border, thickness = 0.6.dp)
+    }
+}
+
+@Composable
+private fun StreamingAssistantCard(
+    text: String,
+    aura: AuraState,
+    qualityMode: AgslQualityMode,
+) {
+    val isDark = LocalIsDark.current
+    val lastBreak = text.lastIndexOf('\n')
+    val settled = if (lastBreak > 0) text.substring(0, lastBreak) else ""
+    val tail = if (lastBreak > 0) text.substring(lastBreak + 1) else text
+    val revealTarget = if (tail.isEmpty() || text.endsWith('\n')) 1f else 0.90f
+    val revealProgress by animateFloatAsState(
+        targetValue = revealTarget,
+        animationSpec = SapphireMotion.soft,
+        label = "streamReveal",
+    )
+    Surface(
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.80f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, aura.colorA.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let {
+                if (qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
+                    it.conicAura(state = aura, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.4.dp)
+                } else it
+            },
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (settled.isNotBlank()) {
+                MarkdownText(settled)
+            }
+            if (tail.isNotBlank()) {
+                Box(Modifier.fillMaxWidth().streamingTypeReveal(progress = revealProgress, glow = aura.colorA)) {
+                    MarkdownText(tail)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassApprovalCard(
+    pending: PendingConfirm,
+    architectShort: String,
+    architectOpinion: String?,
+    askingArchitect: Boolean,
+    onApprove: () -> Unit,
+    onAskArchitect: () -> Unit,
+    onReject: () -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    val haptic = LocalHapticFeedback.current
+    val emerald = Color(0xFF10B981)
+    val gold = Color(0xFFFBBF24)
+    val coral = Color(0xFFFB7185)
+    Surface(
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.90f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, gold.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.2f) else it }
+            .conicAura(state = AuraState.ARCHITECT_TAKEOVER, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.3.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(pending.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Box(Modifier.heightIn(max = 150.dp)) {
+                CodeBox(pending.body)
+            }
+            if (askingArchitect) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = gold)
+                    Text("Kilitli Mimar ($architectShort) inceliyor…", style = Mono.tiny, color = gold)
+                }
+            } else if (!architectOpinion.isNullOrBlank()) {
+                Surface(
+                    shape = SapphireShapes.ChipShape,
+                    color = gold.copy(alpha = 0.10f),
+                    border = BorderStroke(0.8.dp, gold.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Mimar ($architectShort): $architectOpinion",
+                        style = Mono.tiny,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onApprove()
+                    },
+                    border = BorderStroke(1.dp, emerald.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.touchCaustic(colorA = emerald, colorB = Color(0xFF2DD4BF)),
+                ) {
+                    Text(pending.okText.ifBlank { "Onayla" }, style = Mono.small, color = emerald)
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAskArchitect()
+                    },
+                    enabled = !askingArchitect,
+                    border = BorderStroke(1.dp, gold.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.touchCaustic(colorA = gold, colorB = Color(0xFFF97316)),
+                ) {
+                    Text("Mimara Sor", style = Mono.small, color = gold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReject()
+                    },
+                    border = BorderStroke(1.dp, coral.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.touchCaustic(colorA = coral, colorB = Color(0xFFF43F5E)),
+                ) {
+                    Text(pending.cancelText.ifBlank { "Reddet" }, style = Mono.small, color = coral)
+                }
+            }
+        }
     }
 }
 
@@ -556,11 +843,10 @@ private fun InputRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, if (running || text.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else coder.border, RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+            .border(1.dp, if (running || text.isNotBlank()) SapphirePalette.SapphireAccent.copy(alpha = 0.45f) else coder.border, RoundedCornerShape(24.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1288,15 +1574,4 @@ fun CodeBox(text: String) {
                     .horizontalScroll(rememberScrollState()).padding(8.dp))
         }
     }
-}
-
-@Composable
-private fun ConfirmDialog(p: PendingConfirm, onAnswer: (Boolean) -> Unit) {
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text(p.title) },
-        text = { CodeBox(p.body) },
-        confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text(p.okText) } },
-        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text(p.cancelText) } },
-    )
 }

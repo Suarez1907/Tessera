@@ -225,6 +225,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var pending by mutableStateOf<PendingConfirm?>(null)
         private set
+    var architectOpinion by mutableStateOf<String?>(null)
+        private set
+    var askingArchitect by mutableStateOf(false)
+        private set
+    var vpsTelemetry by mutableStateOf<com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry?>(null)
+        private set
+    var providerBalances by mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList())
+        private set
     var preview by mutableStateOf<String?>(null)
         private set
     /** What the agent is waiting for and since when (for the live timer). */
@@ -978,7 +986,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Canlı VPS telemetrisini (LSP daemonlar, aktif işler, webhook olayları, aktif modüller) çeker. */
     fun fetchSandboxTelemetry(onResult: (com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry) -> Unit) {
         if (settings.sandboxUrl.isBlank()) {
-            onResult(com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry(false, 0))
+            val offline = com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry(false, 0)
+            vpsTelemetry = offline
+            onResult(offline)
             return
         }
         viewModelScope.launch {
@@ -986,6 +996,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { agent.tools.hotBackend().telemetry() }
                     .getOrDefault(com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry(false, 0))
             }
+            vpsTelemetry = t
             onResult(t)
         }
     }
@@ -1844,7 +1855,49 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun answer(ok: Boolean) { pending?.answer?.complete(ok) }
+    fun answer(ok: Boolean) {
+        architectOpinion = null
+        askingArchitect = false
+        pending?.answer?.complete(ok)
+    }
+
+    /** Satır içi cam onay kartında "Mimara Sor" tetiklendiğinde kilitli Mimar modeline danışır. */
+    fun askLockedArchitectOnPending() {
+        val p = pending ?: return
+        if (askingArchitect) return
+        askingArchitect = true
+        architectOpinion = null
+        viewModelScope.launch {
+            val reply = withContext(Dispatchers.IO) {
+                runCatching {
+                    val silentUi = object : AgentUi {
+                        override fun update() = Unit
+                        override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+                    }
+                    val lockedRef = agent.architectRef()
+                    val r = agent.callModel(
+                        history = ArrayList(),
+                        messages = listOf(
+                            ChatMessage.User(
+                                "Onay Bekleyen İşlem: ${p.title}\nDetay:\n${p.body.take(3500)}\n\nKilitli Mimar olarak güvenlik/ProofCarryingPatchGate açısından 3 kısa maddede önerini ver (onayla veya reddet).",
+                            ),
+                        ),
+                        ref = lockedRef,
+                        role = "architect",
+                        system = "Sen kilitli Mimar'sın. Yalnızca kısa teknik onay önerisi ver.",
+                        toolSpecs = emptyList(),
+                        ui = silentUi,
+                        useCache = false,
+                        maxOut = 320,
+                        thinking = "low",
+                    )
+                    r.text.ifBlank { "Kilitli Mimar yanıt döndürmedi." }
+                }.getOrElse { e -> "Mimar sorgu hatası: ${e.message ?: "Bilinmeyen"}" }
+            }
+            askingArchitect = false
+            if (pending === p) architectOpinion = reply
+        }
+    }
 
     // ---- Orchestrator ----
 
@@ -2055,6 +2108,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     forceRefresh = forceRefresh,
                 )
             }
+            providerBalances = list
             onResult(list)
         }
     }

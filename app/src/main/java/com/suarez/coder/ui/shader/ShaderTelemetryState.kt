@@ -126,8 +126,16 @@ fun rememberShaderTelemetryState(settings: Settings): ShaderTelemetryState {
         var lastNanos = 0L
         while (state.clockRunning) {
             withFrameNanos { now ->
-                if (lastNanos != 0L) state.advance((now - lastNanos) / 1_000_000L)
-                lastNanos = now
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                } else {
+                    val deltaNs = now - lastNanos
+                    val minNs = if (state.qualityMode == AgslQualityMode.BALANCED_60HZ) 15_000_000L else 0L
+                    if (deltaNs >= minNs) {
+                        state.advance((deltaNs / 1_000_000L).coerceAtLeast(1L))
+                        lastNanos = now
+                    }
+                }
             }
         }
         state.fps = 0f

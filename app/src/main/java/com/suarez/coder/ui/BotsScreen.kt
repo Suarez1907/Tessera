@@ -1,8 +1,10 @@
 package com.suarez.coder.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,7 +18,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -40,6 +44,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +56,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,10 +64,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.suarez.coder.bots.BoardTask
 import com.suarez.coder.bots.BoardTaskStatus
 import com.suarez.coder.bots.BotMission
@@ -75,6 +87,17 @@ import com.suarez.coder.bots.MailMessage
 import com.suarez.coder.bots.SharedTaskBoard
 import com.suarez.coder.bots.SupervisorDecision
 import com.suarez.coder.bots.SupervisorDecisionType
+import com.suarez.coder.bots.WorkerModelPolicy
+import com.suarez.coder.ui.shader.AgslQualityMode
+import com.suarez.coder.ui.shader.AuraState
+import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
+import com.suarez.coder.ui.shader.touchCaustic
+import com.suarez.coder.ui.shader.conicAura
+import com.suarez.coder.ui.shader.rememberShaderTelemetryState
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.SapphireShapes
+import com.suarez.coder.ui.theme.SapphireType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +132,10 @@ fun BotsScreen(
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
+    val isDark = LocalIsDark.current
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    var filterMode by remember { mutableStateOf("ALL") }
 
     val boardSummary = remember(boardTasks) { boardTasks.groupingBy { it.status }.eachCount() }
     val unreadMailCount = remember(roomMessages) { roomMessages.count { !it.acked } }
@@ -136,49 +163,148 @@ fun BotsScreen(
         it.status == BotMissionStatus.COMPLETED
     }.reversed()
 
+    val telemetryState = rememberShaderTelemetryState(vm.settings)
+    LaunchedEffect(vm.settingsVersion) { telemetryState.qualityMode = vm.settings.agslQualityMode }
+    val activeAura = when {
+        activeMissions.any { it.status == BotMissionStatus.PAUSED_FOR_USER || it.status == BotMissionStatus.FAILED } -> AuraState.ALERT
+        activeMissions.any { it.status == BotMissionStatus.WAITING_ARCHITECT } -> AuraState.ARCHITECT_TAKEOVER
+        activeMissions.any { it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING } -> AuraState.BOTS_ACTIVE
+        else -> AuraState.IDLE
+    }
+    LaunchedEffect(activeAura) { telemetryState.phase = activeAura.name }
+    val scrollOffset by remember {
+        derivedStateOf { listState.firstVisibleItemIndex * 0.14f + (listState.firstVisibleItemScrollOffset / 1800f) }
+    }
+
+    val shownActiveMissions = remember(activeMissions, filterMode) {
+        when (filterMode) {
+            "APPROVAL" -> activeMissions.filter { it.status == BotMissionStatus.PAUSED_FOR_USER }
+            "DONE" -> emptyList()
+            else -> activeMissions
+        }
+    }
+    val shownCompletedMissions = remember(completedMissions, filterMode) {
+        when (filterMode) {
+            "ACTIVE", "APPROVAL" -> emptyList()
+            else -> completedMissions
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (isDark) Modifier.obsidianNebula(telemetryState, scrollOffset = scrollOffset, aura = activeAura)
+                else Modifier.background(MaterialTheme.colorScheme.background),
+            ),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
     ) {
-        // Header
-        Row(
+        // Floating Liquid Glass Header
+        Surface(
+            shape = SapphireShapes.RowShape,
+            color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.84f) else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, activeAura.colorA.copy(alpha = if (activeAura == AuraState.IDLE) 0.25f else 0.45f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.2f) else it },
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("Botlar", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink)
-                Text("Otonom Supervisor / Worker kuyruğu", style = Mono.tiny, color = dim)
-            }
-            OutlinedButton(
-                onClick = {
-                    val fresh = BotProfile(
-                        name = "Yeni Bot",
-                        roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
-                        defaultRepo = vm.settings.defaultRepo,
-                    )
-                    editingBot = fresh to true
-                },
-                border = BorderStroke(1.dp, rule),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Yeni Bot", style = Mono.small, color = ink)
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = dim)
+                Column(Modifier.weight(1f)) {
+                    Text("Botlar", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink)
+                    Text(
+                        "5 Paralel Slot · Otonom Supervisor Kuyruğu",
+                        style = SapphireType.numericStyle.copy(fontSize = 10.sp),
+                        color = dim,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val fresh = BotProfile(
+                            name = "Yeni Bot",
+                            roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
+                            defaultRepo = vm.settings.defaultRepo,
+                        )
+                        editingBot = fresh to true
+                    },
+                    border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.4f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.touchCaustic(colorA = SapphirePalette.SapphireAccent, colorB = SapphirePalette.SapphireIris),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Yeni Bot", style = Mono.small, color = ink)
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = dim)
+                }
             }
         }
-        HorizontalDivider(color = rule)
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 0. 5-Slot Live Telemetry Strip
+            item(key = "parallel-slots") {
+                ParallelSlotsTelemetryStrip(
+                    activeMissions = activeMissions,
+                    bots = bots,
+                    qualityMode = telemetryState.qualityMode,
+                    pulseSec = telemetryState.frameTimeSec.toFloat(),
+                    clockRunning = telemetryState.clockRunning,
+                )
+            }
+
+            // 0b. Scrollable Filter Pills
+            item(key = "filter-pills") {
+                val filterOptions = listOf(
+                    "ALL" to "Tümü (${activeMissions.size + completedMissions.size})",
+                    "ACTIVE" to "Aktif (${activeMissions.size})",
+                    "APPROVAL" to "Onay (${activeMissions.count { it.status == BotMissionStatus.PAUSED_FOR_USER }})",
+                    "DONE" to "Tamamlanan (${completedMissions.size})",
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    filterOptions.forEach { (key, label) ->
+                        val selected = filterMode == key
+                        val accent = if (selected) SapphirePalette.SapphireAccent else dim
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                filterMode = key
+                            },
+                            shape = CircleShape,
+                            color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(0.9.dp, if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.55f) else rule),
+                            modifier = Modifier.touchCaustic(colorA = SapphirePalette.SapphireAccent, colorB = SapphirePalette.SapphireIris),
+                        ) {
+                            Text(
+                                label,
+                                style = SapphireType.numericStyle.copy(fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
             // 1. Mission Launch Box
             item(key = "launch-box") {
                 Surface(
@@ -298,15 +424,16 @@ fun BotsScreen(
             }
 
             // 3. Active / Live Missions
-            if (activeMissions.isNotEmpty()) {
+            if (shownActiveMissions.isNotEmpty()) {
                 item(key = "active-header") {
-                    Text("Canlı Görevler (${activeMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                    Text("Canlı Görevler (${shownActiveMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 }
-                items(activeMissions, key = { "live-${it.missionId}" }) { mission ->
+                items(shownActiveMissions, key = { "live-${it.missionId}" }) { mission ->
                     val bot = bots.firstOrNull { it.id == mission.botId }
                     LiveMissionCard(
                         mission = mission,
                         bot = bot,
+                        qualityMode = telemetryState.qualityMode,
                         onPause = {
                             ioScope.launch(Dispatchers.IO) {
                                 queueStore.pause(mission.missionId)
@@ -381,11 +508,11 @@ fun BotsScreen(
             }
 
             // 4. Completed Mission Reports
-            if (completedMissions.isNotEmpty()) {
+            if (shownCompletedMissions.isNotEmpty()) {
                 item(key = "done-header") {
-                    Text("Tamamlanan Raporlar (${completedMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                    Text("Tamamlanan Raporlar (${shownCompletedMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 }
-                items(completedMissions, key = { "done-${it.missionId}" }) { mission ->
+                items(shownCompletedMissions, key = { "done-${it.missionId}" }) { mission ->
                     val bot = bots.firstOrNull { it.id == mission.botId }
                     CompletedMissionCard(
                         mission = mission,
@@ -396,6 +523,7 @@ fun BotsScreen(
             }
         }
     }
+    } // Background ObsidianNebula Box
 
     // Bot Editor Bottom Sheet
     editingBot?.let { (bot, isNew) ->
@@ -515,6 +643,112 @@ private fun BotProfileCard(
 }
 
 @Composable
+private fun ParallelSlotsTelemetryStrip(
+    activeMissions: List<BotMission>,
+    bots: List<BotProfile>,
+    qualityMode: AgslQualityMode,
+    pulseSec: Float,
+    clockRunning: Boolean,
+) {
+    val isDark = LocalIsDark.current
+    val pulseAlpha = if (clockRunning) {
+        (0.50f + 0.50f * kotlin.math.sin(pulseSec * 4.2f)).coerceIn(0.45f, 1f)
+    } else {
+        1f
+    }
+    Surface(
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.80f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it },
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("5 Paralel Bot Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    "${activeMissions.count { it.status == BotMissionStatus.RUNNING }}/5 aktif",
+                    style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                    color = SapphirePalette.SapphireAccent,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (slot in 0 until 5) {
+                    val m = activeMissions.getOrNull(slot)
+                    val bot = m?.let { mm -> bots.firstOrNull { it.id == mm.botId } }
+                    val slotAura = when (m?.status) {
+                        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
+                        BotMissionStatus.WAITING_ARCHITECT -> AuraState.ARCHITECT_TAKEOVER
+                        BotMissionStatus.PAUSED_FOR_USER, BotMissionStatus.FAILED -> AuraState.ALERT
+                        else -> AuraState.IDLE
+                    }
+                    val roleBadge = when (bot?.workerModelPolicy) {
+                        WorkerModelPolicy.FREE_ONLY -> "FREE"
+                        WorkerModelPolicy.FRONTIER -> "Mimar"
+                        WorkerModelPolicy.BALANCED -> "Qwen 4"
+                        null -> "Boşta"
+                    }
+                    val turns = m?.decisionLog?.size ?: 0
+                    val maxTurns = (bot?.maxSupervisorTurns ?: 15).coerceAtLeast(1)
+                    val progress = if (m == null) 0f else (turns.toFloat() / maxTurns.toFloat()).coerceIn(0.08f, 1f)
+
+                    Surface(
+                        shape = SapphireShapes.ChipShape,
+                        color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(0.9.dp, if (slotAura == AuraState.IDLE) coder.border else slotAura.colorA.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .width(114.dp)
+                            .let {
+                                if (slotAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
+                                    it.conicAura(state = slotAura, cornerRadius = SapphireShapes.SmallCorner, borderWidth = 1.dp)
+                                } else it
+                            },
+                    ) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(
+                                        Modifier
+                                            .size(6.dp)
+                                            .alpha(if (slotAura != AuraState.IDLE) pulseAlpha else 0.45f)
+                                            .clip(CircleShape)
+                                            .background(if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA),
+                                    )
+                                    Text("Slot ${slot + 1}", style = SapphireType.numericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = slotAura.colorA.copy(alpha = 0.16f),
+                                ) {
+                                    Text(roleBadge, style = Mono.micro, color = if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                }
+                            }
+                            Text(
+                                m?.userIdea ?: "Hazır",
+                                style = Mono.micro,
+                                color = if (m == null) coder.muted else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                                color = if (slotAura == AuraState.IDLE) coder.border else slotAura.colorA,
+                                trackColor = coder.border.copy(alpha = 0.35f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BotGroupRoomCard(
     boardSummary: Map<BoardTaskStatus, Int>,
     boardTasks: List<BoardTask>,
@@ -523,6 +757,7 @@ private fun BotGroupRoomCard(
     bots: List<BotProfile>,
     onMarkAllRead: () -> Unit,
 ) {
+    val isDark = LocalIsDark.current
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
@@ -541,10 +776,12 @@ private fun BotGroupRoomCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, rule),
-        modifier = Modifier.fillMaxWidth(),
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.80f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.24f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it },
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -561,7 +798,7 @@ private fun BotGroupRoomCard(
             }
             Text(
                 "Pano: Açık $openCount · Çalışıyor $workingCount · Bitti $doneCount · Blokeli $blockedCount · Posta ${roomMessages.size}",
-                style = Mono.tiny,
+                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
                 color = dim,
             )
             val recentTasks = boardTasks.sortedByDescending { it.updatedAt }.take(4)
@@ -598,6 +835,7 @@ private fun BotGroupRoomCard(
 private fun LiveMissionCard(
     mission: BotMission,
     bot: BotProfile?,
+    qualityMode: AgslQualityMode,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onApprove: () -> Unit,
@@ -607,19 +845,35 @@ private fun LiveMissionCard(
     onReassign: () -> Unit,
     onOpenChat: () -> Unit,
 ) {
+    val isDark = LocalIsDark.current
+    val haptic = LocalHapticFeedback.current
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
     val maxBudget = bot?.maxBudgetUsd ?: 2.0
+    val isPausedForUser = mission.status == BotMissionStatus.PAUSED_FOR_USER
+    val missionAura = when (mission.status) {
+        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
+        BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> AuraState.ARCHITECT_TAKEOVER
+        BotMissionStatus.FAILED -> AuraState.ALERT
+        else -> AuraState.IDLE
+    }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.80f) else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
-            if (mission.status == BotMissionStatus.PAUSED_FOR_USER) MaterialTheme.colorScheme.tertiary else rule,
+            if (isPausedForUser) Color(0xFFFBBF24).copy(alpha = 0.6f) else rule,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it }
+            .let {
+                if (missionAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
+                    it.conicAura(state = missionAura, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.2.dp)
+                } else it
+            },
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -631,7 +885,7 @@ private fun LiveMissionCard(
                 )
                 Text(
                     String.format(Locale.US, "$%.2f / $%.2f", mission.spentUsd, maxBudget),
-                    style = Mono.small,
+                    style = SapphireType.numericStyle.copy(fontSize = 12.sp),
                     color = ink,
                 )
             }
@@ -645,11 +899,14 @@ private fun LiveMissionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (mission.status == BotMissionStatus.PAUSED_FOR_USER) {
+            if (isPausedForUser) {
+                val emerald = Color(0xFF10B981)
+                val gold = Color(0xFFFBBF24)
+                val coral = Color(0xFFFB7185)
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
+                    shape = SapphireShapes.ChipShape,
+                    color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.82f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, gold.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -657,7 +914,7 @@ private fun LiveMissionCard(
                             "Satır İçi Onay Gerekli",
                             style = Mono.tiny,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.tertiary,
+                            color = gold,
                         )
                         Text(
                             mission.pauseReason ?: "Devam etmeden önce kullanıcı onayı veya kilitli mimar yönlendirmesi gerekiyor.",
@@ -672,9 +929,33 @@ private fun LiveMissionCard(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ActionChipButton(Icons.Outlined.Check, "Onayla", onApprove)
-                            ActionChipButton(Icons.Outlined.Close, "Reddet", onReject)
-                            ActionChipButton(Icons.Outlined.Psychology, "Mimara Sor", onAskArchitect)
+                            ActionChipButton(
+                                icon = Icons.Outlined.Check,
+                                label = "Onayla",
+                                accent = emerald,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onApprove()
+                                },
+                            )
+                            ActionChipButton(
+                                icon = Icons.Outlined.Psychology,
+                                label = "Mimara Sor",
+                                accent = gold,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAskArchitect()
+                                },
+                            )
+                            ActionChipButton(
+                                icon = Icons.Outlined.Close,
+                                label = "Reddet",
+                                accent = coral,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onReject()
+                                },
+                            )
                         }
                     }
                 }
@@ -685,14 +966,14 @@ private fun LiveMissionCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (mission.status == BotMissionStatus.PAUSED_FOR_USER) {
-                    ActionChipButton(Icons.Outlined.PlayArrow, "Devam", onResume)
+                if (isPausedForUser) {
+                    ActionChipButton(Icons.Outlined.PlayArrow, "Devam", onClick = onResume)
                 } else {
-                    ActionChipButton(Icons.Outlined.Pause, "Duraklat", onPause)
+                    ActionChipButton(Icons.Outlined.Pause, "Duraklat", onClick = onPause)
                 }
-                ActionChipButton(Icons.Outlined.Stop, "Durdur", onStop)
-                ActionChipButton(Icons.Outlined.SwapHoriz, "Yeniden Ata", onReassign)
-                ActionChipButton(Icons.Outlined.ChatBubbleOutline, "Sohbeti Aç", onOpenChat)
+                ActionChipButton(Icons.Outlined.Stop, "Durdur", onClick = onStop)
+                ActionChipButton(Icons.Outlined.SwapHoriz, "Yeniden Ata", onClick = onReassign)
+                ActionChipButton(Icons.Outlined.ChatBubbleOutline, "Sohbeti Aç", onClick = onOpenChat)
             }
         }
     }
@@ -730,7 +1011,7 @@ private fun CompletedMissionCard(
                 Text("Artifact: $art", style = Mono.micro, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                ActionChipButton(Icons.Outlined.ChatBubbleOutline, "Sohbeti Aç", onOpenChat)
+                ActionChipButton(Icons.Outlined.ChatBubbleOutline, "Sohbeti Aç", onClick = onOpenChat)
             }
         }
     }
@@ -740,16 +1021,19 @@ private fun CompletedMissionCard(
 private fun ActionChipButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    accent: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit,
 ) {
     OutlinedButton(
         onClick = onClick,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, if (accent == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.outlineVariant else accent.copy(alpha = 0.65f)),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        modifier = Modifier.height(32.dp),
+        modifier = Modifier
+            .height(32.dp)
+            .touchCaustic(colorA = accent, colorB = SapphirePalette.SapphireAccent),
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(14.dp))
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(4.dp))
-        Text(label, style = Mono.micro, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, style = Mono.micro, color = accent)
     }
 }

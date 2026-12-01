@@ -14,18 +14,27 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,13 +42,28 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.suarez.coder.ui.BotsScreen
 import com.suarez.coder.ui.ChatScreen
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.CockpitScreen
 import com.suarez.coder.ui.CoderTheme
+import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.Mono
 import com.suarez.coder.ui.SettingsScreen
+import com.suarez.coder.ui.coder
+import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.shader.touchCaustic
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.SapphireShapes
 
 class MainActivity : ComponentActivity() {
     private val vm: ChatViewModel by viewModels()
@@ -59,30 +83,85 @@ class MainActivity : ComponentActivity() {
                     BackHandler { showSettings = false; vm.refreshSettings() }
                     SettingsScreen(vm) { showSettings = false; vm.refreshSettings() }
                 } else {
+                    val isDarkThemeNow = LocalIsDark.current
+                    val haptic = LocalHapticFeedback.current
                     Scaffold(
-                        containerColor = MaterialTheme.colorScheme.background,
+                        containerColor = if (isDarkThemeNow) SapphirePalette.Obsidian else MaterialTheme.colorScheme.background,
                         bottomBar = {
-                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                                NavigationBarItem(
-                                    selected = selectedTab == 0,
-                                    onClick = { selectedTab = 0 },
-                                    icon = { Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = "Sohbet") },
-                                    label = { Text("Sohbet", style = Mono.micro) },
-                                )
-                                NavigationBarItem(
-                                    selected = selectedTab == 1,
-                                    onClick = { selectedTab = 1 },
-                                    icon = { Icon(Icons.Outlined.SmartToy, contentDescription = "Botlar") },
-                                    label = { Text("Botlar", style = Mono.micro) },
-                                )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Surface(
+                                    shape = SapphireShapes.LargeShape,
+                                    color = if (isDarkThemeNow) SapphirePalette.Glass.copy(alpha = 0.86f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                    border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.24f)),
+                                    shadowElevation = 8.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .let { if (isDarkThemeNow) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it },
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val tabs = listOf(
+                                            Triple(0, "Sohbet", Icons.Outlined.ChatBubbleOutline),
+                                            Triple(1, "Botlar", Icons.Outlined.SmartToy),
+                                            Triple(2, "Kokpit", Icons.Outlined.Hub),
+                                        )
+                                        tabs.forEach { (idx, label, icon) ->
+                                            val selected = selectedTab == idx
+                                            val tint = if (selected) SapphirePalette.SapphireAccent else coder.muted
+                                            Surface(
+                                                shape = SapphireShapes.MediumShape,
+                                                color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.14f) else Color.Transparent,
+                                                border = if (selected) BorderStroke(0.8.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.35f)) else null,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(SapphireShapes.MediumShape)
+                                                    .touchCaustic(colorA = SapphirePalette.SapphireAccent, colorB = SapphirePalette.SapphireIris)
+                                                    .clickable {
+                                                        if (selectedTab != idx) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            selectedTab = idx
+                                                        }
+                                                    },
+                                            ) {
+                                                Column(
+                                                    Modifier.padding(vertical = 7.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
+                                                    Text(
+                                                        label,
+                                                        style = Mono.micro.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        ),
+                                                        color = tint,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         },
                     ) { innerPadding ->
-                        Box(Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
-                            if (selectedTab == 0) {
-                                ChatScreen(vm, onOpenSettings = { showSettings = true })
-                            } else {
-                                BotsScreen(
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(bottom = innerPadding.calculateBottomPadding())
+                                .consumeWindowInsets(innerPadding),
+                        ) {
+                            when (selectedTab) {
+                                0 -> ChatScreen(vm, onOpenSettings = { showSettings = true })
+                                1 -> BotsScreen(
                                     vm = vm,
                                     onOpenChatSession = { chatId ->
                                         vm.openSession(chatId)
@@ -90,6 +169,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenSettings = { showSettings = true },
                                 )
+                                else -> CockpitScreen(vm, onOpenSettings = { showSettings = true })
                             }
                         }
                     }
