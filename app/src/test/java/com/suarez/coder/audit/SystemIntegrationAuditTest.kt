@@ -529,6 +529,28 @@ class SystemIntegrationAuditTest {
         assertTrue(agentBotWorkerKt.contains("resolveForBot") && botsScreenKt.contains("API / Model Kilitle"))
         assertTrue(settingsScreenKt.contains("NVIDIA NIM") && settingsScreenKt.contains("Rol Bazlı API & Model Yönlendirme"))
         assertTrue(settingsScreenKt.contains("testProviderConnection"))
+
+        // Google LiteRT 2.3.0 (NPU -> GPU -> CPU -> BM25) gerçek çıkarım + Benchmark kablolama
+        val appDir = File("build.gradle.kts").let { if (it.isFile) File(".") else File("app") }
+        val appBuildGradle = File(appDir, "build.gradle.kts").readText()
+        val proguardRules = File(appDir, "proguard-rules.pro").readText()
+        val liteRtEngineKt = File(root, "memory/LiteRtEmbeddingEngine.kt").readText()
+        val embMgrKt = File(root, "memory/OnDeviceEmbeddingManager.kt").readText()
+
+        assertTrue(appBuildGradle.contains("com.google.ai.edge.litert:litert:2.3.0"))
+        assertTrue(appBuildGradle.contains("com.google.ai.edge.litert:litert-gpu:2.3.0"))
+        assertTrue(appBuildGradle.contains("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0"))
+        assertFalse(appBuildGradle.contains("org.tensorflow:tensorflow-lite"))
+        assertFalse(appBuildGradle.contains("play-services-litert"))
+        assertFalse(appBuildGradle.contains("filament", ignoreCase = true))
+        assertTrue(proguardRules.contains("com.google.ai.edge.litert.**"))
+
+        assertTrue(liteRtEngineKt.contains("CompiledModel") && liteRtEngineKt.contains("TensorBuffer"))
+        assertTrue(liteRtEngineKt.contains("limitedParallelism(1)") && liteRtEngineKt.contains("AutoCloseable"))
+        assertTrue(embMgrKt.contains("LiteRtEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
+        assertTrue(chatVmKt.contains("benchmarkEmbeddings") && cockpitKt.contains("benchmarkEmbeddings"))
+        assertTrue(settingsScreenKt.contains("Canlı Test / Benchmark (ms)"))
+        assertTrue(velocityCardKt.contains("Canlı Test / Benchmark (ms)"))
     }
 
     @Test

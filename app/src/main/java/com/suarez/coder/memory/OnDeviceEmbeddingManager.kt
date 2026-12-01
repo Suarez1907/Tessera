@@ -1,5 +1,6 @@
 package com.suarez.coder.memory
 
+import android.content.Context
 import com.suarez.coder.llm.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -16,27 +17,26 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 
 /**
  * Cihaz-içi modüler EmbeddingGemma 2 yöneticisi (APK'ya ağırlık gömülmez).
  *
- * - Çekirdek (270M Metin+Kod, ~191 MB RAM, LiteRT) ve Vision (+170M, toplam 440M) modüllerini
- *   `Dispatchers.IO` üzerinden `filesDir/models/embeddinggemma2/` klasörüne indirir (duraklat/sil destekli).
+ * - Çekirdek (270M Metin+Kod, ~191 MB RAM, Google LiteRT 2.3.0) ve Vision (+170M, toplam 440M)
+ *   modüllerini `Dispatchers.IO` üzerinden `filesDir/models/embeddinggemma2/` klasörüne indirir (duraklat/sil destekli).
  * - İki modül de aynı 256-dim Matryoshka vektör uzayına gömer; Vision açılıp kapatıldığında metin indeksi bozulmaz.
  * - Hızlandırıcı sırası (MediaTek Dimensity 9500): Accelerator.NPU (NeuroPilot) -> Accelerator.GPU (OpenCL) -> Accelerator.CPU.
  */
 class OnDeviceEmbeddingManager(
     private val modelsDir: File,
     private val httpClient: OkHttpClient = Http.client,
-    private val runtime: LiteRtEmbeddingRuntime = ReflectionLiteRtEmbeddingRuntime(),
+    private val runtime: LiteRtEmbeddingRuntime = LiteRtEmbeddingEngine(),
     private val availableMemoryMbProvider: () -> Long = { defaultAvailableMemoryMb() },
     private val minRequiredFreeMb: Long = DEFAULT_MIN_FREE_MB,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) {
+    private val context: Context? = null,
+) : AutoCloseable {
     enum class ModuleKind(
         val id: String,
         val fileName: String,
@@ -98,7 +98,19 @@ class OnDeviceEmbeddingManager(
         val activeAccelerator: Accelerator = Accelerator.NONE,
         val vectorDim: Int = MATRYOSHKA_DIMS,
         val modelDirPath: String = "",
-    )
+        val hardwareCapabilities: Set<LiteRtEmbeddingEngine.ActiveAccelerator> = emptySet(),
+        val lastBenchmarkMs: Long? = null,
+        val lastTextBenchmarkMs: Long? = null,
+        val lastVisionBenchmarkMs: Long? = null,
+        val isBenchmarking: Boolean = false,
+        val benchmarkSummary: String = "",
+    ) {
+        val activeBadgeLabel: String
+            get() = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel
+
+        val totalDownloadedBytes: Long
+            get() = textModule.downloadedBytes + visionModule.downloadedBytes
+    }
 
     data class EmbeddingResult(
         val vector: FloatArray,
@@ -118,6 +130,12 @@ class OnDeviceEmbeddingManager(
     @Volatile private var textEnabled: Boolean = true
     @Volatile private var visionEnabled: Boolean = true
     @Volatile private var activeAccel: Accelerator = Accelerator.NONE
+    @Volatile private var hwCapabilities: Set<LiteRtEmbeddingEngine.ActiveAccelerator> = emptySet()
+    @Volatile private var lastBenchmarkMs: Long? = null
+    @Volatile private var lastTextBenchmarkMs: Long? = null
+    @Volatile private var lastVisionBenchmarkMs: Long? = null
+    @Volatile private var benchmarking: Boolean = false
+    @Volatile private var benchmarkSummary: String = ""
 
     private val _state = MutableStateFlow(buildSnapshot())
     val state: StateFlow<ManagerState> = _state.asStateFlow()
@@ -208,8 +226,30 @@ class OnDeviceEmbeddingManager(
     suspend fun embedText(text: String): EmbeddingResult? = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty() || !isReady(ModuleKind.TEXT_CODE)) return@withContext null
+        val clipped = clean.take(MAX_CONTEXT_CHARS)
+        if (runtime is LiteRtEmbeddingEngine) {
+            if (!runtime.isEngineAvailable()) return@withContext null
+            if (!hasEnoughMemoryFor(ModuleKind.TEXT_CODE)) {
+                updateModuleError(
+                    ModuleKind.TEXT_CODE,
+                    "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi.",
+                )
+                return@withContext null
+            }
+            val file = modelFile(ModuleKind.TEXT_CODE)
+            if (!file.isFile || file.length() == 0L) return@withContext null
+            val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS) }
+                .onFailure { err ->
+                    if (err is OutOfMemoryError) System.gc()
+                }
+                .getOrNull() ?: return@withContext null
+            val accel = res.second.legacyAccelerator
+            activeAccel = accel
+            refreshState()
+            return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
+        }
         embedWithAcceleratorFallback(ModuleKind.TEXT_CODE) { accel, file ->
-            runtime.runTextEmbedding(file, accel, clean.take(MAX_CONTEXT_CHARS), MATRYOSHKA_DIMS)
+            runtime.runTextEmbedding(file, accel, clipped, MATRYOSHKA_DIMS)
         }
     }
 
@@ -219,8 +259,91 @@ class OnDeviceEmbeddingManager(
      */
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
         if (imageBytes.isEmpty() || !isReady(ModuleKind.VISION)) return@withContext null
+        if (runtime is LiteRtEmbeddingEngine) {
+            if (!runtime.isEngineAvailable()) return@withContext null
+            if (!hasEnoughMemoryFor(ModuleKind.VISION)) {
+                updateModuleError(
+                    ModuleKind.VISION,
+                    "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi.",
+                )
+                return@withContext null
+            }
+            val file = modelFile(ModuleKind.VISION)
+            if (!file.isFile || file.length() == 0L) return@withContext null
+            val res = runCatching { runtime.embedImage(file, imageBytes, MATRYOSHKA_DIMS) }
+                .onFailure { err ->
+                    if (err is OutOfMemoryError) System.gc()
+                }
+                .getOrNull() ?: return@withContext null
+            val accel = res.second.legacyAccelerator
+            activeAccel = accel
+            refreshState()
+            return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
+        }
         embedWithAcceleratorFallback(ModuleKind.VISION) { accel, file ->
             runtime.runImageEmbedding(file, accel, imageBytes, MATRYOSHKA_DIMS)
+        }
+    }
+
+    /**
+     * Settings ve Kokpit üzerinden tek dokunuşla çalışan canlı LiteRT / BM25 gecikme testi.
+     * Tüm ağır çıkarım işlemleri `Dispatchers.IO` (+ LiteRT tek-thread) üzerinde yürütülür.
+     */
+    suspend fun runLiveBenchmark(sampleImageBytes: ByteArray? = null): LiteRtEmbeddingEngine.BenchmarkResult =
+        withContext(Dispatchers.IO) {
+            benchmarking = true
+            refreshState()
+            try {
+                val textFile = modelFile(ModuleKind.TEXT_CODE).takeIf { textEnabled && it.isFile && it.length() > 0L }
+                val visionFile = modelFile(ModuleKind.VISION).takeIf { visionEnabled && it.isFile && it.length() > 0L }
+                val res = if (runtime is LiteRtEmbeddingEngine) {
+                    runtime.benchmark(textFile, visionFile, sampleImageBytes)
+                } else {
+                    val t0 = System.nanoTime()
+                    val tEmb = if (textFile != null) embedText("LiteRT benchmark probe") else null
+                    val textMs = if (textFile != null) {
+                        ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    } else null
+                    val active = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(
+                        tEmb?.accelerator ?: Accelerator.NONE,
+                    )
+                    LiteRtEmbeddingEngine.BenchmarkResult(
+                        activeAccelerator = active,
+                        textLatencyMs = textMs,
+                        visionLatencyMs = null,
+                        totalLatencyMs = textMs ?: 1L,
+                        textModelBytes = textFile?.length() ?: 0L,
+                        visionModelBytes = visionFile?.length() ?: 0L,
+                        note = if (textFile == null) "270M Metin modeli indirilmedi" else "",
+                    )
+                }
+                activeAccel = res.activeAccelerator.legacyAccelerator
+                hwCapabilities = res.hardwareCapabilities
+                lastBenchmarkMs = res.totalLatencyMs
+                lastTextBenchmarkMs = res.textLatencyMs
+                lastVisionBenchmarkMs = res.visionLatencyMs
+                benchmarkSummary = buildString {
+                    append(res.activeAccelerator.badgeLabel)
+                    append(" • ")
+                    append("${res.totalLatencyMs} ms")
+                    if (res.note.isNotBlank()) {
+                        append(" (").append(res.note).append(")")
+                    }
+                }
+                res
+            } finally {
+                benchmarking = false
+                refreshState()
+            }
+        }
+
+    override fun close() {
+        runCatching {
+            downloadJobs.values.forEach { it.cancel() }
+            downloadJobs.clear()
+        }
+        (runtime as? AutoCloseable)?.let { closeable ->
+            runCatching { closeable.close() }
         }
     }
 
@@ -428,6 +551,12 @@ class OnDeviceEmbeddingManager(
             activeAccelerator = activeAccel,
             vectorDim = MATRYOSHKA_DIMS,
             modelDirPath = modelsDir.absolutePath,
+            hardwareCapabilities = hwCapabilities,
+            lastBenchmarkMs = lastBenchmarkMs,
+            lastTextBenchmarkMs = lastTextBenchmarkMs,
+            lastVisionBenchmarkMs = lastVisionBenchmarkMs,
+            isBenchmarking = benchmarking,
+            benchmarkSummary = benchmarkSummary,
         )
     }
 
@@ -488,117 +617,6 @@ class OnDeviceEmbeddingManager(
                 nb += vb * vb
             }
             return if (na <= 1e-12 || nb <= 1e-12) 0.0 else (dot / (sqrt(na) * sqrt(nb))).coerceIn(-1.0, 1.0)
-        }
-    }
-}
-
-/**
- * Yansıma (reflection) tabanlı LiteRT / TFLite köprüsü:
- * `com.google.ai.edge.litert.CompiledModel` (Accelerator.NPU / GPU / CPU) veya
- * `org.tensorflow.lite.Interpreter` mevcutsa çalıştırır; yoksa sessizce false/null döner.
- */
-class ReflectionLiteRtEmbeddingRuntime : OnDeviceEmbeddingManager.LiteRtEmbeddingRuntime {
-    override fun isEngineAvailable(): Boolean = hasLiteRtCompiledModel() || hasTfliteInterpreter()
-
-    override fun runTextEmbedding(
-        modelFile: File,
-        accelerator: OnDeviceEmbeddingManager.Accelerator,
-        text: String,
-        targetDim: Int,
-    ): FloatArray? {
-        if (!modelFile.isFile) return null
-        val tokenIds = tokenizeUtf8Fixed(text, 256)
-        return runCompiledOrTflite(modelFile, accelerator, tokenIds, targetDim)
-    }
-
-    override fun runImageEmbedding(
-        modelFile: File,
-        accelerator: OnDeviceEmbeddingManager.Accelerator,
-        imageBytes: ByteArray,
-        targetDim: Int,
-    ): FloatArray? {
-        if (!modelFile.isFile) return null
-        val patchIds = FloatArray(256) { i ->
-            val b = imageBytes[(i * imageBytes.size) / 256].toInt() and 0xFF
-            b / 255.0f
-        }
-        return runCompiledOrTflite(modelFile, accelerator, patchIds, targetDim)
-    }
-
-    private fun runCompiledOrTflite(
-        modelFile: File,
-        accelerator: OnDeviceEmbeddingManager.Accelerator,
-        inputVec: FloatArray,
-        targetDim: Int,
-    ): FloatArray? {
-        runCatching {
-            val compiledClass = Class.forName("com.google.ai.edge.litert.CompiledModel")
-            val accelClass = Class.forName("com.google.ai.edge.litert.Accelerator")
-            val enumName = when (accelerator) {
-                OnDeviceEmbeddingManager.Accelerator.NPU -> "NPU"
-                OnDeviceEmbeddingManager.Accelerator.GPU -> "GPU"
-                else -> "CPU"
-            }
-            val accelVal = accelClass.getMethod("valueOf", String::class.java).invoke(null, enumName)
-            val optionsClass = Class.forName("com.google.ai.edge.litert.CompiledModel\$Options")
-            val options = optionsClass.getConstructor(accelClass).newInstance(accelVal)
-            val create = compiledClass.getMethod("create", String::class.java, optionsClass)
-            val model = create.invoke(null, modelFile.absolutePath, options)
-            try {
-                val inputBufs = compiledClass.getMethod("createInputBuffers").invoke(model) as? List<*> ?: return null
-                val outputBufs = compiledClass.getMethod("createOutputBuffers").invoke(model) as? List<*> ?: return null
-                val firstIn = inputBufs.firstOrNull() ?: return null
-                val firstOut = outputBufs.firstOrNull() ?: return null
-                firstIn.javaClass.getMethod("writeFloat", FloatArray::class.java).invoke(firstIn, inputVec)
-                compiledClass.getMethod("run", List::class.java, List::class.java).invoke(model, inputBufs, outputBufs)
-                val outArr = firstOut.javaClass.getMethod("readFloat").invoke(firstOut) as? FloatArray ?: return null
-                return OnDeviceEmbeddingManager.normalizeMatryoshka(outArr, targetDim)
-            } finally {
-                runCatching { (model as? AutoCloseable)?.close() }
-            }
-        }.getOrNull()?.let { return it }
-
-        return runCatching {
-            val interpClass = Class.forName("org.tensorflow.lite.Interpreter")
-            val optionsClass = Class.forName("org.tensorflow.lite.Interpreter\$Options")
-            val options = optionsClass.getDeclaredConstructor().newInstance()
-            if (accelerator == OnDeviceEmbeddingManager.Accelerator.NPU) {
-                val npuDelegate = Class.forName("com.mediatek.neuropilot.NnApiDelegate").getDeclaredConstructor().newInstance()
-                val delegateInterface = Class.forName("org.tensorflow.lite.Delegate")
-                optionsClass.getMethod("addDelegate", delegateInterface).invoke(options, npuDelegate)
-            } else if (accelerator == OnDeviceEmbeddingManager.Accelerator.GPU) {
-                val gpuDelegate = Class.forName("org.tensorflow.lite.gpu.GpuDelegate").getDeclaredConstructor().newInstance()
-                val delegateInterface = Class.forName("org.tensorflow.lite.Delegate")
-                optionsClass.getMethod("addDelegate", delegateInterface).invoke(options, gpuDelegate)
-            }
-            val interp = interpClass.getConstructor(File::class.java, optionsClass).newInstance(modelFile, options)
-            try {
-                val inBuf = ByteBuffer.allocateDirect(inputVec.size * 4).order(ByteOrder.nativeOrder())
-                inputVec.forEach { inBuf.putFloat(it) }
-                inBuf.rewind()
-                val output = Array(1) { FloatArray(targetDim) }
-                interpClass.getMethod("run", Any::class.java, Any::class.java).invoke(interp, inBuf, output)
-                OnDeviceEmbeddingManager.normalizeMatryoshka(output[0], targetDim)
-            } finally {
-                runCatching { (interp as? AutoCloseable)?.close() }
-            }
-        }.getOrNull()
-    }
-
-    private fun hasLiteRtCompiledModel(): Boolean = runCatching {
-        Class.forName("com.google.ai.edge.litert.CompiledModel")
-        true
-    }.getOrDefault(false)
-
-    private fun hasTfliteInterpreter(): Boolean = runCatching {
-        Class.forName("org.tensorflow.lite.Interpreter")
-        true
-    }.getOrDefault(false)
-
-    private fun tokenizeUtf8Fixed(text: String, len: Int): FloatArray {
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        return FloatArray(len) { i ->
-            if (i < bytes.size) ((bytes[i].toInt() and 0xFF) / 255.0f) else 0f
         }
     }
 }

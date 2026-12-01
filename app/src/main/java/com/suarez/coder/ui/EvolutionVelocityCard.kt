@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.suarez.coder.evolution.GoldenEvalSuite
 import com.suarez.coder.evolution.MapElitesEvolutionArchive
 import com.suarez.coder.evolution.ParetoEvolutionGate
+import com.suarez.coder.memory.LiteRtEmbeddingEngine
 import com.suarez.coder.memory.MemoryConsolidator
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.mesh.SemanticDecisionCache
@@ -58,6 +60,11 @@ data class EvolutionVelocitySnapshot(
     val metaRoundsCount: Int = 0,
     val alphaEvolveRecordsCount: Int = 0,
     val experienceCardsCount: Int = 0,
+    val acceleratorBadge: String = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel,
+    val modelSizeBytes: Long = 0L,
+    val lastBenchmarkMs: Long? = null,
+    val isBenchmarking: Boolean = false,
+    val benchmarkNote: String = "",
 ) {
     val passAt1DeltaPct: Int get() = passAt1CurrentPct - passAt1BeforePct
 
@@ -129,6 +136,12 @@ data class EvolutionVelocitySnapshot(
                 metaRoundsCount = metaRoundsCount,
                 alphaEvolveRecordsCount = alphaEvolveRecordsCount,
                 experienceCardsCount = experienceCardsCount,
+                acceleratorBadge = embeddingState?.activeBadgeLabel
+                    ?: LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25.badgeLabel,
+                modelSizeBytes = embeddingState?.totalDownloadedBytes ?: 0L,
+                lastBenchmarkMs = embeddingState?.lastBenchmarkMs,
+                isBenchmarking = embeddingState?.isBenchmarking ?: false,
+                benchmarkNote = embeddingState?.benchmarkSummary ?: "",
             )
         }
     }
@@ -150,6 +163,7 @@ data class EvolutionVelocitySnapshot(
 fun EvolutionVelocityCard(
     snapshot: EvolutionVelocitySnapshot,
     modifier: Modifier = Modifier,
+    onRunBenchmark: (() -> Unit)? = null,
 ) {
     val isDark = LocalIsDark.current
     val ink = MaterialTheme.colorScheme.onSurface
@@ -249,6 +263,37 @@ fun EvolutionVelocityCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val modelSizeText = if (snapshot.modelSizeBytes > 0L) {
+                String.format(Locale.US, "%.1f MB", snapshot.modelSizeBytes / (1024f * 1024f))
+            } else {
+                "0 MB (İndirilmedi)"
+            }
+            val benchMsText = snapshot.lastBenchmarkMs?.let { " · Benchmark: ${it} ms" } ?: ""
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "LiteRT 2.3.0: ${snapshot.acceleratorBadge} · Model: $modelSizeText$benchMsText",
+                    style = monoTnum.copy(fontSize = 10.sp),
+                    color = accelColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                if (onRunBenchmark != null) {
+                    OutlinedButton(
+                        onClick = onRunBenchmark,
+                        enabled = !snapshot.isBenchmarking,
+                    ) {
+                        Text(
+                            if (snapshot.isBenchmarking) "Test..." else "Canlı Test / Benchmark (ms)",
+                            style = monoTnum.copy(fontSize = 10.sp),
+                        )
+                    }
+                }
+            }
             if (snapshot.lineageNodesCount > 0 || snapshot.metaRoundsCount > 0 || snapshot.alphaEvolveRecordsCount > 0 || snapshot.experienceCardsCount > 0) {
                 Text(
                     "HyperAgent V3: Soy=${snapshot.lineageNodesCount} · MetaTur=${snapshot.metaRoundsCount} · " +

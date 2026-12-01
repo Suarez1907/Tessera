@@ -18,3 +18,12 @@
 -dontwarn java.lang.invoke.StringConcatFactory
 -dontwarn javax.annotation.**
 -dontwarn com.google.errorprone.annotations.Immutable
+
+# Google LiteRT 2.3.0 (Bundled Runtime + GPU + MediaTek NPU JNI bridges)
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class org.tensorflow.lite.annotations.UsedByReflection { *; }
+-keep @org.tensorflow.lite.annotations.UsedByReflection class *
+-keepclassmembers class * {
+    @org.tensorflow.lite.annotations.UsedByReflection *;
+}
+-dontwarn com.qualcomm.qti.**
