@@ -110,8 +110,24 @@ class BotPlaybookStore(private val rootDir: File) {
         botName: String,
         candidateSteps: List<String>,
         maxSteps: Int = MAX_LEARNED_STEPS,
+        repoKey: String = "global",
+        multimodal: com.suarez.coder.memory.MultimodalSemanticMemory? = com.suarez.coder.memory.MemoryRuntime.multimodal(),
     ): List<String> = withContext(Dispatchers.IO) {
-        proposeAndAppendStepsSync(botId, botName, candidateSteps, maxSteps)
+        val added = proposeAndAppendStepsSync(botId, botName, candidateSteps, maxSteps)
+        if (added.isNotEmpty() && multimodal != null) {
+            runCatching {
+                multimodal.upsertText(
+                    id = "playbook-$botId-${System.currentTimeMillis()}",
+                    repoKey = repoKey,
+                    modality = com.suarez.coder.memory.MultimodalSemanticMemory.Modality.PLAYBOOK,
+                    title = "Playbook ($botName)",
+                    summary = added.joinToString("; "),
+                    relatedFiles = listOf("bots/$botId/playbook.md"),
+                    tags = listOf("playbook", botId),
+                )
+            }
+        }
+        added
     }
 
     /** Görev çıktısından otomatik 1-2 kısa tekrar kullanılabilir playbook adımı çıkarır. */

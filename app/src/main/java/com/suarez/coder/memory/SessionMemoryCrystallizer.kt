@@ -169,6 +169,15 @@ object MemoryRuntime {
     @Volatile
     private var instance: HybridMemoryStore? = null
 
+    @Volatile
+    private var embeddingInstance: OnDeviceEmbeddingManager? = null
+
+    @Volatile
+    private var multimodalInstance: MultimodalSemanticMemory? = null
+
+    @Volatile
+    private var vpsBridgeRef: MultimodalSemanticMemory.VpsMemoryBridge? = null
+
     fun store(context: android.content.Context? = null): HybridMemoryStore {
         instance?.let { return it }
         val dir = context?.let { File(it.filesDir, "memory") }
@@ -181,6 +190,38 @@ object MemoryRuntime {
     fun install(store: HybridMemoryStore): HybridMemoryStore {
         instance = store
         return store
+    }
+
+    fun attachVpsBridge(bridge: MultimodalSemanticMemory.VpsMemoryBridge?) {
+        vpsBridgeRef = bridge
+        multimodalInstance = null
+    }
+
+    fun embeddingManager(context: android.content.Context? = null): OnDeviceEmbeddingManager {
+        embeddingInstance?.let { return it }
+        val dir = context?.let { OnDeviceEmbeddingManager.defaultDir(it.filesDir) }
+            ?: File(System.getProperty("java.io.tmpdir", "."), "embeddinggemma2")
+        val created = OnDeviceEmbeddingManager(dir)
+        embeddingInstance = created
+        return created
+    }
+
+    fun installEmbeddingManager(manager: OnDeviceEmbeddingManager): OnDeviceEmbeddingManager {
+        embeddingInstance = manager
+        multimodalInstance = null
+        return manager
+    }
+
+    fun multimodal(context: android.content.Context? = null): MultimodalSemanticMemory {
+        multimodalInstance?.let { return it }
+        val file = context?.let { MultimodalSemanticMemory.defaultFile(it.filesDir) }
+        val created = MultimodalSemanticMemory(
+            storeFile = file,
+            embeddingManager = embeddingManager(context),
+            vpsBridge = vpsBridgeRef,
+        )
+        multimodalInstance = created
+        return created
     }
 
     fun crystallizer(): SessionMemoryCrystallizer = SessionMemoryCrystallizer(store())

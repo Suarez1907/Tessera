@@ -36,6 +36,10 @@ class AgentBotWorker(
         agent.tools.activeBotProfile = safe
         agent.tools.researchSkillLoader = researchSkillLoader
         agent.tools.researchReportStore = researchReportStore
+        val evoBridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
+            com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(java.io.File(context.filesDir, "evolution")),
+        )
+        agent.tools.researchEvolutionBridge = evoBridge
         agent.context.repoOverride = repo
         agent.tools.github.writeGuard = { _, branch ->
             if (safe.readOnly || safe.id == ResearcherBotProfile.BOT_ID) {
@@ -128,16 +132,16 @@ class AgentBotWorker(
             val alreadySaved = delta.filterIsInstance<ChatMessage.ToolResult>().any { it.name == "research_save_report" && !it.isError }
             if (answer.isNotBlank() && !alreadySaved) {
                 val urls = Regex("https?://[^\\s)\\]>\"']+").findAll(text).map { it.value }.distinct().take(10).toList()
-                researchReportStore.save(
-                    ResearchReport(
-                        title = mission.userIdea.take(80),
-                        query = mission.userIdea,
-                        summary = answer.lineSequence().firstOrNull { it.isNotBlank() }?.take(220) ?: answer.take(220),
-                        findingsMarkdown = answer.take(6_000),
-                        sourceUrls = urls,
-                        confidence = if (urls.size >= 2) "YÜKSEK" else if (urls.size == 1) "ORTA" else "DÜŞÜK",
-                    ),
+                val rep = ResearchReport(
+                    title = mission.userIdea.take(80),
+                    query = mission.userIdea,
+                    summary = answer.lineSequence().firstOrNull { it.isNotBlank() }?.take(220) ?: answer.take(220),
+                    findingsMarkdown = answer.take(6_000),
+                    sourceUrls = urls,
+                    confidence = if (urls.size >= 2) "YÜKSEK" else if (urls.size == 1) "ORTA" else "DÜŞÜK",
                 )
+                researchReportStore.save(rep)
+                runCatching { evoBridge.enqueueFromReport(rep) }
             }
         }
         val pr = Regex("https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+").findAll(text).lastOrNull()?.value

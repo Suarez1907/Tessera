@@ -1,5 +1,7 @@
 package com.suarez.coder.qa
 
+import com.suarez.coder.memory.MultimodalSemanticMemory
+
 /**
  * One cheap vision pass over UI snapshots produced by CI or the hot sandbox.
  * No model is hard-wired: the caller supplies a judge from the user's providers.
@@ -66,4 +68,56 @@ object VisualQaGate {
         "Kusurlar: kesilen veya taşan metin, durum çubuğu çakışması, düşük kontrast, bozuk hizalama, boş veya siyah render. Emoji yok."
 
     fun blocksMerge(result: Result?): Boolean = result != null && result.verdict == VISUAL_DEFECT
+
+    /**
+     * Görsel QA kusurlarını `EmbeddingGemma 2` ortak 256-dim Matryoshka uzayına görsel regresyon hafızası
+     * olarak kaydeder (metin ve kod indeksiyle aynı uzay).
+     */
+    suspend fun recordVisualMemory(
+        memory: MultimodalSemanticMemory?,
+        repoKey: String,
+        probes: List<Probe>,
+        result: Result,
+        relatedFiles: List<String> = emptyList(),
+    ) {
+        if (memory == null || repoKey.isBlank() || probes.isEmpty()) return
+        val firstBytes = probes.firstNotNullOfOrNull { it.bytes } ?: return
+        val title = if (result.passed) {
+            "Görsel QA Geçti: ${probes.first().name}"
+        } else {
+            "Görsel Regresyon (${probes.first().name})"
+        }
+        val summary = if (result.passed) {
+            "UI ekran görüntüsü temiz geçti (${probes.joinToString { it.name }})."
+        } else {
+            result.issues.joinToString("; ").ifBlank { "Görsel kusur tespit edildi." }
+        }
+        memory.upsertVisual(
+            id = "vqa-${probes.first().name.hashCode()}-${System.currentTimeMillis()}",
+            repoKey = repoKey,
+            modality = MultimodalSemanticMemory.Modality.VISUAL_QA,
+            title = title,
+            summary = summary,
+            imageBytes = firstBytes,
+            relatedFiles = relatedFiles,
+            tags = listOf("visual-qa", result.verdict.lowercase()),
+        )
+    }
+
+    /** Benzer geçmiş görsel regresyonları ortak 256-dim uzaydan 0 API maliyetiyle hatırlar. */
+    suspend fun recallVisualRegressions(
+        memory: MultimodalSemanticMemory?,
+        repoKey: String,
+        probe: Probe,
+        topK: Int = 3,
+    ): List<MultimodalSemanticMemory.MultimodalHit> {
+        val bytes = probe.bytes ?: return emptyList()
+        if (memory == null || repoKey.isBlank()) return emptyList()
+        return memory.searchCrossModal(
+            repoKey = repoKey,
+            queryText = probe.name,
+            queryImagesBytes = listOf(bytes),
+            topK = topK,
+        ).hits
+    }
 }

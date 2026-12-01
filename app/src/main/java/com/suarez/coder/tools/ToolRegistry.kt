@@ -489,6 +489,7 @@ class ToolRegistry(private val settings: Settings) {
     var activeBotProfile: com.suarez.coder.bots.BotProfile? = null
     var researchSkillLoader: com.suarez.coder.bots.ResearchSkillLoader? = null
     var researchReportStore: com.suarez.coder.bots.ResearchReportStore? = null
+    var researchEvolutionBridge: com.suarez.coder.evolution.ResearchToEvolutionBridge? = null
 
     private val needMoreInfo = ToolSpec("need_more_info",
         "Plan için harita ve bağlam yetmiyorsa çağır: istediğin dosyalar (en fazla 3) verilir ve okuma/GitHub araçların açılır.",
@@ -741,7 +742,9 @@ class ToolRegistry(private val settings: Settings) {
                     confidence = conf,
                 )
                 researchReportStore?.save(report)
-                "Araştırma Raporu kaydedildi (${report.id}): ${report.title} · ${urls.size} kaynak · Güven: $conf"
+                val proposal = runCatching { researchEvolutionBridge?.enqueueFromReport(report) }.getOrNull()
+                val propNote = if (proposal != null) " · Evrim önerisi kuyruğa alındı (${proposal.id})" else ""
+                "Araştırma Raporu kaydedildi (${report.id}): ${report.title} · ${urls.size} kaynak · Güven: $conf$propNote"
             }
             "store_compliance_audit" -> auditStoreCompliance(repo(), s("ref")).summary()
             "github_list_symbols" -> listSymbols(repo(), s("ref"), req("path"))
@@ -1078,6 +1081,24 @@ class ToolRegistry(private val settings: Settings) {
         val qa = hotBackend().runVisualQa(repo, branch, testFilter)
             ?: throw ToolException("VPS görsel QA servisine (/v1/qa/visual) ulaşılamadı.")
         val header = "[VPS Visual QA · ${qa.elapsedMs}ms · ${qa.screenshots.size} görüntü]"
+        val multimodal = com.suarez.coder.memory.MemoryRuntime.multimodal()
+        val firstShot = qa.screenshots.firstOrNull()
+        val probes = if (firstShot != null) {
+            listOf(com.suarez.coder.qa.VisualQaGate.Probe(firstShot.name, firstShot.artifact.toByteArray()))
+        } else {
+            listOf(com.suarez.coder.qa.VisualQaGate.Probe("vps_visual_qa", qa.log.take(256).toByteArray()))
+        }
+        val qaResult = if (qa.ok) {
+            com.suarez.coder.qa.VisualQaGate.Result(com.suarez.coder.qa.VisualQaGate.PASS, emptyList())
+        } else {
+            com.suarez.coder.qa.VisualQaGate.Result(
+                com.suarez.coder.qa.VisualQaGate.VISUAL_DEFECT,
+                listOf(qa.log.lineSequence().firstOrNull { it.isNotBlank() }?.take(180) ?: "VPS görsel QA başarısız"),
+            )
+        }
+        runCatching {
+            com.suarez.coder.qa.VisualQaGate.recordVisualMemory(multimodal, repo, probes, qaResult)
+        }
         if (!qa.ok) {
             throw ToolException("$header testler başarısız:\n${qa.log.take(2_500)}")
         }

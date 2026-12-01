@@ -97,6 +97,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val researchSkillLoader = com.suarez.coder.bots.ResearchSkillLoader(File(app.filesDir, "bots/research_skills"))
     val researchReportStore = com.suarez.coder.bots.ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
     val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
+    val embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
+        setModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE, settings.embeddingGemmaTextEnabled)
+        setModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION, settings.embeddingGemmaVisionEnabled)
+    }
     var botsVersion by mutableStateOf(0)
         private set
 
@@ -175,6 +179,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Self-evolution screen state. */
     var evoPending by mutableStateOf<PendingSelfPr?>(null)
+    var evoParetoCandidates by mutableStateOf<List<com.suarez.coder.evolution.ParetoEvolutionGate.CandidateEvaluation>>(emptyList())
+        private set
     var evoClusters by mutableStateOf<List<com.suarez.coder.evolution.ErrorCluster>>(emptyList())
     var evoRules by mutableStateOf<List<com.suarez.coder.evolution.ScopedRule>>(emptyList())
     var evoCtg by mutableStateOf<List<com.suarez.coder.evolution.CostToGreenScorer.Score>>(emptyList())
@@ -321,12 +327,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 configuredHour = settings.proactiveBriefingHour,
                 lastNotifiedDayHourKey = settings.proactiveBriefingLastKey,
             )
+            val paretoGate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+            val pendingEvoWinners = paretoGate.pendingWinnerCandidates()
+            com.suarez.coder.evolution.ToolAndSkillSynthesizer(
+                com.suarez.coder.evolution.ToolAndSkillSynthesizer.defaultFile(evoStore.dir),
+            ).installActiveRulesIntoPreFlight()
             if (dueBriefing) {
                 settings.proactiveBriefingLastKey = briefKey
                 val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
                     missions = botQueueStore.all(),
                     researchReports = researchReportStore.all(),
                     roomMessages = botMailbox.inbox("user", unackedOnly = true),
+                    evolutionCandidates = pendingEvoWinners,
                 )
                 com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(app, card.title, card.compactSummary)
             }
@@ -362,6 +374,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Connects an agent to the app: memory, learned choices, plans, CI notifications, similar tasks. */
     private fun wire(a: Agent): Agent {
         a.memoryStore = com.suarez.coder.memory.MemoryRuntime.store(getApplication())
+        val vpsBridge = if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            a.tools.hotBackend().asVpsMemoryBridge()
+        } else null
+        com.suarez.coder.memory.MemoryRuntime.attachVpsBridge(vpsBridge)
+        a.multimodalMemory = com.suarez.coder.memory.MemoryRuntime.multimodal(getApplication())
         a.lessonsFor = { repo -> if (settings.evoEnabled && settings.evoMemory) evoStore.lessons(repo) else null }
         a.context.ruleStore = evoStore.scopedRules
         a.context.rulesEnabled = { settings.evoEnabled && settings.evoMemory }
@@ -953,6 +970,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun polishVoice(text: String): String = if (!settings.tier0Voice) text else tier0().structureVoiceNow(text)
 
     fun tier0Status(): String = com.suarez.coder.edge.LiteRtLmBackend(settings.tier0ModelPath.ifBlank { null }).status()
+
+    fun downloadEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
+        val url = when (kind) {
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE -> settings.embeddingGemmaTextUrl
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION -> settings.embeddingGemmaVisionUrl
+        }
+        embeddingManager.startDownload(kind, url)
+    }
+
+    fun pauseEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
+        embeddingManager.pauseDownload(kind)
+    }
+
+    fun deleteEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddingManager.deleteModule(kind)
+        }
+    }
+
+    fun setEmbeddingModuleEnabled(
+        kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind,
+        enabled: Boolean,
+    ) {
+        when (kind) {
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE -> settings.embeddingGemmaTextEnabled = enabled
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION -> settings.embeddingGemmaVisionEnabled = enabled
+        }
+        embeddingManager.setModuleEnabled(kind, enabled)
+        refreshSettings()
+    }
 
     fun clearDocsCache() {
         java.io.File(getApplication<Application>().filesDir, "live-docs").listFiles()?.forEach { it.delete() }
@@ -1634,6 +1681,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val guards = evoStore.compiledGuards.all()
             val tunes = evoStore.harnessTuner.all()
             val replay = evoStore.replayBenchmark()
+            val paretoWinners = com.suarez.coder.evolution.ParetoEvolutionGate(
+                java.io.File(evoStore.dir, "pareto_candidates.json"),
+            ).pendingWinnerCandidates()
             val summary = mapOf(
                 "İncelenen seans" to evoStore.counter("reviewed").toString(),
                 "Öğrenilen kural" to evoStore.lessonCount().toString(),
@@ -1656,8 +1706,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 evoCompiledGuards = guards
                 evoHarnessTunes = tunes
                 evoReplayReport = replay
+                evoParetoCandidates = paretoWinners
                 evoSummaryCache = summary
             }
+        }
+    }
+
+    /** İnsan onayı kapısı: Evrim adayını asla otomatik merge etmez; yalnızca kullanıcı onayı ile taslak PR'ı işaretler. */
+    fun approveEvolutionCandidate(candidateId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+            val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
+            gate.updateCandidateStatus(candidateId, "APPROVED")
+            if (target != null) {
+                evoStore.addLog(
+                    EvoTier.SELF_PR,
+                    "Kullanıcı Evrim Adayı #${target.candidateId} için PR onayı verdi (${target.branchName}; allowAutoMerge=false).",
+                )
+            }
+            refreshEvolution()
+            withContext(Dispatchers.Main) { botsVersion++ }
+        }
+    }
+
+    fun rejectEvolutionCandidate(candidateId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+            val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
+            gate.updateCandidateStatus(candidateId, "REJECTED")
+            if (target != null) {
+                evoStore.reject(target.title)
+                evoStore.addLog(EvoTier.INFO, "Kullanıcı Evrim Adayı #${target.candidateId} reddetti (${target.branchName}).")
+            }
+            refreshEvolution()
+            withContext(Dispatchers.Main) { botsVersion++ }
         }
     }
 
@@ -2265,6 +2347,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 missions = botQueueStore.all(),
                 researchReports = researchReportStore.all(),
                 roomMessages = botMailbox.inbox("user", unackedOnly = true),
+                evolutionCandidates = evoParetoCandidates,
             )
             com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(
                 getApplication(),

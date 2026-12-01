@@ -15,6 +15,8 @@ object EvolutionGuard {
     const val COOLDOWN_MS = 30 * 60_000L
     const val SELF_REPO = "Suarez1907/coder"
     const val BRANCH_PREFIX = "evo/"
+    /** Kırmızı çizgi: hiçbir evrim adayı asla otomatik merge edilmez. */
+    const val ALLOW_AUTO_MERGE = false
     /** A self-PR needs real evidence: repeated trouble in the triggering run (or across recent runs). */
     const val MIN_TROUBLE_FOR_PR = 3
 

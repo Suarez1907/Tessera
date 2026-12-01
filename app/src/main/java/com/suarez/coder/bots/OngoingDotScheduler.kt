@@ -326,29 +326,42 @@ class OngoingDotWorker(
                 ),
             )
             if (job.targetBotId == ResearcherBotProfile.BOT_ID) {
-                reportStore.save(
-                    ResearchReport(
-                        title = "${job.title} Raporu",
-                        query = job.prompt,
-                        summary = summary,
-                        findingsMarkdown = "Zamanlı görev çalıştırıldı ($vpsNote). Görev ID: ${result.mission?.missionId ?: "-"}",
-                        sourceUrls = listOf(ResearchSkillLoader.REPO_LAST30DAYS, ResearchSkillLoader.REPO_SCIENTIFIC),
-                        confidence = if (vpsAwake) "YÜKSEK" else "ORTA",
-                    ),
+                val rep = ResearchReport(
+                    title = "${job.title} Raporu",
+                    query = job.prompt,
+                    summary = summary,
+                    findingsMarkdown = "Zamanlı görev çalıştırıldı ($vpsNote). Görev ID: ${result.mission?.missionId ?: "-"}",
+                    sourceUrls = listOf(ResearchSkillLoader.REPO_LAST30DAYS, ResearchSkillLoader.REPO_SCIENTIFIC),
+                    confidence = if (vpsAwake) "YÜKSEK" else "ORTA",
                 )
+                reportStore.save(rep)
+                val bridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
+                    com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(File(ctx.filesDir, "evolution")),
+                )
+                runCatching { bridge.enqueueFromReport(rep) }
             }
         }
 
-        if (settings.proactiveBriefingEnabled && executedSummaries.isNotEmpty()) {
+        // Gece zamanlı görevinde bileşik öz-gelişim döngüsünü izole evo/* dalında ücretsiz/ucuz havuzla koştur
+        val evoEngine = com.suarez.coder.evolution.EvolutionEngine(ctx, settings)
+        val evoSummary = runCatching { evoEngine.runCompoundingCycle() }.getOrDefault("")
+        if (evoSummary.isNotBlank()) executedSummaries += "Evrim: $evoSummary"
+
+        val pendingWinners = runCatching {
+            evoEngine.createParetoGate().pendingWinnerCandidates()
+        }.getOrDefault(emptyList())
+
+        if (settings.proactiveBriefingEnabled && (executedSummaries.isNotEmpty() || pendingWinners.isNotEmpty())) {
             val card = ProactiveBriefingEngine.buildBriefing(
                 missions = queueStore.all(),
                 researchReports = reportStore.all(),
                 roomMessages = mailbox.inbox("user", unackedOnly = true),
+                evolutionCandidates = pendingWinners,
             )
             CoderMissionNotification.notifyBriefing(
                 ctx,
                 card.title,
-                card.compactSummary + "\n" + executedSummaries.first(),
+                card.compactSummary + (executedSummaries.firstOrNull()?.let { "\n$it" } ?: ""),
             )
         }
 

@@ -73,10 +73,14 @@ import kotlinx.coroutines.withContext
 fun ProactiveBriefingCard(
     briefing: ProactiveBriefingEngine.BriefingCard,
     onTestNotification: () -> Unit,
+    onApproveEvolutionCandidate: (String) -> Unit = {},
+    onRejectEvolutionCandidate: (String) -> Unit = {},
 ) {
     val isDark = LocalIsDark.current
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    var inspectingCard by remember { mutableStateOf<ProactiveBriefingEngine.EvolutionEvidenceCard?>(null) }
 
     Surface(
         shape = SapphireShapes.CardShape,
@@ -87,7 +91,7 @@ fun ProactiveBriefingCard(
             .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 16.dp, refractionPx = 1.0f) else it },
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(16.dp))
@@ -101,7 +105,72 @@ fun ProactiveBriefingCard(
             briefing.highlights.take(4).forEach { line ->
                 Text("• $line", style = Mono.micro, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+            if (briefing.evolutionCards.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                briefing.evolutionCards.forEach { evo ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(evo.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold, color = ink)
+                            Text(
+                                "${evo.title} (${evo.branchName}) · Taslak PR (autoMerge=false)",
+                                style = Mono.tiny,
+                                color = dim,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { inspectingCard = evo },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Diff İncele", style = Mono.tiny) }
+                                Button(
+                                    onClick = { onApproveEvolutionCandidate(evo.candidateId) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("PR Onayla", style = Mono.tiny) }
+                                OutlinedButton(
+                                    onClick = { onRejectEvolutionCandidate(evo.candidateId) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Reddet", style = Mono.tiny) }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+    inspectingCard?.let { card ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { inspectingCard = null },
+            title = { Text("Evrim Adayı #${card.indexNumber}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(card.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
+                    Text("Dal: ${card.branchName}", style = Mono.tiny, color = dim)
+                    Text(card.diffSummary, style = Mono.tiny)
+                    Text("Güvenlik: allowAutoMerge = ${card.allowAutoMerge} (insan onayı zorunlu)", style = Mono.micro, color = dim)
+                }
+            },
+            confirmButton = {
+                if (!card.prUrl.isNullOrBlank()) {
+                    TextButton(onClick = { uriHandler.openUri(card.prUrl) }) { Text("GitHub'da Aç") }
+                } else {
+                    TextButton(onClick = { inspectingCard = null }) { Text("Tamam") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectingCard = null }) { Text("Kapat") }
+            },
+        )
     }
 }
 

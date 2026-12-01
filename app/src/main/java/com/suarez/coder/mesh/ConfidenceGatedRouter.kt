@@ -29,6 +29,34 @@ object ConfidenceGatedRouter {
         val requiresBlindDiffVerify: Boolean,
     )
 
+    data class RiskThresholds(
+        val fastCheapMax: Int = DEFAULT_FAST_CHEAP_MAX,
+        val microConsultMax: Int = DEFAULT_MICRO_CONSULT_MAX,
+    ) {
+        fun clamped(): RiskThresholds {
+            val fast = fastCheapMax.coerceIn(15, 55)
+            val micro = microConsultMax.coerceIn(fast + 15, 88)
+            return RiskThresholds(fast, micro)
+        }
+    }
+
+    const val DEFAULT_FAST_CHEAP_MAX = 35
+    const val DEFAULT_MICRO_CONSULT_MAX = 70
+
+    @Volatile
+    var activeThresholds: RiskThresholds = RiskThresholds()
+        private set
+
+    fun applyThresholds(next: RiskThresholds): RiskThresholds {
+        val safe = next.clamped()
+        activeThresholds = safe
+        return safe
+    }
+
+    fun resetThresholds() {
+        activeThresholds = RiskThresholds()
+    }
+
     val CORE_FILES = setOf(
         "Agent.kt",
         "ToolRegistry.kt",
@@ -85,17 +113,18 @@ object ConfidenceGatedRouter {
             reasons += "Mimari/güvenlik kapsamlı hedef"
         }
 
+        val thresholds = activeThresholds
         val clamped = score.coerceIn(0, 100)
         val lane = when {
-            clamped <= 35 -> Lane.FAST_CHEAP
-            clamped <= 70 -> Lane.MICRO_CONSULT
+            clamped <= thresholds.fastCheapMax -> Lane.FAST_CHEAP
+            clamped <= thresholds.microConsultMax -> Lane.MICRO_CONSULT
             else -> Lane.LOCKED_ARCHITECT_FULL
         }
         return RiskAssessment(
             score = clamped,
             lane = lane,
             reasons = reasons.ifEmpty { listOf("Düşük riskli kapsam") },
-            requiresBlindDiffVerify = clamped >= 71 || touchedCore.isNotEmpty() || targetPaths.size >= 4,
+            requiresBlindDiffVerify = clamped > thresholds.microConsultMax || touchedCore.isNotEmpty() || targetPaths.size >= 4,
         )
     }
 }

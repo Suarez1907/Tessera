@@ -438,5 +438,30 @@ class SystemIntegrationAuditTest {
         assertTrue(botPolicyKt.contains("RULE_READ_ONLY_VIOLATION") && agentBotWorkerKt.contains("forcedReadOnly") && toolRegistryKt.contains("activeBotProfile"))
         assertTrue(vpsPy.contains("/v1/research_skills/sync") && backendKtFull.contains("syncResearchSkills"))
         assertTrue(toolRegistryKt.contains("research_load_skill") && botsDataTabsKt.contains("Araştırma Skillerini Güncelle") && settingsScreenKt.contains("Araştırma Skillerini Güncelle"))
+
+        // Compounding Self-Evolution v1 + Multimodal EmbeddingGemma 2 zero-orphan live wiring
+        val evoEngineKt = File(root, "evolution/EvolutionEngine.kt").readText()
+        val hybridSearchKt = File(root, "memory/HybridMemorySearch.kt").readText()
+        val visualQaKt = File(root, "qa/VisualQaGate.kt").readText()
+        val briefingKt = File(root, "bots/ProactiveBriefingEngine.kt").readText()
+        val agentBotWorkerKt2 = File(root, "bots/AgentBotWorker.kt").readText()
+        val preflightKt = File(root, "harness/PreFlightValidator.kt").readText()
+        val selfPrOrchKt = File(root, "evolution/SelfPrOrchestrator.kt").readText()
+
+        assertTrue(settingsScreenKt.contains("EmbeddingGemma 2") && settingsScreenKt.contains("OnDeviceEmbeddingManager"))
+        assertTrue(chatVmKt.contains("downloadEmbeddingModule") && chatVmKt.contains("multimodalMemory"))
+        assertTrue(agentKt.contains("multimodalMemory") && agentKt.contains("recallMultimodal"))
+        assertTrue(hybridSearchKt.contains("MultimodalSemanticMemory") && visualQaKt.contains("recordVisualMemory"))
+        assertTrue(vpsPy.contains("/v1/memory/upsert") && vpsPy.contains("/v1/memory/search"))
+        assertTrue(backendKtFull.contains("memoryUpsert") && backendKtFull.contains("memorySearch"))
+        assertTrue(evoEngineKt.contains("GoldenEvalSuite") && evoEngineKt.contains("ParetoEvolutionGate"))
+        assertTrue(evoEngineKt.contains("TrajectoryGuidedOptimizer") && evoEngineKt.contains("ToolAndSkillSynthesizer"))
+        assertTrue(evoEngineKt.contains("ResearchToEvolutionBridge") && evoEngineKt.contains("ALLOW_AUTO_MERGE"))
+        assertTrue(ongoingDotKt.contains("runCompoundingCycle") && ongoingDotKt.contains("pendingWinnerCandidates"))
+        assertTrue(toolRegistryKt.contains("researchEvolutionBridge") && agentBotWorkerKt2.contains("ResearchToEvolutionBridge"))
+        assertTrue(preflightKt.contains("registerSynthesizedRule"))
+        assertTrue(briefingKt.contains("EvolutionEvidenceCard") && botsDataTabsKt.contains("Diff İncele") && botsDataTabsKt.contains("PR Onayla"))
+        assertTrue(botsScreenKt.contains("evoParetoCandidates") && chatVmKt.contains("approveEvolutionCandidate"))
+        assertTrue(selfPrOrchKt.contains("draft = true"))
     }
 }

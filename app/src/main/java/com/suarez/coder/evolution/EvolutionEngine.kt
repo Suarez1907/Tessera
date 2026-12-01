@@ -6,9 +6,16 @@ import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
+import com.suarez.coder.execution.GitHubActionsBackend
+import com.suarez.coder.execution.HotSandboxBackend
+import com.suarez.coder.execution.defaultSandboxHttp
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
+import com.suarez.coder.mesh.DeterministicTrajectoryRecorder
+import com.suarez.coder.skills.SkillRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -21,6 +28,30 @@ class EvolutionEngine(
     private val settings: Settings = Settings(context),
     val store: EvolutionStore = storeFor(context),
 ) {
+    val allowAutoMerge: Boolean = EvolutionGuard.ALLOW_AUTO_MERGE
+    val goldenSuite: GoldenEvalSuite = GoldenEvalSuite(GoldenEvalSuite.defaultFile(store.dir))
+    val trajectoryRecorder: DeterministicTrajectoryRecorder =
+        DeterministicTrajectoryRecorder(File(context.filesDir, "trajectories.jsonl"))
+    val synthesizer: ToolAndSkillSynthesizer = ToolAndSkillSynthesizer(ToolAndSkillSynthesizer.defaultFile(store.dir))
+    val researchBridge: ResearchToEvolutionBridge = ResearchToEvolutionBridge(ResearchToEvolutionBridge.defaultFile(store.dir))
+
+    fun createParetoGate(): ParetoEvolutionGate {
+        val driver: ParetoEvolutionGate.WorktreeDriver =
+            if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+                val hot = HotSandboxBackend(
+                    baseUrl = settings.sandboxUrl,
+                    token = settings.sandboxToken,
+                    http = defaultSandboxHttp(),
+                    fallback = GitHubActionsBackend(),
+                    wakeUrl = settings.sandboxWakeUrl,
+                )
+                ParetoEvolutionGate.SandboxWorktreeDriver(hot)
+            } else {
+                ParetoEvolutionGate.NoOpWorktreeDriver
+            }
+        return ParetoEvolutionGate(File(store.dir, "pareto_candidates.json"), driver)
+    }
+
     companion object {
         fun storeFor(context: Context) = EvolutionStore(File(context.filesDir, "evolution"))
         const val MAX_TRACES_PER_RUN = 2
@@ -59,7 +90,65 @@ class EvolutionEngine(
         store.lastRunAt = now
         val results = ArrayList<String>()
         for (t in traces) results += process(t, onStatus)
+        val compounding = runCatching { runCompoundingCycle(onStatus) }.getOrNull()
+        if (!compounding.isNullOrBlank()) results += compounding
         return results.joinToString(" ")
+    }
+
+    /**
+     * Kapalı-döngü bileşik öz-gelişim döngüsü (API maliyeti $0 veya ücretsiz/ucuz model havuzu):
+     *  1. `DeterministicTrajectoryRecorder` -> `GoldenEvalSuite` anonim senaryo beslemesi
+     *  2. `TrajectoryGuidedOptimizer` -> `ParetoEvolutionGate` ile eşik/sıkıştırıcı/kural optimizasyonu
+     *  3. `ToolAndSkillSynthesizer` -> 3+ tekrarlayan hata için deterministik SKILL.md / salt-okunur kural sentezi
+     *  4. `ResearchToEvolutionBridge` -> Araştırmacı Bot önerilerinin izole `evo/...` Pareto testi
+     */
+    suspend fun runCompoundingCycle(onStatus: (String) -> Unit = {}): String = withContext(Dispatchers.IO) {
+        check(!allowAutoMerge) { "allowAutoMerge must always remain false" }
+        onStatus("GoldenEvalSuite & Pareto döngüsü")
+        val trajectories = trajectoryRecorder.readAllBlocking()
+        val addedGolden = goldenSuite.ingestFromTrajectories(trajectoryRecorder)
+        val gate = createParetoGate()
+        val repo = settings.contextRepo.ifBlank { settings.defaultRepo }.ifBlank { EvolutionGuard.SELF_REPO }
+
+        val optOutcome = TrajectoryGuidedOptimizer.optimizeWithGate(
+            repo = repo,
+            trajectories = trajectories,
+            suite = goldenSuite,
+            gate = gate,
+            scopedRuleStore = store.scopedRules,
+        )
+        if (optOutcome.winners.isNotEmpty()) {
+            store.addLog(
+                EvoTier.HARNESS,
+                "ParetoOptimizer (${optOutcome.winners.size}/${optOutcome.candidatesEvaluated} kazanan): " +
+                    optOutcome.appliedSummary.joinToString("; ").take(240),
+            )
+        }
+
+        val skills = SkillRepository(File(context.filesDir, "skills"), { null }, { _, _ -> null })
+        val synth = synthesizer.synthesizeFromHistory(trajectories, store.traces(), goldenSuite, skills)
+        if (synth.synthesizedRules.isNotEmpty() || synth.synthesizedSkills.isNotEmpty()) {
+            store.addLog(
+                EvoTier.GUARD,
+                "Sentezleyici: ${synth.synthesizedRules.size} kural, ${synth.synthesizedSkills.size} taslak skill üretildi.",
+            )
+        }
+
+        val researchEvals = researchBridge.evaluateQueuedProposals(repo, goldenSuite, gate)
+        val researchWinners = researchEvals.count { it.verdict == ParetoEvolutionGate.Verdict.WINNER }
+        if (researchEvals.isNotEmpty()) {
+            store.addLog(
+                EvoTier.EXAM,
+                "Araştırma→Evrim köprüsü: $researchWinners/${researchEvals.size} öneri Pareto kapısını geçti (taslak, autoMerge=false).",
+            )
+        }
+
+        buildList {
+            if (addedGolden.isNotEmpty()) add("${addedGolden.size} golden senaryo eklendi")
+            if (optOutcome.winners.isNotEmpty()) add("${optOutcome.winners.size} Pareto iyileştirme")
+            if (synth.synthesizedRules.isNotEmpty()) add("${synth.synthesizedRules.size} kural sentezlendi")
+            if (researchWinners > 0) add("$researchWinners araştırma adayı hazır")
+        }.joinToString(", ")
     }
 
     private suspend fun process(t: SessionTrace, onStatus: (String) -> Unit): String {
