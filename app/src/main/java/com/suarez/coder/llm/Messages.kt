@@ -135,7 +135,11 @@ interface LlmClient {
     suspend fun listModels(): List<String>
 }
 
-class LlmException(message: String) : Exception(message)
+class LlmException(
+    message: String,
+    val httpCode: Int? = null,
+    val retryAfter: String? = null,
+) : Exception(message)
 
 /** A cached-content reference was rejected (expired, deleted, wrong model). */
 class CacheRejectedException(message: String) : Exception(message)

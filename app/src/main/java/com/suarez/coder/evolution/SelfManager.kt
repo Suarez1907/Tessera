@@ -32,7 +32,30 @@ class SelfManager(private val settings: Settings, val store: EvolutionStore) {
      */
     fun pick(route: String, ctx: DoubleArray? = null, paths: List<String> = emptyList(), intent: String = ""): Pick? {
         val picked = pickLearned(route, ctx) ?: return null
-        return applyImplementer(picked, paths, intent)
+        val afterImpl = applyImplementer(picked, paths, intent)
+        return enforceLockedRoles(afterImpl)
+    }
+
+    /**
+     * Sert Kilit Kuralı: `locked = true` rollerin sağlayıcı/modeli `SelfManager` tarafından ASLA ezilmez.
+     */
+    private fun enforceLockedRoles(picked: Pick): Pick {
+        val models = picked.models.toMutableMap()
+        val matrix = settings.roleRoutingMatrix
+        for (roleKey in picked.models.keys.toList()) {
+            val role = com.suarez.coder.data.AgentRole.fromId(roleKey) ?: continue
+            if (com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, role)) {
+                val explicit = matrix.bindingFor(role)?.toModelRef()
+                if (explicit != null) {
+                    models[roleKey] = explicit
+                } else if (role == com.suarez.coder.data.AgentRole.ARCHITECT) {
+                    ModelRef.parse(settings.architectModel)?.let { models[roleKey] = it } ?: models.remove(roleKey)
+                } else {
+                    models[roleKey] = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, role).ref
+                }
+            }
+        }
+        return picked.copy(models = models)
     }
 
     private fun pickLearned(route: String, ctx: DoubleArray?): Pick? {
@@ -54,8 +77,11 @@ class SelfManager(private val settings: Settings, val store: EvolutionStore) {
         })
     }
 
-    /** Swaps only the editor. The architect entry is written back to the value the bandit chose. */
+    /** Swaps only the editor. Locked ARCHITECT or locked IMPLEMENTER is never overwritten. */
     private fun applyImplementer(picked: Pick, paths: List<String>, intent: String): Pick {
+        if (com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.IMPLEMENTER)) {
+            return picked
+        }
         val architectBefore = picked.models["architect"]
         val domain = CostToGreenScorer.classify(paths, intent)
         val chosen = store.routing.selectImplementer(

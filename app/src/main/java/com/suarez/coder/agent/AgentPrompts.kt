@@ -49,7 +49,8 @@ internal class AgentPrompts(private val agent: Agent) {
 
     /** Frontier sınıfı güçlü modellerde tekrar eden el-tutma metnini kısaltarak girdi tokenından tasarruf eder (oturum boyu sabit). */
     internal fun isFrontierProfile(): Boolean {
-        val model = (if (settings.architectMode) settings.architectModel else settings.modelFor(settings.provider)).lowercase()
+        val role = if (settings.architectMode) com.suarez.coder.data.AgentRole.ARCHITECT else com.suarez.coder.data.AgentRole.AGENT
+        val model = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, role).ref.model.lowercase()
         val preset = com.suarez.coder.llm.ModelPresetRegistry.resolve(model)
         val highCap = preset.contextWindow >= 180_000 && !model.contains("flash-lite") && !model.contains("mini") && !model.contains("nano")
         return highCap && !settings.freeOnlyMode

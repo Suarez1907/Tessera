@@ -22,12 +22,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,6 +54,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -88,6 +93,9 @@ import com.suarez.coder.bots.ResearcherBotProfile
 import com.suarez.coder.bots.SupervisorDecision
 import com.suarez.coder.bots.SupervisorDecisionType
 import com.suarez.coder.bots.WorkerModelPolicy
+import com.suarez.coder.data.Provider
+import com.suarez.coder.data.RoleEndpointBinding
+import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -136,6 +144,7 @@ fun BotsScreen(
     var selectedBotId by remember(bots) { mutableStateOf(bots.firstOrNull()?.id.orEmpty()) }
     var ideaText by remember { mutableStateOf("") }
     var editingBot by remember { mutableStateOf<Pair<BotProfile, Boolean>?>(null) }
+    var bindingBot by remember { mutableStateOf<BotProfile?>(null) }
     var reassignMission by remember { mutableStateOf<BotMission?>(null) }
     var manualRefresh by remember { mutableStateOf(0) }
     var activeTab by remember { mutableStateOf("ODA") }
@@ -492,7 +501,9 @@ fun BotsScreen(
             items(bots, key = { "bot-${it.id}" }) { bot ->
                 BotProfileCard(
                     bot = bot,
+                    settings = vm.settings,
                     onEdit = { editingBot = bot to false },
+                    onLockApi = { bindingBot = bot },
                     onDuplicate = {
                         ioScope.launch(Dispatchers.IO) {
                             profileStore.duplicate(bot.id)
@@ -667,6 +678,29 @@ fun BotsScreen(
         }
     }
 
+    // API / Model Lock Bottom Sheet
+    bindingBot?.let { bot ->
+        ModalBottomSheet(
+            onDismissRequest = { bindingBot = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            SystemBarsEffect()
+            BotEndpointBindingSheet(
+                bot = bot,
+                vm = vm,
+                onSave = { nextBinding ->
+                    bindingBot = null
+                    ioScope.launch(Dispatchers.IO) {
+                        profileStore.save(bot.copy(endpointBinding = nextBinding).sanitized())
+                        withContext(Dispatchers.Main) { refreshAll() }
+                    }
+                },
+                onDismiss = { bindingBot = null },
+            )
+        }
+    }
+
     // Reassign Dialog
     reassignMission?.let { mission ->
         AlertDialog(
@@ -702,20 +736,26 @@ fun BotsScreen(
 @Composable
 private fun BotProfileCard(
     bot: BotProfile,
+    settings: com.suarez.coder.data.Settings,
     onEdit: () -> Unit,
+    onLockApi: () -> Unit,
     onDuplicate: () -> Unit,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
+    val binding = bot.endpointBinding
+    val freeGuardActive = bot.workerModelPolicy == WorkerModelPolicy.FREE_ONLY || settings.freeOnlyMode
+    val paidInFreeMode = binding != null && binding.modelId.isNotBlank() && freeGuardActive &&
+        !RoleBindingResolver.isFreeEndpoint(settings, binding)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, rule),
+        border = BorderStroke(1.dp, if (paidInFreeMode) Color(0xFFFBBF24).copy(alpha = 0.65f) else rule),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -742,6 +782,78 @@ private fun BotProfileCard(
                 IconButton(onClick = onDuplicate, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Kopyala", tint = dim, modifier = Modifier.size(16.dp))
                 }
+            }
+            // Active Provider + Lock Badge + Paid-in-FreeOnly Warning Badge
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val badgeAccent = when {
+                    binding == null || binding.modelId.isBlank() -> dim
+                    binding.locked -> SapphirePalette.SapphireAccent
+                    else -> Color(0xFF10B981)
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = badgeAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, badgeAccent.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            if (binding?.locked == true) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                            contentDescription = null,
+                            tint = badgeAccent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            if (binding != null && binding.modelId.isNotBlank()) {
+                                "${binding.badgeLabel()} · ${shortModel(binding.modelId)}"
+                            } else {
+                                "Rol Varsayılanı"
+                            },
+                            style = Mono.micro,
+                            color = badgeAccent,
+                        )
+                    }
+                }
+                if (paidInFreeMode) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFFBBF24).copy(alpha = 0.16f),
+                        border = BorderStroke(0.8.dp, Color(0xFFFBBF24).copy(alpha = 0.65f)),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
+                            Text("Ücretsiz Modda Paralı API", style = Mono.micro, color = Color(0xFFFBBF24))
+                        }
+                    }
+                }
+            }
+            if (bot.roleInstruction.isNotBlank()) {
+                Text(bot.roleInstruction, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                OutlinedButton(
+                    onClick = onLockApi,
+                    border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("API / Model Kilitle", style = Mono.micro, color = SapphirePalette.SapphireAccent)
+                }
                 OutlinedButton(
                     onClick = onEdit,
                     border = BorderStroke(1.dp, rule),
@@ -752,10 +864,252 @@ private fun BotProfileCard(
                     Text("Ayarlar / Düzenle", style = Mono.micro, color = ink)
                 }
             }
-            if (bot.roleInstruction.isNotBlank()) {
-                Text(bot.roleInstruction, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun BotEndpointBindingSheet(
+    bot: BotProfile,
+    vm: ChatViewModel,
+    onSave: (RoleEndpointBinding?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val s = vm.settings
+    val ink = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val rule = MaterialTheme.colorScheme.outlineVariant
+
+    val initialBinding = bot.endpointBinding
+    var selectedProvider by remember(bot.id, initialBinding) {
+        mutableStateOf(initialBinding?.provider ?: s.provider)
+    }
+    var modelId by remember(bot.id, initialBinding) {
+        mutableStateOf(initialBinding?.modelId ?: s.modelFor(initialBinding?.provider ?: s.provider))
+    }
+    var locked by remember(bot.id, initialBinding) {
+        mutableStateOf(initialBinding?.locked ?: true)
+    }
+    var effort by remember(bot.id, initialBinding) {
+        mutableStateOf(initialBinding?.effortOverride ?: "auto")
+    }
+    var modelSearch by remember(bot.id, selectedProvider) { mutableStateOf("") }
+
+    val botFreeOnly = bot.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
+    val globalFreeOnly = s.freeOnlyMode
+    val freeGuard = botFreeOnly || globalFreeOnly
+    val isPaidChoice = modelId.isNotBlank() && !RoleBindingResolver.isFreeEndpoint(s, selectedProvider, modelId)
+    val allCandidates = remember(selectedProvider, vm.settingsVersion) { vm.modelOptionsFor(selectedProvider) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text("API / Model Kilitle", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink)
+                Text("${bot.name} (${bot.handle})", style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Outlined.Close, contentDescription = "Kapat", tint = dim)
             }
         }
+
+        if (bot.readOnly) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF10B981).copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "🔒 ResearcherBot salt-okunur (readOnly=true) araç yasağı seçilen API'den bağımsız olarak korunur.",
+                    style = Mono.tiny,
+                    color = Color(0xFF10B981),
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+
+        if (freeGuard) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = (if (isPaidChoice) Color(0xFFFBBF24) else SapphirePalette.SapphireAccent).copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, (if (isPaidChoice) Color(0xFFFBBF24) else SapphirePalette.SapphireAccent).copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        if (isPaidChoice) Icons.Outlined.WarningAmber else Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = if (isPaidChoice) Color(0xFFFBBF24) else SapphirePalette.SapphireAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        if (isPaidChoice) {
+                            "⚠️ Uyarı: Bu bot FREE_ONLY modunda ancak paralı bir API/model seçtiniz. Kilitlerseniz bütçe harcayabilir (global Free-Only açıksa engellenir)."
+                        } else {
+                            "Ücretsiz Mod aktif: yalnızca OpenRouter :free, NVIDIA NIM ücretsiz katman veya \$0 modeller önerilir."
+                        },
+                        style = Mono.tiny,
+                        color = if (isPaidChoice) Color(0xFFFBBF24) else ink,
+                    )
+                }
+            }
+        }
+
+        Text("Sağlayıcı (API)", style = MaterialTheme.typography.labelMedium, color = dim)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Provider.entries.forEach { p ->
+                val hasKey = s.keyFor(p).isNotBlank()
+                FilterChip(
+                    selected = selectedProvider == p,
+                    onClick = {
+                        selectedProvider = p
+                        val pool = vm.modelOptionsFor(p)
+                        modelId = if (freeGuard) {
+                            pool.firstOrNull { RoleBindingResolver.isFreeEndpoint(s, p, it) } ?: s.modelFor(p)
+                        } else {
+                            s.modelFor(p)
+                        }
+                    },
+                    leadingIcon = {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (hasKey) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
+                        )
+                    },
+                    label = { Text(p.label, style = Mono.tiny) },
+                )
+            }
+        }
+
+        if (s.keyFor(selectedProvider).isBlank()) {
+            Text("⚠️ ${selectedProvider.label} API anahtarı Ayarlar'da girilmemiş.", style = Mono.tiny, color = coder.warn)
+        }
+
+        OutlinedTextField(
+            value = modelId,
+            onValueChange = { modelId = it },
+            label = { Text("Model Kimliği (${selectedProvider.label})") },
+            singleLine = true,
+            textStyle = Mono.small,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (allCandidates.size > 5) {
+            OutlinedTextField(
+                value = modelSearch,
+                onValueChange = { modelSearch = it },
+                placeholder = { Text("Katalogda model ara…") },
+                singleLine = true,
+                textStyle = Mono.tiny,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        val shownCandidates = allCandidates
+            .filter { modelSearch.isBlank() || it.contains(modelSearch.trim(), ignoreCase = true) }
+            .sortedByDescending { RoleBindingResolver.isFreeEndpoint(s, selectedProvider, it) }
+            .take(24)
+
+        if (shownCandidates.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                shownCandidates.forEach { m ->
+                    val isFreeM = RoleBindingResolver.isFreeEndpoint(s, selectedProvider, m)
+                    FilterChip(
+                        selected = modelId == m,
+                        onClick = { modelId = m },
+                        label = {
+                            Text(
+                                if (isFreeM && freeGuard) "$m (Ücretsiz)" else m,
+                                style = Mono.micro,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Bu API & Modeli Kilitle", style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text("Kilitliyken yönlendirici veya rol varsayılanı bunu ezemez", style = Mono.tiny, color = dim)
+            }
+            Switch(checked = locked, onCheckedChange = { locked = it })
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Efor:", style = Mono.tiny, color = dim)
+            listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (k, lbl) ->
+                FilterChip(
+                    selected = effort == k,
+                    onClick = { effort = k },
+                    label = { Text(lbl, style = Mono.micro) },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (initialBinding != null) {
+                OutlinedButton(
+                    onClick = { onSave(null) },
+                    border = BorderStroke(1.dp, rule),
+                ) {
+                    Text("Varsayılana Dön", style = Mono.micro, color = dim)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, rule)) {
+                Text("Vazgeç", color = ink)
+            }
+            Button(
+                enabled = modelId.isNotBlank(),
+                onClick = {
+                    onSave(
+                        RoleEndpointBinding(
+                            provider = selectedProvider,
+                            modelId = modelId.trim(),
+                            effortOverride = effort.takeIf { it != "auto" },
+                            locked = locked,
+                        ).normalized(),
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                ),
+            ) {
+                Text("Kaydet")
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -807,6 +1161,8 @@ private fun ParallelSlotsTelemetryStrip(
                     val slotBot = bot ?: bots.getOrNull(slot)
                     val roleBadge = when {
                         slotBot?.readOnly == true || slotBot?.id == ResearcherBotProfile.BOT_ID -> "Araştırma"
+                        slotBot?.endpointBinding != null && slotBot.endpointBinding.modelId.isNotBlank() ->
+                            "${slotBot.endpointBinding.provider.label}${if (slotBot.endpointBinding.locked) " 🔒" else ""}"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.FREE_ONLY -> "FREE"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.FRONTIER -> "Mimar"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.BALANCED && m != null -> "Qwen 4"

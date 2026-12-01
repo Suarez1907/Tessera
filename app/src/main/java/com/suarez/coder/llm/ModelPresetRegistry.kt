@@ -1325,14 +1325,33 @@ object ModelPresetRegistry {
         map
     }
 
-    /** Normalizes provider prefixes (`openrouter/`, `models/`, `:free`, `:thinking` tags) for lookup. */
+    /** Normalizes provider prefixes (`openrouter/`, `nvidia_nim/`, `nim/`, `models/`, `:free`, `:thinking` tags) for lookup. */
     fun normalize(modelId: String): String =
         modelId.trim().lowercase()
             .removePrefix("openrouter/")
+            .removePrefix("nvidia_nim/")
+            .removePrefix("nvidia-nim/")
+            .removePrefix("nim/")
             .removePrefix("models/")
             .removePrefix("~")
             .substringBefore(':')
             .trim()
+
+    /** NVIDIA NIM model kimliklerini (`nvidia_nim/`, `nim/`, `nvidia/`, `meta/`, `deepseek-ai/`) normalleştirir. */
+    fun normalizeNvidiaNimId(modelId: String): String =
+        normalize(modelId)
+            .replace("meta/llama-", "meta-llama/llama-")
+            .replace("deepseek-ai/", "deepseek/")
+
+    /** Bilinmeyen bir NVIDIA NIM modeli için güvenli varsayılan 22-parametreli önayar üretir. */
+    fun defaultNvidiaNimPreset(modelId: String): ModelPreset {
+        val norm = normalizeNvidiaNimId(modelId)
+        val base = PRESETS.first { it.id == "nvidia/nemotron-3-ultra" }
+        return base.copy(
+            id = norm.ifBlank { "nvidia/nemotron-3-ultra" },
+            displayName = modelId.trim().ifBlank { "NVIDIA NIM" },
+        )
+    }
 
     fun families(): List<ModelFamily> = ModelFamily.entries
 
@@ -1344,13 +1363,15 @@ object ModelPresetRegistry {
      */
     fun resolve(modelId: String, overridesJson: String? = null): ModelPreset {
         val norm = normalize(modelId)
+        val nimNorm = normalizeNvidiaNimId(modelId)
         val bare = norm.substringAfterLast('/')
         val base = byExact[norm]
+            ?: byExact[nimNorm]
             ?: byExact[bare]
             ?: PRESETS.flatMap { p -> (listOf(p.id) + p.aliases).map { normalize(it) to p } }
-                .filter { (k, _) -> norm.startsWith(k) || bare.startsWith(k.substringAfterLast('/')) }
+                .filter { (k, _) -> norm.startsWith(k) || nimNorm.startsWith(k) || bare.startsWith(k.substringAfterLast('/')) }
                 .maxByOrNull { it.first.length }?.second
-            ?: synthesizeFallback(norm)
+            ?: synthesizeFallback(nimNorm)
 
         if (overridesJson.isNullOrBlank()) return base
         val root = runCatching { JSONObject(overridesJson) }.getOrNull() ?: return base
@@ -1392,6 +1413,10 @@ object ModelPresetRegistry {
             PRESETS.first { it.id == "moonshotai/kimi-k2" }.copy(id = norm, displayName = norm)
         norm.contains("mistral") || norm.contains("codestral") || norm.contains("devstral") ->
             PRESETS.first { it.id == "mistralai/devstral-medium" }.copy(id = norm, displayName = norm)
+        norm.contains("nemotron") || norm.startsWith("nvidia/") ->
+            defaultNvidiaNimPreset(norm)
+        norm.contains("llama") || norm.startsWith("meta-llama/") || norm.startsWith("meta/") ->
+            PRESETS.first { it.id == "meta-llama/llama-3.3-70b-instruct" }.copy(id = norm, displayName = norm)
         else ->
             PRESETS.first { it.id == "nvidia/nemotron-3-ultra" }.copy(
                 id = norm,

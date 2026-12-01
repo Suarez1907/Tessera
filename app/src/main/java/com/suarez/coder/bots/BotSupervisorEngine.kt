@@ -63,6 +63,9 @@ class BotSupervisorEngine(
             appendLine("Repo: $repo")
             appendLine("Dal Ön Eki: ${safe.branchPrefix}")
             appendLine("Worker Model Politikası: ${effectivePolicy.name}")
+            safe.endpointBinding?.takeIf { it.modelId.isNotBlank() }?.let { b ->
+                appendLine("Bağlı API / Model: ${b.provider.label} · ${b.modelId}${if (b.locked) " (Kilitli)" else ""}")
+            }
             appendLine("Öncelikli Skill Kategorileri: $skillsLine")
             if (safe.readOnly) {
                 appendLine("Salt-Okunur Kuralı: YALNIZCA araştırma ve okuma araçları (fetch_md, web_search, research_load_skill, research_save_report, GitHub read). Kod yazma/PR/merge kesinlikle yasak.")

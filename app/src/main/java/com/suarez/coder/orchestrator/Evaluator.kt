@@ -112,7 +112,7 @@ class Evaluator(private val agent: Agent) {
             val prompt = "APP ROOT (served at BASE_URL): $dir\n\nACCEPTANCE CRITERIA (the contract):\n" +
                 contract(plan).joinToString("\n") { "- $it" } + "\n\nUSER REQUEST:\n${plan.request.take(2_000)}\n\nRELEVANT FILES:\n$files"
             // An executor-class model writes the test: never the architect, never the model that wrote the code alone.
-            val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.escalationRef() ?: agent.editorRef(), "reviewer",
+            val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.verifierRef(), "reviewer",
                 SCRIPT_SYSTEM, emptyList(), ui, useCache = false, maxOut = 6_000)
             val code = extractCode(reply.text) ?: return Result(emptyList(), emptyList(), "Değerlendirici geçerli bir test betiği yazamadı.")
             cachedScript = code
@@ -149,7 +149,7 @@ class Evaluator(private val agent: Agent) {
         ui.status("Değerlendirici Android kabul akışlarını yazıyor")
         val reply = agent.callModel(ArrayList(), listOf(ChatMessage.User("appId: $appId\n\nACCEPTANCE CRITERIA:\n" + criteria.joinToString("\n") { "- $it" } +
             "\n\nUSER REQUEST:\n${plan.request.take(2_000)}\n\nRELEVANT FILES:\n$files")),
-            agent.escalationRef() ?: agent.editorRef(), "reviewer", MaestroFlows.SYSTEM, emptyList(), ui, useCache = false, maxOut = 4_000)
+            agent.verifierRef(), "reviewer", MaestroFlows.SYSTEM, emptyList(), ui, useCache = false, maxOut = 4_000)
         val flows = MaestroFlows.extract(reply.text, appId)
         if (flows.isEmpty()) return null
         gh.commitFiles(plan.repo, plan.branch, "coder: Android kabul akışları",

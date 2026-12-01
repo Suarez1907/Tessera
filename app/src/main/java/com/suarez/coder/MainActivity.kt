@@ -215,6 +215,7 @@ class MainActivity : ComponentActivity() {
         return when (s.provider) {
             com.suarez.coder.data.Provider.ANTHROPIC -> s.anthropicKey.isBlank()
             com.suarez.coder.data.Provider.QWEN -> s.qwenKey.isBlank()
+            com.suarez.coder.data.Provider.NVIDIA_NIM -> s.nvidiaNimKey.isBlank()
             else -> noClassic
         }
     }

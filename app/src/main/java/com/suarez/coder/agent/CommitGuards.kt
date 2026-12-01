@@ -22,7 +22,7 @@ internal class CommitGuards(private val agent: Agent) {
     suspend fun supplyChain(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (!settings.supplyChainCheck) return
         val own = listOf(settings.githubToken, settings.geminiKey, settings.deepseekKey, settings.openrouterKey, settings.context7Key,
-            settings.anthropicKey, settings.qwenKey)
+            settings.anthropicKey, settings.qwenKey, settings.nvidiaNimKey)
         val findings = changes.flatMap { (p, b, a) -> if (a == null) emptyList() else com.suarez.coder.security.Secrets.scan(p, b, a, own) }
         if (findings.isNotEmpty()) {
             val text = findings.joinToString("\n") { "${it.path}:${it.line} - ${it.kind}" }
@@ -98,7 +98,7 @@ internal class CommitGuards(private val agent: Agent) {
         if (changes.isEmpty()) return true
         val reply = runCatching {
             agent.callModel(agent.liveHistory ?: ArrayList(), listOf(ChatMessage.User("Change:\n\n" + SelfReview.view(changes))),
-                agent.routerRef() ?: agent.editorRef(), "review", SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 300, thinking = "low")
+                agent.verifierRef(agent.routerRef() ?: agent.editorRef()), "review", SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 300, thinking = "low")
         }.getOrNull() ?: return null
         return SelfReview.parse(reply.text)?.let { it.ok || it.problems.isEmpty() }
     }
@@ -199,7 +199,11 @@ internal class CommitGuards(private val agent: Agent) {
         val candidates = (agent.freeCandidates() + agent.escalationChain() + listOfNotNull(agent.escalationRef(), agent.architectRef()))
             .distinctBy { it.key }
             .filter { settings.keyFor(it.provider).isNotBlank() }
-        val reviewer = com.suarez.coder.mesh.CrossModelDiffVerifier.pickReviewerRef(writer, candidates) ?: return
+        val reviewer = com.suarez.coder.mesh.CrossModelDiffVerifier.pickReviewerRef(
+            writer = writer,
+            candidates = candidates,
+            lockedVerifier = settings.roleBindingFor(com.suarez.coder.data.AgentRole.VERIFIER),
+        ) ?: return
 
         val packet = com.suarez.coder.mesh.HandoffPacket(
             taskId = "diff-$repo@$branch",

@@ -110,10 +110,17 @@ class BotRunnerPool(
     private val worktreeCleaner: (suspend (worktreeId: String) -> Unit)? = null,
     private val mergeArbitrator: com.suarez.coder.mesh.ParallelMergeArbitrator = com.suarez.coder.mesh.ParallelMergeArbitrator(),
     private val trajectoryRecorder: com.suarez.coder.mesh.DeterministicTrajectoryRecorder? = null,
+    private val settings: com.suarez.coder.data.Settings? = null,
     private val worker: suspend (BotMission, BotProfile, MissionChat) -> Unit,
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val drainMutex = Mutex()
+
+    fun resolveBotEndpoint(
+        profile: BotProfile,
+        freeCandidates: List<com.suarez.coder.llm.ModelRef> = emptyList(),
+    ): com.suarez.coder.llm.RoleBindingResolver.ResolvedEndpoint? =
+        com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, profile, freeCandidates)
 
     fun keyOf(m: BotMission): String {
         val profile = profileStore.all().firstOrNull { it.id == m.botId }
@@ -147,6 +154,7 @@ class BotRunnerPool(
                 return@launch
             }
             val safe = profile.sanitized()
+            val resolvedBinding = resolveBotEndpoint(safe)
             val repo = mission.repo.ifBlank { safe.defaultRepo }
             val brief = engine.buildWorkerBrief(safe, mission.userIdea, repo)
             val existing = runCatching { sessionStore.load(mission.linkedChatId) }.getOrDefault(emptyList())
@@ -163,6 +171,9 @@ class BotRunnerPool(
                 seed = seed,
                 onUpdate = onChatUpdated,
             )
+            resolvedBinding?.freeOnlyWarning?.let { warn ->
+                chat.append(ChatMessage.Notice(warn))
+            }
             var latest = mission.copy(repo = repo)
             queueStore.update(latest)
             var boardTask = taskBoard?.let { board ->
@@ -356,7 +367,11 @@ class BotRunnerPool(
                         com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TrajectoryEntry(
                             taskId = latest.missionId,
                             repo = repo,
-                            modelChain = listOfNotNull(safe.supervisorModelId.takeIf { it.isNotBlank() } ?: safe.workerModelPolicy.name),
+                            modelChain = listOfNotNull(
+                                resolvedBinding?.ref?.key
+                                    ?: safe.supervisorModelId.takeIf { it.isNotBlank() }
+                                    ?: safe.workerModelPolicy.name,
+                            ),
                             riskScore = 0,
                             microConsultUsed = false,
                             costBreakerTripped = breakerTripped,

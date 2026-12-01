@@ -1,5 +1,6 @@
 package com.suarez.coder.bots
 
+import com.suarez.coder.data.RoleEndpointBinding
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -19,12 +20,14 @@ data class BotIdentityProfile(
     val walletSpentToday: Double = 0.0,
     val tokensSpentToday: Long = 0L,
     val walletDayKey: String = "",
+    val endpointBinding: RoleEndpointBinding? = null,
 ) {
     fun normalized(): BotIdentityProfile = copy(
         handle = normalizeHandle(handle.ifBlank { displayName }),
         role = role.trim().ifBlank { displayName },
         walletSpentToday = walletSpentToday.coerceAtLeast(0.0),
         tokensSpentToday = tokensSpentToday.coerceAtLeast(0L),
+        endpointBinding = endpointBinding?.normalized()?.takeIf { it.modelId.isNotBlank() },
     )
 
     fun toJson(): JSONObject = JSONObject()
@@ -39,6 +42,9 @@ data class BotIdentityProfile(
         .put("walletSpentToday", walletSpentToday)
         .put("tokensSpentToday", tokensSpentToday)
         .put("walletDayKey", walletDayKey)
+        .apply {
+            endpointBinding?.takeIf { it.modelId.isNotBlank() }?.let { put("endpointBinding", it.toJson()) }
+        }
 
     companion object {
         fun normalizeHandle(raw: String): String {
@@ -77,6 +83,7 @@ data class BotIdentityProfile(
             walletSpentToday = obj.optDouble("walletSpentToday", 0.0),
             tokensSpentToday = obj.optLong("tokensSpentToday", 0L),
             walletDayKey = obj.optString("walletDayKey", ""),
+            endpointBinding = RoleEndpointBinding.fromJson(obj.optJSONObject("endpointBinding")),
         ).normalized()
     }
 }
