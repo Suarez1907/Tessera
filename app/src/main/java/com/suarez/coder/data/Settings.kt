@@ -397,6 +397,15 @@ class Settings(context: Context) {
         get() = str("theme_mode", "dark")
         set(v) = put("theme_mode", v)
 
+    /** AGSL Sapphire Studio kalite modu: FULL_120HZ (default), BALANCED_60HZ, POWER_SAVE_0FPS. */
+    var agslQualityMode: com.suarez.coder.ui.shader.AgslQualityMode
+        get() = com.suarez.coder.ui.shader.AgslQualityMode.from(str("agsl_quality_mode", "FULL_120HZ"))
+        set(v) = put("agsl_quality_mode", v.name)
+
+    /** Kalıcı ham kalite modu adı (bilinmeyen değerler de olduğu gibi okunur). */
+    val agslQualityModeName: String
+        get() = str("agsl_quality_mode", "FULL_120HZ")
+
     // ---- Output limits ----
 
     /** "Sadece Diff (Açıklamasız Mod)" */
