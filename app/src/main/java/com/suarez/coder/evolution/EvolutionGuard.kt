@@ -78,7 +78,7 @@ object EvolutionGuard {
 
     fun isProtected(path: String): Boolean {
         val p = path.trim().removePrefix("./").removePrefix("/")
-        return PROTECTED.any { it.containsMatchIn(p) }
+        return ImmutableCoreGuard.isImmutablePath(p) || PROTECTED.any { it.containsMatchIn(p) }
     }
 
     /** Null when the plan is acceptable, otherwise why it is rejected. */
@@ -86,6 +86,8 @@ object EvolutionGuard {
         if (paths.isEmpty()) return "Plan dosya içermiyor."
         if (paths.size > MAX_PR_FILES) return "Plan çok geniş (${paths.size} dosya; en fazla $MAX_PR_FILES)."
         paths.firstOrNull { isProtected(it) }?.let { return "Korumalı dosya: $it" }
+        val coreCheck = ImmutableCoreGuard.validate(paths, text, requireWhitelist = false)
+        if (!coreCheck.allowed) return coreCheck.violationReason
         val risky = Regex("(?i)(auto.?merge|githubToken|apiKey|api_key|budget|bütçe|keystore|signingConfig|EvolutionGuard)")
         risky.find(text)?.let { return "Plan güvenlik sınırına dokunuyor: '${it.value}'" }
         return null

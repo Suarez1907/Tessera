@@ -482,5 +482,68 @@ class SystemIntegrationAuditTest {
         assertTrue(briefingKt.contains("consolidationSummary") && briefingKt.contains("mapElitesSummary"))
         assertTrue(cockpitKt.contains("EvolutionVelocityCard") && chatVmKt.contains("loadEvolutionVelocity"))
         assertTrue(velocityCardKt.contains("FontFamily.Monospace") && velocityCardKt.contains("\"tnum\""))
+
+        // HyperAgent RSI V3 zero-orphan live wiring & red-line checks
+        val evoGuardKt = File(root, "evolution/EvolutionGuard.kt").readText()
+        val paretoGateKt = File(root, "evolution/ParetoEvolutionGate.kt").readText()
+        val immutableCoreKt = File(root, "evolution/ImmutableCoreGuard.kt").readText()
+        val botsDataTabsKt2 = File(root, "ui/BotsDataTabs.kt").readText()
+
+        assertTrue(immutableCoreKt.contains("ProofCarryingPatchGate.kt") && immutableCoreKt.contains("BotPolicyGateway.kt"))
+        assertTrue(immutableCoreKt.contains("ImmutableCoreGuard.kt") && immutableCoreKt.contains("Settings.kt"))
+        assertTrue(evoGuardKt.contains("ImmutableCoreGuard") && paretoGateKt.contains("ImmutableCoreGuard") && selfPrOrchKt.contains("ImmutableCoreGuard"))
+        assertTrue(evoEngineKt.contains("DarwinLineageArchive") && evoEngineKt.contains("selectParent"))
+        assertTrue(evoEngineKt.contains("RegularizedHeldOutEvaluator") && evoEngineKt.contains("formatPromptContextFromSelectionOnly"))
+        assertTrue(evoEngineKt.contains("MetaEvolutionController") && evoEngineKt.contains("maybeRunMetaEvolutionRound"))
+        assertTrue(evoEngineKt.contains("AlphaEvolveKernelRunner") && evoEngineKt.contains("discoverAndPropose"))
+        assertTrue(evoEngineKt.contains("CrossLineageExperienceHub") && evoEngineKt.contains("queryCrossPollination"))
+        assertTrue(vpsPy.contains("/v1/alpha_evolve/benchmark") && backendKtFull.contains("runAlphaEvolveBenchmark"))
+        assertTrue(briefingKt.contains("selectionVsHeldOutSummary") && briefingKt.contains("metaEvolutionCandidates") && briefingKt.contains("alphaEvolveRecords"))
+        assertTrue(botsDataTabsKt2.contains("selectionVsHeldOutSummary") && ongoingDotKt.contains("lineageArchive") && chatVmKt.contains("evoMetaCandidates"))
+        assertTrue(velocityCardKt.contains("lineageNodesCount") && velocityCardKt.contains("alphaEvolveRecordsCount"))
+    }
+
+    @Test
+    fun `hyperAgentV3 briefing cards carry Selection vs Held-Out and force allowAutoMerge false`() {
+        val metaRec = com.suarez.coder.evolution.MetaEvolutionController.MetaCandidateRecord(
+            candidateId = "meta-r5",
+            branchName = "evo/meta-policy-r5",
+            roundNumber = 5,
+            proposedConfig = com.suarez.coder.evolution.MetaEvolutionController.MetaPolicyConfig(),
+            selectionPassAt1Pct = 90,
+            heldOutPassAt1Pct = 85,
+            baselineNetScore = 0.72,
+            candidateNetScore = 0.86,
+        )
+        val alphaRec = com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelRecord(
+            kernel = com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelTarget.HISTORY_PRUNER,
+            bestCandidateId = "hp-cand-1-arch",
+            branchName = "evo/alpha-history-pruner-1",
+            diffSummary = "old_tool_chars=140, keep_turns=2",
+            score = com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelBenchmarkScore(
+                kernel = com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelTarget.HISTORY_PRUNER,
+                historyPrunerEfficiency = 0.91,
+                memoryRecallAt5 = 1.0,
+                memoryMrr = 1.0,
+                failureExtractorAccuracy = 1.0,
+                compressorReductionRatio = 0.85,
+                compositeScore = 0.91,
+                source = "local_deterministic",
+            ),
+            architectModelUsed = "anthropic/claude-opus-5-5",
+        )
+        val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
+            missions = emptyList(),
+            metaEvolutionCandidates = listOf(metaRec),
+            alphaEvolveRecords = listOf(alphaRec),
+            lineageSummary = "Darwin Soy Ağacı: 3 düğüm · Meta-Tur #5",
+            crossPollinationCount = 2,
+        )
+        assertEquals(2, card.evolutionCards.size)
+        assertTrue(card.evolutionCards.all { !it.allowAutoMerge })
+        assertTrue(card.evolutionCards[0].selectionVsHeldOutSummary.contains("Selection:"))
+        assertTrue(card.evolutionCards[0].selectionVsHeldOutSummary.contains("Held-Out:"))
+        assertTrue(card.highlights.any { it.contains("Darwin Soy Ağacı") })
+        assertTrue(card.highlights.any { it.contains("Çapraz-Polenleme") })
     }
 }

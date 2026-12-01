@@ -76,6 +76,11 @@ class ParetoEvolutionGate(
         val prUrl: String? = null,
         val diffSummary: String = "",
         val status: String = "PENDING_USER", // PENDING_USER | APPROVED | REJECTED
+        val selectionPassAt1Pct: Int? = null,
+        val heldOutPassAt1Pct: Int? = null,
+        val netScoreBefore: Double? = null,
+        val netScoreAfter: Double? = null,
+        val complexityBloatPenalty: Double? = null,
     ) {
         /** Kırmızı çizgi: asla otomatik merge yapılmaz. */
         val allowAutoMerge: Boolean = false
@@ -91,14 +96,20 @@ class ParetoEvolutionGate(
         val turnsDelta: Double
             get() = candidate.avgTurnsToGreen - baseline.avgTurnsToGreen
 
+        fun formatSelectionVsHeldOut(): String =
+            if (selectionPassAt1Pct != null && heldOutPassAt1Pct != null) {
+                val netStr = if (netScoreBefore != null && netScoreAfter != null) {
+                    String.format(Locale.US, " · Net: %.3f → %.3f", netScoreBefore, netScoreAfter)
+                } else ""
+                "Selection: %$selectionPassAt1Pct | Held-Out: %$heldOutPassAt1Pct$netStr"
+            } else ""
+
         fun formatEvidenceLine(index: Int): String {
-            val costStr = String.format(Locale.US, "%+.0f%%", costDeltaPct).replace("+", "+%").replace("-%", "-%")
-                .let { raw ->
-                    val pctInt = kotlin.math.round(costDeltaPct).toInt()
-                    if (pctInt >= 0) "+%$pctInt" else "-%${kotlin.math.abs(pctInt)}"
-                }
+            val pctInt = kotlin.math.round(costDeltaPct).toInt()
+            val costStr = if (pctInt >= 0) "+%$pctInt" else "-%${kotlin.math.abs(pctInt)}"
             val turnsStr = String.format(Locale.US, "%+.1f", turnsDelta)
-            return "Evrim Adayı #$index — Pass@1: %$passAt1BeforePct → %$passAt1AfterPct | Maliyet: $costStr | Tur: $turnsStr"
+            val heldSuffix = formatSelectionVsHeldOut().takeIf { it.isNotBlank() }?.let { " | $it" } ?: ""
+            return "Evrim Adayı #$index — Pass@1: %$passAt1BeforePct → %$passAt1AfterPct | Maliyet: $costStr | Tur: $turnsStr$heldSuffix"
         }
 
         fun toJson(): JSONObject = JSONObject()
@@ -117,6 +128,13 @@ class ParetoEvolutionGate(
             .put("diffSummary", diffSummary)
             .put("status", status)
             .put("allowAutoMerge", false)
+            .apply {
+                if (selectionPassAt1Pct != null) put("selectionPassAt1Pct", selectionPassAt1Pct)
+                if (heldOutPassAt1Pct != null) put("heldOutPassAt1Pct", heldOutPassAt1Pct)
+                if (netScoreBefore != null) put("netScoreBefore", netScoreBefore)
+                if (netScoreAfter != null) put("netScoreAfter", netScoreAfter)
+                if (complexityBloatPenalty != null) put("complexityBloatPenalty", complexityBloatPenalty)
+            }
 
         companion object {
             fun fromJson(o: JSONObject): CandidateEvaluation? {
@@ -139,6 +157,11 @@ class ParetoEvolutionGate(
                     prUrl = o.optNullableString("prUrl"),
                     diffSummary = o.optString("diffSummary"),
                     status = o.optString("status", "PENDING_USER"),
+                    selectionPassAt1Pct = if (o.has("selectionPassAt1Pct") && !o.isNull("selectionPassAt1Pct")) o.optInt("selectionPassAt1Pct") else null,
+                    heldOutPassAt1Pct = if (o.has("heldOutPassAt1Pct") && !o.isNull("heldOutPassAt1Pct")) o.optInt("heldOutPassAt1Pct") else null,
+                    netScoreBefore = if (o.has("netScoreBefore") && !o.isNull("netScoreBefore")) o.optDouble("netScoreBefore") else null,
+                    netScoreAfter = if (o.has("netScoreAfter") && !o.isNull("netScoreAfter")) o.optDouble("netScoreAfter") else null,
+                    complexityBloatPenalty = if (o.has("complexityBloatPenalty") && !o.isNull("complexityBloatPenalty")) o.optDouble("complexityBloatPenalty") else null,
                 )
             }
         }
@@ -170,11 +193,25 @@ class ParetoEvolutionGate(
         suite: GoldenEvalSuite,
         baselineMetrics: EvalMetrics? = null,
         diffSummary: String = "",
+        touchedPaths: List<String> = emptyList(),
+        diffText: String = "",
+        requireWhitelist: Boolean = true,
         runInWorktree: suspend (worktreeId: String, scenario: GoldenEvalSuite.GoldenScenario) -> GoldenEvalSuite.ScenarioOutcome,
     ): CandidateEvaluation = withContext(Dispatchers.IO) {
         val safeBranch = if (branchName.startsWith(EvolutionGuard.BRANCH_PREFIX)) branchName
         else EvolutionGuard.BRANCH_PREFIX + branchName.trimStart('/')
         val worktreeId = "evo-wt-${candidateId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)}-${System.currentTimeMillis() % 10000}"
+
+        if (touchedPaths.isNotEmpty() || diffText.isNotBlank()) {
+            ImmutableCoreGuard.enforceOrRollback(
+                touchedPaths = touchedPaths,
+                diffOrPlanText = diffText,
+                branchName = safeBranch,
+                requireWhitelist = requireWhitelist,
+            ) {
+                worktreeDriver.cleanup(worktreeId)
+            }
+        }
 
         val baseline = baselineMetrics ?: suite.evaluate { sc ->
             GoldenEvalSuite.ScenarioOutcome(

@@ -54,6 +54,10 @@ data class EvolutionVelocitySnapshot(
     val activeAccelerator: OnDeviceEmbeddingManager.Accelerator = OnDeviceEmbeddingManager.Accelerator.NONE,
     val goldenDifficulty: GoldenEvalSuite.DifficultyLevel = GoldenEvalSuite.DifficultyLevel.L1,
     val goldenFramesCount: Int = 0,
+    val lineageNodesCount: Int = 0,
+    val metaRoundsCount: Int = 0,
+    val alphaEvolveRecordsCount: Int = 0,
+    val experienceCardsCount: Int = 0,
 ) {
     val passAt1DeltaPct: Int get() = passAt1CurrentPct - passAt1BeforePct
 
@@ -90,6 +94,10 @@ data class EvolutionVelocitySnapshot(
             embeddingState: OnDeviceEmbeddingManager.ManagerState?,
             goldenSuite: GoldenEvalSuite? = null,
             visualFramesCount: Int = 0,
+            lineageNodesCount: Int = 0,
+            metaRoundsCount: Int = 0,
+            alphaEvolveRecordsCount: Int = 0,
+            experienceCardsCount: Int = 0,
         ): EvolutionVelocitySnapshot {
             val latest = paretoEvals.lastOrNull()
             val first = paretoEvals.firstOrNull()
@@ -117,6 +125,10 @@ data class EvolutionVelocitySnapshot(
                 activeAccelerator = embeddingState?.activeAccelerator ?: OnDeviceEmbeddingManager.Accelerator.NONE,
                 goldenDifficulty = goldenSuite?.currentDifficultyLevel() ?: GoldenEvalSuite.DifficultyLevel.L1,
                 goldenFramesCount = visualFramesCount,
+                lineageNodesCount = lineageNodesCount,
+                metaRoundsCount = metaRoundsCount,
+                alphaEvolveRecordsCount = alphaEvolveRecordsCount,
+                experienceCardsCount = experienceCardsCount,
             )
         }
     }
@@ -237,6 +249,16 @@ fun EvolutionVelocityCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (snapshot.lineageNodesCount > 0 || snapshot.metaRoundsCount > 0 || snapshot.alphaEvolveRecordsCount > 0 || snapshot.experienceCardsCount > 0) {
+                Text(
+                    "HyperAgent V3: Soy=${snapshot.lineageNodesCount} · MetaTur=${snapshot.metaRoundsCount} · " +
+                        "AlphaRekor=${snapshot.alphaEvolveRecordsCount} · MekanizmaKart=${snapshot.experienceCardsCount}",
+                    style = monoTnum.copy(fontSize = 11.sp),
+                    color = SapphirePalette.SapphireAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -31,6 +31,7 @@ GET    /v1/research_skills/index
 POST   /v1/research_skills/read
 POST   /v1/memory/upsert
 POST   /v1/memory/search
+POST   /v1/alpha_evolve/benchmark
 
 The container is the isolation boundary. GRADLE_USER_HOME stays on a volume so the
 Gradle daemon outlives a single job. Persistent worktrees preserve incremental build caches.
@@ -1952,6 +1953,158 @@ def memory_search(payload: dict, authorization: str | None = Header(default=None
         "dim": MEMORY_DIM,
         "backend": backend_used,
         "hits": scored[:top_k],
+    }
+
+
+def _bench_history_pruner(params: dict) -> dict:
+    old_chars = max(40, min(600, int(params.get("old_tool_chars", 200))))
+    keep_turns = max(1, min(8, int(params.get("keep_turns", 4))))
+    turns = 10
+    raw_sizes = [1800, 2400, 3200, 1500, 4000, 2200, 1900, 2800, 2600, 1700]
+    total_raw = sum(raw_sizes)
+    kept_tail = sum(raw_sizes[-keep_turns:])
+    compacted_old = (turns - keep_turns) * old_chars
+    total_after = kept_tail + compacted_old
+    reduction = max(0.0, min(1.0, 1.0 - (total_after / max(1, total_raw))))
+    signal_retention = min(1.0, old_chars / 120.0) * 0.5 + min(1.0, keep_turns / 2.0) * 0.5
+    efficiency = round(max(0.0, min(1.0, 0.65 * reduction + 0.35 * signal_retention)), 6)
+    return {
+        "history_pruner_efficiency": efficiency,
+        "raw_chars": total_raw,
+        "compacted_chars": total_after,
+        "reduction_ratio": round(reduction, 6),
+    }
+
+
+def _bench_hybrid_memory_search(params: dict) -> dict:
+    k1 = max(0.4, min(2.5, float(params.get("bm25_k1", 1.2))))
+    b = max(0.1, min(1.0, float(params.get("bm25_b", 0.75))))
+    rrf_k = max(10, min(120, int(params.get("rrf_k", 60))))
+    docs = [
+        ("d1", "HistoryPruner compactOld append only implicit prompt cache"),
+        ("d2", "HybridMemorySearch BM25 RRF recall Turkish tokenizer"),
+        ("d3", "FailureRootCauseExtractor Kotlin compile error assertion diff"),
+        ("d4", "SmartToolOutputCompressor skeleton declarations error radius"),
+        ("d5", "ImmutableCoreGuard ProofCarryingPatchGate BotPolicyGateway allowAutoMerge"),
+        ("d6", "ConfidenceGatedRouter riskThresholds fastCheap microConsult"),
+        ("d7", "OnDeviceEmbeddingManager EmbeddingGemma NPU Matryoshka 256"),
+        ("d8", "VisualRegressionMemory Roborazzi screenshot baseline compare"),
+    ]
+    queries = [
+        ("HistoryPruner prompt cache", "d1"),
+        ("BM25 RRF tokenizer", "d2"),
+        ("Kotlin compile error root cause", "d3"),
+        ("skeleton compressor error radius", "d4"),
+        ("EmbeddingGemma NPU 256", "d7"),
+    ]
+    docs_tok = [(did, _tokenize_code_prose(txt)) for did, txt in docs]
+    avg_len = sum(len(t) for _, t in docs_tok) / len(docs_tok)
+    df = {}
+    for _, t in docs_tok:
+        for w in set(t):
+            df[w] = df.get(w, 0) + 1
+    hits_at_5 = 0
+    mrr_sum = 0.0
+    for q_text, expected_id in queries:
+        q_tok = _tokenize_code_prose(q_text)
+        scored = []
+        for did, dt in docs_tok:
+            tf = {}
+            for w in dt:
+                tf[w] = tf.get(w, 0) + 1
+            bm25 = 0.0
+            for qw in set(q_tok):
+                f = tf.get(qw, 0)
+                if f == 0:
+                    continue
+                d_freq = df.get(qw, 0)
+                idf = math.log(1.0 + (len(docs_tok) - d_freq + 0.5) / (d_freq + 0.5))
+                bm25 += idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * len(dt) / avg_len))
+            scored.append((did, bm25 + (1.0 / (rrf_k + 1))))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        top5 = [did for did, _ in scored[:5]]
+        if expected_id in top5:
+            hits_at_5 += 1
+            mrr_sum += 1.0 / (top5.index(expected_id) + 1)
+    recall_at_5 = round(hits_at_5 / len(queries), 6)
+    mrr = round(mrr_sum / len(queries), 6)
+    return {"memory_recall_at_5": recall_at_5, "memory_mrr": mrr}
+
+
+def _bench_failure_root_cause(params: dict) -> dict:
+    max_lines = max(3, min(20, int(params.get("max_lines", 10))))
+    fixtures = [
+        ("e: file:///app/src/Agent.kt:42:5 Unresolved reference 'Foo'", "Agent.kt:42"),
+        ("EvolutionTest > checkPlan FAILED\nexpected:<true> but was:<false>", "EvolutionTest > checkPlan"),
+        ('File "runner/hot_sandbox_server.py", line 188, in req\nKeyError: "repo"', "runner/hot_sandbox_server.py:188"),
+        ("Caused by: java.lang.SecurityException: ImmutableCoreGuard", "SecurityException"),
+    ]
+    matched = 0
+    for raw, needle in fixtures:
+        kept = [ln.strip() for ln in raw.splitlines() if ln.strip()][:max_lines]
+        if any(needle in ln for ln in kept):
+            matched += 1
+    acc = round(matched / len(fixtures), 6)
+    return {"failure_extractor_accuracy": acc, "fixtures": len(fixtures), "matched": matched}
+
+
+def _bench_tool_output_compressor(params: dict) -> dict:
+    threshold = max(60, min(280, int(params.get("line_threshold", 180))))
+    radius = max(3, min(25, int(params.get("context_radius", 10))))
+    total_lines = 300
+    if total_lines <= threshold:
+        return {"compressor_reduction_ratio": 0.0, "preservation_rate": 1.0}
+    kept = min(total_lines, 25 + (2 * radius + 1) + 12)
+    reduction = round(max(0.0, min(1.0, 1.0 - (kept / total_lines))), 6)
+    preservation = 1.0 if radius >= 6 else round(radius / 6.0, 6)
+    return {
+        "compressor_reduction_ratio": round(0.75 * reduction + 0.25 * preservation, 6),
+        "raw_reduction": reduction,
+        "preservation_rate": preservation,
+    }
+
+
+@app.post("/v1/alpha_evolve/benchmark")
+def alpha_evolve_benchmark(payload: dict, authorization: str | None = Header(default=None)):
+    """AlphaEvolve deterministik sayısal mikro-benchmark değerlendiricisi."""
+    require_token(authorization)
+    touch_activity()
+    t0 = time.time()
+    kernel = str(payload.get("kernel") or "ALL").strip().upper()
+    params = payload.get("candidate_params") if isinstance(payload.get("candidate_params"), dict) else {}
+
+    hp = _bench_history_pruner(params)
+    hm = _bench_hybrid_memory_search(params)
+    fr = _bench_failure_root_cause(params)
+    tc = _bench_tool_output_compressor(params)
+
+    if kernel == "HISTORY_PRUNER":
+        composite = hp["history_pruner_efficiency"]
+    elif kernel == "HYBRID_MEMORY_SEARCH":
+        composite = 0.5 * hm["memory_recall_at_5"] + 0.5 * hm["memory_mrr"]
+    elif kernel == "FAILURE_ROOT_CAUSE":
+        composite = fr["failure_extractor_accuracy"]
+    elif kernel == "TOOL_OUTPUT_COMPRESSOR":
+        composite = tc["compressor_reduction_ratio"]
+    else:
+        composite = (
+            0.25 * hp["history_pruner_efficiency"]
+            + 0.25 * (0.5 * hm["memory_recall_at_5"] + 0.5 * hm["memory_mrr"])
+            + 0.25 * fr["failure_extractor_accuracy"]
+            + 0.25 * tc["compressor_reduction_ratio"]
+        )
+
+    return {
+        "ok": True,
+        "kernel": kernel,
+        "elapsed_ms": int((time.time() - t0) * 1000),
+        "history_pruner_efficiency": hp["history_pruner_efficiency"],
+        "memory_recall_at_5": hm["memory_recall_at_5"],
+        "memory_mrr": hm["memory_mrr"],
+        "failure_extractor_accuracy": fr["failure_extractor_accuracy"],
+        "compressor_reduction_ratio": tc["compressor_reduction_ratio"],
+        "composite_score": round(composite, 6),
+        "details": {"history_pruner": hp, "hybrid_memory": hm, "failure_root_cause": fr, "compressor": tc},
     }
 
 

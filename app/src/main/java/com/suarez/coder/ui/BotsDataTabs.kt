@@ -116,6 +116,13 @@ fun ProactiveBriefingCard(
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(evo.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold, color = ink)
+                            if (evo.selectionVsHeldOutSummary.isNotBlank()) {
+                                Text(
+                                    evo.selectionVsHeldOutSummary,
+                                    style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                                    color = SapphirePalette.SapphireAccent,
+                                )
+                            }
                             Text(
                                 "${evo.title} (${evo.branchName}) · Taslak PR (autoMerge=false)",
                                 style = Mono.tiny,
@@ -155,6 +162,9 @@ fun ProactiveBriefingCard(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(card.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
+                    if (card.selectionVsHeldOutSummary.isNotBlank()) {
+                        Text(card.selectionVsHeldOutSummary, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                    }
                     Text("Dal: ${card.branchName}", style = Mono.tiny, color = dim)
                     Text(card.diffSummary, style = Mono.tiny)
                     Text("Güvenlik: allowAutoMerge = ${card.allowAutoMerge} (insan onayı zorunlu)", style = Mono.micro, color = dim)
