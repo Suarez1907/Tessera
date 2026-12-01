@@ -146,6 +146,28 @@ class SystemIntegrationAuditTest {
         assertTrue(botsScreenKt.contains("Satır İçi Onay Gerekli"))
         assertTrue(botsScreenKt.contains("Mimara Sor"))
         assertTrue(toolKt.contains("UntrustedDataBoundary.wrap"))
+
+        // Sapphire Studio AGSL live UI wiring (non-duplicating & complete)
+        val chatScreenKt = File(src, "ui/ChatScreen.kt").readText()
+        val diffViewerKt = File(src, "ui/DiffViewer.kt").readText()
+        val cockpitScreenKt = File(src, "ui/CockpitScreen.kt").readText()
+        val mainActivityKt = File(root, "app/src/main/java/com/suarez/coder/MainActivity.kt").readText()
+        val gradleKts = File(root, "app/build.gradle.kts").readText()
+
+        assertTrue(chatScreenKt.contains("obsidianNebula(") && chatScreenKt.contains("liquidGlass("))
+        assertTrue(chatScreenKt.contains("conicAura(") && chatScreenKt.contains("streamingTypeReveal("))
+        assertTrue(chatScreenKt.contains("GlassApprovalCard") && chatScreenKt.contains("askLockedArchitectOnPending"))
+        assertTrue(diffViewerKt.contains("LazyColumn") && diffViewerKt.contains("\"replace_lines\""))
+        assertTrue(botsScreenKt.contains("ParallelSlotsTelemetryStrip") && botsScreenKt.contains("horizontalScroll"))
+        assertTrue(mainActivityKt.contains("Kokpit") && mainActivityKt.contains("liquidGlass("))
+        assertTrue(cockpitScreenKt.contains("SapphireVpsCockpitCard") && cockpitScreenKt.contains("SapphireBalanceBadgesCard"))
+
+        // agslQualityMode is actively read & written by SettingsScreen + Cockpit + Screens
+        assertTrue(settingsScreenKt.contains("agslQualityMode"))
+        assertTrue(settingsScreenKt.contains("AGSL Görsel Motor Kalitesi"))
+        assertTrue(settingsScreenKt.contains("Tam 120Hz") && settingsScreenKt.contains("Pil Tasarrufu 0 FPS"))
+        assertTrue(chatScreenKt.contains("agslQualityMode") && botsScreenKt.contains("agslQualityMode"))
+        assertFalse(gradleKts.contains("filament", ignoreCase = true))
     }
 
     @Test

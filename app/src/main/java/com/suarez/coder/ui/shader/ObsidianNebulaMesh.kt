@@ -115,9 +115,21 @@ half4 main(float2 fragCoord) {
      * bir kez oluşturulur; per-frame yalnızca uniform güncellenir.
      */
     @Composable
-    fun Modifier.obsidianNebula(state: ShaderTelemetryState): Modifier {
+    fun Modifier.obsidianNebula(
+        state: ShaderTelemetryState,
+        scrollOffset: Float = 0f,
+        aura: AuraState = AuraState.IDLE,
+    ): Modifier {
         val shader = remember { runtimeShader() }
         val fallback = remember { fallbackBrush() }
+        val driftSpeed = when (aura) {
+            AuraState.IDLE -> 0f
+            AuraState.STREAMING -> 0.10f
+            AuraState.BOTS_ACTIVE -> 0.14f
+            AuraState.ARCHITECT_TAKEOVER -> 0.12f
+            AuraState.CI_GREEN -> 0.16f
+            AuraState.ALERT -> 0.18f
+        }
         return this.drawWithCache {
             if (shader != null) {
                 runCatching { shader.setFloatUniform("iResolution", size.width, size.height) }
@@ -125,10 +137,14 @@ half4 main(float2 fragCoord) {
             val brush: Brush = if (shader != null) ShaderBrush(shader) else fallback
             onDrawBehind {
                 if (shader != null) {
-                    val scroll = state.frameTimeSec.toFloat() * 0.08f
+                    val scroll = scrollOffset + (state.frameTimeSec.toFloat() * driftSpeed)
                     runCatching { shader.setFloatUniform("uScrollOffset", scroll) }
                 }
                 drawRect(brush = brush)
+                if (aura != AuraState.IDLE) {
+                    val alpha = if (state.clockRunning) 0.06f else 0.03f
+                    drawRect(color = aura.colorA.copy(alpha = alpha))
+                }
             }
         }
     }

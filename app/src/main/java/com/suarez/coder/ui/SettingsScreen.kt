@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,6 +74,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,6 +85,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suarez.coder.data.Provider
+import com.suarez.coder.ui.shader.AgslQualityMode
+import com.suarez.coder.ui.shader.AuraState
+import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
+import com.suarez.coder.ui.shader.rememberShaderTelemetryState
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.SapphireShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -106,40 +116,58 @@ private enum class Page(
 @Composable
 fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
+    val isDark = LocalIsDark.current
+    val vScroll = rememberScrollState()
+    @Suppress("UNUSED_VARIABLE") val settingsVer = vm.settingsVersion
+    val shaderTelemetry = rememberShaderTelemetryState(vm.settings)
+    LaunchedEffect(vm.settingsVersion) {
+        shaderTelemetry.qualityMode = vm.settings.agslQualityMode
+    }
+    LaunchedEffect(Unit) { shaderTelemetry.phase = AuraState.IDLE.name }
+    val scrollOffset by remember { derivedStateOf { vScroll.value / 1800f } }
     BackHandler(enabled = page != Page.HOME) { page = Page.HOME }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(page.title) },
-                navigationIcon = {
-                    IconButton(onClick = { if (page == Page.HOME) onBack() else page = Page.HOME }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri")
-                    }
-                },
-            )
-        },
-    ) { pad ->
-        Column(
-            Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().imePadding().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (page) {
-                Page.HOME -> HomePage(vm) { page = it }
-                Page.PROVIDERS -> ProvidersPage(vm)
-                Page.ARCHITECT -> ArchitectPage(vm)
-                Page.CACHE -> CachePage(vm)
-                Page.GITHUB -> GitHubPage(vm)
-                Page.TEMPLATES -> TemplatesPage(vm)
-                Page.EVOLUTION -> EvolutionPage(vm)
-                Page.SKILLS -> SkillsPage(vm)
-                Page.MCP -> McpPage(vm)
-                Page.EXECUTION -> ExecutionPage(vm)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (isDark) Modifier.obsidianNebula(shaderTelemetry, scrollOffset = scrollOffset, aura = AuraState.IDLE)
+                else Modifier.background(MaterialTheme.colorScheme.background),
+            ),
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text(page.title) },
+                    navigationIcon = {
+                        IconButton(onClick = { if (page == Page.HOME) onBack() else page = Page.HOME }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri")
+                        }
+                    },
+                )
+            },
+        ) { pad ->
+            Column(
+                Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().imePadding().verticalScroll(vScroll)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (page) {
+                    Page.HOME -> HomePage(vm) { page = it }
+                    Page.PROVIDERS -> ProvidersPage(vm)
+                    Page.ARCHITECT -> ArchitectPage(vm)
+                    Page.CACHE -> CachePage(vm)
+                    Page.GITHUB -> GitHubPage(vm)
+                    Page.TEMPLATES -> TemplatesPage(vm)
+                    Page.EVOLUTION -> EvolutionPage(vm)
+                    Page.SKILLS -> SkillsPage(vm)
+                    Page.MCP -> McpPage(vm)
+                    Page.EXECUTION -> ExecutionPage(vm)
+                }
+                Spacer(Modifier.size(24.dp))
             }
-            Spacer(Modifier.size(24.dp))
         }
     }
 }
@@ -218,10 +246,40 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         }
     }
 
+    val haptic = LocalHapticFeedback.current
+    var agslQuality by remember(s.agslQualityMode) { mutableStateOf(s.agslQualityMode) }
     ViewSelector(
         options = listOf("dark" to "Koyu", "oled" to "OLED", "light" to "Açık", "system" to "Sistem"),
         selected = theme,
     ) { theme = it; s.themeMode = it; vm.refreshSettings() }
+
+    Surface(
+        shape = SapphireShapes.CardShape,
+        color = if (LocalIsDark.current) SapphirePalette.Glass.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("AGSL Görsel Motor Kalitesi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Text(agslQuality.label, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+            }
+            ViewSelector(
+                options = listOf(
+                    AgslQualityMode.FULL_120HZ.name to "Tam 120Hz",
+                    AgslQualityMode.BALANCED_60HZ.name to "Dengeli 60Hz",
+                    AgslQualityMode.POWER_SAVE_0FPS.name to "Pil Tasarrufu 0 FPS",
+                ),
+                selected = agslQuality.name,
+            ) { name ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val parsed = AgslQualityMode.from(name)
+                agslQuality = parsed
+                s.agslQualityMode = parsed
+                vm.refreshSettings()
+            }
+        }
+    }
 
     val pageColors = mapOf(
         Page.PROVIDERS to coder.architect,
@@ -314,30 +372,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
         vm.fetchProviderBalances(forceRefresh = false) { balances = it; balLoading = false }
     }
 
-    Group {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Title("Canlı API Bakiyeleri & Anahtar Havuzu", "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti (5 dk önbellek). Virgül/yeni satırla çoklu anahtar girebilirsiniz (429'da otomatik döner).")
-            TextButton(onClick = {
-                balLoading = true
-                vm.fetchProviderBalances(forceRefresh = true) { balances = it; balLoading = false }
-            }) { Text(if (balLoading) "…" else "Yenile", style = Mono.tiny) }
-        }
-        balances.forEach { b ->
-            val poolCount = com.suarez.coder.llm.CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size
-            val badge = when {
-                b.lowBalance -> coder.warn
-                b.live -> coder.cacheGood
-                else -> coder.muted
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(badge))
-                    Text(b.provider.label + if (poolCount > 1) " ($poolCount× havuz)" else "", style = Mono.small)
-                }
-                Text(b.label, style = Mono.tiny, color = if (b.lowBalance) coder.warn else coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
+    SapphireBalanceBadgesCard(
+        vm = vm,
+        balances = balances,
+        balLoading = balLoading,
+        onRefresh = {
+            balLoading = true
+            vm.fetchProviderBalances(forceRefresh = true) { balances = it; balLoading = false }
+        },
+    )
 
     Group {
         Title("Varsayılan yapay zekâ", "Mimar Modu kapalıyken tek model ajanın sağlayıcısı.")
@@ -743,11 +786,14 @@ private fun TemplatesPage(vm: ChatViewModel) {
 
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
+    val isDark = LocalIsDark.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, coder.border),
-        modifier = Modifier.fillMaxWidth(),
+        shape = SapphireShapes.CardShape,
+        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isDark) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else coder.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (isDark) it.liquidGlass(blurRadius = 14.dp, refractionPx = 1.0f) else it },
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
@@ -977,85 +1023,12 @@ private fun ExecutionPage(vm: ChatViewModel) {
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
     }
 
-    // Live VPS, LSP & Advanced Tools Cockpit Card
-    Group {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Title("Canlı VPS & LSP Kokpiti", "Sıcak sandbox üzerindeki aktif LSP dil sunucuları, kuyruk işleri ve etkin motor araçları.")
-            val ok = telemetry?.ok == true
-            val pillColor = when {
-                loadingTelemetry -> coder.cacheMid
-                ok -> coder.cacheGood
-                else -> coder.muted
-            }
-            Surface(
-                shape = CircleShape,
-                color = pillColor.copy(alpha = 0.14f),
-                border = BorderStroke(0.8.dp, pillColor.copy(alpha = 0.4f)),
-            ) {
-                Text(
-                    when {
-                        loadingTelemetry -> "Ölçülüyor"
-                        ok -> "Çevrimiçi · ${telemetry?.elapsedMs ?: 0}ms"
-                        else -> "Beklemede"
-                    },
-                    style = Mono.micro,
-                    color = pillColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            }
-        }
-        val t = telemetry
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                "Aktif İş" to "${t?.activeJobs ?: 0}",
-                "Boşta" to "${t?.idleSeconds ?: 0}s",
-                "Webhook" to "${t?.webhookEvents ?: 0}",
-                "LSP" to "${t?.lspActive?.size ?: 0}",
-            ).forEach { (k, v) ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(0.8.dp, coder.border),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column(Modifier.padding(vertical = 8.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(v, style = Mono.body.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
-                        Text(k, style = Mono.micro, color = coder.muted, maxLines = 1)
-                    }
-                }
-            }
-        }
-        val lspList = t?.lspActive.orEmpty()
-        Text(
-            if (lspList.isEmpty()) "Aktif LSP daemon: henüz yok (lsp_query kullanılınca otomatik başlar)"
-            else "Aktif LSP daemonlar: ${lspList.joinToString(", ")}",
-            style = Mono.tiny,
-            color = coder.muted,
-        )
-        val badges = (t?.features?.takeIf { it.isNotEmpty() }
-            ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"))
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            badges.forEach { feat ->
-                val label = when (feat) {
-                    "lsp" -> "LSP <100ms"
-                    "workflow" -> "Batch Script"
-                    "visual_qa" -> "Visual QA"
-                    "browser" -> "Playwright"
-                    "mcp_stdio" -> "MCP stdio"
-                    "ssd_files" -> "SSD Dosya"
-                    "autofix" -> "Otonom PR"
-                    else -> feat
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = coder.pillBg,
-                    border = BorderStroke(0.8.dp, coder.border),
-                ) {
-                    Text(label, style = Mono.micro, color = coder.accentCyan, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                }
-            }
-        }
-    }
+    // Live VPS, LSP & Advanced Tools Cockpit Card (shared Sapphire component)
+    SapphireVpsCockpitCard(
+        vm = vm,
+        telemetry = telemetry,
+        loadingTelemetry = loadingTelemetry,
+    )
     Group {
         Title("Cihaz-içi Tier-0", "Ağırlıklar APK'ya gömülmez. .litertlm ve .task için NPU, GPU, sonra CPU. .gguf köprüsü yok. Köprü yoksa HeuristicFallback.")
         Text(vm.tier0Status(), style = Mono.tiny, color = coder.muted)

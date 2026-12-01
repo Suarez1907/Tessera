@@ -45,6 +45,24 @@ object DiffLines {
             DiffFile(path, listOf(if (content == null) listOf(DiffLine('-', null, null, "(dosya silinir)")) else block("", content)))
         }
 
+    /** Line-range replacements (`replace_lines`) rendered with real 1-based target line numbers. */
+    fun fromReplaceLines(
+        path: String,
+        startLine: Int,
+        endLine: Int,
+        newLines: String,
+    ): List<DiffFile> {
+        val cleanStart = startLine.coerceAtLeast(1)
+        val cleanEnd = endLine.coerceAtLeast(cleanStart)
+        val removed = (cleanStart..cleanEnd).map { ln -> DiffLine('-', ln, null, "(satır $ln değiştirilir)") }
+        val added = if (newLines.isEmpty()) {
+            emptyList()
+        } else {
+            newLines.split("\n").mapIndexed { idx, line -> DiffLine('+', null, cleanStart + idx, line) }
+        }
+        return listOf(DiffFile(path, listOf(removed + added)))
+    }
+
     /** Plain unified-style text for copying. */
     fun toText(files: List<DiffFile>): String = buildString {
         files.forEach { f ->
