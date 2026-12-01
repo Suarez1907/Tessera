@@ -15,6 +15,7 @@ import java.io.File
 class GoldenEvalSuite(private val suiteFile: File?) {
 
     enum class ScenarioCategory { FAILURE, VISUAL_REGRESSION, HIGH_COST, CORE_FIXTURE }
+    enum class DifficultyLevel(val level: Int) { L1(1), L2(2), L3(3) }
 
     data class GoldenScenario(
         val id: String,
@@ -26,6 +27,9 @@ class GoldenEvalSuite(private val suiteFile: File?) {
         val baselineCostUsd: Double = 0.02,
         val baselineTurns: Int = 3,
         val createdAt: Long = System.currentTimeMillis(),
+        val difficulty: DifficultyLevel = DifficultyLevel.L1,
+        val readOnly: Boolean = true,
+        val synthetic: Boolean = false,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("id", id)
@@ -37,6 +41,9 @@ class GoldenEvalSuite(private val suiteFile: File?) {
             .put("baselineCostUsd", baselineCostUsd)
             .put("baselineTurns", baselineTurns)
             .put("createdAt", createdAt)
+            .put("difficulty", difficulty.name)
+            .put("readOnly", readOnly)
+            .put("synthetic", synthetic)
 
         companion object {
             fun fromJson(o: JSONObject): GoldenScenario? {
@@ -44,6 +51,8 @@ class GoldenEvalSuite(private val suiteFile: File?) {
                 if (id.isBlank()) return null
                 val cat = runCatching { ScenarioCategory.valueOf(o.optString("category")) }
                     .getOrDefault(ScenarioCategory.FAILURE)
+                val diff = runCatching { DifficultyLevel.valueOf(o.optString("difficulty")) }
+                    .getOrDefault(DifficultyLevel.L1)
                 return GoldenScenario(
                     id = id,
                     category = cat,
@@ -54,6 +63,9 @@ class GoldenEvalSuite(private val suiteFile: File?) {
                     baselineCostUsd = o.optDouble("baselineCostUsd", 0.02),
                     baselineTurns = o.optInt("baselineTurns", 3).coerceAtLeast(1),
                     createdAt = o.optLong("createdAt", 0L),
+                    difficulty = diff,
+                    readOnly = o.optBoolean("readOnly", true),
+                    synthetic = o.optBoolean("synthetic", false),
                 )
             }
         }
@@ -140,6 +152,11 @@ class GoldenEvalSuite(private val suiteFile: File?) {
             if (added.isNotEmpty() || suiteFile?.exists() == false) save()
             return added
         }
+    }
+
+    fun currentDifficultyLevel(): DifficultyLevel {
+        val pool = listBlocking()
+        return pool.maxByOrNull { it.difficulty.level }?.difficulty ?: DifficultyLevel.L1
     }
 
     fun addScenario(scenario: GoldenScenario): Boolean = synchronized(lock) {

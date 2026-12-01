@@ -29,6 +29,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
         val turnsToGreen: Int = 1,
         val errorSignature: String = "",
         val taskCategory: String = "",
+        val goalSummary: String = "",
+        val targetFiles: List<String> = emptyList(),
+        val skillsUsed: List<String> = emptyList(),
+        val failedHypotheses: List<String> = emptyList(),
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("taskId", taskId)
@@ -44,6 +48,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
             .put("turnsToGreen", turnsToGreen)
             .put("errorSignature", errorSignature)
             .put("taskCategory", taskCategory)
+            .put("goalSummary", goalSummary)
+            .put("targetFiles", JSONArray(targetFiles))
+            .put("skillsUsed", JSONArray(skillsUsed))
+            .put("failedHypotheses", JSONArray(failedHypotheses))
 
         companion object {
             fun fromJson(o: JSONObject): TrajectoryEntry? {
@@ -52,6 +60,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
                 val arr = o.optJSONArray("modelChain")
                 val models = buildList {
                     if (arr != null) for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                fun strList(k: String): List<String> {
+                    val a = o.optJSONArray(k) ?: return emptyList()
+                    return (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
                 }
                 return TrajectoryEntry(
                     taskId = id,
@@ -67,6 +79,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
                     turnsToGreen = o.optInt("turnsToGreen", 1).coerceAtLeast(1),
                     errorSignature = o.optString("errorSignature", ""),
                     taskCategory = o.optString("taskCategory", ""),
+                    goalSummary = o.optString("goalSummary", ""),
+                    targetFiles = strList("targetFiles"),
+                    skillsUsed = strList("skillsUsed"),
+                    failedHypotheses = strList("failedHypotheses"),
                 )
             }
         }

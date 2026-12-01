@@ -331,6 +331,16 @@ object MemoryInjector {
             maxChars = maxChars,
         ).toMutableList()
 
+        // Evrensel (UNIVERSAL) çapraz-repo prensipleri Turn-0 listesine otomatik aktar
+        for (hit in cross.hits) {
+            if (recalled.size >= MAX_ITEMS) break
+            if (hit.item.scope != MultimodalSemanticMemory.MemoryScope.UNIVERSAL || hit.item.superseded) continue
+            val line = "- [UNIVERSAL|${hit.item.relatedFiles.firstOrNull() ?: "genel"}] ${hit.item.title} — ${hit.item.summary.take(160)}"
+            if (recalled.none { it.contains(hit.item.title) }) {
+                recalled += line
+            }
+        }
+
         // Ekran görüntüsü eşleşen görsel/UI regresyon kayıtları varsa Turn-0 listesine ekle
         if (imageBytesList.isNotEmpty()) {
             for (hit in cross.hits) {

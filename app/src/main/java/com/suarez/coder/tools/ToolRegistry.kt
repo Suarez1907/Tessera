@@ -1082,22 +1082,38 @@ class ToolRegistry(private val settings: Settings) {
             ?: throw ToolException("VPS görsel QA servisine (/v1/qa/visual) ulaşılamadı.")
         val header = "[VPS Visual QA · ${qa.elapsedMs}ms · ${qa.screenshots.size} görüntü]"
         val multimodal = com.suarez.coder.memory.MemoryRuntime.multimodal()
+        val regressionMemory = com.suarez.coder.memory.MemoryRuntime.visualRegressionMemory()
         val firstShot = qa.screenshots.firstOrNull()
         val probes = if (firstShot != null) {
             listOf(com.suarez.coder.qa.VisualQaGate.Probe(firstShot.name, firstShot.artifact.toByteArray()))
         } else {
             listOf(com.suarez.coder.qa.VisualQaGate.Probe("vps_visual_qa", qa.log.take(256).toByteArray()))
         }
-        val qaResult = if (qa.ok) {
+        val gateOutcome = runCatching {
+            com.suarez.coder.qa.VisualQaGate.evaluateWithRegressionMemory(
+                regressionMemory = regressionMemory,
+                repoKey = repo,
+                probe = probes.first(),
+            )
+        }.getOrNull()
+        val qaResult = if (qa.ok && gateOutcome?.result?.passed != false) {
             com.suarez.coder.qa.VisualQaGate.Result(com.suarez.coder.qa.VisualQaGate.PASS, emptyList())
         } else {
+            val gateIssues = gateOutcome?.result?.issues.orEmpty()
             com.suarez.coder.qa.VisualQaGate.Result(
                 com.suarez.coder.qa.VisualQaGate.VISUAL_DEFECT,
-                listOf(qa.log.lineSequence().firstOrNull { it.isNotBlank() }?.take(180) ?: "VPS görsel QA başarısız"),
+                (gateIssues + listOfNotNull(qa.log.lineSequence().firstOrNull { it.isNotBlank() }?.take(180))).distinct()
+                    .ifEmpty { listOf("VPS görsel QA başarısız") },
             )
         }
         runCatching {
-            com.suarez.coder.qa.VisualQaGate.recordVisualMemory(multimodal, repo, probes, qaResult)
+            com.suarez.coder.qa.VisualQaGate.recordVisualMemory(
+                memory = multimodal,
+                repoKey = repo,
+                probes = probes,
+                result = qaResult,
+                regressionMemory = regressionMemory,
+            )
         }
         if (!qa.ok) {
             throw ToolException("$header testler başarısız:\n${qa.log.take(2_500)}")

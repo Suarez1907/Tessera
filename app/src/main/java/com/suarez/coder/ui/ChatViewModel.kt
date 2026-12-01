@@ -260,6 +260,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
         private set
+    var evolutionVelocity by mutableStateOf(EvolutionVelocitySnapshot())
+        private set
     var preview by mutableStateOf<String?>(null)
         private set
     /** What the agent is waiting for and since when (for the live timer). */
@@ -379,6 +381,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else null
         com.suarez.coder.memory.MemoryRuntime.attachVpsBridge(vpsBridge)
         a.multimodalMemory = com.suarez.coder.memory.MemoryRuntime.multimodal(getApplication())
+        a.semanticDecisionCache = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(getApplication())
         a.lessonsFor = { repo -> if (settings.evoEnabled && settings.evoMemory) evoStore.lessons(repo) else null }
         a.context.ruleStore = evoStore.scopedRules
         a.context.rulesEnabled = { settings.evoEnabled && settings.evoMemory }
@@ -1095,6 +1098,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             harnessTelemetry = summary
             onResult?.invoke(summary)
+        }
+    }
+
+    /** V2 Bileşik Öz-Gelişim Hızı metriklerini Dispatchers.IO üzerinde Kokpit'e yükler. */
+    fun loadEvolutionVelocity(onResult: ((EvolutionVelocitySnapshot) -> Unit)? = null) {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+                val evals = gate.historyBlocking()
+                val cacheStats = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(app).stats()
+                val consolidator = com.suarez.coder.memory.MemoryConsolidator(
+                    com.suarez.coder.memory.MemoryConsolidator.defaultStatsFile(app.filesDir),
+                )
+                val consStats = consolidator.stats(com.suarez.coder.memory.MemoryRuntime.multimodal(app))
+                val mapOccupancy = com.suarez.coder.evolution.MapElitesEvolutionArchive(
+                    com.suarez.coder.evolution.MapElitesEvolutionArchive.defaultFile(evoStore.dir),
+                ).occupancyStats()
+                val goldenSuite = com.suarez.coder.evolution.GoldenEvalSuite(
+                    com.suarez.coder.evolution.GoldenEvalSuite.defaultFile(evoStore.dir),
+                )
+                val framesCount = com.suarez.coder.memory.MemoryRuntime.visualRegressionMemory(app).allFrames().size
+                EvolutionVelocitySnapshot.collect(
+                    paretoEvals = evals,
+                    cacheStats = cacheStats,
+                    consolidationStats = consStats,
+                    mapOccupancy = mapOccupancy,
+                    embeddingState = embeddingManager.state.value,
+                    goldenSuite = goldenSuite,
+                    visualFramesCount = framesCount,
+                )
+            }
+            evolutionVelocity = snapshot
+            onResult?.invoke(snapshot)
         }
     }
 
@@ -2343,11 +2380,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** İsteğe bağlı olarak Proaktif Brifing yerel bildirimini hemen tetikler. */
     fun triggerBriefingNotificationNow() {
         viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val consStats = com.suarez.coder.memory.MemoryConsolidator(
+                com.suarez.coder.memory.MemoryConsolidator.defaultStatsFile(app.filesDir),
+            ).stats(com.suarez.coder.memory.MemoryRuntime.multimodal(app))
+            val mapStats = com.suarez.coder.evolution.MapElitesEvolutionArchive(
+                com.suarez.coder.evolution.MapElitesEvolutionArchive.defaultFile(evoStore.dir),
+            ).occupancyStats()
+            val cacheStats = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(app).stats()
             val card = com.suarez.coder.bots.ProactiveBriefingEngine.buildBriefing(
                 missions = botQueueStore.all(),
                 researchReports = researchReportStore.all(),
                 roomMessages = botMailbox.inbox("user", unackedOnly = true),
                 evolutionCandidates = evoParetoCandidates,
+                consolidationSummary = consStats.takeIf { it.activePrinciples > 0 || it.supersededItems > 0 }?.let {
+                    "Uyku Konsolidasyonu: ${it.activePrinciples} aktif / ${it.supersededItems} superseded (${it.universalPrinciples} evrensel)"
+                },
+                mapElitesSummary = mapStats.takeIf { it.filledCells > 0 }?.let {
+                    "MAP-Elites: ${it.filledCells}/${it.totalCells} (%${it.occupancyPercent})"
+                },
+                velocityHighlight = cacheStats.takeIf { it.totalLookups > 0 }?.let {
+                    "0-Token Önbellek: %${it.hitRatePercent} isabet"
+                },
             )
             com.suarez.coder.notifications.CoderMissionNotification.notifyBriefing(
                 getApplication(),

@@ -104,6 +104,7 @@ fun CockpitScreen(
             balLoading = false
         }
         vm.loadHarnessTelemetry()
+        vm.loadEvolutionVelocity()
     }
 
     val scrollOffset by remember {
@@ -154,6 +155,8 @@ fun CockpitScreen(
                             balLoading = true
                             vm.fetchSandboxTelemetry { loadingTelemetry = false }
                             vm.fetchProviderBalances(forceRefresh = true) { list -> balances = list; balLoading = false }
+                            vm.loadHarnessTelemetry()
+                            vm.loadEvolutionVelocity()
                         },
                         modifier = Modifier.touchCaustic(colorA = SapphirePalette.SapphireAccent, colorB = SapphirePalette.SapphireIris),
                     ) {
@@ -290,6 +293,10 @@ fun CockpitScreen(
                             }
                         }
                     }
+                }
+
+                item(key = "cockpit-evolution-velocity") {
+                    EvolutionVelocityCard(snapshot = vm.evolutionVelocity)
                 }
             }
         }

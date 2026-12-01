@@ -463,5 +463,24 @@ class SystemIntegrationAuditTest {
         assertTrue(briefingKt.contains("EvolutionEvidenceCard") && botsDataTabsKt.contains("Diff İncele") && botsDataTabsKt.contains("PR Onayla"))
         assertTrue(botsScreenKt.contains("evoParetoCandidates") && chatVmKt.contains("approveEvolutionCandidate"))
         assertTrue(selfPrOrchKt.contains("draft = true"))
+
+        // Compounding Self-Evolution v2 zero-orphan live wiring
+        val confidenceRouterKt = File(root, "mesh/ConfidenceGatedRouter.kt").readText()
+        val handoffKt = File(root, "mesh/TypedHandoffProtocol.kt").readText()
+        val multimodalKt = File(root, "memory/MultimodalSemanticMemory.kt").readText()
+        val goldenSuiteKt = File(root, "evolution/GoldenEvalSuite.kt").readText()
+        val velocityCardKt = File(root, "ui/EvolutionVelocityCard.kt").readText()
+
+        assertTrue(agentKt.contains("semanticDecisionCache") && agentKt.contains("injectIntoHandoff"))
+        assertTrue(confidenceRouterKt.contains("cachedDecision") && handoffKt.contains("recommendedSkills"))
+        assertTrue(evoEngineKt.contains("memoryConsolidator") && ongoingDotKt.contains("memoryConsolidator"))
+        assertTrue(multimodalKt.contains("consolidateCluster") && multimodalKt.contains("MemoryScope.UNIVERSAL"))
+        assertTrue(hybridSearchKt.contains("MemoryScope.UNIVERSAL"))
+        assertTrue(evoEngineKt.contains("MapElitesEvolutionArchive") && evoEngineKt.contains("runNightlyCrossover"))
+        assertTrue(evoEngineKt.contains("AdversarialEvalGenerator") && goldenSuiteKt.contains("DifficultyLevel"))
+        assertTrue(visualQaKt.contains("evaluateWithRegressionMemory") && toolRegistryKt.contains("visualRegressionMemory"))
+        assertTrue(briefingKt.contains("consolidationSummary") && briefingKt.contains("mapElitesSummary"))
+        assertTrue(cockpitKt.contains("EvolutionVelocityCard") && chatVmKt.contains("loadEvolutionVelocity"))
+        assertTrue(velocityCardKt.contains("FontFamily.Monospace") && velocityCardKt.contains("\"tnum\""))
     }
 }

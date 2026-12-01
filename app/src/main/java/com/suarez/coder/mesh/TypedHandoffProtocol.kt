@@ -46,6 +46,9 @@ data class HandoffPacket(
     val failedHypotheses: List<String> = emptyList(),
     val rootCauseDigest: String = "",
     val acceptanceChecks: List<String> = emptyList(),
+    val recommendedSkills: List<String> = emptyList(),
+    val recommendedEffortLane: String = "",
+    val cacheSimilarity: Double? = null,
 ) {
     fun withFailedHypothesis(hypothesis: String): HandoffPacket {
         val norm = hypothesis.trim().take(180)
@@ -93,6 +96,13 @@ data class HandoffPacket(
         if (forbiddenPaths.isNotEmpty()) {
             appendLine("Yasak Yollar: ${forbiddenPaths.joinToString(", ")}")
         }
+        if (recommendedSkills.isNotEmpty()) {
+            appendLine("Önerilen Skiller: ${recommendedSkills.joinToString(", ")}")
+        }
+        if (recommendedEffortLane.isNotBlank()) {
+            val simSuffix = cacheSimilarity?.let { " (0-token NPU benzerlik=${"%.2f".format(java.util.Locale.US, it)})" } ?: ""
+            appendLine("Önerilen Minimum Efor: $recommendedEffortLane$simSuffix")
+        }
         if (failedHypotheses.isNotEmpty()) {
             appendLine("Başarısız Hipotez Kara Listesi (TEKRAR DENEME):")
             failedHypotheses.takeLast(5).forEach { appendLine("× $it") }
@@ -113,6 +123,9 @@ data class HandoffPacket(
         .put("failedHypotheses", JSONArray(failedHypotheses))
         .put("rootCauseDigest", rootCauseDigest)
         .put("acceptanceChecks", JSONArray(acceptanceChecks))
+        .put("recommendedSkills", JSONArray(recommendedSkills))
+        .put("recommendedEffortLane", recommendedEffortLane)
+        .apply { cacheSimilarity?.let { put("cacheSimilarity", it) } }
 
     companion object {
         val DEFAULT_INVARIANTS = listOf(
@@ -145,6 +158,9 @@ data class HandoffPacket(
                 failedHypotheses = strList("failedHypotheses"),
                 rootCauseDigest = obj.optString("rootCauseDigest"),
                 acceptanceChecks = strList("acceptanceChecks"),
+                recommendedSkills = strList("recommendedSkills"),
+                recommendedEffortLane = obj.optString("recommendedEffortLane"),
+                cacheSimilarity = if (obj.has("cacheSimilarity") && !obj.isNull("cacheSimilarity")) obj.optDouble("cacheSimilarity") else null,
             )
         }
     }

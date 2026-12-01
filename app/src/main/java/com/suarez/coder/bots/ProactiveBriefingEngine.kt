@@ -44,6 +44,9 @@ object ProactiveBriefingEngine {
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY),
         evolutionCandidates: List<ParetoEvolutionGate.CandidateEvaluation> = emptyList(),
+        consolidationSummary: String? = null,
+        mapElitesSummary: String? = null,
+        velocityHighlight: String? = null,
     ): BriefingCard {
         val isMorning = hourOfDay < 15
         val periodLabel = if (isMorning) "Sabah Brifingi" else "Akşam Brifingi"
@@ -78,6 +81,9 @@ object ProactiveBriefingEngine {
             if (winnerEvolution.isNotEmpty()) {
                 winnerEvolution.take(2).forEach { add(it.summaryLine) }
             }
+            mapElitesSummary?.takeIf { it.isNotBlank() }?.let { add(it) }
+            consolidationSummary?.takeIf { it.isNotBlank() }?.let { add(it) }
+            velocityHighlight?.takeIf { it.isNotBlank() }?.let { add(it) }
             if (pendingApprovals.isNotEmpty()) {
                 add("Onay bekleyen ${pendingApprovals.size} görev: ${pendingApprovals.first().userIdea.take(70)}")
             }

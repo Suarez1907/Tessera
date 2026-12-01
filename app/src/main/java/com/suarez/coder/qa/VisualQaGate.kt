@@ -70,8 +70,44 @@ object VisualQaGate {
     fun blocksMerge(result: Result?): Boolean = result != null && result.verdict == VISUAL_DEFECT
 
     /**
+     * NPU-öncelikli görsel regresyon kapısı:
+     * Önce cihazda `EmbeddingGemma 2 Vision (170M)` NPU ile Altın Kare mesafesini ölçer (`0 API maliyeti`);
+     * yalnızca `distance > threshold` kayması varsa bulut Vision LLM eleştirmenini tetikler.
+     */
+    suspend fun evaluateWithRegressionMemory(
+        regressionMemory: VisualRegressionMemory?,
+        repoKey: String,
+        probe: Probe,
+        relatedFiles: List<String> = emptyList(),
+        threshold: Double = VisualRegressionMemory.DEFAULT_DRIFT_THRESHOLD,
+        cloudCritic: (suspend (probe: Probe, golden: VisualRegressionMemory.GoldenFrame?, distance: Double) -> Result)? = null,
+    ): VisualRegressionMemory.GateOutcome {
+        if (regressionMemory == null) {
+            val fallback = heuristic(listOf(probe))
+            val res = if (!fallback.passed && cloudCritic != null) {
+                runCatching { cloudCritic(probe, null, 1.0) }.getOrElse { fallback }
+            } else fallback
+            return VisualRegressionMemory.GateOutcome(
+                result = res,
+                distance = if (res.passed) 0.0 else 1.0,
+                threshold = threshold,
+                triggeredCloudCritic = !fallback.passed && cloudCritic != null,
+                goldenFrameId = null,
+                backendUsed = "HEURISTIC",
+            )
+        }
+        return regressionMemory.evaluateUiChange(
+            repoKey = repoKey,
+            probe = probe,
+            relatedFiles = relatedFiles,
+            threshold = threshold,
+            cloudCritic = cloudCritic,
+        )
+    }
+
+    /**
      * Görsel QA kusurlarını `EmbeddingGemma 2` ortak 256-dim Matryoshka uzayına görsel regresyon hafızası
-     * olarak kaydeder (metin ve kod indeksiyle aynı uzay).
+     * olarak kaydeder (metin ve kod indeksiyle aynı uzay); PASS ise Altın Kare olarak da saklar.
      */
     suspend fun recordVisualMemory(
         memory: MultimodalSemanticMemory?,
@@ -79,9 +115,23 @@ object VisualQaGate {
         probes: List<Probe>,
         result: Result,
         relatedFiles: List<String> = emptyList(),
+        regressionMemory: VisualRegressionMemory? = null,
+        approvedPrNumber: Int? = null,
     ) {
-        if (memory == null || repoKey.isBlank() || probes.isEmpty()) return
+        if (repoKey.isBlank() || probes.isEmpty()) return
         val firstBytes = probes.firstNotNullOfOrNull { it.bytes } ?: return
+        if (result.passed && regressionMemory != null) {
+            runCatching {
+                regressionMemory.saveGoldenFrame(
+                    repoKey = repoKey,
+                    screenTag = probes.first().name,
+                    imageBytes = firstBytes,
+                    relatedFiles = relatedFiles,
+                    approvedPrNumber = approvedPrNumber,
+                )
+            }
+        }
+        if (memory == null) return
         val title = if (result.passed) {
             "Görsel QA Geçti: ${probes.first().name}"
         } else {

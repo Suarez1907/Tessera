@@ -343,9 +343,19 @@ class OngoingDotWorker(
         }
 
         // Gece zamanlı görevinde bileşik öz-gelişim döngüsünü izole evo/* dalında ücretsiz/ucuz havuzla koştur
+        // (MAP-Elites çaprazlama, Curriculum L1→L2→L3 zorluk artırımı ve Uyku Konsolidasyonu dahil)
         val evoEngine = com.suarez.coder.evolution.EvolutionEngine(ctx, settings)
         val evoSummary = runCatching { evoEngine.runCompoundingCycle() }.getOrDefault("")
         if (evoSummary.isNotBlank()) executedSummaries += "Evrim: $evoSummary"
+
+        // Uyku Konsolidasyonu: Dispatchers.IO üzerinde ders & playbook vektörlerini sıkıştır ve özetle
+        val consolidationStats = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                evoEngine.memoryConsolidator.stats(com.suarez.coder.memory.MemoryRuntime.multimodal(ctx))
+            }
+        }.getOrNull()
+        val mapOccupancy = runCatching { evoEngine.mapElitesArchive.occupancyStats() }.getOrNull()
+        val cacheStats = runCatching { com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(ctx).stats() }.getOrNull()
 
         val pendingWinners = runCatching {
             evoEngine.createParetoGate().pendingWinnerCandidates()
@@ -357,6 +367,15 @@ class OngoingDotWorker(
                 researchReports = reportStore.all(),
                 roomMessages = mailbox.inbox("user", unackedOnly = true),
                 evolutionCandidates = pendingWinners,
+                consolidationSummary = consolidationStats?.takeIf { it.activePrinciples > 0 || it.supersededItems > 0 }?.let {
+                    "Uyku Konsolidasyonu: ${it.activePrinciples} aktif / ${it.supersededItems} superseded prensip (${it.universalPrinciples} evrensel)"
+                },
+                mapElitesSummary = mapOccupancy?.takeIf { it.filledCells > 0 }?.let {
+                    "MAP-Elites Izgara: ${it.filledCells}/${it.totalCells} (%${it.occupancyPercent} doluluk)"
+                },
+                velocityHighlight = cacheStats?.takeIf { it.totalLookups > 0 }?.let {
+                    "0-Token Önbellek İsabeti: %${it.hitRatePercent} (${it.cacheHits}/${it.totalLookups})"
+                },
             )
             CoderMissionNotification.notifyBriefing(
                 ctx,

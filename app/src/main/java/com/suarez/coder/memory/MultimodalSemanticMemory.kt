@@ -24,6 +24,7 @@ class MultimodalSemanticMemory(
     private val vpsBridge: VpsMemoryBridge? = null,
 ) {
     enum class Modality { TEXT, CODE, LESSON, PLAYBOOK, VISUAL_QA, IMAGE }
+    enum class MemoryScope { REPO_LOCAL, UNIVERSAL }
 
     data class VectorItem(
         val id: String,
@@ -35,6 +36,11 @@ class MultimodalSemanticMemory(
         val tags: List<String> = emptyList(),
         val vector: FloatArray? = null,
         val createdAt: Long = System.currentTimeMillis(),
+        val superseded: Boolean = false,
+        val supersededById: String? = null,
+        val scope: MemoryScope = MemoryScope.REPO_LOCAL,
+        val confidence: Double = 0.7,
+        val principleSourceCount: Int = 1,
     ) {
         fun searchableText(): String = buildString {
             append(title).append(' ').append(summary)
@@ -52,6 +58,11 @@ class MultimodalSemanticMemory(
             .put("tags", JSONArray(tags))
             .put("vec", vector?.let(::packVector) ?: JSONObject.NULL)
             .put("createdAt", createdAt)
+            .put("superseded", superseded)
+            .put("supersededById", supersededById ?: JSONObject.NULL)
+            .put("scope", scope.name)
+            .put("confidence", confidence)
+            .put("principleSourceCount", principleSourceCount)
 
         companion object {
             fun fromJson(o: JSONObject): VectorItem? {
@@ -67,6 +78,8 @@ class MultimodalSemanticMemory(
                     tagArr.optString(it).takeIf { s -> s.isNotBlank() }
                 }
                 val vecRaw = o.optString("vec", "").takeIf { it.isNotBlank() && it != "null" }
+                val supBy = o.optString("supersededById", "").takeIf { it.isNotBlank() && it != "null" }
+                val memScope = runCatching { MemoryScope.valueOf(o.optString("scope")) }.getOrDefault(MemoryScope.REPO_LOCAL)
                 return VectorItem(
                     id = id,
                     repoKey = o.optString("repoKey"),
@@ -77,6 +90,11 @@ class MultimodalSemanticMemory(
                     tags = tags,
                     vector = vecRaw?.let(::unpackVector),
                     createdAt = o.optLong("createdAt", 0L),
+                    superseded = o.optBoolean("superseded", false),
+                    supersededById = supBy,
+                    scope = memScope,
+                    confidence = o.optDouble("confidence", 0.7).coerceIn(0.0, 1.0),
+                    principleSourceCount = o.optInt("principleSourceCount", 1).coerceAtLeast(1),
                 )
             }
         }
@@ -128,12 +146,47 @@ class MultimodalSemanticMemory(
     private val items = LinkedHashMap<String, VectorItem>()
     private var loaded = false
 
-    fun allItems(repoKey: String? = null): List<VectorItem> = synchronized(lock) {
+    fun allItems(
+        repoKey: String? = null,
+        includeSuperseded: Boolean = false,
+        includeUniversal: Boolean = false,
+    ): List<VectorItem> = synchronized(lock) {
         load()
         val norm = repoKey?.let { HybridMemoryStore.normRepo(it) }
         items.values
-            .filter { norm.isNullOrBlank() || HybridMemoryStore.normRepo(it.repoKey) == norm }
+            .filter { item ->
+                if (!includeSuperseded && item.superseded) return@filter false
+                if (norm.isNullOrBlank()) return@filter true
+                HybridMemoryStore.normRepo(item.repoKey) == norm ||
+                    (includeUniversal && item.scope == MemoryScope.UNIVERSAL)
+            }
             .sortedByDescending { it.createdAt }
+    }
+
+    /**
+     * Gece Uyku Konsolidasyonu desteği: kümelenmiş tekrarlı dersleri tek bir soyut prensiple değiştirir,
+     * eski öğeleri silmek yerine `superseded = true` olarak işaretler (versiyonlu hafıza, sıfır şişme).
+     */
+    suspend fun consolidateCluster(
+        consolidatedItem: VectorItem,
+        supersededIds: Collection<String>,
+    ): VectorItem = withContext(Dispatchers.IO) {
+        val vec = consolidatedItem.vector ?: runCatching {
+            embeddingManager?.embedText("${consolidatedItem.title}\n${consolidatedItem.summary}")?.vector
+        }.getOrNull()
+        val savedItem = consolidatedItem.copy(vector = vec, superseded = false, supersededById = null)
+        synchronized(lock) {
+            load()
+            for (oldId in supersededIds) {
+                val old = items[oldId] ?: continue
+                if (old.id == savedItem.id) continue
+                items[oldId] = old.copy(superseded = true, supersededById = savedItem.id)
+            }
+            items[savedItem.id] = savedItem
+            enforceCap(HybridMemoryStore.normRepo(savedItem.repoKey))
+            save()
+        }
+        savedItem
     }
 
     /**
@@ -248,7 +301,7 @@ class MultimodalSemanticMemory(
         topK: Int = HybridMemorySearch.TOP_K,
     ): CrossModalSearchResult = withContext(Dispatchers.IO) {
         val normRepo = HybridMemoryStore.normRepo(repoKey)
-        val localScope = allItems(normRepo)
+        val localScope = allItems(normRepo, includeSuperseded = false, includeUniversal = true)
         val memoryAsItems = memoryEntries
             .filter { HybridMemoryStore.normRepo(it.repoKey) == normRepo && it.status == MemoryStatus.ACTIVE }
             .map { e ->
