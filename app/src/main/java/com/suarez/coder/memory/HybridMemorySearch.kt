@@ -290,6 +290,64 @@ object MemoryInjector {
         return hits.map { HybridMemorySearch.render(it.entry, now) }
     }
 
+    /**
+     * Çapraz-modal Turn-0 hatırlama (0 API maliyeti):
+     * Kullanıcı sohbete ekran görüntüsü yüklediğinde veya metin sorduğunda [MultimodalSemanticMemory]
+     * üzerinden aynı 256-dim Matryoshka uzayında ilgili Kotlin/Compose dosyalarını, geçmiş UI hatalarını
+     * ve tasarım kararlarını bulup `matchedFiles` + hatırlama satırları olarak döndürür.
+     */
+    suspend fun recallMultimodal(
+        store: HybridMemoryStore,
+        multimodal: MultimodalSemanticMemory?,
+        repoKey: String,
+        task: String,
+        imageBytesList: List<ByteArray> = emptyList(),
+        graph: RepoDependencyGraph? = null,
+        activePaths: List<String> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+        maxChars: Int = MAX_CHARS,
+    ): Pair<List<String>, List<String>> {
+        if (multimodal == null) {
+            return recall(store, repoKey, task, graph, activePaths, emptyMap(), now, maxChars) to emptyList()
+        }
+        val entries = store.entries(repoKey)
+        val cross = multimodal.searchCrossModal(
+            repoKey = repoKey,
+            queryText = task,
+            queryImagesBytes = imageBytesList,
+            memoryEntries = entries,
+            graph = graph,
+            topK = MAX_ITEMS,
+        )
+        val combinedPaths = (activePaths + cross.matchedFiles).distinct()
+        val recalled = recall(
+            store = store,
+            repoKey = repoKey,
+            task = task,
+            graph = graph,
+            activePaths = combinedPaths,
+            vectorScores = cross.vectorScoresById,
+            now = now,
+            maxChars = maxChars,
+        ).toMutableList()
+
+        // Ekran görüntüsü eşleşen görsel/UI regresyon kayıtları varsa Turn-0 listesine ekle
+        if (imageBytesList.isNotEmpty()) {
+            for (hit in cross.hits) {
+                if (recalled.size >= MAX_ITEMS) break
+                val isVisualOrUi = hit.item.modality == MultimodalSemanticMemory.Modality.VISUAL_QA ||
+                    hit.item.modality == MultimodalSemanticMemory.Modality.IMAGE ||
+                    hit.item.relatedFiles.any { it.contains("/ui/") || it.endsWith("Screen.kt") }
+                if (!isVisualOrUi) continue
+                val line = "- [GÖRSEL|${hit.item.relatedFiles.firstOrNull() ?: "-"}] ${hit.item.title} — ${hit.item.summary.take(160)}"
+                if (recalled.none { it.contains(hit.item.title) }) {
+                    recalled += line
+                }
+            }
+        }
+        return recalled.take(MAX_ITEMS) to cross.matchedFiles
+    }
+
     fun block(items: List<String>, maxChars: Int = MAX_CHARS): String {
         val lines = items.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_ITEMS)
         if (lines.isEmpty()) return ""

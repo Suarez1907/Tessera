@@ -606,6 +606,98 @@ class HotSandboxBackend(
         }
     }
 
+    /** VPS multimodal 256-dim EmbeddingGemma 2 hafızasına metin veya görsel kaydeder (`POST /v1/memory/upsert`). */
+    suspend fun memoryUpsert(
+        repo: String,
+        id: String,
+        kind: String,
+        title: String,
+        text: String,
+        relatedFiles: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        imageBytes: ByteArray? = null,
+    ): Boolean {
+        if (!health().ok) return false
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("id", id)
+            .put("kind", kind)
+            .put("title", title)
+            .put("text", text)
+            .put("related_files", org.json.JSONArray(relatedFiles))
+            .put("tags", org.json.JSONArray(tags))
+        if (imageBytes != null && imageBytes.isNotEmpty()) {
+            payload.put("image_base64", java.util.Base64.getEncoder().encodeToString(imageBytes))
+        }
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/memory/upsert"), token, payload.toString(), SHORT_TIMEOUT_MS * 2)
+        }.getOrNull() ?: return false
+        return res.code in 200..299
+    }
+
+    /** VPS multimodal 256-dim EmbeddingGemma 2 hafızasında arama yapar (`POST /v1/memory/search`). */
+    suspend fun memorySearch(
+        repo: String,
+        query: String,
+        imageBytes: ByteArray? = null,
+        topK: Int = 5,
+    ): List<com.suarez.coder.memory.MultimodalSemanticMemory.VpsSearchMatch> {
+        if (!health().ok) return emptyList()
+        val payload = JSONObject()
+            .put("repo", repo)
+            .put("query", query)
+            .put("top_k", topK.coerceIn(1, 50))
+        if (imageBytes != null && imageBytes.isNotEmpty()) {
+            payload.put("image_base64", java.util.Base64.getEncoder().encodeToString(imageBytes))
+        }
+        val res = runCatching {
+            http.request("POST", endpoint("/v1/memory/search"), token, payload.toString(), SHORT_TIMEOUT_MS * 2)
+        }.getOrNull() ?: return emptyList()
+        if (res.code !in 200..299) return emptyList()
+        val arr = runCatching { JSONObject(res.body).optJSONArray("hits") }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val relArr = o.optJSONArray("related_files")
+                val rel = if (relArr == null) emptyList() else (0 until relArr.length()).mapNotNull {
+                    relArr.optString(it).takeIf { s -> s.isNotBlank() }
+                }
+                add(
+                    com.suarez.coder.memory.MultimodalSemanticMemory.VpsSearchMatch(
+                        id = o.optString("id"),
+                        title = o.optString("title"),
+                        summary = o.optString("summary"),
+                        score = o.optDouble("score", 0.0),
+                        relatedFiles = rel,
+                        modality = o.optString("kind", "TEXT"),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun asVpsMemoryBridge(): com.suarez.coder.memory.MultimodalSemanticMemory.VpsMemoryBridge =
+        object : com.suarez.coder.memory.MultimodalSemanticMemory.VpsMemoryBridge {
+            override suspend fun upsert(
+                repoKey: String,
+                id: String,
+                kind: String,
+                title: String,
+                text: String,
+                relatedFiles: List<String>,
+                tags: List<String>,
+                imageBytes: ByteArray?,
+            ): Boolean = memoryUpsert(repoKey, id, kind, title, text, relatedFiles, tags, imageBytes)
+
+            override suspend fun search(
+                repoKey: String,
+                queryText: String,
+                imageBytes: ByteArray?,
+                topK: Int,
+            ): List<com.suarez.coder.memory.MultimodalSemanticMemory.VpsSearchMatch> =
+                memorySearch(repoKey, queryText, imageBytes, topK)
+        }
+
     private suspend fun shortRemote(path: String, payload: String): ExecResult? {
         if (!health().ok) return null
         val res = runCatching { http.request("POST", endpoint(path), token, payload, SHORT_TIMEOUT_MS) }.getOrNull() ?: return null

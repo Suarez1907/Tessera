@@ -2,6 +2,7 @@ package com.suarez.coder.mesh
 
 import com.suarez.coder.memory.HybridMemoryStore
 import com.suarez.coder.memory.MemoryInjector
+import com.suarez.coder.memory.MultimodalSemanticMemory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -46,17 +47,32 @@ object PostMortemLessonExtractor {
         errorDigest: String,
         fixSummary: String,
         relatedFiles: List<String> = emptyList(),
+        multimodal: MultimodalSemanticMemory? = null,
     ): Boolean {
         if (store == null || repoKey.isBlank() || (errorDigest.isBlank() && fixSummary.isBlank())) return false
         val (title, rule) = distillOneLineRule(errorDigest, "[$tierTag] $fixSummary", relatedFiles)
         return withContext(Dispatchers.IO) {
-            MemoryInjector.recordLesson(
+            val saved = MemoryInjector.recordLesson(
                 store = store,
                 repoKey = repoKey,
                 title = title,
                 summary = rule,
                 relatedFiles = relatedFiles,
             )
+            if (saved && multimodal != null) {
+                runCatching {
+                    multimodal.upsertText(
+                        id = "lesson-${title.hashCode()}-${System.currentTimeMillis()}",
+                        repoKey = repoKey,
+                        modality = MultimodalSemanticMemory.Modality.LESSON,
+                        title = title,
+                        summary = rule,
+                        relatedFiles = relatedFiles,
+                        tags = listOf("post-mortem", tierTag.lowercase()),
+                    )
+                }
+            }
+            saved
         }
     }
 }

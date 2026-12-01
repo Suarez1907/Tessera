@@ -10,7 +10,23 @@ package com.suarez.coder.mesh
 object SmartToolOutputCompressor {
 
     const val LINE_THRESHOLD = 180
+    const val MIN_LINE_THRESHOLD = 90
+    const val MAX_LINE_THRESHOLD = 280
     const val CONTEXT_RADIUS = 10
+
+    @Volatile
+    var activeLineThreshold: Int = LINE_THRESHOLD
+        private set
+
+    fun applyLineThreshold(next: Int): Int {
+        val clamped = next.coerceIn(MIN_LINE_THRESHOLD, MAX_LINE_THRESHOLD)
+        activeLineThreshold = clamped
+        return clamped
+    }
+
+    fun resetLineThreshold() {
+        activeLineThreshold = LINE_THRESHOLD
+    }
 
     private val SKELETON_DECL = Regex(
         """^\s*(package |import |@?(?:public|private|internal|protected|open|abstract|data|sealed|enum|suspend|override|companion|object|class|interface|fun|def|async def|class\s+|export |function ))""",
@@ -20,7 +36,7 @@ object SmartToolOutputCompressor {
         toolName: String,
         rawOutput: String,
         focusKeywords: List<String> = emptyList(),
-        lineThreshold: Int = LINE_THRESHOLD,
+        lineThreshold: Int = activeLineThreshold,
     ): String {
         if (toolName !in TARGET_TOOLS) return rawOutput
         val lines = rawOutput.lines()

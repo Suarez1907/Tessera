@@ -80,6 +80,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Depo bazlı hibrit hafıza deposu (app içinde MemoryRuntime ile paylaşılır). */
     var memoryStore: com.suarez.coder.memory.HybridMemoryStore? =
         filesDir?.let { com.suarez.coder.memory.HybridMemoryStore(java.io.File(it, "memory")) }
+    /** Ortak 256-dim EmbeddingGemma 2 multimodal semantik hafıza (metin + kod + görsel). */
+    var multimodalMemory: com.suarez.coder.memory.MultimodalSemanticMemory? =
+        filesDir?.let { dir ->
+            com.suarez.coder.memory.MultimodalSemanticMemory(
+                storeFile = com.suarez.coder.memory.MultimodalSemanticMemory.defaultFile(dir),
+                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir),
+                ),
+            )
+        }
     /** Faz 8B — Merkle-AST semantik önbelleği (CI-yeşil yamaları kaydedip $0 tekrar uygular). */
     val merkleAstCache = com.suarez.coder.cache.MerkleAstCache().also { c ->
         filesDir?.let { c.load(java.io.File(it, "merkle_ast_cache.json")) }
@@ -1514,6 +1524,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                             errorDigest = lastDigest,
                             fixSummary = runCompletedSteps.lastOrNull() ?: "CI geçti",
                             relatedFiles = runCompletedFiles.toList(),
+                            multimodal = multimodalMemory,
                         )
                     }
                 }
@@ -1604,18 +1615,28 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             // A missing tree must not block the task.
         }
         val sources = tools.dependencyGraph.sources().map { com.suarez.coder.context.Turn0ContextPacker.Source(it.key, it.value) }
-        val memories = if (settings.autoInjectMemoryOnTurn0) {
+        val imageBytesList = if (request.images.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                request.images.mapNotNull { path ->
+                    runCatching { java.io.File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+                }
+            }
+        } else emptyList()
+        val (memories, crossModalPaths) = if (settings.autoInjectMemoryOnTurn0) {
             memoryStore?.let { store ->
-                com.suarez.coder.memory.MemoryInjector.recall(
+                com.suarez.coder.memory.MemoryInjector.recallMultimodal(
                     store = store,
+                    multimodal = multimodalMemory,
                     repoKey = repo,
                     task = request.text,
+                    imageBytesList = imageBytesList,
                     graph = tools.dependencyGraph,
                     activePaths = ranked,
                     maxChars = com.suarez.coder.context.Turn0ContextPacker.MEMORY_CHAR_CAP,
                 )
-            }.orEmpty()
-        } else emptyList()
+            } ?: (emptyList<String>() to emptyList<String>())
+        } else (emptyList<String>() to emptyList<String>())
+        val effectiveRanked = (crossModalPaths + ranked).distinct()
         if (sources.isEmpty() && memories.isEmpty()) return false
         val ruleLines = rules?.lines()?.map { it.removePrefix("-").trim() }?.filter { line ->
             line.isNotBlank() && !line.startsWith("[")
@@ -1626,7 +1647,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 taskKind = com.suarez.coder.context.Turn0ContextPacker.TaskKind.WRITE,
                 sources = sources,
                 graph = tools.dependencyGraph,
-                ranked = ranked,
+                ranked = effectiveRanked,
                 rules = ruleLines,
                 memories = memories,
                 charCap = settings.turn0CharCap,
@@ -2544,6 +2565,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     errorDigest = digest,
                     fixSummary = res.summary,
                     relatedFiles = files.keys.take(4).toList(),
+                    multimodal = multimodalMemory,
                 )
             }
         }

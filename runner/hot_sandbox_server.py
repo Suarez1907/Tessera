@@ -26,17 +26,27 @@ GET    /v1/mcp/stdio
 DELETE /v1/mcp/stdio/{name}
 POST   /v1/browser
 
+POST   /v1/research_skills/sync
+GET    /v1/research_skills/index
+POST   /v1/research_skills/read
+POST   /v1/memory/upsert
+POST   /v1/memory/search
+
 The container is the isolation boundary. GRADLE_USER_HOME stays on a volume so the
 Gradle daemon outlives a single job. Persistent worktrees preserve incremental build caches.
 """
 import base64
+import hashlib
 import html
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
 import socket
+import sqlite3
+import struct
 import subprocess
 import threading
 import time
@@ -330,7 +340,7 @@ def health(authorization: str | None = Header(default=None)):
             "lsp_active": lsp_active,
             "webhook_events": ev_count,
             "autofix_active": sum(1 for v in AUTO_FIX_JOBS.values() if v.get("status") == "running"),
-            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix", "fetch_md", "research_skills"],
+            "features": ["lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "autofix", "fetch_md", "research_skills", "multimodal_memory"],
         })
     return base
 
@@ -1623,6 +1633,326 @@ def read_research_skill(payload: dict, authorization: str | None = Header(defaul
     with open(target_real, encoding="utf-8", errors="replace") as fh:
         content = fh.read(24_000)
     return {"ok": True, "rel_path": rel_path, "content": content}
+
+
+MEMORY_DB_PATH = os.path.join(WORK, "_memory", "embeddinggemma2_vectors.sqlite3")
+MEMORY_DIM = 256
+MEMORY_LOCK = threading.Lock()
+_EMBEDDER_CACHE: dict[str, object] = {"loaded": False, "backend": "bm25_ngram_256d", "model": None}
+
+
+def _ensure_memory_db() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(MEMORY_DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(MEMORY_DB_PATH, timeout=15.0)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS memory_vectors (
+            id TEXT NOT NULL,
+            repo_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            related_files TEXT NOT NULL,
+            tags TEXT NOT NULL,
+            vector_blob BLOB NOT NULL,
+            dim INTEGER NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (repo_key, id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_repo ON memory_vectors(repo_key)")
+    conn.commit()
+    return conn
+
+
+def _l2_normalize_matryoshka(vec: list[float], dim: int = MEMORY_DIM) -> list[float]:
+    trimmed = [float(v) if math.isfinite(float(v)) else 0.0 for v in vec[:dim]]
+    if len(trimmed) < dim:
+        trimmed.extend([0.0] * (dim - len(trimmed)))
+    norm = math.sqrt(sum(v * v for v in trimmed))
+    if norm > 1e-12:
+        trimmed = [v / norm for v in trimmed]
+    return trimmed
+
+
+def _pack_vec(vec: list[float]) -> bytes:
+    return struct.pack(f"<{len(vec)}f", *vec)
+
+
+def _unpack_vec(blob: bytes) -> list[float]:
+    count = len(blob) // 4
+    if count <= 0:
+        return []
+    return list(struct.unpack(f"<{count}f", blob[: count * 4]))
+
+
+def _cosine_vec(a: list[float], b: list[float]) -> float:
+    n = min(len(a), len(b))
+    if n == 0:
+        return 0.0
+    dot = sum(a[i] * b[i] for i in range(n))
+    na = math.sqrt(sum(a[i] * a[i] for i in range(n)))
+    nb = math.sqrt(sum(b[i] * b[i] for i in range(n)))
+    if na <= 1e-12 or nb <= 1e-12:
+        return 0.0
+    return max(-1.0, min(1.0, dot / (na * nb)))
+
+
+def _tokenize_code_prose(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in re.split(r"[^A-Za-z0-9_çğıöşüÇĞİÖŞÜ]+", text or ""):
+        if not raw:
+            continue
+        low = raw.lower()
+        if len(low) > 1:
+            out.append(low)
+        if "_" in raw:
+            for part in raw.split("_"):
+                p = part.lower()
+                if len(p) > 1:
+                    out.append(p)
+        camel = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw).split()
+        if len(camel) > 1:
+            for part in camel:
+                p = part.lower()
+                if len(p) > 1:
+                    out.append(p)
+    return out
+
+
+def _fallback_256d_embedding(text: str, image_bytes: bytes | None = None) -> list[float]:
+    """Deterministic 256-dim Matryoshka-compatible char-ngram + token hash projection fallback."""
+    vec = [0.0] * MEMORY_DIM
+    clean = (text or "").strip().lower()
+    for tok in _tokenize_code_prose(clean):
+        digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=8).digest()
+        idx = int.from_bytes(digest[:4], "little") % MEMORY_DIM
+        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+        vec[idx] += sign * 1.5
+    padded = f" {clean[:2000]} "
+    for i in range(max(0, len(padded) - 2)):
+        gram = padded[i : i + 3]
+        digest = hashlib.blake2b(gram.encode("utf-8"), digest_size=8).digest()
+        idx = int.from_bytes(digest[:4], "little") % MEMORY_DIM
+        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+        vec[idx] += sign * 0.5
+    if image_bytes:
+        # Fold coarse byte-histogram blocks into the same 256-dim space when Vision runtime is absent
+        step = max(1, len(image_bytes) // 256)
+        for i in range(0, min(len(image_bytes), step * 256), step):
+            b = image_bytes[i]
+            idx = (i // step) % MEMORY_DIM
+            vec[idx] += (b / 255.0) - 0.5
+    return _l2_normalize_matryoshka(vec, MEMORY_DIM)
+
+
+def _get_vps_embedder():
+    if _EMBEDDER_CACHE["loaded"]:
+        return _EMBEDDER_CACHE["backend"], _EMBEDDER_CACHE["model"]
+    _EMBEDDER_CACHE["loaded"] = True
+    model_id = os.environ.get("CODER_EMBEDDING_MODEL", "google/embeddinggemma-2")
+    try:
+        from sentence_transformers import SentenceTransformer  # type: ignore
+
+        st = SentenceTransformer(model_id, truncate_dim=MEMORY_DIM)
+        _EMBEDDER_CACHE["backend"] = "sentence_transformers:embeddinggemma-2"
+        _EMBEDDER_CACHE["model"] = st
+        return _EMBEDDER_CACHE["backend"], st
+    except Exception:
+        pass
+    try:
+        import llama_cpp  # type: ignore
+
+        gguf = os.environ.get("CODER_EMBEDDING_GGUF", "").strip()
+        if gguf and os.path.isfile(gguf):
+            llm = llama_cpp.Llama(model_path=gguf, embedding=True, n_ctx=8192)
+            _EMBEDDER_CACHE["backend"] = "llama_cpp:embeddinggemma-2"
+            _EMBEDDER_CACHE["model"] = llm
+            return _EMBEDDER_CACHE["backend"], llm
+    except Exception:
+        pass
+    _EMBEDDER_CACHE["backend"] = "bm25_ngram_256d"
+    _EMBEDDER_CACHE["model"] = None
+    return _EMBEDDER_CACHE["backend"], None
+
+
+def _compute_256d_embedding(text: str, image_bytes: bytes | None = None) -> tuple[list[float], str]:
+    backend, model = _get_vps_embedder()
+    if model is not None and backend.startswith("sentence_transformers"):
+        try:
+            raw = model.encode(text or "image", normalize_embeddings=True)
+            return _l2_normalize_matryoshka(list(raw), MEMORY_DIM), backend
+        except Exception:
+            pass
+    if model is not None and backend.startswith("llama_cpp"):
+        try:
+            raw = model.embed(text or "image")
+            return _l2_normalize_matryoshka(list(raw), MEMORY_DIM), backend
+        except Exception:
+            pass
+    return _fallback_256d_embedding(text, image_bytes), "bm25_ngram_256d"
+
+
+def _decode_optional_image(payload: dict) -> bytes | None:
+    b64 = str(payload.get("image_base64") or "").strip()
+    if b64:
+        try:
+            return base64.b64decode(b64)
+        except Exception:
+            return None
+    img_path = str(payload.get("image_path") or "").strip()
+    if img_path:
+        real = os.path.realpath(img_path)
+        work_real = os.path.realpath(WORK)
+        if real.startswith(work_real + os.sep) and os.path.isfile(real):
+            try:
+                with open(real, "rb") as fh:
+                    return fh.read(4 * 1024 * 1024)
+            except OSError:
+                return None
+    return None
+
+
+@app.post("/v1/memory/upsert")
+def memory_upsert(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    repo_key = str(payload.get("repo") or payload.get("repo_key") or "default").strip().strip("/").lower()
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raw_items = [payload]
+
+    stored = 0
+    backend_used = "bm25_ngram_256d"
+    now = time.time()
+    with MEMORY_LOCK:
+        conn = _ensure_memory_db()
+        try:
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("id") or f"mem-{uuid.uuid4().hex[:10]}").strip()
+                kind = str(item.get("kind") or "TEXT").strip()[:32]
+                title = str(item.get("title") or item_id).strip()[:180]
+                text = str(item.get("text") or item.get("summary") or "").strip()
+                related = item.get("related_files") if isinstance(item.get("related_files"), list) else []
+                tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+                img_bytes = _decode_optional_image(item)
+                embed_input = f"{title}\n{text}\n{' '.join(str(x) for x in related)}".strip()
+                vec, backend_used = _compute_256d_embedding(embed_input, img_bytes)
+                conn.execute(
+                    """
+                    INSERT INTO memory_vectors
+                        (id, repo_key, kind, title, summary, related_files, tags, vector_blob, dim, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(repo_key, id) DO UPDATE SET
+                        kind=excluded.kind,
+                        title=excluded.title,
+                        summary=excluded.summary,
+                        related_files=excluded.related_files,
+                        tags=excluded.tags,
+                        vector_blob=excluded.vector_blob,
+                        dim=excluded.dim,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        item_id,
+                        repo_key,
+                        kind,
+                        title,
+                        text[:800],
+                        json.dumps([str(x) for x in related], ensure_ascii=False),
+                        json.dumps([str(x) for x in tags], ensure_ascii=False),
+                        _pack_vec(vec),
+                        MEMORY_DIM,
+                        now,
+                    ),
+                )
+                stored += 1
+            conn.commit()
+        finally:
+            conn.close()
+    return {"ok": True, "repo": repo_key, "upserted": stored, "dim": MEMORY_DIM, "backend": backend_used}
+
+
+@app.post("/v1/memory/search")
+def memory_search(payload: dict, authorization: str | None = Header(default=None)):
+    require_token(authorization)
+    touch_activity()
+    repo_key = str(payload.get("repo") or payload.get("repo_key") or "default").strip().strip("/").lower()
+    query_text = str(payload.get("query") or payload.get("query_text") or "").strip()
+    top_k = max(1, min(50, int(payload.get("top_k") or 5)))
+    img_bytes = _decode_optional_image(payload)
+
+    q_vec, backend_used = _compute_256d_embedding(query_text, img_bytes)
+    q_tokens = _tokenize_code_prose(query_text)
+
+    with MEMORY_LOCK:
+        conn = _ensure_memory_db()
+        try:
+            rows = conn.execute(
+                "SELECT id, kind, title, summary, related_files, tags, vector_blob FROM memory_vectors WHERE repo_key = ?",
+                (repo_key,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    if not rows:
+        return {"ok": True, "repo": repo_key, "dim": MEMORY_DIM, "backend": backend_used, "hits": []}
+
+    # BM25 over stored documents
+    docs_tokens = [_tokenize_code_prose(f"{r[2]} {r[3]} {r[4]} {r[5]}") for r in rows]
+    avg_len = sum(len(d) for d in docs_tokens) / max(1, len(docs_tokens))
+    df: dict[str, int] = {}
+    for d in docs_tokens:
+        for t in set(d):
+            df[t] = df.get(t, 0) + 1
+    n_docs = len(docs_tokens)
+
+    scored = []
+    for idx, r in enumerate(rows):
+        vec = _unpack_vec(r[6])
+        cos = _cosine_vec(q_vec, vec)
+        bm25 = 0.0
+        if q_tokens and avg_len > 0:
+            doc_t = docs_tokens[idx]
+            tf = {}
+            for t in doc_t:
+                tf[t] = tf.get(t, 0) + 1
+            for qt in set(q_tokens):
+                f = tf.get(qt, 0)
+                if f == 0:
+                    continue
+                d_freq = df.get(qt, 0)
+                idf = math.log(1.0 + (n_docs - d_freq + 0.5) / (d_freq + 0.5))
+                bm25 += idf * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * len(doc_t) / avg_len))
+        hybrid = max(0.0, cos) * 0.65 + (bm25 / (1.0 + bm25)) * 0.35
+        try:
+            rel_files = json.loads(r[4])
+        except Exception:
+            rel_files = []
+        scored.append(
+            {
+                "id": r[0],
+                "kind": r[1],
+                "title": r[2],
+                "summary": r[3],
+                "related_files": rel_files,
+                "score": round(hybrid, 6),
+                "cosine": round(cos, 6),
+                "bm25": round(bm25, 6),
+            }
+        )
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return {
+        "ok": True,
+        "repo": repo_key,
+        "dim": MEMORY_DIM,
+        "backend": backend_used,
+        "hits": scored[:top_k],
+    }
 
 
 @app.get("/v1/jobs/{job_id}/artifacts/{name}")

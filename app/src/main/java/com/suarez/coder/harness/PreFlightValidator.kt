@@ -13,6 +13,23 @@ import org.json.JSONObject
 object PreFlightValidator {
     data class Finding(val rule: String, val detail: String)
 
+    data class SynthesizedRule(
+        val id: String,
+        val pattern: String,
+        val extensions: Set<String> = emptySet(),
+        val detail: String,
+    )
+
+    private val synthesizedRules = java.util.concurrent.ConcurrentHashMap<String, SynthesizedRule>()
+
+    fun registerSynthesizedRule(rule: SynthesizedRule) {
+        synthesizedRules[rule.id] = rule
+    }
+
+    fun clearSynthesizedRules() {
+        synthesizedRules.clear()
+    }
+
     data class StaleCaller(val path: String, val line: Int, val symbol: String, val reason: String) {
         val site get() = "$path:$line"
     }
@@ -74,6 +91,13 @@ object PreFlightValidator {
         if (ext == "json" && after.isNotBlank() && !validJson(after)) out += Finding("broken_json", "JSON ayrıştırılamadı.")
         if ((ext == "yml" || ext == "yaml") && hasYamlTab(after)) out += Finding("yaml_tab", "YAML girintisi sekme kullanıyor.")
         if (ext in BRACE_EXT && unbalanced(after, ext)) out += Finding("unbalanced_brackets", "Parantez veya küme dengesiz.")
+        for (rule in synthesizedRules.values) {
+            if (rule.extensions.isNotEmpty() && ext !in rule.extensions) continue
+            val rx = runCatching { Regex(rule.pattern, RegexOption.MULTILINE) }.getOrNull() ?: continue
+            if (rx.containsMatchIn(after)) {
+                out += Finding(rule.id, rule.detail)
+            }
+        }
         return out
     }
 

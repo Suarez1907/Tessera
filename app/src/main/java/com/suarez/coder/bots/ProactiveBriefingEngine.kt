@@ -1,14 +1,28 @@
 package com.suarez.coder.bots
 
+import com.suarez.coder.evolution.ParetoEvolutionGate
 import java.util.Calendar
 import java.util.Locale
 
 /**
  * Claude Duet: Proaktif Sabah/Akşam Brifing Motoru.
- * Arka planda biten bot işlerini, bekleyen onay kartlarını, kırılan CI'ları ve Araştırmacı Bot'un
- * son bulgularını tek bir kompakt brifing kartında toplar.
+ * Arka planda biten bot işlerini, bekleyen onay kartlarını, kırılan CI'ları, Araştırmacı Bot'un
+ * son bulgularını ve Pareto kapısını geçmiş Evrim Adaylarını (insan onayı zorunlu, allowAutoMerge=false)
+ * tek bir kompakt brifing kartında toplar.
  */
 object ProactiveBriefingEngine {
+
+    data class EvolutionEvidenceCard(
+        val candidateId: String,
+        val indexNumber: Int,
+        val title: String,
+        val branchName: String,
+        val summaryLine: String,
+        val diffSummary: String,
+        val prNumber: Int? = null,
+        val prUrl: String? = null,
+        val allowAutoMerge: Boolean = false,
+    )
 
     data class BriefingCard(
         val title: String,
@@ -20,6 +34,7 @@ object ProactiveBriefingEngine {
         val researchFindingsCount: Int,
         val highlights: List<String>,
         val compactSummary: String,
+        val evolutionCards: List<EvolutionEvidenceCard> = emptyList(),
     )
 
     fun buildBriefing(
@@ -28,6 +43,7 @@ object ProactiveBriefingEngine {
         roomMessages: List<MailMessage> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY),
+        evolutionCandidates: List<ParetoEvolutionGate.CandidateEvaluation> = emptyList(),
     ): BriefingCard {
         val isMorning = hourOfDay < 15
         val periodLabel = if (isMorning) "Sabah Brifingi" else "Akşam Brifingi"
@@ -42,8 +58,26 @@ object ProactiveBriefingEngine {
         val unreadWalletWarnings = roomMessages.count {
             !it.acked && it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX)
         }
+        val winnerEvolution = evolutionCandidates
+            .filter { it.verdict == ParetoEvolutionGate.Verdict.WINNER && it.status == "PENDING_USER" }
+            .mapIndexed { idx, c ->
+                EvolutionEvidenceCard(
+                    candidateId = c.candidateId,
+                    indexNumber = idx + 1,
+                    title = c.title,
+                    branchName = c.branchName,
+                    summaryLine = c.formatEvidenceLine(idx + 1),
+                    diffSummary = c.diffSummary.ifBlank { c.reason },
+                    prNumber = c.prNumber,
+                    prUrl = c.prUrl,
+                    allowAutoMerge = false,
+                )
+            }
 
         val highlights = buildList {
+            if (winnerEvolution.isNotEmpty()) {
+                winnerEvolution.take(2).forEach { add(it.summaryLine) }
+            }
             if (pendingApprovals.isNotEmpty()) {
                 add("Onay bekleyen ${pendingApprovals.size} görev: ${pendingApprovals.first().userIdea.take(70)}")
             }
@@ -65,14 +99,16 @@ object ProactiveBriefingEngine {
             }
         }
 
+        val evoSuffix = if (winnerEvolution.isNotEmpty()) " · ${winnerEvolution.size} evrim adayı" else ""
         val compact = String.format(
             Locale.US,
-            "%s · %d tamamlandı · %d onay bekliyor · %d CI uyarısı · %d araştırma",
+            "%s · %d tamamlandı · %d onay bekliyor · %d CI uyarısı · %d araştırma%s",
             periodLabel,
             completed.size,
-            pendingApprovals.size + unreadWalletWarnings,
+            pendingApprovals.size + unreadWalletWarnings + winnerEvolution.size,
             failedCIs.size,
             researchReports.size,
+            evoSuffix,
         )
 
         return BriefingCard(
@@ -80,11 +116,12 @@ object ProactiveBriefingEngine {
             periodLabel = periodLabel,
             generatedAt = nowMs,
             completedCount = completed.size,
-            pendingApprovalCount = pendingApprovals.size + unreadWalletWarnings,
+            pendingApprovalCount = pendingApprovals.size + unreadWalletWarnings + winnerEvolution.size,
             failedCiCount = failedCIs.size,
             researchFindingsCount = researchReports.size,
             highlights = highlights,
             compactSummary = compact,
+            evolutionCards = winnerEvolution,
         )
     }
 

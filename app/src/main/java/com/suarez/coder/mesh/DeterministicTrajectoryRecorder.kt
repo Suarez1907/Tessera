@@ -25,6 +25,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
         val firstPassGreen: Boolean,
         val costUsd: Double,
         val at: Long = System.currentTimeMillis(),
+        val visualRegression: Boolean = false,
+        val turnsToGreen: Int = 1,
+        val errorSignature: String = "",
+        val taskCategory: String = "",
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("taskId", taskId)
@@ -36,6 +40,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
             .put("firstPassGreen", firstPassGreen)
             .put("costUsd", costUsd)
             .put("at", at)
+            .put("visualRegression", visualRegression)
+            .put("turnsToGreen", turnsToGreen)
+            .put("errorSignature", errorSignature)
+            .put("taskCategory", taskCategory)
 
         companion object {
             fun fromJson(o: JSONObject): TrajectoryEntry? {
@@ -55,6 +63,10 @@ class DeterministicTrajectoryRecorder(private val file: File) {
                     firstPassGreen = o.optBoolean("firstPassGreen", false),
                     costUsd = o.optDouble("costUsd", 0.0),
                     at = o.optLong("at", 0L),
+                    visualRegression = o.optBoolean("visualRegression", false),
+                    turnsToGreen = o.optInt("turnsToGreen", 1).coerceAtLeast(1),
+                    errorSignature = o.optString("errorSignature", ""),
+                    taskCategory = o.optString("taskCategory", ""),
                 )
             }
         }

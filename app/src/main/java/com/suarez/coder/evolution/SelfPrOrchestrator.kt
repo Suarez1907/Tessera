@@ -139,7 +139,14 @@ class SelfPrOrchestrator(private val agent: Agent, private val onStatus: (String
                     val cost = costSoFar()
                     val changedWithEval = (changed + prepared.path).distinct()
                     val card = prepared.card
-                    val res = gh.createPullRequest(repo, "evo: ${plan.title}", branch, base, prBody(plan, si, changedWithEval, rounds, cost, card.line()))
+                    val res = gh.createPullRequest(
+                        repo = repo,
+                        title = "evo: ${plan.title}",
+                        head = branch,
+                        base = base,
+                        body = prBody(plan, si, changedWithEval, rounds, cost, card.line()),
+                        draft = true,
+                    )
                     val number = Regex("#(\\d+)").find(res)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     val url = Regex("https://\\S+").find(res)?.value ?: "https://github.com/$repo/pulls"
                     return Outcome(PendingSelfPr(number, plan.title, url, branch, plan.rootCause.ifBlank { si.problem }.take(400), changedWithEval,

@@ -1004,6 +1004,34 @@ class Settings(context: Context) {
         get() = bool("tier0_classify", true)
         set(v) = putBool("tier0_classify", v)
 
+    /** On-demand EmbeddingGemma 2 Text+Code (270M) LiteRT .tflite URL (never bundled in APK). */
+    var embeddingGemmaTextUrl: String
+        get() = str(
+            "embedding_gemma_text_url",
+            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite",
+        )
+        set(v) = put("embedding_gemma_text_url", v.trim())
+
+    /** On-demand EmbeddingGemma 2 Vision (+170M) LiteRT .tflite URL (shared 256-dim Matryoshka space). */
+    var embeddingGemmaVisionUrl: String
+        get() = str(
+            "embedding_gemma_vision_url",
+            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-170m-vision.tflite",
+        )
+        set(v) = put("embedding_gemma_vision_url", v.trim())
+
+    var embeddingGemmaTextEnabled: Boolean
+        get() = bool("embedding_gemma_text_enabled", true)
+        set(v) = putBool("embedding_gemma_text_enabled", v)
+
+    var embeddingGemmaVisionEnabled: Boolean
+        get() = bool("embedding_gemma_vision_enabled", true)
+        set(v) = putBool("embedding_gemma_vision_enabled", v)
+
+    var embeddingGemmaLastAccelerator: String
+        get() = str("embedding_gemma_last_accel", "NONE")
+        set(v) = put("embedding_gemma_last_accel", v.trim())
+
     var mcpServers: String
         get() = str("mcp_servers", "[]")
         set(v) = put("mcp_servers", v)

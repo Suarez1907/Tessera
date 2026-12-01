@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -1065,6 +1066,58 @@ private fun ExecutionPage(vm: ChatViewModel) {
         loadingTelemetry = loadingTelemetry,
     )
     Group {
+        Title(
+            "EmbeddingGemma 2 (NPU Hızlandırmalı Modüler Hafıza)",
+            "Ağırlıklar ASLA APK içine gömülmez; isteğe bağlı olarak filesDir/models/embeddinggemma2/ klasörüne indirilir. İki modül de ortak 256-dim Matryoshka vektör uzayını paylaşır.",
+        )
+        val embState by vm.embeddingManager.state.collectAsState()
+        Text(
+            "Aktif Hızlandırıcı: ${embState.activeAccelerator.detailLabel} · Öncelik: NPU (NeuroPilot) → GPU (OpenCL) → CPU · Boyut: ${embState.vectorDim}-dim",
+            style = Mono.tiny,
+            color = coder.muted,
+        )
+        EmbeddingGemmaModuleCard(
+            title = "1. Metin + Kod Çekirdeği (270M)",
+            subtitle = "~191 MB RAM · LiteRT · Kod parçaları, PostMortem dersleri, playbook.md ve sohbet hafızası",
+            moduleState = embState.textModule,
+            url = s.embeddingGemmaTextUrl,
+            urlLabel = "Metin+Kod LiteRT (.tflite) AOT URL",
+            onUrlSave = { s.embeddingGemmaTextUrl = it },
+            onToggleEnabled = {
+                vm.setEmbeddingModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE, it)
+            },
+            onDownload = {
+                vm.downloadEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
+            },
+            onPause = {
+                vm.pauseEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
+            },
+            onDelete = {
+                vm.deleteEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
+            },
+        )
+        EmbeddingGemmaModuleCard(
+            title = "2. Vision Modülü (+170M, toplam 440M)",
+            subtitle = "Ortak 256-dim vektör uzayı · Sohbet ekran görüntüleri & VisualQaGate (aç/kapa mevcut metin indeksini bozmaz)",
+            moduleState = embState.visionModule,
+            url = s.embeddingGemmaVisionUrl,
+            urlLabel = "Vision LiteRT (.tflite) AOT URL",
+            onUrlSave = { s.embeddingGemmaVisionUrl = it },
+            onToggleEnabled = {
+                vm.setEmbeddingModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION, it)
+            },
+            onDownload = {
+                vm.downloadEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
+            },
+            onPause = {
+                vm.pauseEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
+            },
+            onDelete = {
+                vm.deleteEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
+            },
+        )
+    }
+    Group {
         Title("Cihaz-içi Tier-0", "Ağırlıklar APK'ya gömülmez. .litertlm ve .task için NPU, GPU, sonra CPU. .gguf köprüsü yok. Köprü yoksa HeuristicFallback.")
         Text(vm.tier0Status(), style = Mono.tiny, color = coder.muted)
         Text(s.tier0ModelPath.ifBlank { "Model seçilmedi" }, style = Mono.tiny, color = coder.muted, maxLines = 2)
@@ -1086,6 +1139,79 @@ private fun ExecutionPage(vm: ChatViewModel) {
         SwitchSetting("Karşıt eleştirmen", "Merge öncesi farklı model ailesi", s.adversarialCritic) { s.adversarialCritic = it }
         SwitchSetting("Mağaza Uyumluluk Kapısı", "Merge öncesi Play Store / App Store BLOCKER denetimi", s.storeComplianceGate) {
             s.storeComplianceGate = it; vm.refreshSettings()
+        }
+    }
+}
+
+@Composable
+private fun EmbeddingGemmaModuleCard(
+    title: String,
+    subtitle: String,
+    moduleState: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleState,
+    url: String,
+    urlLabel: String,
+    onUrlSave: (String) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val statusLabel = when (moduleState.status) {
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> "İndirilmedi"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> "İndiriliyor"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "Duraklatıldı"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> "Hazır (${moduleState.downloadedBytes / (1024 * 1024)} MB)"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR -> "Hata: ${moduleState.errorMessage ?: "bilinmeyen"}"
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, coder.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = Mono.small, fontWeight = FontWeight.SemiBold)
+                    Text(subtitle, style = Mono.tiny, color = coder.muted)
+                }
+                Switch(checked = moduleState.enabled, onCheckedChange = onToggleEnabled)
+            }
+            Text(
+                "Durum: $statusLabel · Hızlandırıcı: ${moduleState.activeAccelerator.shortLabel}",
+                style = Mono.tiny,
+                color = coder.muted,
+            )
+            if (moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { moduleState.progress },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            TextSetting(urlLabel, url, mono = true, placeholder = "https://huggingface.co/litert-community/...") {
+                onUrlSave(it)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (moduleState.status) {
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                        OutlinedButton(onClick = onPause) { Text("Duraklat") }
+                    }
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                        OutlinedButton(onClick = onDownload) { Text("Devam Et") }
+                    }
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> {
+                        OutlinedButton(onClick = onDownload) { Text("Yeniden İndir") }
+                    }
+                    else -> {
+                        OutlinedButton(onClick = onDownload) { Text("İndir") }
+                    }
+                }
+                if (moduleState.downloadedBytes > 0L || moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY ||
+                    moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED
+                ) {
+                    TextButton(onClick = onDelete) { Text("Sil") }
+                }
+            }
         }
     }
 }
