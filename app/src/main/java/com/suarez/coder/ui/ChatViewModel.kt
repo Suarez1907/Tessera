@@ -1131,7 +1131,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         com.suarez.coder.notifications.CoderMissionService.start(
             getApplication(),
-            com.suarez.coder.notifications.MissionSnapshot(repoNow().ifBlank { "Coder" }, stage.take(80), agent.sessionCost(messages.toList()), phase),
+            com.suarez.coder.notifications.MissionSnapshot(repoNow().ifBlank { "Tessera" }, stage.take(80), agent.sessionCost(messages.toList()), phase),
         )
     }
 
@@ -2411,7 +2411,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 settings.lastWebhookEvent = latest
                 com.suarez.coder.ci.TaskNotifier.done(
                     getApplication(),
-                    "Coder Otonom",
+                    "Tessera Otonom",
                     repoNow().ifBlank { "GitHub Webhook" },
                     latest,
                 )

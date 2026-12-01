@@ -8,28 +8,32 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Sapphire Studio — OLED odaklı tasarım sistemi.
+ * Tessera Obsidian & Sapphire Studio — "Sıfır Çerçeve Gürültüsü" OLED odaklı tasarım sistemi.
  *
- * Bu dosya mevcut [Theme] / Theme.kt akışını değiştirmez; yalnızca
- * Sapphire Studio yüzeyleri için bağımsız sabitler sağlar.
+ * Derinliği çizgiyle değil ton farkı (#06080D -> #0F1420 -> #171E2E) + yumuşak ortam ışığı +
+ * bol nefes alanıyla sağlar.
  */
 object SapphirePalette {
-    // OLED yüzeyleri
-    val Obsidian: Color = Color(0xFF07090E)
-    val Panel: Color = Color(0xFF0D111B)
-    val Glass: Color = Color(0xFF0F1522)
+    // Tessera Obsidian OLED yüzeyleri
+    val Obsidian: Color = Color(0xFF06080D)
+    val Panel: Color = Color(0xFF0F1420)
+    val Glass: Color = Color(0xFF0F1420)
+    val Interactive: Color = Color(0xFF171E2E)
+    val UserBubble: Color = Color(0xFF1A2438)
+    val SpecularRim: Color = Color(0x0FFFFFFF) // #FFFFFF @ 6%
     val TextPrimary: Color = Color(0xFFF2F5FA)
-    val TextSecondary: Color = Color(0xFF94A3B8)
+    val TextSecondary: Color = Color(0x8CF2F5FA) // 55% sakin ikincil hiyerarşi
 
-    // Safir aksanları
+    // Safir & Zümrüt & Şampanya aksanları
     val SapphireAccent: Color = Color(0xFF38BDF8)
     val SapphireIris: Color = Color(0xFF818CF8)
     val SapphireGlow: Color = Color(0xFFA5E1FF)
+    val EmeraldLive: Color = Color(0xFF10B981)
+    val ChampagneGold: Color = Color(0xFFFBBF24)
 }
 
 /** Eşmerkezli (concentric) köşe seti: 24 / 16 / 10 dp. */
@@ -47,10 +51,10 @@ object SapphireShapes {
     val ChipShape: RoundedCornerShape = SmallShape
 }
 
-/** Monospace tabanlı tipografi; sayısal hizalama için tabular figures. */
+/** JetBrains Mono tabanlı sayısal/kod tipografisi; tabular figures (`tnum`). */
 object SapphireType {
     val base: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = TesseraFonts.Mono,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         color = SapphirePalette.TextPrimary,
@@ -58,15 +62,18 @@ object SapphireType {
 
     val numericStyle: TextStyle = base.copy(fontFeatureSettings = "tnum")
 
-    val label: TextStyle = base.copy(
+    val label: TextStyle = TextStyle(
+        fontFamily = TesseraFonts.Body,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         color = SapphirePalette.TextSecondary,
     )
 
-    val title: TextStyle = base.copy(
+    val title: TextStyle = TextStyle(
+        fontFamily = TesseraFonts.Display,
         fontSize = 18.sp,
         lineHeight = 24.sp,
+        color = SapphirePalette.TextPrimary,
     )
 }
 
@@ -76,7 +83,7 @@ object SapphireMotion {
     val soft: SpringSpec<Float> = spring(dampingRatio = 0.90f, stiffness = 260f)
 }
 
-/** Minimal, derlenebilir Sapphire Studio renk şeması. */
+/** Minimal, derlenebilir Tessera Obsidian renk şeması. */
 @Composable
 fun SapphireColorScheme(): ColorScheme = darkColorScheme(
     primary = SapphirePalette.SapphireAccent,
@@ -89,7 +96,7 @@ fun SapphireColorScheme(): ColorScheme = darkColorScheme(
     onBackground = SapphirePalette.TextPrimary,
     surface = SapphirePalette.Panel,
     onSurface = SapphirePalette.TextPrimary,
-    surfaceVariant = SapphirePalette.Glass,
+    surfaceVariant = SapphirePalette.Interactive,
     onSurfaceVariant = SapphirePalette.TextSecondary,
-    outline = SapphirePalette.TextSecondary,
+    outline = SapphirePalette.SpecularRim,
 )

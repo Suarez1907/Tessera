@@ -6,17 +6,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 
 /**
- * Obsidian Nebula Mesh — safir / çivit ışık kuyuları olan koyu OLED arka plan.
- *
- * Shader sözleşmesi:
- *  - [AGSL] gerçek AGSL sözdizimi (uniform float2 iResolution + half4 main(float2 fragCoord))
- *  - [runtimeShader] her zaman null dönebilir (runCatching)
- *  - [fallbackBrush] SDK < 33 için temiz Brush
+ * Obsidian Nebula Mesh — #06080D saf OLED siyah-lacivert zemin ve yalnızca üst hero bölgesinde
+ * çok yumuşak, dingin safir/çivit ortam ışığı.
  */
 object ObsidianNebulaMesh {
 
@@ -55,42 +52,37 @@ float fbm(float2 p) {
 half4 main(float2 fragCoord) {
     float2 res = max(iResolution, float2(1.0, 1.0));
     float2 uv = fragCoord / res;
-    float2 p = (fragCoord - 0.5 * res) / min(res.x, res.y);
-    p.y += uScrollOffset;
+    float2 p = (fragCoord - float2(0.5, 0.22) * res) / min(res.x, res.y);
+    p.y += uScrollOffset * 0.4;
 
     float2 warp = float2(
-        fbm(p * 1.7 + float2(0.0, uScrollOffset * 0.5)),
-        fbm(p * 1.9 + float2(5.2, 1.3))
+        fbm(p * 1.5 + float2(0.0, uScrollOffset * 0.3)),
+        fbm(p * 1.7 + float2(5.2, 1.3))
     );
-    float2 q = p + 0.85 * (warp - 0.5);
+    float2 q = p + 0.65 * (warp - 0.5);
 
-    float w1 = fbm(q * 2.1);
-    float w2 = fbm(q * 3.4 + float2(9.7, 4.1));
-    float w3 = fbm(q * 5.2 + float2(2.3, 8.9));
+    float w1 = fbm(q * 1.8);
+    float w2 = fbm(q * 2.9 + float2(9.7, 4.1));
 
-    float3 base = float3(0.0275, 0.0353, 0.0549);
-    float3 sapphire = float3(0.106, 0.263, 0.612);
-    float3 indigo = float3(0.180, 0.145, 0.451);
+    // Pure #06080D OLED canvas
+    float3 base = float3(0.0235, 0.0314, 0.0510);
+    float3 sapphire = float3(0.095, 0.220, 0.490);
+    float3 indigo = float3(0.140, 0.125, 0.360);
+
+    // Concentrate subtle ambient glow exclusively in the upper hero region
+    float heroMask = smoothstep(0.58, 0.0, uv.y) * smoothstep(0.95, 0.15, abs(uv.x - 0.5) * 1.6);
 
     float3 col = base;
-    col += sapphire * pow(smoothstep(0.45, 0.95, w1), 2.0) * 0.55;
-    col += indigo * pow(smoothstep(0.50, 1.00, w2), 2.2) * 0.40;
-    col += sapphire * pow(smoothstep(0.55, 1.00, w3), 3.0) * 0.18;
-
-    float vig = smoothstep(1.25, 0.25, length(uv - 0.5) * 1.6);
-    col *= mix(0.72, 1.0, vig);
+    col += sapphire * pow(smoothstep(0.42, 0.96, w1), 2.1) * 0.28 * heroMask;
+    col += indigo * pow(smoothstep(0.48, 1.00, w2), 2.3) * 0.22 * heroMask;
 
     float grain = hash21(fragCoord + float2(uScrollOffset * 61.0, uScrollOffset * 37.0)) - 0.5;
-    col += grain * (2.4 / 255.0);
+    col += grain * (1.2 / 255.0);
 
     return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
 }
 """
 
-    /**
-     * Shader fabrikası — SDK < 33 veya derleme hatasında null döner.
-     * Uniform set etme işlemi try (runCatching) içindedir.
-     */
     fun runtimeShader(scrollOffset: Float = 0f): RuntimeShader? = runCatching {
         if (Build.VERSION.SDK_INT >= 33) {
             RuntimeShader(AGSL).apply {
@@ -101,19 +93,14 @@ half4 main(float2 fragCoord) {
         }
     }.getOrNull()
 
-    /** API < 33 için temiz Brush: koyu radial gradient + hafif safir tint. */
-    fun fallbackBrush(): Brush = Brush.radialGradient(
-        colors = listOf(
-            Color(0xFF121A2E),
-            Color(0xFF0D111B),
-            Color(0xFF07090E),
-        ),
+    /** API < 33 için temiz Brush: #06080D zemin + üst hero bölgesinde yumuşak safir-çivit ışık. */
+    fun fallbackBrush(): Brush = Brush.verticalGradient(
+        0.0f to Color(0xFF0E1629),
+        0.38f to Color(0xFF090D18),
+        0.72f to Color(0xFF06080D),
+        1.0f to Color(0xFF06080D),
     )
 
-    /**
-     * Arka plan modifier'ı. Shader / brush nesneleri remember + drawWithCache ile
-     * bir kez oluşturulur; per-frame yalnızca uniform güncellenir.
-     */
     @Composable
     fun Modifier.obsidianNebula(
         state: ShaderTelemetryState,
@@ -124,26 +111,34 @@ half4 main(float2 fragCoord) {
         val fallback = remember { fallbackBrush() }
         val driftSpeed = when (aura) {
             AuraState.IDLE -> 0f
-            AuraState.STREAMING -> 0.10f
-            AuraState.BOTS_ACTIVE -> 0.14f
-            AuraState.ARCHITECT_TAKEOVER -> 0.12f
-            AuraState.CI_GREEN -> 0.16f
-            AuraState.ALERT -> 0.18f
+            AuraState.STREAMING -> 0.08f
+            AuraState.BOTS_ACTIVE -> 0.10f
+            AuraState.ARCHITECT_TAKEOVER -> 0.09f
+            AuraState.CI_GREEN -> 0.12f
+            AuraState.ALERT -> 0f
         }
         return this.drawWithCache {
             if (shader != null) {
                 runCatching { shader.setFloatUniform("iResolution", size.width, size.height) }
             }
             val brush: Brush = if (shader != null) ShaderBrush(shader) else fallback
+            val glowBrush = if (aura != AuraState.IDLE && aura != AuraState.ALERT) {
+                Brush.radialGradient(
+                    colors = listOf(aura.colorA.copy(alpha = if (state.clockRunning) 0.055f else 0.025f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.10f),
+                    radius = (size.width * 0.85f).coerceAtLeast(1f),
+                )
+            } else {
+                null
+            }
             onDrawBehind {
                 if (shader != null) {
                     val scroll = scrollOffset + (state.frameTimeSec.toFloat() * driftSpeed)
                     runCatching { shader.setFloatUniform("uScrollOffset", scroll) }
                 }
                 drawRect(brush = brush)
-                if (aura != AuraState.IDLE) {
-                    val alpha = if (state.clockRunning) 0.06f else 0.03f
-                    drawRect(color = aura.colorA.copy(alpha = alpha))
+                if (glowBrush != null) {
+                    drawRect(brush = glowBrush)
                 }
             }
         }

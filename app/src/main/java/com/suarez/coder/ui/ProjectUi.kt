@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -82,10 +83,10 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
 
     ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
         SystemBarsEffect()
-        Column(Modifier.fillMaxHeight().padding(horizontal = 12.dp).navigationBarsPadding()) {
+        Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
             Spacer(Modifier.height(16.dp))
-            Text("Sohbetler", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 4.dp))
-            Spacer(Modifier.height(10.dp))
+            Text("Sohbetler", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 query, { query = it },
                 placeholder = { Text("Ara: başlık, repo, içerik") },
@@ -247,10 +248,10 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         SystemBarsEffect()
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Kapat") }
-                    Text("Maliyet Panosu", style = MaterialTheme.typography.titleLarge)
+                    Text("Maliyet Panosu", style = MaterialTheme.typography.headlineMedium)
                 }
                 val d = data
                 if (d == null) {
@@ -290,10 +291,11 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun StatCard(title: String, usd: Double, rate: Double, modifier: Modifier) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, shape).padding(16.dp),
+            .border(0.5.dp, coder.border, shape).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title, style = MaterialTheme.typography.labelLarge, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(Pricing.formatUsd(usd), style = Mono.body.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize, fontFeatureSettings = "tnum"), color = coder.cost, maxLines = 1)
@@ -303,11 +305,11 @@ private fun StatCard(title: String, usd: Double, rate: Double, modifier: Modifie
 
 @Composable
 private fun DashGroup(title: String, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, shape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(0.5.dp, coder.border, shape).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
         content()
@@ -316,16 +318,16 @@ private fun DashGroup(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun BarRow(label: String, usd: Double, max: Double, rate: Double, extra: String?) {
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = Mono.small.copy(fontFeatureSettings = "tnum"), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(Pricing.formatUsd(usd), style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.cost)
             Text(" · " + Pricing.formatTry(usd * rate), style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = coder.muted)
         }
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.06f))) {
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
             val f = if (max > 0) (usd / max).toFloat().coerceIn(0f, 1f) else 0f
-            Box(Modifier.fillMaxWidth(f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(coder.architect))
+            Box(Modifier.fillMaxWidth(f).height(6.dp).clip(RoundedCornerShape(50)).background(coder.architect))
         }
-        if (extra != null) Text(extra, style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = coder.muted)
+        if (extra != null) Text(extra, style = MaterialTheme.typography.bodySmall, color = coder.muted)
     }
 }

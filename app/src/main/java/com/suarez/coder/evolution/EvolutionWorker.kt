@@ -45,7 +45,7 @@ class EvolutionWorker(context: Context, params: WorkerParameters) : CoroutineWor
 class EvalWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
-        runCatching { setForeground(WeeklyWorker.foreground(ctx, "Coder değerlendirme seti çalışıyor")) }
+        runCatching { setForeground(WeeklyWorker.foreground(ctx, "Tessera değerlendirme seti çalışıyor")) }
         val settings = com.suarez.coder.data.Settings(ctx)
         val store = EvolutionEngine.storeFor(ctx)
         val left = { settings.examWeeklyBudget - store.spentSince(WeeklyCycle.weekStart(System.currentTimeMillis()), EvoTier.EXAM) }
@@ -67,7 +67,7 @@ class EvalWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
 class WeeklyWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        runCatching { setForeground(foreground(applicationContext, "Coder kendini sınıyor")) }
+        runCatching { setForeground(foreground(applicationContext, "Tessera kendini sınıyor")) }
         runCatching {
             WeeklyCycle(applicationContext) { s -> runCatching { setForegroundAsync(foreground(applicationContext, s)) } }.run()
         }
@@ -95,7 +95,7 @@ class WeeklyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             }
             val n = androidx.core.app.NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("Coder")
+                .setContentTitle("Tessera")
                 .setContentText(text.take(120))
                 .setOngoing(true)
                 .build()

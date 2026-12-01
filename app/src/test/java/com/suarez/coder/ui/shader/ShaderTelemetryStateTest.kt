@@ -117,12 +117,38 @@ class ShaderTelemetryStateTest {
     }
 
     @Test
+    fun zeroActiveJobsForcesIdleAndZeroFps() {
+        assertEquals("IDLE", ClockPolicy.phaseFor(activeJobs = 0, running = false))
+        assertEquals("BOTS_ACTIVE", ClockPolicy.phaseFor(activeJobs = 2, running = false))
+        assertEquals("STREAMING", ClockPolicy.phaseFor(activeJobs = 0, running = true))
+        assertFalse(
+            ClockPolicy.shouldRun(
+                qualityMode = AgslQualityMode.FULL_120HZ,
+                resumed = true,
+                powerSave = false,
+                animatorScale = 1f,
+                phase = "BOTS_ACTIVE",
+                activeJobs = 0,
+            ),
+        )
+        val st = ShaderTelemetryState(AgslQualityMode.FULL_120HZ)
+        st.resumed = true
+        st.syncActiveJobs(activeJobs = 1, running = false)
+        st.advance(8L)
+        assertTrue(st.fps > 0f)
+        st.syncActiveJobs(activeJobs = 0, running = false)
+        assertEquals("IDLE", st.phase)
+        assertFalse(st.clockRunning)
+        assertEquals(0f, st.fps, 1e-6f)
+    }
+
+    @Test
     fun sapphirePaletteObsidianIsOledBlack() {
         val palette = themeObject("SapphirePalette")
         assumeTrue("SapphirePalette bulunamadı", palette != null)
         val obsidian = memberValue(palette!!, "Obsidian") ?: memberValue(palette, "obsidian")
         assumeTrue("SapphirePalette.Obsidian bulunamadı", obsidian != null)
-        assertEquals(0xFF07090EL, argbOf(obsidian!!))
+        assertEquals(0xFF06080DL, argbOf(obsidian!!))
     }
 
     // ------------------------------------------------------------- yardımcılar

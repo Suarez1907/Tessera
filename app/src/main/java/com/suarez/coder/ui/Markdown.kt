@@ -11,30 +11,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material3.Icon
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.ui.motion.pressScale
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.TesseraFonts
 
 private sealed class Block {
     data class Text(val text: String) : Block()
@@ -76,18 +77,20 @@ private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color):
         val h = Regex("^#{1,6}\\s+").find(line)
         if (h != null) { heading = true; line = line.substring(h.value.length) }
         if (Regex("^\\s*[-*]\\s+").containsMatchIn(line)) line = line.replaceFirst(Regex("^(\\s*)[-*]\\s+"), "$1• ")
-        if (heading) pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 17.sp))
+        if (heading) pushStyle(SpanStyle(fontFamily = TesseraFonts.Display, fontWeight = FontWeight.SemiBold, fontSize = 17.5.sp))
         var i = 0
         while (i < line.length) {
             when {
                 line.startsWith("**", i) && line.indexOf("**", i + 2) > 0 -> {
                     val end = line.indexOf("**", i + 2)
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(line.substring(i + 2, end)) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.substring(i + 2, end)) }
                     i = end + 2
                 }
                 line[i] == '`' && line.indexOf('`', i + 1) > 0 -> {
                     val end = line.indexOf('`', i + 1)
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = codeColor)) { append(line.substring(i + 1, end)) }
+                    withStyle(SpanStyle(fontFamily = TesseraFonts.Mono, fontSize = 13.5.sp, color = codeColor)) {
+                        append(line.substring(i + 1, end))
+                    }
                     i = end + 1
                 }
                 else -> { append(line[i]); i++ }
@@ -101,39 +104,65 @@ private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color):
 @Composable
 fun MarkdownText(md: String, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
-    val codeColor = MaterialTheme.colorScheme.secondary
+    val isDark = LocalIsDark.current
+    val codeColor = MaterialTheme.colorScheme.primary
     val blocks = remember(md) { splitBlocks(md) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (b in blocks) {
             when (b) {
                 is Block.Text -> {
                     val textColor = MaterialTheme.colorScheme.onSurface
                     val annotated = remember(b.text, codeColor) { inline(b.text, codeColor) }
-                    SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyMedium, color = textColor) }
-                }
-                is Block.Code -> Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(coder.codeBg)
-                        .border(1.dp, coder.border, RoundedCornerShape(10.dp)),
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(b.lang.ifBlank { "kod" }, style = MaterialTheme.typography.labelSmall, color = coder.muted)
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(b.code)) }) {
-                            Icon(Icons.Outlined.ContentCopy, null, tint = coder.muted, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Kopyala", style = MaterialTheme.typography.labelSmall, color = coder.muted)
-                        }
-                    }
                     SelectionContainer {
                         Text(
-                            b.code,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                            annotated,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = textColor,
                         )
+                    }
+                }
+                is Block.Code -> {
+                    val shape = RoundedCornerShape(16.dp)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(if (isDark) SapphirePalette.Panel else coder.codeBg)
+                            .border(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border, shape),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                b.lang.ifBlank { "kod" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = coder.muted,
+                            )
+                            TextButton(
+                                onClick = { clipboard.setText(AnnotatedString(b.code)) },
+                                modifier = Modifier.pressScale(hapticOnPress = false),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, null, tint = coder.muted, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Kopyala", style = MaterialTheme.typography.labelSmall, color = coder.muted)
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                b.code,
+                                fontFamily = TesseraFonts.Mono,
+                                fontSize = 12.5.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                            )
+                        }
                     }
                 }
             }

@@ -3,6 +3,7 @@ package com.suarez.coder.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,13 +13,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,6 +100,8 @@ import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.CredentialPoolManager
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.ui.motion.TesseraMotion
+import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -102,6 +109,7 @@ import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
+import com.suarez.coder.ui.theme.SapphireType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -152,34 +160,53 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                    title = { Text(page.title) },
+                    title = {
+                        Text(
+                            page.title,
+                            style = if (page == Page.HOME) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+                        )
+                    },
                     navigationIcon = {
-                        IconButton(onClick = { if (page == Page.HOME) onBack() else page = Page.HOME }) {
+                        IconButton(
+                            onClick = { if (page == Page.HOME) onBack() else page = Page.HOME },
+                            modifier = Modifier.pressScale(hapticOnPress = false),
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri")
                         }
                     },
                 )
             },
         ) { pad ->
-            Column(
-                Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize().imePadding().verticalScroll(vScroll)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (page) {
-                    Page.HOME -> HomePage(vm) { page = it }
-                    Page.PROVIDERS -> ProvidersPage(vm)
-                    Page.ROLE_ROUTING -> RoleRoutingPage(vm)
-                    Page.ARCHITECT -> ArchitectPage(vm) { page = it }
-                    Page.CACHE -> CachePage(vm)
-                    Page.GITHUB -> GitHubPage(vm)
-                    Page.TEMPLATES -> TemplatesPage(vm)
-                    Page.EVOLUTION -> EvolutionPage(vm)
-                    Page.SKILLS -> SkillsPage(vm)
-                    Page.MCP -> McpPage(vm)
-                    Page.EXECUTION -> ExecutionPage(vm)
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = { TesseraMotion.tabTransitionSpec },
+                label = "settingsPageTransition",
+            ) { currentPage ->
+                Column(
+                    Modifier
+                        .padding(pad)
+                        .consumeWindowInsets(pad)
+                        .fillMaxSize()
+                        .imePadding()
+                        .verticalScroll(vScroll)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    when (currentPage) {
+                        Page.HOME -> HomePage(vm) { page = it }
+                        Page.PROVIDERS -> ProvidersPage(vm)
+                        Page.ROLE_ROUTING -> RoleRoutingPage(vm)
+                        Page.ARCHITECT -> ArchitectPage(vm) { page = it }
+                        Page.CACHE -> CachePage(vm)
+                        Page.GITHUB -> GitHubPage(vm)
+                        Page.TEMPLATES -> TemplatesPage(vm)
+                        Page.EVOLUTION -> EvolutionPage(vm)
+                        Page.SKILLS -> SkillsPage(vm)
+                        Page.MCP -> McpPage(vm)
+                        Page.EXECUTION -> ExecutionPage(vm)
+                    }
+                    Spacer(Modifier.navigationBarsPadding().height(24.dp))
                 }
-                Spacer(Modifier.size(24.dp))
             }
         }
     }
@@ -187,10 +214,11 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
 
 // ---- Home ----
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val s = vm.settings
+    val isDark = LocalIsDark.current
     var theme by remember(s.themeMode) { mutableStateOf(s.themeMode) }
     val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
     val status = listOf(
@@ -199,36 +227,40 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         "OpenRouter" to s.openrouterKey.isNotBlank(),
         "Claude" to s.anthropicKey.isNotBlank(),
         "Qwen" to s.qwenKey.isNotBlank(),
-        "NVIDIA NIM" to s.nvidiaNimKey.isNotBlank(),
+        "NVIDIA" to s.nvidiaNimKey.isNotBlank(),
         "GitHub" to s.githubToken.isNotBlank(),
     )
 
-    // Hero Developer Status Card
+    // Tessera Hero Studio Card (zero nested borders, FlowRow provider dots)
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        shape = SapphireShapes.LargeShape,
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             Modifier
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
-                            coder.accentCyan.copy(alpha = 0.05f),
-                        ),
-                    ),
+                .then(
+                    if (isDark) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    SapphirePalette.SapphireAccent.copy(alpha = 0.08f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        )
+                    } else Modifier,
                 )
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text("Coder Stüdyo", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Tessera", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
-                        style = Mono.tiny,
+                        style = MaterialTheme.typography.bodySmall,
                         color = coder.muted,
                     )
                 }
@@ -236,25 +268,39 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
                 Surface(
                     shape = CircleShape,
                     color = envColor.copy(alpha = 0.14f),
-                    border = BorderStroke(0.8.dp, envColor.copy(alpha = 0.45f)),
                 ) {
-                    Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(envColor))
-                        Text(if (isVps) "Sıcak VPS" else "GitHub CI", style = Mono.tiny, color = envColor, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(envColor))
+                        Text(if (isVps) "Sıcak VPS" else "GitHub CI", style = MaterialTheme.typography.labelSmall, color = envColor, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 status.forEach { (name, ok) ->
-                    val dot = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.4f)
+                    val dot = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.45f)
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
-                        border = BorderStroke(0.8.dp, coder.border),
+                        shape = CircleShape,
+                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
                     ) {
-                        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
-                            Text(name, style = Mono.micro, color = if (ok) MaterialTheme.colorScheme.onSurface else coder.muted)
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ok) MaterialTheme.colorScheme.onSurface else coder.muted,
+                            )
                         }
                     }
                 }
@@ -265,20 +311,20 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val haptic = LocalHapticFeedback.current
     var agslQuality by remember(s.agslQualityMode) { mutableStateOf(s.agslQualityMode) }
     ViewSelector(
-        options = listOf("dark" to "Koyu", "oled" to "OLED", "light" to "Açık", "system" to "Sistem"),
+        options = listOf("oled" to "OLED", "dark" to "Koyu", "light" to "Açık", "system" to "Sistem"),
         selected = theme,
     ) { theme = it; s.themeMode = it; vm.refreshSettings() }
 
     Surface(
         shape = SapphireShapes.CardShape,
-        color = if (LocalIsDark.current) SapphirePalette.Glass.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.25f)),
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("AGSL Görsel Motor Kalitesi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Text(agslQuality.label, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                Text("AGSL Görsel Motor Kalitesi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(agslQuality.label, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = SapphirePalette.SapphireAccent)
             }
             ViewSelector(
                 options = listOf(
@@ -309,56 +355,81 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         Page.MCP to coder.cacheGood,
         Page.EXECUTION to coder.architect,
     )
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, shape),
+    val shape = SapphireShapes.CardShape
+    Surface(
+        shape = shape,
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        val pages = listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
-        pages.forEachIndexed { i, p ->
-            val tint = pageColors[p] ?: MaterialTheme.colorScheme.primary
-            Row(
-                Modifier.fillMaxWidth().clickable { open(p) }.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.13f)),
-                    contentAlignment = Alignment.Center,
+        Column(Modifier.fillMaxWidth()) {
+            val pages = listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
+            pages.forEachIndexed { i, p ->
+                val tint = pageColors[p] ?: MaterialTheme.colorScheme.primary
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressScale(targetScale = 0.985f, hapticOnPress = false)
+                        .clickable { open(p) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(p.vectorIcon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                    Box(
+                        Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.13f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(p.vectorIcon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(p.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
+                        Text(p.blurb, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(19.dp))
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(p.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
-                    Text(p.blurb, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(19.dp))
+                if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 66.dp))
             }
-            if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 62.dp))
         }
     }
 }
 
 @Composable
 private fun ViewSelector(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    val isDark = LocalIsDark.current
+    val compact = options.any { it.second.length > 14 }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, RoundedCornerShape(12.dp)).padding(4.dp),
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { (value, label) ->
             val isSelected = value == selected
             Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable { onSelect(value) }.padding(vertical = 8.dp),
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isSelected) {
+                            if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface
+                        } else Color.Transparent,
+                    )
+                    .pressScale(targetScale = 0.96f, hapticOnPress = false)
+                    .clickable { onSelect(value) }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal),
-                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else coder.muted,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else coder.muted,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1179,14 +1250,11 @@ private fun Group(content: @Composable ColumnScope.() -> Unit) {
     val isDark = LocalIsDark.current
     Surface(
         shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (isDark) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else coder.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SapphireShapes.CardShape)
-            .let { if (isDark) it.liquidGlass(blurRadius = 14.dp, refractionPx = 1.0f) else it },
+        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
 
@@ -1361,6 +1429,7 @@ private fun McpPage(vm: ChatViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExecutionPage(vm: ChatViewModel) {
     val s = vm.settings
@@ -1389,7 +1458,11 @@ private fun ExecutionPage(vm: ChatViewModel) {
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://34.x.y.z.sslip.io") { s.sandboxUrl = it }
         TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") { s.sandboxWakeUrl = it }
         TextSetting("Bearer token", s.sandboxToken, secret = true) { s.sandboxToken = it }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(onClick = {
                 scope.launch {
                     ping = "Ölçülüyor & uyandırılıyor…"
@@ -1427,18 +1500,36 @@ private fun ExecutionPage(vm: ChatViewModel) {
             s.proactiveBriefingEnabled = it; vm.refreshSettings()
         }
         var briefHour by remember(s.proactiveBriefingHour) { mutableIntStateOf(s.proactiveBriefingHour) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Brifing Saati: ${String.format(java.util.Locale.US, "%02d:00", briefHour)}", style = Mono.small)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Brifing Saati: ${String.format(java.util.Locale.US, "%02d:00", briefHour)}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf(8, 9, 18, 21).forEach { h ->
-                    OutlinedButton(
+                    val selected = briefHour == h
+                    Surface(
                         onClick = {
                             briefHour = h
                             s.proactiveBriefingHour = h
                             vm.refreshSettings()
                         },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) { Text("${h}:00", style = Mono.tiny) }
+                        shape = CircleShape,
+                        color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else (if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.pressScale(hapticOnPress = false),
+                    ) {
+                        Text(
+                            String.format(java.util.Locale.US, "%02d:00", h),
+                            style = SapphireType.numericStyle.copy(fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (selected) SapphirePalette.SapphireAccent else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1577,13 +1668,13 @@ private fun EmbeddingGemmaModuleCard(
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> "Hazır (${moduleState.downloadedBytes / (1024 * 1024)} MB)"
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR -> "Hata: ${moduleState.errorMessage ?: "bilinmeyen"}"
     }
+    val isDark = LocalIsDark.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, coder.border),
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title, style = Mono.small, fontWeight = FontWeight.SemiBold)

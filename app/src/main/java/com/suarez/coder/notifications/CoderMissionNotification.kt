@@ -65,7 +65,7 @@ object CoderMissionNotification {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(ctx, BRIEFING_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(title.ifBlank { "Coder Brifingi" })
+            .setContentTitle(title.ifBlank { "Tessera Brifingi" })
             .setContentText(summary.take(120))
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
             .setAutoCancel(true)
@@ -78,7 +78,7 @@ object CoderMissionNotification {
         ensureChannel(ctx)
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(snap.repo.ifBlank { "Coder" })
+            .setContentTitle(snap.repo.ifBlank { "Tessera" })
             .setContentText(snap.line())
             .setStyle(NotificationCompat.BigTextStyle().bigText(snap.line()))
             .setOngoing(snap.phase == MissionSnapshot.Phase.RUNNING)

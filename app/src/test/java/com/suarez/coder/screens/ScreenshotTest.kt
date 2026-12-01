@@ -82,11 +82,11 @@ class ScreenshotTest {
 
     @Test fun controlSheetAndExpandedTools() {
         val vm = vm()
-        compose.setContent { CoderTheme("dark") { ChatScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("3 işlem tamamlandı", substring = true)).performClick()
+        compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
+        compose.onNode(androidx.compose.ui.test.hasText("adımda çözüldü", substring = true)).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/chat_tools_open.png")
-        compose.onNode(androidx.compose.ui.test.hasText("Bağlam: 0", substring = true)).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F ▾", substring = true)).performClick()
         compose.waitForIdle()
         // The bottom sheet is its own window: capture that root.
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/chat_sheet.png")
@@ -128,8 +128,8 @@ class ScreenshotTest {
         val vm = vm()
         vm.saveProfile(com.suarez.coder.data.ProjectProfile(repo = "Suarez1907/coder", branch = "ccr-dev",
             instructions = "Kotlin, Compose", architectModel = "gemini/gemini-4-hydrogen"))
-        compose.setContent { CoderTheme("dark") { ChatScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("kay-p-kuleler ▾")).performClick()
+        compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
+        compose.onNode(androidx.compose.ui.test.hasText("Tessera · kay-p-kuleler ▾")).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/profile_sheet.png")
     }
@@ -153,10 +153,10 @@ class ScreenshotTest {
             note = "Başarısız: t2. Devam Et bunları hatalarıyla yeniden dener; diğer değişiklikler bekliyor.",
             roleCosts = mapOf("Planlayıcı" to 0.012, "İşçi #1" to 0.004, "İşçi #2" to 0.003),
         ))
-        compose.setContent { CoderTheme("dark") { ChatScreen(vm) {} } }
+        compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/orchestrator_card.png")
-        compose.onNode(androidx.compose.ui.test.hasText("Ork: Tam", substring = true)).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("H4 · 3.8F ▾", substring = true)).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/orchestrator_sheet.png")
     }

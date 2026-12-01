@@ -6,23 +6,23 @@ import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.suarez.coder.data.Settings
-import kotlinx.coroutines.flow.collect
 
 /**
- * Pure, unit-testable clock gate. Returns false for IDLE, the 0 FPS quality mode, system power save,
- * a zero animator duration scale, or a non-resumed lifecycle.
+ * Pure, unit-testable clock gate. Returns false for IDLE, 0 active jobs when not streaming,
+ * the 0 FPS quality mode, system power save, a zero animator duration scale, or a non-resumed lifecycle.
  */
 object ClockPolicy {
     fun shouldRun(
@@ -39,6 +39,33 @@ object ClockPolicy {
         if (!resumed) return false
         return true
     }
+
+    fun shouldRun(
+        qualityMode: AgslQualityMode,
+        resumed: Boolean,
+        powerSave: Boolean,
+        animatorScale: Float,
+        phase: String,
+        activeJobs: Int,
+    ): Boolean {
+        if (!shouldRun(qualityMode, resumed, powerSave, animatorScale, phase)) return false
+        if (activeJobs <= 0 && phase != "STREAMING" && phase != "ARCHITECT_TAKEOVER" && phase != "CI_GREEN") {
+            return false
+        }
+        return true
+    }
+
+    /** Resolves canonical phase: 0 active jobs & not running is strictly IDLE (0 FPS). */
+    fun phaseFor(
+        activeJobs: Int,
+        running: Boolean = false,
+        architectTakeover: Boolean = false,
+    ): String = when {
+        running && architectTakeover -> "ARCHITECT_TAKEOVER"
+        running -> "STREAMING"
+        activeJobs > 0 -> "BOTS_ACTIVE"
+        else -> "IDLE"
+    }
 }
 
 /**
@@ -52,6 +79,7 @@ class ShaderTelemetryState(initial: AgslQualityMode = AgslQualityMode.FULL_120HZ
     var powerSave by mutableStateOf(false)
     var animatorScale by mutableFloatStateOf(1f)
     var phase by mutableStateOf("IDLE")
+    var activeJobs by mutableIntStateOf(0)
     var frameTimeSec by mutableDoubleStateOf(0.0)
     var fps by mutableFloatStateOf(0f)
 
@@ -70,6 +98,16 @@ class ShaderTelemetryState(initial: AgslQualityMode = AgslQualityMode.FULL_120HZ
         this.powerSave = powerSave
         this.animatorScale = animatorScale
         this.phase = phase
+        if (!clockRunning) fps = 0f
+    }
+
+    fun syncActiveJobs(
+        activeJobs: Int,
+        running: Boolean,
+        architectTakeover: Boolean = false,
+    ) {
+        this.activeJobs = activeJobs.coerceAtLeast(0)
+        this.phase = ClockPolicy.phaseFor(this.activeJobs, running, architectTakeover)
         if (!clockRunning) fps = 0f
     }
 
@@ -95,12 +133,10 @@ fun rememberShaderTelemetryState(settings: Settings): ShaderTelemetryState {
     val context = LocalContext.current
     val state = remember { ShaderTelemetryState(settings.agslQualityMode) }
 
-    // Read the persisted quality mode once per Settings instance.
     LaunchedEffect(settings) {
         state.qualityMode = settings.agslQualityMode
     }
 
-    // Write back every user-visible quality change.
     LaunchedEffect(state, settings) {
         snapshotFlow { state.qualityMode }.collect { mode -> settings.agslQualityMode = mode }
     }

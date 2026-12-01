@@ -486,9 +486,9 @@ class Settings(context: Context) {
             put("prompt_templates", arr.toString())
         }
 
-    /** "dark" (IDE theme, default), "oled", "light" or "system". */
+    /** "oled" (Tessera Obsidian default), "dark", "light" or "system". */
     var themeMode: String
-        get() = str("theme_mode", "dark")
+        get() = str("theme_mode", "oled")
         set(v) = put("theme_mode", v)
 
     /** AGSL Sapphire Studio kalite modu: FULL_120HZ (default), BALANCED_60HZ, POWER_SAVE_0FPS. */

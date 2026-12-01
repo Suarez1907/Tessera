@@ -4,21 +4,62 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Subtle ambient obsidian halo -->
     <path
-        android:pathData="M42,40 L30,54 L42,68"
-        android:strokeWidth="6"
-        android:strokeColor="#FF7FD1FF"
+        android:fillColor="#1838BDF8"
+        android:pathData="M54,22 L86,54 L54,86 L22,54 Z" />
+
+    <!-- Top-left isometric sapphire tessera facet -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M54,26 L30,50 L43,54 L54,43 Z" />
+
+    <!-- Top-right isometric indigo-sapphire tessera facet -->
+    <path
+        android:fillColor="#FF818CF8"
+        android:pathData="M54,26 L78,50 L65,54 L54,43 Z" />
+
+    <!-- Left-bottom interlocking deep indigo facet -->
+    <path
+        android:fillColor="#FF4F46E5"
+        android:pathData="M30,58 L54,82 L54,65 L43,54 Z" />
+
+    <!-- Right-bottom interlocking royal sapphire facet -->
+    <path
+        android:fillColor="#FF2563EB"
+        android:pathData="M78,58 L54,82 L54,65 L65,54 Z" />
+
+    <!-- Left wing bevel -->
+    <path
+        android:fillColor="#FF0EA5E9"
+        android:pathData="M28,54 L41,49 L41,59 Z" />
+
+    <!-- Right wing bevel -->
+    <path
+        android:fillColor="#FF6366F1"
+        android:pathData="M80,54 L67,49 L67,59 Z" />
+
+    <!-- Top specular rim highlight (#A5E1FF) -->
+    <path
+        android:pathData="M33,47 L54,26 L75,47"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFA5E1FF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
+
+    <!-- Inner geometric frame lines -->
     <path
-        android:pathData="M66,40 L78,54 L66,68"
-        android:strokeWidth="6"
-        android:strokeColor="#FF7FD1FF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:pathData="M54,43 L65,54 L54,65 L43,54 Z"
+        android:fillColor="#FF06080D"
+        android:strokeWidth="1.0"
+        android:strokeColor="#55A5E1FF" />
+
+    <!-- Center champagne gold core spark (#FBBF24) -->
     <path
-        android:pathData="M58,36 L50,72"
-        android:strokeWidth="6"
-        android:strokeColor="#FFB4F08C"
-        android:strokeLineCap="round" />
+        android:fillColor="#FFFBBF24"
+        android:pathData="M54,47.5 L60.5,54 L54,60.5 L47.5,54 Z" />
+    <path
+        android:fillColor="#FFFEF3C7"
+        android:pathData="M54,50.5 L57.5,54 L54,57.5 L50.5,54 Z" />
 </vector>
