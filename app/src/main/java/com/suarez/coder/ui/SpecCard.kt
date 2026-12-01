@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -49,6 +50,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
         border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.28f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it }
             .conicAura(state = AuraState.ARCHITECT_TAKEOVER, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.2.dp),
     ) {

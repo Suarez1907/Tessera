@@ -211,6 +211,7 @@ fun BotsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
+                .clip(SapphireShapes.RowShape)
                 .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.2f) else it },
         ) {
             Row(
@@ -662,6 +663,7 @@ private fun ParallelSlotsTelemetryStrip(
         border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.28f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it },
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -781,6 +783,7 @@ private fun BotGroupRoomCard(
         border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.24f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it },
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -868,6 +871,7 @@ private fun LiveMissionCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it }
             .let {
                 if (missionAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {

@@ -107,8 +107,9 @@ fun MarkdownText(md: String, modifier: Modifier = Modifier) {
         for (b in blocks) {
             when (b) {
                 is Block.Text -> {
+                    val textColor = MaterialTheme.colorScheme.onSurface
                     val annotated = remember(b.text, codeColor) { inline(b.text, codeColor) }
-                    SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyMedium) }
+                    SelectionContainer { Text(annotated, style = MaterialTheme.typography.bodyMedium, color = textColor) }
                 }
                 is Block.Code -> Column(
                     Modifier.fillMaxWidth()

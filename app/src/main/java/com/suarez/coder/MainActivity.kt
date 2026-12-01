@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
                     val haptic = LocalHapticFeedback.current
                     Scaffold(
                         containerColor = if (isDarkThemeNow) SapphirePalette.Obsidian else MaterialTheme.colorScheme.background,
+                        contentColor = MaterialTheme.colorScheme.onBackground,
                         bottomBar = {
                             Box(
                                 Modifier
@@ -101,6 +102,7 @@ class MainActivity : ComponentActivity() {
                                     shadowElevation = 8.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(SapphireShapes.LargeShape)
                                         .let { if (isDarkThemeNow) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it },
                                 ) {
                                     Row(

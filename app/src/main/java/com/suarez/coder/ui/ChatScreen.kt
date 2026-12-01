@@ -282,6 +282,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
     ) {
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             ChatTopBar(
                 vm = vm,
@@ -384,13 +385,15 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit) {
                     vm.onInputChanged(input)
                 }
             }
+            val composerShape = RoundedCornerShape(topStart = SapphireShapes.LargeCorner, topEnd = SapphireShapes.LargeCorner)
             Surface(
-                shape = RoundedCornerShape(topStart = SapphireShapes.LargeCorner, topEnd = SapphireShapes.LargeCorner),
+                shape = composerShape,
                 color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.84f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = glowAlpha)),
                 shadowElevation = composerElevation,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(composerShape)
                     .let { if (isDark) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it }
                     .let { if (vm.running && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS) it.conicAura(state = activeAura, cornerRadius = SapphireShapes.LargeCorner, borderWidth = 1.1.dp) else it }
                     .navigationBarsPadding(),
@@ -523,6 +526,7 @@ private fun ChatTopBar(
             shadowElevation = if (scrolled) 8.dp else 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(SapphireShapes.RowShape)
                 .let { if (isDark) it.liquidGlass(blurRadius = 22.dp, refractionPx = 1.2f) else it },
         ) {
             Row(
@@ -683,6 +687,7 @@ private fun GlassApprovalCard(
         border = BorderStroke(1.dp, gold.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.2f) else it }
             .conicAura(state = AuraState.ARCHITECT_TAKEOVER, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.3.dp),
     ) {

@@ -127,6 +127,7 @@ fun CockpitScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(SapphireShapes.RowShape)
                     .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.2f) else it },
             ) {
                 Row(
@@ -216,6 +217,7 @@ fun CockpitScreen(
                         border = BorderStroke(1.dp, coder.border),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(SapphireShapes.CardShape)
                             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.0f) else it },
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -288,6 +290,7 @@ fun SapphireVpsCockpitCard(
         border = BorderStroke(1.dp, if (ok) Color(0xFF10B981).copy(alpha = 0.35f) else coder.border),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it }
             .let {
                 if (ok && vm.settings.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
@@ -434,6 +437,7 @@ fun SapphireBalanceBadgesCard(
         border = BorderStroke(1.dp, if (hasLow) Color(0xFFFB7185).copy(alpha = 0.45f) else coder.border),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it },
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

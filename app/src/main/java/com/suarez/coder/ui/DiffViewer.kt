@@ -135,12 +135,14 @@ fun DiffViewer(files: List<DiffFile>, onDismiss: () -> Unit) {
         Surface(Modifier.fillMaxSize(), color = surfaceBg) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 // Liquid Glass Studio Header
+                val headerShape = RoundedCornerShape(bottomStart = SapphireShapes.MediumCorner, bottomEnd = SapphireShapes.MediumCorner)
                 Surface(
-                    shape = RoundedCornerShape(bottomStart = SapphireShapes.MediumCorner, bottomEnd = SapphireShapes.MediumCorner),
+                    shape = headerShape,
                     color = if (isDark) SapphirePalette.Glass.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(0.8.dp, if (isDark) SapphirePalette.SapphireAccent.copy(alpha = 0.22f) else coder.border),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(headerShape)
                         .let { if (isDark) it.liquidGlass(blurRadius = 18.dp, refractionPx = 1.1f) else it },
                 ) {
                     Row(

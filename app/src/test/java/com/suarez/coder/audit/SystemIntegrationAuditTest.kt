@@ -168,6 +168,15 @@ class SystemIntegrationAuditTest {
         assertTrue(settingsScreenKt.contains("Tam 120Hz") && settingsScreenKt.contains("Pil Tasarrufu 0 FPS"))
         assertTrue(chatScreenKt.contains("agslQualityMode") && botsScreenKt.contains("agslQualityMode"))
         assertFalse(gradleKts.contains("filament", ignoreCase = true))
+
+        // Real-device RenderEffect safety: liquidGlass never blurs child text/icons, and transparent Scaffolds keep light text color
+        val liquidGlassKt = File(src, "ui/shader/LiquidGlassRefraction.kt").readText()
+        val markdownKt = File(src, "ui/Markdown.kt").readText()
+        assertFalse(liquidGlassKt.contains("graphicsLayer { renderEffect"))
+        assertTrue(liquidGlassKt.contains("onDrawBehind") && liquidGlassKt.contains("asComposeRenderEffect()"))
+        assertTrue(chatScreenKt.contains("contentColor = MaterialTheme.colorScheme.onBackground"))
+        assertTrue(settingsScreenKt.contains("contentColor = MaterialTheme.colorScheme.onBackground"))
+        assertTrue(markdownKt.contains("color = textColor"))
     }
 
     @Test

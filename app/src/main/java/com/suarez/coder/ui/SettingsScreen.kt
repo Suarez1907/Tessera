@@ -137,6 +137,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     ) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -793,6 +794,7 @@ private fun Group(content: @Composable ColumnScope.() -> Unit) {
         border = BorderStroke(1.dp, if (isDark) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else coder.border),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(SapphireShapes.CardShape)
             .let { if (isDark) it.liquidGlass(blurRadius = 14.dp, refractionPx = 1.0f) else it },
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
