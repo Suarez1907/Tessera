@@ -13,6 +13,8 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -52,15 +54,38 @@ object Http {
     data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
                       val etag: String? = null, val mcpSessionId: String? = null)
 
-    /** Executes a request; retries once after 2s on transient SocketException (5G network handoff); cancelling cancels the call. */
-    suspend fun execute(request: Request, client: OkHttpClient = this.client): Result {
+    /** 5G DNS / soket dalgalanmalarında artan bekleme süreleri (maks. 2 yeniden deneme: 2 sn, 4 sn). */
+    val RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 4_000L)
+
+    internal fun isTransientNetworkFailure(e: IOException): Boolean =
+        e is SocketException || e is UnknownHostException || e is SocketTimeoutException
+
+    /**
+     * Executes a request; retries up to 2 times (2s, 4s backoff) on transient SocketException,
+     * UnknownHostException (5G DNS drop) or SocketTimeoutException; cancelling cancels the call.
+     */
+    suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
+        executeWithRetry(request, client)
+
+    internal suspend fun executeWithRetry(
+        request: Request,
+        client: OkHttpClient = this.client,
+        backoffsMs: List<Long> = RETRY_BACKOFF_MS,
+        sleep: suspend (Long) -> Unit = { delay(it) },
+    ): Result {
         var lastErr: IOException? = null
-        for (attempt in 0..1) {
+        val maxAttempts = backoffsMs.size + 1
+        for (attempt in 0 until maxAttempts) {
             try {
                 return executeOnce(request, client)
-            } catch (e: SocketException) {
+            } catch (e: IOException) {
+                if (!isTransientNetworkFailure(e)) throw e
                 lastErr = e
-                if (attempt == 0) delay(2_000L) else throw e
+                if (attempt < backoffsMs.size) {
+                    sleep(backoffsMs[attempt])
+                } else {
+                    throw e
+                }
             }
         }
         throw lastErr ?: IOException("HTTP error")

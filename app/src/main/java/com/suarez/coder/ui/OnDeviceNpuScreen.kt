@@ -117,12 +117,24 @@ private val NPU_MODEL_COMPARISONS = listOf(
     NpuPresetBenchMeta(
         preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
         shortName = "EmbeddingGemma 2",
-        sizeLabel = "~300 MB · 256-dim MRL",
+        sizeLabel = "~330 MB · 768-dim / 256-dim MRL",
         speedScore = 0.68f,
         qualityScore = 0.97f,
         tone = TesseraTone.NPU,
     ),
 )
+
+internal fun npuPresetSizeLabel(
+    preset: OnDeviceEmbeddingManager.ModelPreset,
+    fallbackLabel: String,
+    targetVectorDim: Int,
+    selected: Boolean,
+): String {
+    if (preset != OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2) return fallbackLabel
+    if (!selected) return "~330 MB · 768-dim / 256-dim MRL"
+    val activeDim = if (targetVectorDim == OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) "256-dim MRL" else "768-dim"
+    return "~330 MB · 768-dim / 256-dim MRL ($activeDim)"
+}
 
 /**
  * 4. Ekran: Cihaz-İçi NPU (ONNX Runtime 1.32.0).
@@ -465,8 +477,16 @@ fun OnDeviceNpuScreen(
                             NPU_MODEL_COMPARISONS.forEach { item ->
                                 val selected = modelUrl.trim() == item.preset.defaultUrl ||
                                     unified.fileName == item.preset.defaultFileName
+                                val resolvedMeta = item.copy(
+                                    sizeLabel = npuPresetSizeLabel(
+                                        preset = item.preset,
+                                        fallbackLabel = item.sizeLabel,
+                                        targetVectorDim = embState.targetVectorDim,
+                                        selected = selected,
+                                    ),
+                                )
                                 NpuModelComparisonBarRow(
-                                    meta = item,
+                                    meta = resolvedMeta,
                                     selected = selected,
                                     onSelect = {
                                         modelUrl = item.preset.defaultUrl
@@ -940,6 +960,7 @@ private fun NpuModelComparisonBarRow(
                         style = Mono.micro,
                         color = coder.muted,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (selected) {

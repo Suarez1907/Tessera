@@ -57,6 +57,21 @@ class ToolRegistry(private val settings: Settings) {
     /** Paralel yazıcı swarm çalıştırıcısı (disjoint dosya gruplarını worktree/yerel doğrulamayla tek commit yapar). */
     var swarmRunner: (suspend (repo: String, branch: String, base: String?, message: String, tasks: List<SubagentTask>) -> String)? = null
 
+    /** Yapılandırılmış kısa durum kaydı (`update(previous_step, plan, next_step)`). */
+    data class StateUpdate(
+        val previousStep: String,
+        val plan: String,
+        val nextStep: String,
+        val recordedAtMs: Long = System.currentTimeMillis(),
+    )
+
+    private val stateUpdates = java.util.Collections.synchronizedList(ArrayList<StateUpdate>())
+    var onStateUpdate: ((StateUpdate) -> Unit)? = null
+
+    fun stateUpdates(): List<StateUpdate> = synchronized(stateUpdates) { stateUpdates.toList() }
+    fun lastStateUpdate(): StateUpdate? = synchronized(stateUpdates) { stateUpdates.lastOrNull() }
+    fun clearStateUpdates() = synchronized(stateUpdates) { stateUpdates.clear() }
+
     /** Test kancası: ayarlanırsa defaultSandboxHttp() yerine bu fabrika kullanılır. */
     var sandboxHttpFactory: (() -> com.suarez.coder.execution.SandboxHttp)? = null
 
@@ -311,6 +326,16 @@ class ToolRegistry(private val settings: Settings) {
     private val discoverTools = ToolSpec("discover_tools",
         "Şu anda gizli tutulan ikincil araç gruplarının (ops, refactor, intel, docs, cloud, browser, mcp, all) tam JSON şemalarını bir sonraki tur için yükler.",
         obj("query" to str("Grup adı veya anahtar kelime: ops, refactor, intel, docs, cloud, browser, mcp veya all"), required = listOf("query")))
+    private val stateUpdateSpec = ToolSpec(
+        "update",
+        "Yapılandırılmış kısa durum kaydı: tamamlanan adımı, güncel planı ve sıradaki adımı hafifçe kaydeder (dosya/repo değiştirmez).",
+        obj(
+            "previous_step" to str("Az önce tamamlanan adım (kısa)"),
+            "plan" to str("Güncel plan özeti (kısa)"),
+            "next_step" to str("Sıradaki somut adım (kısa)"),
+            required = listOf("previous_step", "plan", "next_step"),
+        ),
+    )
     private val browserActionSpec = ToolSpec("browser_action",
         "VPS üzerindeki canlı Chromium tarayıcısını kontrol eder (sayfa açma, DOM öğelerini okuma, tıklama, form doldurma, JS eval ve ekran görüntüsü).",
         obj("action" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("open", "click", "type", "eval", "screenshot", "close"))).put("description", "Tarayıcı eylemi"),
@@ -435,11 +460,11 @@ class ToolRegistry(private val settings: Settings) {
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, patchFile, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec, discoverTools, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools, stateUpdateSpec, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
-        githubApi, submitPlan, loadSkill, discoverTools) + extraSpecs(false)
+        githubApi, submitPlan, loadSkill, discoverTools, stateUpdateSpec) + extraSpecs(false)
 
     /** Optional tools, in a fixed order so the tool list (part of the cached prefix) only changes with the settings. */
     private fun extraSpecs(writer: Boolean): List<ToolSpec> = buildList {
@@ -548,7 +573,7 @@ class ToolRegistry(private val settings: Settings) {
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
             "lookup_docs", "fetch_live_docs", "fetch_md", "research_load_skill", "research_save_report",
-            "store_compliance_audit", "semantic_search", "update_todos", "find_references",
+            "store_compliance_audit", "semantic_search", "update_todos", "update", "find_references",
             "read_symbol", "github_find_impact", "github_list_symbols", "discover_tools", "lsp_query", "parallel_subagents")
 
         /**
@@ -810,6 +835,11 @@ class ToolRegistry(private val settings: Settings) {
                 ?: (cloudOps ?: throw ToolException("Mutasyon testi bu oturumda kullanılamıyor.")).mutation(repo(), req("branch"), req("path"),
                     i("start_line"), i("end_line"), Args.stringList(a, "tests"))
             "update_todos" -> com.suarez.coder.agent.Todos.ack(com.suarez.coder.agent.Todos.parse(a))
+            "update" -> recordStateUpdate(
+                previousStep = req("previous_step"),
+                plan = req("plan"),
+                nextStep = req("next_step"),
+            )
             "semantic_search" -> vpsFirstSearchCode(repo(), req("query"))
                 ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),
@@ -1838,5 +1868,19 @@ class ToolRegistry(private val settings: Settings) {
         } finally {
             listener?.finished(repo, success, summary.ifBlank { "CI izleme durdu" }, apk)
         }
+    }
+
+    private fun recordStateUpdate(previousStep: String, plan: String, nextStep: String): String {
+        val entry = StateUpdate(
+            previousStep = previousStep.trim().take(300),
+            plan = plan.trim().take(600),
+            nextStep = nextStep.trim().take(300),
+        )
+        synchronized(stateUpdates) {
+            if (stateUpdates.size >= 50) stateUpdates.removeAt(0)
+            stateUpdates += entry
+        }
+        onStateUpdate?.invoke(entry)
+        return "Durum kaydedildi.\nÖnceki adım: ${entry.previousStep}\nPlan: ${entry.plan}\nSıradaki adım: ${entry.nextStep}"
     }
 }

@@ -97,6 +97,16 @@ class GeminiClient(
         }
 
         fun isLegacyThinking(model: String) = Regex("gemini-(1|2)\\.").containsMatchIn(model.lowercase())
+
+        fun isGemini4(model: String): Boolean {
+            val normalized = model.lowercase().trim().removePrefix("models/").substringAfterLast('/')
+            return normalized.startsWith("gemini-4-")
+        }
+
+        fun isGemini4Carbon(model: String): Boolean {
+            val normalized = model.lowercase().trim().removePrefix("models/").substringAfterLast('/')
+            return normalized.startsWith("gemini-4-carbon")
+        }
     }
 
     private fun checkKey() {
@@ -146,12 +156,19 @@ class GeminiClient(
             return when {
                 m.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
                 m.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
-                com.suarez.coder.cost.Pricing.canNearlyDisableThinking(m) -> JSONObject().put("thinkingLevel", "minimal")
+                !isGemini4(m) && com.suarez.coder.cost.Pricing.canNearlyDisableThinking(m) -> JSONObject().put("thinkingLevel", "minimal")
                 else -> JSONObject().put("thinkingLevel", "low")
             }
         }
         if (level.isNullOrBlank()) return null
-        if (!isLegacyThinking(m)) return JSONObject().put("thinkingLevel", level)
+        if (!isLegacyThinking(m)) {
+            var effectiveLevel = level.trim().lowercase()
+            if (isGemini4(m)) {
+                if (effectiveLevel == "minimal") effectiveLevel = "low"
+                if (isGemini4Carbon(m) && effectiveLevel == "xhigh") effectiveLevel = "high"
+            }
+            return JSONObject().put("thinkingLevel", effectiveLevel)
+        }
         if (!m.contains("2.5")) return null // older models do not think
         val budget = when (level) {
             "low" -> if (m.contains("pro")) 1024 else 512
@@ -210,7 +227,9 @@ class GeminiClient(
             gen.put("thinkingConfig", it)
         }
         effectiveMaxOutputTokens(options.maxOutputTokens)?.let { gen.put("maxOutputTokens", it) }
-        options.temperature?.let { gen.put("temperature", it) }
+        if (!isGemini4(model)) {
+            options.temperature?.let { gen.put("temperature", it) }
+        }
         options.topP?.let { gen.put("topP", it) }
         if (gen.length() > 0) body.put("generationConfig", gen)
         options.serviceTier?.let { body.put("serviceTier", it) }

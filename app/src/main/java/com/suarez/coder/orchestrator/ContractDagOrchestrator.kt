@@ -127,7 +127,11 @@ class ContractDagOrchestrator(
                         val n = (failures[id] ?: 0) + 1
                         failures[id] = n
                         errors += "$id: ${result.message}"
-                        if (sequential) {
+                        if (result.fatal) {
+                            errors += "durdu: ${result.message}"
+                            pending.clear()
+                            tx.clear()
+                        } else if (sequential) {
                             errors += "durdu: sıralı deneme başarısız"
                             pending.clear()
                             tx.clear()
@@ -232,7 +236,7 @@ data class FileEdit(val path: String, val before: String?, val after: String?)
 
 sealed class NodeResult {
     data class Ok(val edits: List<FileEdit>) : NodeResult()
-    data class Fail(val message: String, val conflict: Boolean = false) : NodeResult()
+    data class Fail(val message: String, val conflict: Boolean = false, val fatal: Boolean = false) : NodeResult()
 }
 
 data class DagRun(

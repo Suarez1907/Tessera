@@ -4,6 +4,8 @@ import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.ci.AutoHealer
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.repair.AutoRecoveryLedger
+import com.suarez.coder.repair.AutoRecoveryPolicy
 import kotlinx.coroutines.async
 
 /**
@@ -17,7 +19,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
     private val recovery = AutoRecoveryLedger()
 
     private suspend fun emitRecoveryReport(history: MutableList<ChatMessage>, repoKey: String = "") {
-        val text = recovery.report().takeIf { it.isNotBlank() } ?: return
+        val text = recovery.orchestratorReport().takeIf { it.isNotBlank() } ?: return
         history += ChatMessage.Assistant(text, model = "coder")
         runCatching {
             com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub().archiveAutoRecoveryReport(
@@ -68,7 +70,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 val extraHandoffs = ArrayList<String>(baseHandoffs)
                 if (attempt >= 1 && !lastError.isNullOrBlank()) {
                     // Otonom kurtarma: engeli sınıflandır, çözüm yönergesini aktif ajana geri enjekte et.
-                    val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
+                    val decision = AutoRecoveryPolicy.classifyDecision(lastError.orEmpty())
                     if (decision.hardStop) {
                         recovery.record(t.id, attempt, decision)
                         pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
@@ -128,7 +130,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 }
                 if (result.status != TaskStatus.FAILED) break
                 lastError = result.error
-                val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
+                val decision = AutoRecoveryPolicy.classifyDecision(lastError.orEmpty())
                 recovery.record(t.id, attempt + 1, decision)
                 if (decision.hardStop) {
                     pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
