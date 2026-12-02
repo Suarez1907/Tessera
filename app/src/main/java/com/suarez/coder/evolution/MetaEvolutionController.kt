@@ -122,6 +122,8 @@ class MetaEvolutionController(
         val candidateNetScore: Double,
         val status: String = "PENDING_USER", // PENDING_USER | APPROVED | REJECTED
         val createdAt: Long = System.currentTimeMillis(),
+        val prNumber: Int? = null,
+        val prUrl: String? = null,
     ) {
         val allowAutoMerge: Boolean = false
 
@@ -136,6 +138,8 @@ class MetaEvolutionController(
             .put("candidateNetScore", candidateNetScore)
             .put("status", status)
             .put("createdAt", createdAt)
+            .put("prNumber", prNumber ?: JSONObject.NULL)
+            .put("prUrl", prUrl ?: JSONObject.NULL)
             .put("allowAutoMerge", false)
 
         companion object {
@@ -143,6 +147,8 @@ class MetaEvolutionController(
                 val id = o.optString("candidateId").trim()
                 val cfgObj = o.optJSONObject("proposedConfig") ?: return null
                 if (id.isBlank()) return null
+                val prNum = if (!o.has("prNumber") || o.isNull("prNumber")) null else o.optInt("prNumber")
+                val prUrl = if (!o.has("prUrl") || o.isNull("prUrl")) null else o.optString("prUrl").takeIf { it.isNotBlank() }
                 return MetaCandidateRecord(
                     candidateId = id,
                     branchName = o.optString("branchName"),
@@ -154,6 +160,8 @@ class MetaEvolutionController(
                     candidateNetScore = o.optDouble("candidateNetScore", 0.0),
                     status = o.optString("status", "PENDING_USER"),
                     createdAt = o.optLong("createdAt", 0L),
+                    prNumber = prNum,
+                    prUrl = prUrl,
                 )
             }
         }
@@ -384,10 +392,17 @@ class MetaEvolutionController(
         )
     }
 
+    private fun matchesMetaId(storedId: String, candidateIdOrProposalId: String): Boolean {
+        val clean = candidateIdOrProposalId.trim()
+        if (clean.isEmpty()) return false
+        val stripped = clean.removePrefix("v3:")
+        return storedId == clean || storedId == stripped
+    }
+
     @Synchronized
     fun approveMetaCandidate(candidateId: String): MetaPolicyConfig? {
         load()
-        val idx = pendingCandidates.indexOfFirst { it.candidateId == candidateId }
+        val idx = pendingCandidates.indexOfFirst { matchesMetaId(it.candidateId, candidateId) }
         if (idx < 0) return null
         val rec = pendingCandidates[idx]
         pendingCandidates[idx] = rec.copy(status = "APPROVED")
@@ -397,9 +412,25 @@ class MetaEvolutionController(
     }
 
     @Synchronized
+    fun markPrOpened(candidateId: String, prNumber: Int, prUrl: String): MetaCandidateRecord? {
+        load()
+        val idx = pendingCandidates.indexOfFirst { matchesMetaId(it.candidateId, candidateId) }
+        if (idx < 0) return null
+        val updated = pendingCandidates[idx].copy(
+            status = "APPROVED",
+            prNumber = prNumber,
+            prUrl = prUrl,
+        )
+        pendingCandidates[idx] = updated
+        activeConfig = updated.proposedConfig.sanitized()
+        save()
+        return updated
+    }
+
+    @Synchronized
     fun rejectMetaCandidate(candidateId: String): Boolean {
         load()
-        val idx = pendingCandidates.indexOfFirst { it.candidateId == candidateId }
+        val idx = pendingCandidates.indexOfFirst { matchesMetaId(it.candidateId, candidateId) }
         if (idx < 0) return false
         pendingCandidates[idx] = pendingCandidates[idx].copy(status = "REJECTED")
         save()

@@ -359,7 +359,7 @@ class OngoingDotWorker(
         val cacheStats = runCatching { com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(ctx).stats() }.getOrNull()
         val lineageNodes = runCatching { evoEngine.lineageArchive.allNodesBlocking() }.getOrDefault(emptyList())
         val metaPending = runCatching { evoEngine.metaController.pendingMetaCandidates() }.getOrDefault(emptyList())
-        val alphaRecords = runCatching { evoEngine.createAlphaEvolveRunner().allRecordsBlocking().values.toList() }.getOrDefault(emptyList())
+        val alphaRecords = runCatching { evoEngine.createAlphaEvolveRunner().pendingRecordsBlocking() }.getOrDefault(emptyList())
         val expCardsCount = runCatching { evoEngine.experienceHub.allCardsBlocking().size }.getOrDefault(0)
 
         val pendingWinners = runCatching {

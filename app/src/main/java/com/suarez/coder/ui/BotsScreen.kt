@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -168,6 +169,8 @@ fun BotsScreen(
     val rule = MaterialTheme.colorScheme.outlineVariant
     val isDark = LocalIsDark.current
     val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
+    var inspectingProposal by remember { mutableStateOf<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal?>(null) }
     val listState = rememberLazyListState()
     var filterMode by remember { mutableStateOf("ALL") }
 
@@ -201,7 +204,10 @@ fun BotsScreen(
     }
 
     // Resume any bots left queued (e.g. after process death) whenever this screen appears.
-    LaunchedEffect(Unit) { vm.botPool.kick() }
+    LaunchedEffect(Unit) {
+        vm.botPool.kick()
+        vm.refreshEvolution()
+    }
 
     val activeMissions = missions.filter {
         it.status != BotMissionStatus.COMPLETED && it.status != BotMissionStatus.CANCELLED
@@ -315,9 +321,57 @@ fun BotsScreen(
                         onTestNotification = { vm.triggerBriefingNotificationNow() },
                         onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
                         onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
+                        activeProposals = vm.evoActiveProposals,
+                        showInlineEvolutionCards = false,
                     )
                 }
-                if (briefingCard.evolutionCards.isEmpty()) {
+                item(key = "evo-judge-header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Ciddi Evrim Adayları (${vm.evoActiveProposals.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ink,
+                            )
+                            vm.evoJudgeNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                Text(note, style = Mono.micro, color = dim)
+                            }
+                        }
+                        if (vm.evoActiveProposals.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { vm.runEvolutionTriageJudgeNow(forceRejudge = true) },
+                                enabled = !vm.evoJudgeBusy,
+                                border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    if (vm.evoJudgeBusy) "Hakem Değerlendiriyor..." else "Hakemi Çalıştır",
+                                    style = Mono.micro,
+                                    color = TesseraSpatialPalette.PrimaryBlue,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (vm.evoActiveProposals.isNotEmpty()) {
+                    items(
+                        items = vm.evoActiveProposals,
+                        key = { it.proposalId },
+                    ) { evo ->
+                        EvolutionProposalCard(
+                            proposal = evo,
+                            darkSapphireSurface = false,
+                            onInspectDiff = { inspectingProposal = evo },
+                            onApprovePr = { vm.approveEvolutionCandidate(evo.proposalId) },
+                            onReject = { vm.rejectEvolutionCandidate(evo.proposalId) },
+                        )
+                    }
+                } else {
                     item(key = "evo-empty") {
                         TesseraSurfaceCard {
                             Column(
@@ -352,6 +406,30 @@ fun BotsScreen(
                                 )
                             }
                         }
+                    }
+                }
+                if (vm.evoOpenedPrs.isNotEmpty()) {
+                    item(key = "evo-opened-prs-header") {
+                        Text(
+                            "Açılan Evrim PR'ları (${vm.evoOpenedPrs.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ink,
+                        )
+                    }
+                    items(
+                        items = vm.evoOpenedPrs,
+                        key = { "opened-${it.proposalId}-${it.prNumber}" },
+                    ) { openedPr ->
+                        OpenedEvolutionPrCard(
+                            pr = openedPr,
+                            onOpenUrl = { url -> uriHandler.openUri(url) },
+                        )
+                    }
+                }
+                if (vm.evoAutoRejectedProposals.isNotEmpty()) {
+                    item(key = "evo-auto-rejected") {
+                        AutoRejectedProposalsSection(items = vm.evoAutoRejectedProposals)
                     }
                 }
             } else {
@@ -424,6 +502,7 @@ fun BotsScreen(
                     onTestNotification = { vm.triggerBriefingNotificationNow() },
                     onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
                     onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
+                    activeProposals = vm.evoActiveProposals,
                 )
             }
 
@@ -721,6 +800,14 @@ fun BotsScreen(
         }
     }
     } // Background Spatial Box
+
+    inspectingProposal?.let { card ->
+        EvolutionDiffInspectDialog(
+            proposal = card,
+            onOpenUrl = { url -> uriHandler.openUri(url) },
+            onDismiss = { inspectingProposal = null },
+        )
+    }
 
     // Bot Editor Bottom Sheet
     editingBot?.let { (bot, isNew) ->

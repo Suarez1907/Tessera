@@ -178,6 +178,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val loggedKeys = HashSet<String>()
     private val planStore = OrchestratorStore(File(app.filesDir, "orchestrator"))
     val evoStore = EvolutionEngine.storeFor(app)
+    val evoProposalStore = com.suarez.coder.evolution.EvolutionProposalStore(evoStore.dir)
 
     /** Self-evolution screen state. */
     var evoPending by mutableStateOf<PendingSelfPr?>(null)
@@ -187,6 +188,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var evoAlphaRecords by mutableStateOf<List<com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelRecord>>(emptyList())
         private set
+    var evoActiveProposals by mutableStateOf<List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>>(emptyList())
+        private set
+    var evoAutoRejectedProposals by mutableStateOf<List<com.suarez.coder.evolution.EvolutionAutoTriageJudge.AutoRejectedProposal>>(emptyList())
+        private set
+    var evoOpenedPrs by mutableStateOf<List<com.suarez.coder.evolution.EvolutionProposalStore.OpenedEvolutionPr>>(emptyList())
+        private set
+    var evoJudgeBusy by mutableStateOf(false)
+        private set
+    var evoJudgeNote by mutableStateOf<String?>(null)
+        private set
+    private val proposalPrStates = LinkedHashMap<String, Pair<com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus, String?>>()
     var evoClusters by mutableStateOf<List<com.suarez.coder.evolution.ErrorCluster>>(emptyList())
     var evoRules by mutableStateOf<List<com.suarez.coder.evolution.ScopedRule>>(emptyList())
     var evoCtg by mutableStateOf<List<com.suarez.coder.evolution.CostToGreenScorer.Score>>(emptyList())
@@ -345,7 +357,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ).pendingMetaCandidates()
             val alphaRecs = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
                 com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
-            ).allRecordsBlocking().values.toList()
+            ).pendingRecordsBlocking()
             com.suarez.coder.evolution.ToolAndSkillSynthesizer(
                 com.suarez.coder.evolution.ToolAndSkillSynthesizer.defaultFile(evoStore.dir),
             ).installActiveRulesIntoPreFlight()
@@ -379,6 +391,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             initLedger()
+            refreshEvolution()
             // New crashes and, after a self-update, a crash spike (rolled back at level 3).
             val cycle = com.suarez.coder.evolution.WeeklyCycle(app, settings, evoStore)
             cycle.watchCrashes()
@@ -1993,7 +2006,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ).pendingMetaCandidates()
             val alphaRecords = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
                 com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
-            ).allRecordsBlocking().values.toList()
+            ).pendingRecordsBlocking()
+            val rejectedRecords = evoProposalStore.rejectedRecords()
+            val legacyRejected = evoStore.rejectedTopics()
+            val openedPrs = evoProposalStore.openedPrs()
+            val judgeCache = evoProposalStore.judgeRecommendations()
+            val trajectories = runCatching {
+                com.suarez.coder.mesh.DeterministicTrajectoryRecorder(
+                    java.io.File(getApplication<Application>().filesDir, "trajectories.jsonl"),
+                ).readAllBlocking().takeLast(60)
+            }.getOrDefault(emptyList())
+            val unifiedAll = com.suarez.coder.evolution.EvolutionProposalStore.unify(
+                paretoCandidates = paretoWinners,
+                metaCandidates = metaPending,
+                alphaRecords = alphaRecords,
+                rejectedRecords = rejectedRecords,
+                openedPrs = openedPrs,
+                judgeCache = judgeCache,
+            )
+            val triage = com.suarez.coder.evolution.EvolutionAutoTriageJudge.triageLayer1(
+                proposals = unifiedAll,
+                rejectedRecords = rejectedRecords,
+                legacyRejectedTopics = legacyRejected,
+                recentTrajectories = trajectories,
+            )
             val summary = mapOf(
                 "İncelenen seans" to evoStore.counter("reviewed").toString(),
                 "Öğrenilen kural" to evoStore.lessonCount().toString(),
@@ -2019,54 +2055,293 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 evoParetoCandidates = paretoWinners
                 evoMetaCandidates = metaPending
                 evoAlphaRecords = alphaRecords
+                evoActiveProposals = overlayProposalUiState(triage.survivors, judgeCache)
+                evoAutoRejectedProposals = triage.autoRejected
+                evoOpenedPrs = openedPrs
                 evoSummaryCache = summary
             }
+            if (!evoJudgeBusy &&
+                triage.survivors.any { it.judgeRecommendation == null } &&
+                hasConfiguredJudgeKey()
+            ) {
+                runEvolutionTriageJudgeNow(forceRejudge = false)
+            }
         }
     }
 
-    /** İnsan onayı kapısı: Evrim adayını asla otomatik merge etmez; yalnızca kullanıcı onayı ile taslak PR'ı işaretler. */
-    fun approveEvolutionCandidate(candidateId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
-            val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
-            gate.updateCandidateStatus(candidateId, "APPROVED")
-            val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
-                com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+    private fun overlayProposalUiState(
+        items: List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>,
+        judgeCache: Map<String, com.suarez.coder.evolution.EvolutionProposalStore.JudgeRecommendation>,
+    ): List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal> =
+        items.map { item ->
+            val prOverlay = synchronized(proposalPrStates) { proposalPrStates[item.proposalId] }
+            item.copy(
+                prStatus = prOverlay?.first ?: item.prStatus,
+                prErrorMessage = prOverlay?.second ?: item.prErrorMessage,
+                judgeRecommendation = judgeCache[item.proposalId] ?: item.judgeRecommendation,
             )
-            val approvedMeta = metaCtrl.approveMetaCandidate(candidateId)
-            if (target != null) {
-                evoStore.addLog(
-                    EvoTier.SELF_PR,
-                    "Kullanıcı Evrim Adayı #${target.candidateId} için PR onayı verdi (${target.branchName}; allowAutoMerge=false).",
+        }
+
+    private fun hasConfiguredJudgeKey(): Boolean {
+        val provider = settings.provider
+        return settings.keyFor(provider).isNotBlank()
+    }
+
+    /** Katman 2 Tek Çağrılık Hakem: Katman 1'den geçen 1-2 ciddi adayı tek JSON çağrısında değerlendirir. */
+    fun runEvolutionTriageJudgeNow(forceRejudge: Boolean = true) {
+        if (evoJudgeBusy) return
+        viewModelScope.launch {
+            val survivorsSnapshot = evoActiveProposals.ifEmpty {
+                withContext(Dispatchers.IO) {
+                    val pareto = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json")).pendingWinnerCandidates()
+                    val meta = com.suarez.coder.evolution.MetaEvolutionController(com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir)).pendingMetaCandidates()
+                    val alpha = com.suarez.coder.evolution.AlphaEvolveKernelRunner(com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir)).pendingRecordsBlocking()
+                    val rejected = evoProposalStore.rejectedRecords()
+                    val unified = com.suarez.coder.evolution.EvolutionProposalStore.unify(
+                        paretoCandidates = pareto,
+                        metaCandidates = meta,
+                        alphaRecords = alpha,
+                        rejectedRecords = rejected,
+                        openedPrs = evoProposalStore.openedPrs(),
+                        judgeCache = evoProposalStore.judgeRecommendations(),
+                    )
+                    com.suarez.coder.evolution.EvolutionAutoTriageJudge.triageLayer1(
+                        proposals = unified,
+                        rejectedRecords = rejected,
+                        legacyRejectedTopics = evoStore.rejectedTopics(),
+                    ).survivors
+                }
+            }
+            if (survivorsSnapshot.isEmpty()) {
+                evoJudgeNote = "Hakeme gönderilecek ciddi evrim adayı yok."
+                return@launch
+            }
+            if (!forceRejudge && survivorsSnapshot.none { it.judgeRecommendation == null }) {
+                return@launch
+            }
+            if (!hasConfiguredJudgeKey()) {
+                if (forceRejudge) {
+                    evoJudgeNote = "${settings.provider.label} API anahtarı girilmedi; hakem çağrısı atlandı."
+                }
+                return@launch
+            }
+
+            evoJudgeBusy = true
+            evoJudgeNote = "Hakem değerlendiriyor..."
+            try {
+                val batchRes = withContext(Dispatchers.IO) {
+                    // Kırmızı çizgi: architectModel okunmaz/ezilmez; yalnızca hakem modeli kullanılır.
+                    val judgeModel = com.suarez.coder.evolution.DraftJudge.resolveJudgeModel(settings.draftJudgeModel, settings.currentModel)
+                    val provider = settings.provider
+                    val silentUi = object : AgentUi {
+                        override fun update() {}
+                        override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+                    }
+                    val completer = com.suarez.coder.evolution.EvolutionCompleter { sys, user, _ ->
+                        val resp = agent.callModel(
+                            history = mutableListOf(),
+                            messages = listOf(ChatMessage.User(user)),
+                            ref = com.suarez.coder.llm.ModelRef(provider, judgeModel),
+                            role = "evolution-triage-judge",
+                            system = sys,
+                            toolSpecs = emptyList(),
+                            ui = silentUi,
+                            useCache = false,
+                            maxOut = 1024,
+                        )
+                        resp.text.takeIf { it.isNotBlank() }?.let {
+                            com.suarez.coder.evolution.EvolutionCompletion(
+                                text = it,
+                                costUsd = 0.0,
+                                modelId = judgeModel,
+                                provider = if (provider == com.suarez.coder.data.Provider.GEMINI) {
+                                    com.suarez.coder.evolution.EvolutionProvider.GEMINI
+                                } else {
+                                    com.suarez.coder.evolution.EvolutionProvider.OPENROUTER
+                                },
+                            )
+                        }
+                    }
+                    com.suarez.coder.evolution.EvolutionAutoTriageJudge.evaluateLayer2Batch(
+                        survivors = survivorsSnapshot,
+                        judgeModel = judgeModel,
+                        completer = completer,
+                        forceRejudge = forceRejudge,
+                    ).also { res ->
+                        if (res.recommendations.isNotEmpty()) {
+                            evoProposalStore.saveJudgeRecommendations(res.recommendations)
+                        }
+                    }
+                }
+                val mergedJudge = evoProposalStore.judgeRecommendations()
+                evoActiveProposals = overlayProposalUiState(evoActiveProposals, mergedJudge)
+                evoJudgeNote = when {
+                    !batchRes.errorMessage.isNullOrBlank() -> "Hakem uyarısı: ${batchRes.errorMessage}"
+                    batchRes.recommendations.isNotEmpty() -> "Hakem (${batchRes.judgeModel}): ${batchRes.recommendations.size} aday değerlendirildi."
+                    else -> "Hakem yanıtı eşleşen karar döndürmedi."
+                }
+            } finally {
+                evoJudgeBusy = false
+            }
+        }
+    }
+
+    /** İnsan onayı kapısı: Hedef repoda gerçek dal + commit + Taslak PR (allowAutoMerge=false) açar; hatada kartı gizlemez. */
+    fun approveEvolutionCandidate(candidateId: String) {
+        viewModelScope.launch {
+            val target = findProposalById(candidateId) ?: withContext(Dispatchers.IO) { loadUnifiedById(candidateId) }
+            if (target == null) {
+                evoStatus = "Evrim adayı bulunamadı: $candidateId"
+                return@launch
+            }
+            val curOverlay = synchronized(proposalPrStates) { proposalPrStates[target.proposalId]?.first }
+            if (curOverlay == com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus.OPENING) {
+                return@launch
+            }
+
+            synchronized(proposalPrStates) {
+                proposalPrStates[target.proposalId] =
+                    com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus.OPENING to null
+            }
+            evoActiveProposals = evoActiveProposals.map {
+                if (it.proposalId == target.proposalId) {
+                    it.copy(
+                        prStatus = com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus.OPENING,
+                        prErrorMessage = null,
+                    )
+                } else it
+            }
+            evoStatus = "GitHub'da taslak PR açılıyor..."
+
+            val res = withContext(Dispatchers.IO) {
+                val repo = settings.contextRepo.ifBlank { settings.defaultRepo }
+                    .ifBlank { EvolutionGuard.SELF_REPO }
+                val baseBranch = settings.contextRef.ifBlank { settings.defaultBranch }
+                    .ifBlank { com.suarez.coder.evolution.EvolutionPrPublisher.DEFAULT_TARGET_BRANCH }
+                val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+                val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
+                    com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
                 )
-            } else if (approvedMeta != null) {
-                evoStore.addLog(
-                    EvoTier.POLICY,
-                    "Kullanıcı Meta-Evrim Adayı #$candidateId politika güncellemesini onayladı (diversity=${approvedMeta.mutationDiversity}; allowAutoMerge=false).",
+                val alphaRunner = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                    com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+                )
+                com.suarez.coder.evolution.EvolutionPrPublisher.publishDraftPr(
+                    proposal = target,
+                    gateway = com.suarez.coder.evolution.EvolutionPrPublisher.RealEvolutionGitHubGateway(agent.tools.github),
+                    repo = repo,
+                    configuredBaseBranch = baseBranch,
+                    githubToken = settings.githubToken,
+                    proposalStore = evoProposalStore,
+                    evoStore = evoStore,
+                    paretoGate = gate,
+                    metaController = metaCtrl,
+                    alphaRunner = alphaRunner,
                 )
             }
-            refreshEvolution()
-            withContext(Dispatchers.Main) { botsVersion++ }
+
+            when (res) {
+                is com.suarez.coder.evolution.EvolutionPrPublisher.PublishResult.Success -> {
+                    synchronized(proposalPrStates) { proposalPrStates.remove(target.proposalId) }
+                    evoActiveProposals = evoActiveProposals.filterNot { it.proposalId == target.proposalId }
+                    evoOpenedPrs = listOf(res.openedPr) + evoOpenedPrs.filterNot { it.proposalId == res.openedPr.proposalId }
+                    evoStatus = "Taslak PR #${res.openedPr.prNumber} açıldı: ${res.openedPr.headBranch}"
+                    botsVersion++
+                    refreshEvolution()
+                }
+                is com.suarez.coder.evolution.EvolutionPrPublisher.PublishResult.Failure -> {
+                    synchronized(proposalPrStates) {
+                        proposalPrStates[target.proposalId] =
+                            com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus.ERROR to res.errorMessage
+                    }
+                    evoActiveProposals = evoActiveProposals.map {
+                        if (it.proposalId == target.proposalId) {
+                            it.copy(
+                                prStatus = com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus.ERROR,
+                                prErrorMessage = res.errorMessage,
+                            )
+                        } else it
+                    }
+                    evoStatus = "PR hatası: ${res.errorMessage}"
+                    botsVersion++
+                }
+            }
         }
     }
 
+    /** Tüm motorlardan (V1, V2, V3, AlphaEvolve) gelen adayı anında listeden kaldırır ve kalıcı olarak reddeder. */
     fun rejectEvolutionCandidate(candidateId: String) {
+        val target = findProposalById(candidateId)
+        val rawId = target?.rawCandidateId ?: com.suarez.coder.evolution.EvolutionProposalStore.stripSourcePrefix(candidateId)
+        synchronized(proposalPrStates) {
+            target?.let { proposalPrStates.remove(it.proposalId) }
+            proposalPrStates.remove(candidateId)
+        }
+        evoActiveProposals = evoActiveProposals.filterNot {
+            it.proposalId == candidateId || it.rawCandidateId == candidateId || it.rawCandidateId == rawId
+        }
+        evoParetoCandidates = evoParetoCandidates.filterNot { it.candidateId == candidateId || it.candidateId == rawId }
+        evoMetaCandidates = evoMetaCandidates.filterNot { it.candidateId == candidateId || it.candidateId == rawId }
+        evoAlphaRecords = evoAlphaRecords.filterNot {
+            it.bestCandidateId == candidateId || it.bestCandidateId == rawId || it.canonicalProposalId() == candidateId
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
+            val resolved = target ?: loadUnifiedById(candidateId)
             val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
-            val target = gate.pendingWinnerCandidates().firstOrNull { it.candidateId == candidateId }
             gate.updateCandidateStatus(candidateId, "REJECTED")
             val metaCtrl = com.suarez.coder.evolution.MetaEvolutionController(
                 com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
             )
-            val rejectedMeta = metaCtrl.rejectMetaCandidate(candidateId)
-            if (target != null) {
-                evoStore.reject(target.title)
-                evoStore.addLog(EvoTier.INFO, "Kullanıcı Evrim Adayı #${target.candidateId} reddetti (${target.branchName}).")
-            } else if (rejectedMeta) {
-                evoStore.addLog(EvoTier.INFO, "Kullanıcı Meta-Evrim Adayı #$candidateId reddetti.")
+            metaCtrl.rejectMetaCandidate(candidateId)
+            val alphaRunner = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+                com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+            )
+            val alphaRejected = alphaRunner.rejectRecord(candidateId)
+            if (resolved != null) {
+                evoProposalStore.recordRejection(resolved, "Kullanıcı tarafından reddedildi")
+                evoStore.reject(resolved.title)
+                evoStore.addLog(EvoTier.INFO, "Kullanıcı Evrim Adayı #${resolved.proposalId} reddetti (${resolved.branchName}).")
+            } else {
+                evoProposalStore.recordRejectionById(
+                    candidateIdOrProposalId = candidateId,
+                    title = alphaRejected?.let { "AlphaEvolve ${it.kernel.label}" } ?: candidateId,
+                    branchName = alphaRejected?.branchName.orEmpty(),
+                    diffSummary = alphaRejected?.diffSummary.orEmpty(),
+                )
+                evoStore.reject(candidateId)
+                evoStore.addLog(EvoTier.INFO, "Kullanıcı Evrim Adayı #$candidateId kalıcı olarak reddetti.")
             }
-            refreshEvolution()
             withContext(Dispatchers.Main) { botsVersion++ }
+            refreshEvolution()
+        }
+    }
+
+    private fun findProposalById(candidateId: String): com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? =
+        evoActiveProposals.firstOrNull {
+            it.proposalId == candidateId ||
+                it.rawCandidateId == candidateId ||
+                it.rawCandidateId == com.suarez.coder.evolution.EvolutionProposalStore.stripSourcePrefix(candidateId)
+        }
+
+    private fun loadUnifiedById(candidateId: String): com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? {
+        val gate = com.suarez.coder.evolution.ParetoEvolutionGate(java.io.File(evoStore.dir, "pareto_candidates.json"))
+        val meta = com.suarez.coder.evolution.MetaEvolutionController(
+            com.suarez.coder.evolution.MetaEvolutionController.defaultFile(evoStore.dir),
+        )
+        val alpha = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
+            com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
+        )
+        val unified = com.suarez.coder.evolution.EvolutionProposalStore.unify(
+            paretoCandidates = gate.pendingWinnerCandidates(),
+            metaCandidates = meta.pendingMetaCandidates(),
+            alphaRecords = alpha.pendingRecordsBlocking(),
+            rejectedRecords = evoProposalStore.rejectedRecords(),
+            openedPrs = evoProposalStore.openedPrs(),
+            judgeCache = evoProposalStore.judgeRecommendations(),
+        )
+        val raw = com.suarez.coder.evolution.EvolutionProposalStore.stripSourcePrefix(candidateId)
+        return unified.firstOrNull {
+            it.proposalId == candidateId || it.rawCandidateId == candidateId || it.rawCandidateId == raw
         }
     }
 
@@ -2711,7 +2986,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ).allNodesBlocking()
             val alphaRecords = com.suarez.coder.evolution.AlphaEvolveKernelRunner(
                 com.suarez.coder.evolution.AlphaEvolveKernelRunner.defaultFile(evoStore.dir),
-            ).allRecordsBlocking().values.toList()
+            ).pendingRecordsBlocking()
             val expCards = com.suarez.coder.evolution.CrossLineageExperienceHub(
                 com.suarez.coder.evolution.CrossLineageExperienceHub.defaultFile(evoStore.dir),
             ).allCardsBlocking()
