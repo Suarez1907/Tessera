@@ -96,9 +96,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.1")
-    implementation("com.google.ai.edge.litert:litert:2.3.0")
-    implementation("com.google.ai.edge.litert:litert-gpu:2.3.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 
     testImplementation("org.yaml:snakeyaml:2.2")
     testImplementation("junit:junit:4.13.2")

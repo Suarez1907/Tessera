@@ -98,8 +98,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val researchReportStore = com.suarez.coder.bots.ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
     val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
     val embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
-        setModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE, settings.embeddingGemmaTextEnabled)
-        setModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION, settings.embeddingGemmaVisionEnabled)
+        setUnifiedEnabled(settings.embeddingGemmaEnabled)
     }
     var botsVersion by mutableStateOf(0)
         private set
@@ -1037,6 +1036,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tier0Status(): String = com.suarez.coder.edge.LiteRtLmBackend(settings.tier0ModelPath.ifBlank { null }).status()
 
+    fun downloadUnifiedEmbeddingModel(url: String = settings.embeddingGemmaModelUrl) {
+        val resolved = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(url)
+        settings.embeddingGemmaModelUrl = resolved
+        embeddingManager.startUnifiedDownload(resolved)
+    }
+
+    fun cancelUnifiedEmbeddingDownload() {
+        embeddingManager.cancelUnifiedDownload()
+    }
+
+    fun deleteUnifiedEmbeddingModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddingManager.deleteUnifiedModel()
+            settings.embeddingGemmaLastAccelerator = "NONE"
+            refreshSettings()
+        }
+    }
+
+    fun importUnifiedEmbeddingModel(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = embeddingManager.importLocalModelFromUri(getApplication(), uri)
+            if (ok) {
+                settings.embeddingGemmaLastAccelerator = "NONE"
+                refreshSettings()
+            }
+        }
+    }
+
+    fun setUnifiedEmbeddingEnabled(enabled: Boolean) {
+        settings.embeddingGemmaEnabled = enabled
+        embeddingManager.setUnifiedEnabled(enabled)
+        refreshSettings()
+    }
+
     fun downloadEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
         val url = when (kind) {
             com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE -> settings.embeddingGemmaTextUrl
@@ -1067,12 +1100,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
-    /** Ayarlar ve Kokpit üzerinden tek dokunuşla LiteRT NPU/GPU/CPU/BM25 benchmark çalıştırır. */
+    /** Ayarlar ve Kokpit üzerinden tek dokunuşla LiteRT-LM NPU/GPU/CPU/BM25 benchmark çalıştırır. */
     fun benchmarkEmbeddings(
         onResult: ((com.suarez.coder.memory.LiteRtEmbeddingEngine.BenchmarkResult) -> Unit)? = null,
     ) {
         viewModelScope.launch {
             val result = embeddingManager.runLiveBenchmark()
+            settings.embeddingGemmaLastAccelerator = result.activeAccelerator.shortLabel
             loadEvolutionVelocity()
             onResult?.invoke(result)
         }

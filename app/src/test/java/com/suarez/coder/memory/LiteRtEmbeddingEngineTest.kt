@@ -6,6 +6,9 @@ import com.suarez.coder.evolution.MapElitesEvolutionArchive
 import com.suarez.coder.mesh.SemanticDecisionCache
 import com.suarez.coder.ui.EvolutionVelocitySnapshot
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -28,8 +32,8 @@ class LiteRtEmbeddingEngineTest {
 
     @Test
     fun `hardware fallback sequence tries NPU then GPU then CPU then FALLBACK_BM25`() = runBlocking {
-        val dir = Files.createTempDirectory("litert-fallback").toFile()
-        val modelFile = File(dir, "embeddinggemma2-270m-text-code.tflite").apply {
+        val dir = Files.createTempDirectory("litertlm-fallback").toFile()
+        val modelFile = File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).apply {
             writeBytes(byteArrayOf(1, 2, 3, 4))
         }
 
@@ -60,7 +64,9 @@ class LiteRtEmbeddingEngineTest {
         val norm = sqrt(cpuResult.first.sumOf { it.toDouble() * it.toDouble() })
         assertTrue("Expected unit L2 norm, got $norm", abs(norm - 1.0) < 1e-4)
         engineCpu.closeAsync()
-        assertTrue(factoryCpu.sessionsClosed.get() >= 1)
+        // İkinci close() çağrısı güvenli ve no-op olmalı
+        engineCpu.close()
+        assertEquals(1, factoryCpu.sessionsClosed.get())
 
         // 2. NPU başarısız -> GPU (OpenCL) seçilmeli
         val factoryGpu = FakeBackendFactory(
@@ -72,7 +78,9 @@ class LiteRtEmbeddingEngineTest {
         assertNotNull(gpuResult)
         assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.GPU, gpuResult!!.second)
         assertEquals("GPU • OpenCL", engineGpu.activeAccelerator.badgeLabel)
+        engineGpu.closeAsync()
         engineGpu.close()
+        assertEquals(1, factoryGpu.sessionsClosed.get())
 
         // 3. Tümü başarısız -> çökmeden null ve FALLBACK_BM25
         val factoryAllFail = FakeBackendFactory(
@@ -92,9 +100,9 @@ class LiteRtEmbeddingEngineTest {
     }
 
     @Test
-    fun `reuses preallocated session across runs executes off caller thread and cleans up on close`() = runBlocking {
-        val dir = Files.createTempDirectory("litert-reuse").toFile()
-        val textFile = File(dir, "embeddinggemma2-270m-text-code.tflite").apply {
+    fun `reuses session across runs executes off caller thread and closes once`() = runBlocking {
+        val dir = Files.createTempDirectory("litertlm-reuse").toFile()
+        val modelFile = File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).apply {
             writeBytes(byteArrayOf(7, 8, 9))
         }
         val factory = FakeBackendFactory(
@@ -105,41 +113,40 @@ class LiteRtEmbeddingEngineTest {
         val callerThreadName = Thread.currentThread().name
 
         repeat(6) { idx ->
-            val vec = engine.embedText(textFile, "iteration-$idx query", 256)
+            val vec = engine.embedText(modelFile, "iteration-$idx query", 256)
             assertNotNull(vec)
             assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.NPU, vec!!.second)
             assertEquals("NPU • Dimensity 9500", vec.second.badgeLabel)
         }
 
-        // Aynı model + hızlandırıcı için oturum/TensorBuffer yalnızca 1 kez açılıp yeniden kullanılır
+        // Aynı model + hızlandırıcı için oturum yalnızca 1 kez açılıp yeniden kullanılır
         assertEquals(1, factory.sessionsOpened.get())
         assertEquals(6, factory.inferenceRuns.get())
         assertTrue(factory.executionThreadNames.isNotEmpty())
         assertTrue(
-            "LiteRT execution should run on background worker dispatcher, not $callerThreadName",
+            "LiteRT-LM execution should run on background worker dispatcher, not $callerThreadName",
             factory.executionThreadNames.all { it != callerThreadName },
         )
 
+        engine.closeAsync()
         engine.closeAsync()
         assertEquals(1, factory.sessionsClosed.get())
     }
 
     @Test
-    fun `vision 170M preprocesses bitmap into RGB tensor and yields 256-dim L2 embedding`() = runBlocking {
-        val dir = Files.createTempDirectory("litert-vision").toFile()
-        val visionFile = File(dir, "embeddinggemma2-170m-vision.tflite").apply {
+    fun `unified 440M model handles vision embedding and text-only 270M skips vision safely`() = runBlocking {
+        val dir = Files.createTempDirectory("litertlm-vision").toFile()
+        val unified440m = File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).apply {
             writeBytes(byteArrayOf(11, 22, 33))
         }
-        val factory = FakeBackendFactory(
+        val factoryMultimodal = FakeBackendFactory(
             failingAccelerators = emptySet(),
             recordedAttempts = mutableListOf(),
-            inputKind = LiteRtEmbeddingEngine.TensorInputKind.FLOAT32,
-            inputElementCount = 1 * 32 * 32 * 3,
-            inputDims = listOf(1, 32, 32, 3),
+            supportsVision = true,
         )
-        val engine = LiteRtEmbeddingEngine(backendFactory = factory)
+        val engine = LiteRtEmbeddingEngine(backendFactory = factoryMultimodal)
 
-        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+        val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF2080E0.toInt())
         }
         val pngBytes = ByteArrayOutputStream().use { out ->
@@ -148,18 +155,30 @@ class LiteRtEmbeddingEngineTest {
         }
         bmp.recycle()
 
-        val res = engine.embedImage(visionFile, pngBytes, 256)
+        val res = engine.embedImage(unified440m, pngBytes, 256)
         assertNotNull(res)
         assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.NPU, res!!.second)
         assertEquals(256, res.first.size)
         val norm = sqrt(res.first.sumOf { it.toDouble() * it.toDouble() })
         assertTrue("Expected unit norm for vision embedding, got $norm", abs(norm - 1.0) < 1e-4)
-        val writtenFloats = factory.lastWrittenFloats
-        assertNotNull(writtenFloats)
-        assertEquals(32 * 32 * 3, writtenFloats!!.size)
-        // [-1f, 1f] normalize edilmiş piksel aralığı
-        assertTrue(writtenFloats.all { it in -1.01f..1.01f })
         engine.close()
+
+        // Text-only 270M paketinde benchmark metni NPU'da ölçer, vision'da çökmez
+        val liteText = File(dir, OnDeviceEmbeddingManager.LITE_TEXT_FILE_NAME).apply {
+            writeBytes(byteArrayOf(44, 55, 66))
+        }
+        val factoryTextOnly = FakeBackendFactory(
+            failingAccelerators = emptySet(),
+            recordedAttempts = mutableListOf(),
+            supportsVision = false,
+        )
+        val textEngine = LiteRtEmbeddingEngine(backendFactory = factoryTextOnly)
+        val bench = textEngine.benchmark(liteText, liteText, pngBytes)
+        assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.NPU, bench.activeAccelerator)
+        assertNotNull(bench.textLatencyMs)
+        assertNull(bench.visionLatencyMs)
+        assertTrue(bench.note.contains("vision yok"))
+        textEngine.close()
     }
 
     @Test
@@ -175,8 +194,8 @@ class LiteRtEmbeddingEngineTest {
     }
 
     @Test
-    fun `default GoogleLiteRtBackendFactory safely falls back without native so in Robolectric`() = runBlocking {
-        val dir = Files.createTempDirectory("litert-no-native").toFile()
+    fun `default GoogleLiteRtLmBackendFactory safely falls back without native so in Robolectric`() = runBlocking {
+        val dir = Files.createTempDirectory("litertlm-no-native").toFile()
         val mgr = OnDeviceEmbeddingManager(
             modelsDir = dir,
             runtime = LiteRtEmbeddingEngine(),
@@ -184,10 +203,10 @@ class LiteRtEmbeddingEngineTest {
         // Model dosyası henüz indirilmemişken çökmeden null / BM25 yedek döner
         assertNull(mgr.embedText("crash-free check without model file"))
 
-        // Bozuk/sahte tflite dosyası olsa bile native .so olmayan JVM/Robolectric'te çökmez
-        File(dir, OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE.fileName).writeBytes(byteArrayOf(1, 2, 3, 4))
+        // Bozuk/sahte .litertlm dosyası olsa bile native .so olmayan JVM/Robolectric'te çökmez
+        File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).writeBytes(byteArrayOf(1, 2, 3, 4))
         mgr.refreshState()
-        assertNull(mgr.embedText("crash-free check with corrupt flatbuffer"))
+        assertNull(mgr.embedText("crash-free check with corrupt litertlm"))
 
         val bench = mgr.runLiveBenchmark()
         assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25, bench.activeAccelerator)
@@ -195,6 +214,7 @@ class LiteRtEmbeddingEngineTest {
 
         val state = mgr.state.value
         assertEquals("BM25 Yedek", state.activeBadgeLabel)
+        assertEquals(OnDeviceEmbeddingManager.DownloadStatus.READY, state.unifiedModel.status)
         assertNotNull(state.lastBenchmarkMs)
         assertFalse(state.isBenchmarking)
         assertTrue(state.totalDownloadedBytes >= 4L)
@@ -211,19 +231,102 @@ class LiteRtEmbeddingEngineTest {
         mgr.close()
     }
 
+    @Test
+    fun `unified URL resolution migrates legacy tflite links and validates presets`() {
+        assertEquals(
+            "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm",
+            OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+        )
+        assertEquals(
+            "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm",
+            OnDeviceEmbeddingManager.DEFAULT_LITE_TEXT_URL,
+        )
+        // Eski hatalı .tflite URL'leri otomatik resmi MT6993 .litertlm linkine geçirilmeli
+        assertEquals(
+            OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+            OnDeviceEmbeddingManager.resolveModelUrl(
+                "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite",
+            ),
+        )
+        assertEquals(
+            OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+            OnDeviceEmbeddingManager.resolveModelUrl("   "),
+        )
+        assertEquals(
+            OnDeviceEmbeddingManager.DEFAULT_LITE_TEXT_URL,
+            OnDeviceEmbeddingManager.resolveModelUrl(OnDeviceEmbeddingManager.DEFAULT_LITE_TEXT_URL),
+        )
+        assertEquals(
+            "embeddinggemma-2-text-270m.litertlm",
+            OnDeviceEmbeddingManager.deriveUnifiedFileName(OnDeviceEmbeddingManager.DEFAULT_LITE_TEXT_URL),
+        )
+    }
+
+    @Test
+    fun `unified download and local OpenDocument file import copy to models dir and replace old package`() = runBlocking {
+        val dir = Files.createTempDirectory("litertlm-unified-mgr").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val payload = ByteArray(4096) { (it % 127).toByte() }
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(payload)))
+
+            val mgr = OnDeviceEmbeddingManager(
+                modelsDir = dir,
+                httpClient = OkHttpClient(),
+                runtime = LiteRtEmbeddingEngine(
+                    backendFactory = FakeBackendFactory(emptySet(), mutableListOf()),
+                ),
+                availableMemoryMbProvider = { 512L },
+            )
+
+            // 1. URL'den tek birleşik .litertlm indir
+            val dlUrl = server.url("/embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm").toString()
+            val dlState = mgr.downloadUnifiedNow(dlUrl)
+            assertEquals(OnDeviceEmbeddingManager.DownloadStatus.READY, dlState.status)
+            assertEquals("embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm", dlState.fileName)
+            assertEquals(4096L, dlState.downloadedBytes)
+            assertTrue(File(dir, "embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm").isFile)
+
+            // 2. Telefondan dosya seçici ile yeni yerel .litertlm içe aktar -> eskisini temizler
+            val localBytes = ByteArray(2048) { 42 }
+            val okImport = mgr.importLocalModel(
+                source = ByteArrayInputStream(localBytes),
+                displayName = "custom-embeddinggemma-2.litertlm",
+            )
+            assertTrue(okImport)
+            assertFalse(File(dir, "embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm").exists())
+            val importedFile = File(dir, "custom-embeddinggemma-2.litertlm")
+            assertTrue(importedFile.isFile)
+            assertEquals(2048L, importedFile.length())
+            assertEquals(OnDeviceEmbeddingManager.DownloadStatus.READY, mgr.state.value.unifiedModel.status)
+
+            // 3. Desteklenmeyen .gguf ve 0-byte dosya reddedilir
+            assertFalse(mgr.importLocalModel(ByteArrayInputStream(byteArrayOf(1, 2)), "bad-model.gguf"))
+            assertEquals(OnDeviceEmbeddingManager.DownloadStatus.ERROR, mgr.state.value.unifiedModel.status)
+            assertFalse(mgr.importLocalModel(ByteArrayInputStream(ByteArray(0)), "empty.litertlm"))
+            assertEquals(OnDeviceEmbeddingManager.DownloadStatus.ERROR, mgr.state.value.unifiedModel.status)
+
+            // 4. Silme işlemi .litertlm paketini temizler
+            mgr.deleteUnifiedModel()
+            assertFalse(importedFile.exists())
+            assertEquals(OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED, mgr.state.value.unifiedModel.status)
+            mgr.close()
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private class FakeBackendFactory(
         private val failingAccelerators: Set<LiteRtEmbeddingEngine.ActiveAccelerator>,
         private val recordedAttempts: MutableList<LiteRtEmbeddingEngine.ActiveAccelerator>,
-        private val inputKind: LiteRtEmbeddingEngine.TensorInputKind = LiteRtEmbeddingEngine.TensorInputKind.INT32,
-        private val inputElementCount: Int = 64,
-        private val inputDims: List<Int> = listOf(1, 64),
+        private val supportsVision: Boolean = true,
         private val rawOutput: FloatArray = FloatArray(384) { i -> if (i % 2 == 0) 0.5f else -0.25f },
     ) : LiteRtEmbeddingEngine.BackendFactory {
         val sessionsOpened = AtomicInteger(0)
         val sessionsClosed = AtomicInteger(0)
         val inferenceRuns = AtomicInteger(0)
         val executionThreadNames = mutableListOf<String>()
-        @Volatile var lastWrittenFloats: FloatArray? = null
 
         override fun availableHardwareAccelerators(context: Context?): Set<LiteRtEmbeddingEngine.ActiveAccelerator> {
             return setOf(
@@ -246,23 +349,19 @@ class LiteRtEmbeddingEngineTest {
             sessionsOpened.incrementAndGet()
             return object : LiteRtEmbeddingEngine.ModelSession {
                 override val accelerator = accelerator
-                override fun inputCount(): Int = 1
-                override fun inputMeta(index: Int) = LiteRtEmbeddingEngine.TensorInputMeta(
-                    kind = inputKind,
-                    elementCount = inputElementCount,
-                    dimensions = inputDims,
-                )
-                override fun writeInputInts(index: Int, data: IntArray) {}
-                override fun writeInputFloats(index: Int, data: FloatArray) {
-                    lastWrittenFloats = data.copyOf()
-                }
-                override fun writeInputBytes(index: Int, data: ByteArray) {}
-                override fun writeInputLongs(index: Int, data: LongArray) {}
-                override fun runAndReadOutputFloats(): FloatArray {
+                override val supportsVision = this@FakeBackendFactory.supportsVision
+                override fun embedText(text: String, targetDim: Int): FloatArray {
                     inferenceRuns.incrementAndGet()
                     executionThreadNames += Thread.currentThread().name
                     return rawOutput
                 }
+
+                override fun embedImage(imageBytes: ByteArray, targetDim: Int): FloatArray {
+                    inferenceRuns.incrementAndGet()
+                    executionThreadNames += Thread.currentThread().name
+                    return if (supportsVision) rawOutput else FloatArray(0)
+                }
+
                 override fun close() {
                     sessionsClosed.incrementAndGet()
                 }

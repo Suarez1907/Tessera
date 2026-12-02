@@ -1077,19 +1077,46 @@ class Settings(context: Context) {
         get() = bool("tier0_classify", true)
         set(v) = putBool("tier0_classify", v)
 
-    /** On-demand EmbeddingGemma 2 Text+Code (270M) LiteRT .tflite URL (never bundled in APK). */
+    /** On-demand EmbeddingGemma 2 unified LiteRT-LM (.litertlm) URL (never bundled in APK). */
+    var embeddingGemmaModelUrl: String
+        get() {
+            val saved = str("embedding_gemma_model_url")
+            if (saved.isNotBlank()) {
+                return com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(saved)
+            }
+            val legacy = str("embedding_gemma_text_url")
+            return com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(legacy)
+        }
+        set(v) = put(
+            "embedding_gemma_model_url",
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(v),
+        )
+
+    var embeddingGemmaEnabled: Boolean
+        get() = bool("embedding_gemma_enabled", embeddingGemmaTextEnabled)
+        set(v) {
+            putBool("embedding_gemma_enabled", v)
+            embeddingGemmaTextEnabled = v
+            embeddingGemmaVisionEnabled = v
+        }
+
+    /** Legacy key preserved for backward compatibility; defaults to unified MT6993 .litertlm URL. */
     var embeddingGemmaTextUrl: String
-        get() = str(
-            "embedding_gemma_text_url",
-            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite",
+        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
+            str(
+                "embedding_gemma_text_url",
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+            ),
         )
         set(v) = put("embedding_gemma_text_url", v.trim())
 
-    /** On-demand EmbeddingGemma 2 Vision (+170M) LiteRT .tflite URL (shared 256-dim Matryoshka space). */
+    /** Legacy key preserved for backward compatibility; defaults to unified MT6993 .litertlm URL. */
     var embeddingGemmaVisionUrl: String
-        get() = str(
-            "embedding_gemma_vision_url",
-            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-170m-vision.tflite",
+        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
+            str(
+                "embedding_gemma_vision_url",
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+            ),
         )
         set(v) = put("embedding_gemma_vision_url", v.trim())
 

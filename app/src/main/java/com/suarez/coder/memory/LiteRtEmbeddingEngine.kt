@@ -2,13 +2,13 @@ package com.suarez.coder.memory
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Looper
-import com.google.ai.edge.litert.Accelerator
-import com.google.ai.edge.litert.CompiledModel
-import com.google.ai.edge.litert.Environment
-import com.google.ai.edge.litert.TensorBuffer
-import com.google.ai.edge.litert.TensorType
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.EmbeddingEngine
+import com.google.ai.edge.litertlm.EmbeddingEngineConfig
+import com.google.ai.edge.litertlm.EmbeddingOptions
+import com.google.ai.edge.litertlm.InputData
+import com.google.ai.edge.litertlm.ModelInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,25 +20,24 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Google LiteRT 2.3.0 (`CompiledModel`) tabanlı, tek iş parçacıklı NPU → GPU → CPU çıkarım motoru.
+ * Resmi Google LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android:0.18.0`) tabanlı,
+ * tek-iş-parçacıklı NPU (MediaTek Dimensity 9500 `MT6993`) → GPU → CPU → BM25 çıkarım motoru.
  *
- * - Donanım önceliği: [ActiveAccelerator.NPU] (MediaTek Dimensity 9500 NeuroPilot)
- *   → [ActiveAccelerator.GPU] (OpenCL) → [ActiveAccelerator.CPU] (4 iş parçacığı) → [ActiveAccelerator.FALLBACK_BM25].
- * - Tüm `CompiledModel.create`, `model.run(inputList, outputList)` ve `close()` çağrıları
- *   `Dispatchers.IO.limitedParallelism(1)` üzerinde çalıştırılır; main thread asla kullanılmaz.
- * - `TensorBuffer` ve primitif giriş dizileri ön-tahsis edilip yeniden kullanılır; `close()` ile
- *   tüm C++ JNI tutamaçları güvenli şekilde serbest bırakılır.
+ * - `.litertlm` paketi `EmbeddingEngine` + `EmbeddingEngineConfig` ile `Dispatchers.IO.limitedParallelism(1)`
+ *   üzerinde başlatılır; `initialize()` ve `close()` asla Android main thread'de çalışmaz.
+ * - `Backend.NPU(nativeLibraryDir)` hata verirse `Backend.GPU()` → `Backend.CPU()` → `FALLBACK_BM25`
+ *   sırasıyla çökmeden düşüş (fallback) yapar.
+ * - Çıktı vektörleri daima 256-dim Matryoshka L2 birim normalizasyonuna indirgenir.
+ * - `close()` yalnızca bir kez güvenli şekilde çağrılır.
  */
 class LiteRtEmbeddingEngine(
     private val context: Context? = null,
-    private val backendFactory: BackendFactory = GoogleLiteRtBackendFactory(),
+    private val backendFactory: BackendFactory = GoogleLiteRtLmBackendFactory(),
     @OptIn(ExperimentalCoroutinesApi::class)
     internal val inferenceDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) : OnDeviceEmbeddingManager.LiteRtEmbeddingRuntime, AutoCloseable, Closeable {
@@ -63,19 +62,6 @@ class LiteRtEmbeddingEngine(
         }
     }
 
-    enum class TensorInputKind {
-        INT32,
-        FLOAT32,
-        INT8,
-        INT64,
-    }
-
-    data class TensorInputMeta(
-        val kind: TensorInputKind,
-        val elementCount: Int,
-        val dimensions: List<Int> = emptyList(),
-    )
-
     data class BenchmarkResult(
         val activeAccelerator: ActiveAccelerator,
         val textLatencyMs: Long?,
@@ -89,16 +75,12 @@ class LiteRtEmbeddingEngine(
         val note: String = "",
     )
 
-    /** LiteRT yerel oturum arayüzü: üretimde gerçek `CompiledModel` + `TensorBuffer`, testte sahte sürücü. */
+    /** LiteRT-LM oturum arayüzü: üretimde gerçek `EmbeddingEngine`, testte sahte sürücü. */
     interface ModelSession : AutoCloseable {
         val accelerator: ActiveAccelerator
-        fun inputCount(): Int
-        fun inputMeta(index: Int): TensorInputMeta
-        fun writeInputInts(index: Int, data: IntArray)
-        fun writeInputFloats(index: Int, data: FloatArray)
-        fun writeInputBytes(index: Int, data: ByteArray)
-        fun writeInputLongs(index: Int, data: LongArray)
-        fun runAndReadOutputFloats(): FloatArray
+        val supportsVision: Boolean get() = true
+        fun embedText(text: String, targetDim: Int): FloatArray
+        fun embedImage(imageBytes: ByteArray, targetDim: Int): FloatArray
     }
 
     interface BackendFactory {
@@ -120,14 +102,12 @@ class LiteRtEmbeddingEngine(
     private data class PreparedSession(
         val key: SessionKey,
         val session: ModelSession,
-        val intScratch: Array<IntArray?>,
-        val floatScratch: Array<FloatArray?>,
-        val byteScratch: Array<ByteArray?>,
-        val longScratch: Array<LongArray?>,
-        var pixelScratch: IntArray? = null,
     ) : AutoCloseable {
+        private val closed = AtomicBoolean(false)
         override fun close() {
-            runCatching { session.close() }
+            if (closed.compareAndSet(false, true)) {
+                runCatching { session.close() }
+            }
         }
     }
 
@@ -145,14 +125,17 @@ class LiteRtEmbeddingEngine(
     override fun isEngineAvailable(): Boolean {
         if (closed.get()) return false
         return runCatching {
-            // Sınıf yüklenebiliyor mu (compile-time bağlı Google LiteRT 2.3.0) veya özel factory enjekte mi?
-            if (backendFactory !is GoogleLiteRtBackendFactory) return true
-            Class.forName("com.google.ai.edge.litert.CompiledModel")
+            if (backendFactory !is GoogleLiteRtLmBackendFactory) return true
+            Class.forName(
+                "com.google.ai.edge.litertlm.EmbeddingEngine",
+                false,
+                LiteRtEmbeddingEngine::class.java.classLoader,
+            )
             true
         }.getOrDefault(false)
     }
 
-    /** İstenen hızlandırıcı ile metin embedding'i çalıştırır (çağıran dışarıdan fallback döngüsü kursa da tek-thread güvenli). */
+    /** İstenen hızlandırıcı ile metin embedding'i çalıştırır (tek-iş-parçacıklı executor üzerinde). */
     override fun runTextEmbedding(
         modelFile: File,
         accelerator: OnDeviceEmbeddingManager.Accelerator,
@@ -173,7 +156,7 @@ class LiteRtEmbeddingEngine(
         }
     }
 
-    /** İstenen hızlandırıcı ile görsel (Bitmap) embedding'i çalıştırır. */
+    /** İstenen hızlandırıcı ile görsel embedding'i çalıştırır. */
     override fun runImageEmbedding(
         modelFile: File,
         accelerator: OnDeviceEmbeddingManager.Accelerator,
@@ -240,8 +223,15 @@ class LiteRtEmbeddingEngine(
             .getOrDefault(emptySet())
     }
 
+    /** Eski veya değiştirilmiş model oturumlarını tek-thread üzerinde güvenli kapatır. */
+    suspend fun resetSessions() = withContext(inferenceDispatcher) {
+        sessions.values.toList().forEach { runCatching { it.close() } }
+        sessions.clear()
+        activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+    }
+
     /**
-     * Yüklü modeller üzerinde canlı çıkarım + gecikme (ms) benchmark'ı çalıştırır.
+     * Yüklü `.litertlm` paketi üzerinde canlı çıkarım + gecikme (ms) benchmark'ı çalıştırır.
      * Model indirilmemiş veya native kütüphane yoksa çökmeden BM25 fallback ölçümünü döner.
      */
     suspend fun benchmark(
@@ -266,7 +256,7 @@ class LiteRtEmbeddingEngine(
                 val vec = runTextInternal(
                     textModelFile,
                     accel,
-                    "LiteRT Dimensity 9500 embedding benchmark check",
+                    "LiteRT-LM Dimensity 9500 embedding benchmark check",
                     MATRYOSHKA_DIMS,
                 )
                 if (vec != null && vec.isNotEmpty()) {
@@ -279,10 +269,10 @@ class LiteRtEmbeddingEngine(
                 textLatencyMs = dt
                 bestAccel = succeeded
             } else {
-                notes += "Metin modeli yerel çıkarımı BM25 yedeğine düştü"
+                notes += "Metin çıkarımı BM25 yedeğine düştü"
             }
         } else {
-            notes += "270M Metin modeli indirilmedi"
+            notes += "EmbeddingGemma 2 (.litertlm) modeli seçilmedi/indirilmedi"
         }
 
         if (visionModelFile != null && visionBytes > 0L) {
@@ -303,14 +293,15 @@ class LiteRtEmbeddingEngine(
                     if (bestAccel == ActiveAccelerator.FALLBACK_BM25) {
                         bestAccel = succeeded
                     }
-                } else {
-                    notes += "Vision modeli BM25/L1 yedeğine düştü"
+                } else if (textLatencyMs != null && visionModelFile.absolutePath == textModelFile?.absolutePath) {
+                    notes += "Yalnızca metin paketi (vision yok)"
+                } else if (textLatencyMs == null) {
+                    notes += "Vision çıkarımı BM25 yedeğine düştü"
                 }
             }
         }
 
-        // Ne metin ne vision modeli çalışmadıysa BM25/Fletcher yedeği ölçülür
-        val fallbackMs = if (textLatencyMs == null && visionLatencyMs == null) {
+        val totalMs = if (textLatencyMs == null && visionLatencyMs == null) {
             val t0 = System.nanoTime()
             OnDeviceEmbeddingManager.normalizeMatryoshka(
                 FloatArray(MATRYOSHKA_DIMS) { ((it * 31 + 7) % 19) / 19f },
@@ -326,7 +317,7 @@ class LiteRtEmbeddingEngine(
             activeAccelerator = bestAccel,
             textLatencyMs = textLatencyMs,
             visionLatencyMs = visionLatencyMs,
-            totalLatencyMs = fallbackMs,
+            totalLatencyMs = totalMs,
             textModelBytes = textBytes,
             visionModelBytes = visionBytes,
             vectorDim = MATRYOSHKA_DIMS,
@@ -343,54 +334,7 @@ class LiteRtEmbeddingEngine(
     ): FloatArray? {
         return try {
             val prepared = getOrCreateSession(modelFile, accelerator) ?: return null
-            val inputCount = prepared.session.inputCount()
-            if (inputCount <= 0) return null
-
-            val tokens = tokenizeText(text)
-            for (idx in 0 until inputCount) {
-                val meta = prepared.session.inputMeta(idx)
-                when (meta.kind) {
-                    TensorInputKind.INT32 -> {
-                        val buf = prepared.intScratch[idx] ?: IntArray(meta.elementCount).also {
-                            prepared.intScratch[idx] = it
-                        }
-                        if (idx == 0) {
-                            fillTokenIds(tokens, buf)
-                        } else {
-                            // İkinci girdi genellikle attention_mask'tir
-                            fillAttentionMask(tokens.size, buf)
-                        }
-                        prepared.session.writeInputInts(idx, buf)
-                    }
-                    TensorInputKind.INT64 -> {
-                        val buf = prepared.longScratch[idx] ?: LongArray(meta.elementCount).also {
-                            prepared.longScratch[idx] = it
-                        }
-                        if (idx == 0) {
-                            fillTokenIdsLong(tokens, buf)
-                        } else {
-                            fillAttentionMaskLong(tokens.size, buf)
-                        }
-                        prepared.session.writeInputLongs(idx, buf)
-                    }
-                    TensorInputKind.FLOAT32 -> {
-                        val buf = prepared.floatScratch[idx] ?: FloatArray(meta.elementCount).also {
-                            prepared.floatScratch[idx] = it
-                        }
-                        fillFloatFeatures(text, buf)
-                        prepared.session.writeInputFloats(idx, buf)
-                    }
-                    TensorInputKind.INT8 -> {
-                        val buf = prepared.byteScratch[idx] ?: ByteArray(meta.elementCount).also {
-                            prepared.byteScratch[idx] = it
-                        }
-                        fillByteTokens(text, buf)
-                        prepared.session.writeInputBytes(idx, buf)
-                    }
-                }
-            }
-
-            val raw = prepared.session.runAndReadOutputFloats()
+            val raw = prepared.session.embedText(text, targetDim)
             if (raw.isEmpty()) return null
             activeAccelerator = accelerator
             lastError = null
@@ -412,39 +356,10 @@ class LiteRtEmbeddingEngine(
     ): FloatArray? {
         return try {
             val prepared = getOrCreateSession(modelFile, accelerator) ?: return null
-            val inputCount = prepared.session.inputCount()
-            if (inputCount <= 0) return null
-
-            val meta = prepared.session.inputMeta(0)
-            val (width, height) = resolveImageDims(meta)
-            val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-            val written = if (decoded != null) {
-                var scaled: Bitmap? = null
-                try {
-                    scaled = if (decoded.width == width && decoded.height == height) {
-                        decoded
-                    } else {
-                        Bitmap.createScaledBitmap(decoded, width, height, true)
-                    }
-                    val pixelCount = width * height
-                    val pixels = prepared.pixelScratch?.takeIf { it.size >= pixelCount }
-                        ?: IntArray(pixelCount).also { prepared.pixelScratch = it }
-                    scaled.getPixels(pixels, 0, width, 0, 0, width, height)
-                    writePixelsToInput(prepared, 0, meta, pixels, pixelCount)
-                    true
-                } finally {
-                    if (scaled != null && scaled !== decoded) {
-                        runCatching { scaled.recycle() }
-                    }
-                    runCatching { decoded.recycle() }
-                }
-            } else {
-                // Robolectric/test ortamında ham piksel veya sentetik byte akışı varsa güvenli doldur
-                writeRawImageBytesFallback(prepared, 0, meta, imageBytes)
+            if (!prepared.session.supportsVision) {
+                return null
             }
-            if (!written) return null
-
-            val raw = prepared.session.runAndReadOutputFloats()
+            val raw = prepared.session.embedImage(imageBytes, targetDim)
             if (raw.isEmpty()) return null
             activeAccelerator = accelerator
             lastError = null
@@ -452,133 +367,10 @@ class LiteRtEmbeddingEngine(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            lastError = "${accelerator.shortLabel}: ${t.message ?: t.javaClass.simpleName}"
-            invalidateSessionFor(modelFile, accelerator)
+            lastError = "${accelerator.shortLabel} vision: ${t.message ?: t.javaClass.simpleName}"
+            // Tekil bir görsel hatası metin oturumunu bozmasın; yalnızca oturum açılmadıysa düşer.
             null
         }
-    }
-
-    private fun writePixelsToInput(
-        prepared: PreparedSession,
-        index: Int,
-        meta: TensorInputMeta,
-        pixels: IntArray,
-        pixelCount: Int,
-    ) {
-        when (meta.kind) {
-            TensorInputKind.FLOAT32 -> {
-                val buf = prepared.floatScratch[index] ?: FloatArray(meta.elementCount).also {
-                    prepared.floatScratch[index] = it
-                }
-                val limit = minOf(pixelCount, buf.size / 3)
-                var dst = 0
-                for (i in 0 until limit) {
-                    val argb = pixels[i]
-                    val r = (argb shr 16) and 0xFF
-                    val g = (argb shr 8) and 0xFF
-                    val b = argb and 0xFF
-                    buf[dst++] = (r / 127.5f) - 1.0f
-                    buf[dst++] = (g / 127.5f) - 1.0f
-                    buf[dst++] = (b / 127.5f) - 1.0f
-                }
-                for (i in dst until buf.size) buf[i] = 0f
-                prepared.session.writeInputFloats(index, buf)
-            }
-            TensorInputKind.INT8 -> {
-                val buf = prepared.byteScratch[index] ?: ByteArray(meta.elementCount).also {
-                    prepared.byteScratch[index] = it
-                }
-                val limit = minOf(pixelCount, buf.size / 3)
-                var dst = 0
-                for (i in 0 until limit) {
-                    val argb = pixels[i]
-                    buf[dst++] = (((argb shr 16) and 0xFF) - 128).toByte()
-                    buf[dst++] = (((argb shr 8) and 0xFF) - 128).toByte()
-                    buf[dst++] = ((argb and 0xFF) - 128).toByte()
-                }
-                for (i in dst until buf.size) buf[i] = 0
-                prepared.session.writeInputBytes(index, buf)
-            }
-            TensorInputKind.INT32 -> {
-                val buf = prepared.intScratch[index] ?: IntArray(meta.elementCount).also {
-                    prepared.intScratch[index] = it
-                }
-                val limit = minOf(pixelCount, buf.size / 3)
-                var dst = 0
-                for (i in 0 until limit) {
-                    val argb = pixels[i]
-                    buf[dst++] = (argb shr 16) and 0xFF
-                    buf[dst++] = (argb shr 8) and 0xFF
-                    buf[dst++] = argb and 0xFF
-                }
-                for (i in dst until buf.size) buf[i] = 0
-                prepared.session.writeInputInts(index, buf)
-            }
-            TensorInputKind.INT64 -> {
-                val buf = prepared.longScratch[index] ?: LongArray(meta.elementCount).also {
-                    prepared.longScratch[index] = it
-                }
-                val limit = minOf(pixelCount, buf.size / 3)
-                var dst = 0
-                for (i in 0 until limit) {
-                    val argb = pixels[i]
-                    buf[dst++] = ((argb shr 16) and 0xFF).toLong()
-                    buf[dst++] = ((argb shr 8) and 0xFF).toLong()
-                    buf[dst++] = (argb and 0xFF).toLong()
-                }
-                for (i in dst until buf.size) buf[i] = 0L
-                prepared.session.writeInputLongs(index, buf)
-            }
-        }
-    }
-
-    private fun writeRawImageBytesFallback(
-        prepared: PreparedSession,
-        index: Int,
-        meta: TensorInputMeta,
-        imageBytes: ByteArray,
-    ): Boolean {
-        if (imageBytes.isEmpty()) return false
-        when (meta.kind) {
-            TensorInputKind.FLOAT32 -> {
-                val buf = prepared.floatScratch[index] ?: FloatArray(meta.elementCount).also {
-                    prepared.floatScratch[index] = it
-                }
-                for (i in buf.indices) {
-                    val v = imageBytes[i % imageBytes.size].toInt() and 0xFF
-                    buf[i] = (v / 127.5f) - 1.0f
-                }
-                prepared.session.writeInputFloats(index, buf)
-            }
-            TensorInputKind.INT8 -> {
-                val buf = prepared.byteScratch[index] ?: ByteArray(meta.elementCount).also {
-                    prepared.byteScratch[index] = it
-                }
-                for (i in buf.indices) {
-                    buf[i] = imageBytes[i % imageBytes.size]
-                }
-                prepared.session.writeInputBytes(index, buf)
-            }
-            TensorInputKind.INT32 -> {
-                val buf = prepared.intScratch[index] ?: IntArray(meta.elementCount).also {
-                    prepared.intScratch[index] = it
-                }
-                for (i in buf.indices) {
-                    buf[i] = imageBytes[i % imageBytes.size].toInt() and 0xFF
-                }
-                prepared.session.writeInputInts(index, buf)
-            }
-            TensorInputKind.INT64 -> {
-                val buf = prepared.longScratch[index] ?: LongArray(meta.elementCount).also {
-                    prepared.longScratch[index] = it
-                }
-                for (i in buf.indices) {
-                    buf[i] = (imageBytes[i % imageBytes.size].toInt() and 0xFF).toLong()
-                }
-                prepared.session.writeInputLongs(index, buf)
-            }
-        }
-        return true
     }
 
     private fun getOrCreateSession(
@@ -602,14 +394,9 @@ class LiteRtEmbeddingEngine(
         }
 
         val session = backendFactory.openSession(modelFile, accelerator, context)
-        val count = max(1, session.inputCount())
         val prepared = PreparedSession(
             key = desired,
             session = session,
-            intScratch = arrayOfNulls(count),
-            floatScratch = arrayOfNulls(count),
-            byteScratch = arrayOfNulls(count),
-            longScratch = arrayOfNulls(count),
         )
         sessions[mapKey] = prepared
         return prepared
@@ -622,7 +409,6 @@ class LiteRtEmbeddingEngine(
 
     private fun <T> runOnEngineThreadBlocking(block: () -> T): T {
         if (isMainThread()) {
-            // Asla main thread üzerinde LiteRT native çağrısı çalıştırma
             throw IllegalStateException("LiteRtEmbeddingEngine cannot execute synchronously on the Android main thread")
         }
         return runBlocking(inferenceDispatcher) { block() }
@@ -651,37 +437,25 @@ class LiteRtEmbeddingEngine(
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
     }
 
-    /** Üretim Google LiteRT 2.3.0 `Environment` + `CompiledModel` + ön-tahsisli `List<TensorBuffer>` fabrikası. */
-    class GoogleLiteRtBackendFactory : BackendFactory {
-
-        private fun createEnvironment(context: Context?): Environment {
-            val nativeLibDir = context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }
-            return if (context != null && nativeLibDir != null) {
-                Environment.create(
-                    context,
-                    mapOf(
-                        Environment.Option.CompilerPluginLibraryDir to nativeLibDir,
-                        Environment.Option.DispatchLibraryDir to nativeLibDir,
-                    ),
-                )
-            } else if (context != null) {
-                Environment.create(context)
-            } else {
-                Environment.create()
-            }
-        }
+    /**
+     * Resmi Google LiteRT-LM 0.18.0 (`EmbeddingEngine` + `EmbeddingEngineConfig`) üretici fabrikası.
+     *
+     * MediaTek Dimensity 9500 (`MT6993`) NPU için `Backend.NPU(nativeLibraryDir)` kullanır;
+     * başarısız olursa `Backend.GPU()` ve `Backend.CPU(threadCount = 4)` ile devam eder.
+     */
+    class GoogleLiteRtLmBackendFactory : BackendFactory {
 
         override fun availableHardwareAccelerators(context: Context?): Set<ActiveAccelerator> {
-            return createEnvironment(context).use { env ->
-                env.getAvailableAccelerators().mapNotNullTo(LinkedHashSet()) { accel ->
-                    when (accel) {
-                        Accelerator.NPU -> ActiveAccelerator.NPU
-                        Accelerator.GPU -> ActiveAccelerator.GPU
-                        Accelerator.CPU -> ActiveAccelerator.CPU
-                        else -> null
-                    }
-                }
-            }
+            val nativeLoaded = runCatching {
+                System.loadLibrary("litertlm_jni")
+                true
+            }.getOrDefault(false)
+            if (!nativeLoaded) return emptySet()
+            return linkedSetOf(
+                ActiveAccelerator.NPU,
+                ActiveAccelerator.GPU,
+                ActiveAccelerator.CPU,
+            )
         }
 
         override fun openSession(
@@ -689,164 +463,134 @@ class LiteRtEmbeddingEngine(
             accelerator: ActiveAccelerator,
             context: Context?,
         ): ModelSession {
-            val env = createEnvironment(context)
-            try {
-                val options = buildOptions(accelerator)
-                val model = CompiledModel.create(modelFile.absolutePath, options, env)
-                val inputBuffers = try {
-                    model.createInputBuffers()
-                } catch (t: Throwable) {
-                    runCatching { model.close() }
-                    throw t
-                }
-                val outputBuffers = try {
-                    model.createOutputBuffers()
-                } catch (t: Throwable) {
-                    inputBuffers.forEach { runCatching { it.close() } }
-                    runCatching { model.close() }
-                    throw t
-                }
-                return GoogleCompiledModelSession(
+            if (isMainThread()) {
+                throw IllegalStateException("EmbeddingEngine.initialize() must run on a background thread")
+            }
+            val nativeLibDir = context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }
+            val cacheDir = context?.cacheDir?.let { File(it, "litertlm_cache") }?.apply { mkdirs() }?.absolutePath
+            val probedVision = probeVisionSupport(modelFile)
+            val includeVision = probedVision ?: true
+            val mainBackend = buildBackend(accelerator, nativeLibDir)
+            val visionBackend = if (includeVision) buildBackend(accelerator, nativeLibDir) else null
+
+            return try {
+                initializeEngine(
+                    modelPath = modelFile.absolutePath,
                     accelerator = accelerator,
-                    environment = env,
-                    model = model,
-                    inputBuffers = inputBuffers,
-                    outputBuffers = outputBuffers,
+                    mainBackend = mainBackend,
+                    visionBackend = visionBackend,
+                    cacheDir = cacheDir,
+                    supportsVision = includeVision,
                 )
             } catch (t: Throwable) {
-                runCatching { env.close() }
+                // ModelInfo okunamadığı durumda paket text-only olabilir: visionBackend = null ile tek sefer daha dene.
+                if (probedVision == null && visionBackend != null) {
+                    initializeEngine(
+                        modelPath = modelFile.absolutePath,
+                        accelerator = accelerator,
+                        mainBackend = buildBackend(accelerator, nativeLibDir),
+                        visionBackend = null,
+                        cacheDir = cacheDir,
+                        supportsVision = false,
+                    )
+                } else {
+                    throw t
+                }
+            }
+        }
+
+        private fun initializeEngine(
+            modelPath: String,
+            accelerator: ActiveAccelerator,
+            mainBackend: Backend,
+            visionBackend: Backend?,
+            cacheDir: String?,
+            supportsVision: Boolean,
+        ): LiteRtLmEmbeddingSession {
+            val config = EmbeddingEngineConfig(
+                modelPath = modelPath,
+                backend = mainBackend,
+                visionBackend = visionBackend,
+                cacheDir = cacheDir,
+            )
+            val engine = EmbeddingEngine(config)
+            try {
+                engine.initialize()
+                return LiteRtLmEmbeddingSession(
+                    accelerator = accelerator,
+                    engine = engine,
+                    supportsVision = supportsVision,
+                )
+            } catch (t: Throwable) {
+                if (engine.isInitialized()) {
+                    runCatching { engine.close() }
+                }
                 throw t
             }
         }
 
-        private fun buildOptions(accelerator: ActiveAccelerator): CompiledModel.Options {
-            return when (accelerator) {
-                ActiveAccelerator.NPU -> CompiledModel.Options(Accelerator.NPU)
-                ActiveAccelerator.GPU -> CompiledModel.Options(Accelerator.GPU).apply {
-                    gpuOptions = CompiledModel.GpuOptions(
-                        null,
-                        null,
-                        null,
-                        CompiledModel.GpuOptions.Precision.FP16,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        CompiledModel.GpuOptions.Backend.OPENCL,
-                        null,
-                        null,
-                    )
+        private fun probeVisionSupport(modelFile: File): Boolean? {
+            return runCatching {
+                ModelInfo.from(modelFile.absolutePath).use { info ->
+                    info.inputModalities().vision
                 }
-                ActiveAccelerator.CPU, ActiveAccelerator.FALLBACK_BM25 ->
-                    CompiledModel.Options(Accelerator.CPU).apply {
-                        cpuOptions = CompiledModel.CpuOptions(DEFAULT_CPU_THREADS, null, null)
-                    }
+            }.getOrNull()
+        }
+
+        private fun buildBackend(
+            accelerator: ActiveAccelerator,
+            nativeLibDir: String?,
+        ): Backend = when (accelerator) {
+            ActiveAccelerator.NPU -> {
+                if (nativeLibDir != null) Backend.NPU(nativeLibraryDir = nativeLibDir)
+                else Backend.NPU()
+            }
+            ActiveAccelerator.GPU -> Backend.GPU()
+            ActiveAccelerator.CPU, ActiveAccelerator.FALLBACK_BM25 -> {
+                Backend.CPU(threadCount = DEFAULT_CPU_THREADS)
             }
         }
     }
 
-    /** Tek bir `CompiledModel` + ön-tahsis edilmiş `List<TensorBuffer>` çifti. */
-    private class GoogleCompiledModelSession(
+    /** Tek bir `EmbeddingEngine` örneğini saran, `close()` çağrısını bir kezle sınırlayan oturum. */
+    private class LiteRtLmEmbeddingSession(
         override val accelerator: ActiveAccelerator,
-        private val environment: Environment,
-        private val model: CompiledModel,
-        private val inputBuffers: List<TensorBuffer>,
-        private val outputBuffers: List<TensorBuffer>,
+        private val engine: EmbeddingEngine,
+        override val supportsVision: Boolean,
     ) : ModelSession {
 
-        private val inputMetas: List<TensorInputMeta> = inputBuffers.mapIndexed { idx, buf ->
-            detectMeta(idx, buf)
+        private val sessionClosed = AtomicBoolean(false)
+
+        override fun embedText(text: String, targetDim: Int): FloatArray {
+            check(!sessionClosed.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
+            val response = engine.computeEmbedding(
+                listOf(InputData.Text(text)),
+                EmbeddingOptions(normalize = true),
+            )
+            return response.embedding
         }
 
-        private fun detectMeta(index: Int, buf: TensorBuffer): TensorInputMeta {
-            val probedType: TensorType? = runCatching {
-                val candidates = if (index == 0) {
-                    listOf("input_ids", "tokens", "images", "image", "pixel_values", "args_0")
-                } else {
-                    listOf("attention_mask", "args_1")
-                }
-                candidates.firstNotNullOfOrNull { name ->
-                    runCatching { model.getInputTensorType("serving_default", name) }.getOrNull()
-                }
-            }.getOrNull()
-
-            if (probedType != null) {
-                val dims = probedType.layout?.dimensions ?: emptyList()
-                val count = if (dims.isNotEmpty()) dims.fold(1) { acc, d -> acc * max(1, abs(d)) } else 0
-                val kind = when (probedType.elementType) {
-                    TensorType.ElementType.FLOAT -> TensorInputKind.FLOAT32
-                    TensorType.ElementType.INT8 -> TensorInputKind.INT8
-                    TensorType.ElementType.INT64 -> TensorInputKind.INT64
-                    else -> TensorInputKind.INT32
-                }
-                if (count > 0) {
-                    return TensorInputMeta(kind, count, dims)
-                }
-            }
-
-            // İsim bilinmiyorsa mevcut ön-tahsisli TensorBuffer üzerinden tip/uzunluk yokla (yalnız 1 kez açılışta)
-            runCatching { buf.readFloat() }.getOrNull()?.let { arr ->
-                if (arr.isNotEmpty()) return TensorInputMeta(TensorInputKind.FLOAT32, arr.size)
-            }
-            runCatching { buf.readInt() }.getOrNull()?.let { arr ->
-                if (arr.isNotEmpty()) return TensorInputMeta(TensorInputKind.INT32, arr.size)
-            }
-            runCatching { buf.readLong() }.getOrNull()?.let { arr ->
-                if (arr.isNotEmpty()) return TensorInputMeta(TensorInputKind.INT64, arr.size)
-            }
-            runCatching { buf.readInt8() }.getOrNull()?.let { arr ->
-                if (arr.isNotEmpty()) return TensorInputMeta(TensorInputKind.INT8, arr.size)
-            }
-            return TensorInputMeta(TensorInputKind.INT32, DEFAULT_TEXT_SEQ_LEN)
-        }
-
-        override fun inputCount(): Int = inputBuffers.size
-
-        override fun inputMeta(index: Int): TensorInputMeta = inputMetas[index]
-
-        override fun writeInputInts(index: Int, data: IntArray) {
-            inputBuffers[index].writeInt(data)
-        }
-
-        override fun writeInputFloats(index: Int, data: FloatArray) {
-            inputBuffers[index].writeFloat(data)
-        }
-
-        override fun writeInputBytes(index: Int, data: ByteArray) {
-            inputBuffers[index].writeInt8(data)
-        }
-
-        override fun writeInputLongs(index: Int, data: LongArray) {
-            inputBuffers[index].writeLong(data)
-        }
-
-        override fun runAndReadOutputFloats(): FloatArray {
-            if (outputBuffers.isEmpty()) return FloatArray(0)
-            // Kesinlikle Map yerine List<TensorBuffer> imzasını kullan
-            model.run(inputBuffers, outputBuffers)
-            return outputBuffers[0].readFloat()
+        override fun embedImage(imageBytes: ByteArray, targetDim: Int): FloatArray {
+            check(!sessionClosed.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
+            if (!supportsVision) return FloatArray(0)
+            val response = engine.computeEmbedding(
+                listOf(InputData.Image(imageBytes)),
+                EmbeddingOptions(normalize = true),
+            )
+            return response.embedding
         }
 
         override fun close() {
-            inputBuffers.forEach { runCatching { it.close() } }
-            outputBuffers.forEach { runCatching { it.close() } }
-            runCatching { model.close() }
-            runCatching { environment.close() }
+            if (!sessionClosed.compareAndSet(false, true)) return
+            if (engine.isInitialized()) {
+                runCatching { engine.close() }
+            }
         }
     }
 
     companion object {
         const val MATRYOSHKA_DIMS = 256
         const val DEFAULT_CPU_THREADS = 4
-        const val DEFAULT_TEXT_SEQ_LEN = 256
-        const val DEFAULT_VISION_SIZE = 224
-        private const val BOS_TOKEN_ID = 2
-        private const val EOS_TOKEN_ID = 1
-        private const val VOCAB_MOD = 255_900
 
         val PRIORITY_ORDER = listOf(
             ActiveAccelerator.NPU,
@@ -872,82 +616,6 @@ class LiteRtEmbeddingEngine(
                 }
             }
             return sliced
-        }
-
-        internal fun resolveImageDims(meta: TensorInputMeta): Pair<Int, Int> {
-            val dims = meta.dimensions
-            if (dims.size >= 4) {
-                // NHWC [1, H, W, 3] veya NCHW [1, 3, H, W]
-                val h = if (dims[3] == 3) abs(dims[1]) else abs(dims[2])
-                val w = if (dims[3] == 3) abs(dims[2]) else abs(dims[3])
-                if (h in 16..1024 && w in 16..1024) return w to h
-            }
-            val pixels = max(1, meta.elementCount / 3)
-            val side = sqrt(pixels.toDouble()).toInt()
-            return if (side * side * 3 == meta.elementCount && side in 16..1024) {
-                side to side
-            } else {
-                DEFAULT_VISION_SIZE to DEFAULT_VISION_SIZE
-            }
-        }
-
-        internal fun tokenizeText(text: String): IntArray {
-            val clean = text.trim()
-            if (clean.isEmpty()) return intArrayOf(BOS_TOKEN_ID, EOS_TOKEN_ID)
-            val words = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val ids = ArrayList<Int>(words.size * 2 + 2)
-            ids += BOS_TOKEN_ID
-            for (w in words) {
-                val bytes = w.lowercase().toByteArray(StandardCharsets.UTF_8)
-                var h = 2166136261.toInt()
-                for (b in bytes) {
-                    h = (h xor (b.toInt() and 0xFF)) * 16777619
-                }
-                val token = ((h and 0x7FFF_FFFF) % VOCAB_MOD) + 16
-                ids += token
-            }
-            ids += EOS_TOKEN_ID
-            return ids.toIntArray()
-        }
-
-        private fun fillTokenIds(tokens: IntArray, dst: IntArray) {
-            dst.fill(0)
-            val n = minOf(tokens.size, dst.size)
-            for (i in 0 until n) dst[i] = tokens[i]
-        }
-
-        private fun fillAttentionMask(tokenLen: Int, dst: IntArray) {
-            dst.fill(0)
-            val n = minOf(tokenLen, dst.size)
-            for (i in 0 until n) dst[i] = 1
-        }
-
-        private fun fillTokenIdsLong(tokens: IntArray, dst: LongArray) {
-            dst.fill(0L)
-            val n = minOf(tokens.size, dst.size)
-            for (i in 0 until n) dst[i] = tokens[i].toLong()
-        }
-
-        private fun fillAttentionMaskLong(tokenLen: Int, dst: LongArray) {
-            dst.fill(0L)
-            val n = minOf(tokenLen, dst.size)
-            for (i in 0 until n) dst[i] = 1L
-        }
-
-        private fun fillFloatFeatures(text: String, dst: FloatArray) {
-            dst.fill(0f)
-            val bytes = text.toByteArray(StandardCharsets.UTF_8)
-            for (i in dst.indices) {
-                if (bytes.isEmpty()) break
-                dst[i] = ((bytes[i % bytes.size].toInt() and 0xFF) / 127.5f) - 1.0f
-            }
-        }
-
-        private fun fillByteTokens(text: String, dst: ByteArray) {
-            dst.fill(0)
-            val bytes = text.toByteArray(StandardCharsets.UTF_8)
-            val n = minOf(bytes.size, dst.size)
-            for (i in 0 until n) dst[i] = bytes[i]
         }
 
         private fun isMainThread(): Boolean = runCatching {

@@ -1,32 +1,39 @@
 package com.suarez.coder.memory
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.suarez.coder.llm.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
 
 /**
- * Cihaz-içi modüler EmbeddingGemma 2 yöneticisi (APK'ya ağırlık gömülmez).
+ * Cihaz-içi tek paketli EmbeddingGemma 2 (`.litertlm`) yöneticisi (APK/assets içine ağırlık gömülmez).
  *
- * - Çekirdek (270M Metin+Kod, ~191 MB RAM, Google LiteRT 2.3.0) ve Vision (+170M, toplam 440M)
- *   modüllerini `Dispatchers.IO` üzerinden `filesDir/models/embeddinggemma2/` klasörüne indirir (duraklat/sil destekli).
- * - İki modül de aynı 256-dim Matryoshka vektör uzayına gömer; Vision açılıp kapatıldığında metin indeksi bozulmaz.
- * - Hızlandırıcı sırası (MediaTek Dimensity 9500): Accelerator.NPU (NeuroPilot) -> Accelerator.GPU (OpenCL) -> Accelerator.CPU.
+ * - Resmi LiteRT-LM `.litertlm` modelini `Dispatchers.IO` üzerinden `filesDir/models/embeddinggemma2/`
+ *   klasörüne indirir (canlı `%` ilerleme, MB/MB sayacı ve anında iptal destekli) veya kullanıcının
+ *   `OpenDocument` ile seçtiği yerel `.litertlm` dosyasını aynı klasöre kopyalar.
+ * - Varsayılan paket: MediaTek Dimensity 9500 (`MT6993`) Text + Vision 440M; hafif alternatif: Text 270M.
+ * - Tüm çıktılar ortak 256-dim Matryoshka L2 birim vektör uzayına gömülür.
+ * - Hızlandırıcı sırası: NPU (Dimensity 9500) → GPU (OpenCL) → CPU → BM25/VPS yedek.
  */
 class OnDeviceEmbeddingManager(
     private val modelsDir: File,
@@ -37,6 +44,30 @@ class OnDeviceEmbeddingManager(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val context: Context? = null,
 ) : AutoCloseable {
+
+    enum class ModelPreset(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val defaultUrl: String,
+        val defaultFileName: String,
+    ) {
+        MT6993_440M(
+            id = "mt6993_440m",
+            title = "Dimensity 9500 MT6993 (Text + Vision 440M)",
+            subtitle = "Varsayılan · NPU AOT · Metin + Kod + Görsel",
+            defaultUrl = DEFAULT_MT6993_URL,
+            defaultFileName = DEFAULT_UNIFIED_FILE_NAME,
+        ),
+        LITE_TEXT_270M(
+            id = "text_270m",
+            title = "Hafif Alternatif (Text 270M — 165 MB)",
+            subtitle = "Yalnızca Metin + Kod · Düşük depolama/RAM",
+            defaultUrl = DEFAULT_LITE_TEXT_URL,
+            defaultFileName = LITE_TEXT_FILE_NAME,
+        ),
+    }
+
     enum class ModuleKind(
         val id: String,
         val fileName: String,
@@ -49,17 +80,17 @@ class OnDeviceEmbeddingManager(
             id = "text_code",
             fileName = "embeddinggemma2-270m-text-code.tflite",
             label = "Metin + Kod Çekirdeği",
-            paramLabel = "270M · ~191 MB RAM · LiteRT",
+            paramLabel = "LiteRT-LM (.litertlm)",
             estimatedRamMb = 191,
-            defaultUrl = DEFAULT_TEXT_URL,
+            defaultUrl = DEFAULT_MT6993_URL,
         ),
         VISION(
             id = "vision",
             fileName = "embeddinggemma2-170m-vision.tflite",
             label = "Vision Modülü (Ortak 256-dim Uzay)",
-            paramLabel = "+170M (toplam 440M) · LiteRT",
+            paramLabel = "LiteRT-LM (.litertlm)",
             estimatedRamMb = 249,
-            defaultUrl = DEFAULT_VISION_URL,
+            defaultUrl = DEFAULT_MT6993_URL,
         ),
     }
 
@@ -76,6 +107,24 @@ class OnDeviceEmbeddingManager(
         PAUSED,
         READY,
         ERROR,
+    }
+
+    data class UnifiedModelState(
+        val status: DownloadStatus = DownloadStatus.NOT_DOWNLOADED,
+        val fileName: String = "",
+        val filePath: String = "",
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val activeAccelerator: Accelerator = Accelerator.NONE,
+        val enabled: Boolean = true,
+        val errorMessage: String? = null,
+    ) {
+        val progress: Float
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            else if (status == DownloadStatus.READY) 1f else 0f
+
+        val progressPercent: Int
+            get() = (progress * 100f).toInt().coerceIn(0, 100)
     }
 
     data class ModuleState(
@@ -104,12 +153,14 @@ class OnDeviceEmbeddingManager(
         val lastVisionBenchmarkMs: Long? = null,
         val isBenchmarking: Boolean = false,
         val benchmarkSummary: String = "",
+        val unifiedModel: UnifiedModelState = UnifiedModelState(),
     ) {
         val activeBadgeLabel: String
             get() = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel
 
         val totalDownloadedBytes: Long
-            get() = textModule.downloadedBytes + visionModule.downloadedBytes
+            get() = if (unifiedModel.downloadedBytes > 0L) unifiedModel.downloadedBytes
+            else textModule.downloadedBytes + visionModule.downloadedBytes
     }
 
     data class EmbeddingResult(
@@ -126,6 +177,11 @@ class OnDeviceEmbeddingManager(
 
     private val downloadJobs = ConcurrentHashMap<ModuleKind, Job>()
     private val pausedFlags = ConcurrentHashMap<ModuleKind, Boolean>()
+
+    @Volatile private var unifiedDownloadJob: Job? = null
+    @Volatile private var unifiedActiveCall: Call? = null
+    @Volatile private var unifiedCancelled: Boolean = false
+    @Volatile private var unifiedTransientState: UnifiedModelState? = null
 
     @Volatile private var textEnabled: Boolean = true
     @Volatile private var visionEnabled: Boolean = true
@@ -147,6 +203,33 @@ class OnDeviceEmbeddingManager(
     fun modelFile(kind: ModuleKind): File = File(modelsDir, kind.fileName)
     fun partFile(kind: ModuleKind): File = File(modelsDir, "${kind.fileName}.part")
 
+    /** `filesDir/models/embeddinggemma2/` altındaki aktif birleşik `.litertlm` paketini döner. */
+    fun activeUnifiedModelFile(): File? {
+        if (!modelsDir.isDirectory) return null
+        val files = modelsDir.listFiles { f ->
+            f.isFile && f.name.endsWith(LITERTLM_EXT, ignoreCase = true) && f.length() > 0L
+        } ?: return null
+        return files.maxByOrNull { it.lastModified() }
+    }
+
+    fun resolveTextModelFile(): File? {
+        if (!textEnabled) return null
+        activeUnifiedModelFile()?.let { return it }
+        return modelFile(ModuleKind.TEXT_CODE).takeIf { it.isFile && it.length() > 0L }
+    }
+
+    fun resolveVisionModelFile(): File? {
+        if (!visionEnabled) return null
+        activeUnifiedModelFile()?.let { return it }
+        return modelFile(ModuleKind.VISION).takeIf { it.isFile && it.length() > 0L }
+    }
+
+    fun setUnifiedEnabled(enabled: Boolean) {
+        textEnabled = enabled
+        visionEnabled = enabled
+        refreshState()
+    }
+
     fun setModuleEnabled(kind: ModuleKind, enabled: Boolean) {
         when (kind) {
             ModuleKind.TEXT_CODE -> textEnabled = enabled
@@ -155,19 +238,235 @@ class OnDeviceEmbeddingManager(
         refreshState()
     }
 
-    fun isReady(kind: ModuleKind): Boolean {
-        val enabled = if (kind == ModuleKind.TEXT_CODE) textEnabled else visionEnabled
-        val f = modelFile(kind)
-        return enabled && f.isFile && f.length() > 0L
+    fun isReady(kind: ModuleKind): Boolean = when (kind) {
+        ModuleKind.TEXT_CODE -> resolveTextModelFile() != null
+        ModuleKind.VISION -> resolveVisionModelFile() != null
     }
+
+    fun isUnifiedReady(): Boolean = textEnabled && activeUnifiedModelFile() != null
 
     fun refreshState() {
         _state.value = buildSnapshot()
     }
 
+    /** Tek birleşik `.litertlm` paketi indirmesini `Dispatchers.IO` üzerinde başlatır. */
+    fun startUnifiedDownload(url: String = DEFAULT_MT6993_URL) {
+        val cleanUrl = resolveModelUrl(url)
+        if (!isValidHttpUrl(cleanUrl)) {
+            unifiedTransientState = UnifiedModelState(
+                status = DownloadStatus.ERROR,
+                fileName = deriveUnifiedFileName(cleanUrl),
+                enabled = textEnabled,
+                errorMessage = "Geçersiz model URL'si (http/https gerekli).",
+            )
+            refreshState()
+            return
+        }
+        cancelUnifiedDownloadInternal(clearTransient = false)
+        unifiedCancelled = false
+        val job = scope.launch(Dispatchers.IO) {
+            downloadUnifiedBlocking(cleanUrl)
+        }
+        unifiedDownloadJob = job
+    }
+
+    /** Testler veya eşzamanlı çağrılar için birleşik `.litertlm` indirmesini çalıştırıp bekler. */
+    suspend fun downloadUnifiedNow(url: String = DEFAULT_MT6993_URL): UnifiedModelState =
+        withContext(Dispatchers.IO) {
+            val cleanUrl = resolveModelUrl(url)
+            if (!isValidHttpUrl(cleanUrl)) {
+                val errState = UnifiedModelState(
+                    status = DownloadStatus.ERROR,
+                    fileName = deriveUnifiedFileName(cleanUrl),
+                    enabled = textEnabled,
+                    errorMessage = "Geçersiz model URL'si (http/https gerekli).",
+                )
+                unifiedTransientState = errState
+                refreshState()
+                return@withContext errState
+            }
+            unifiedCancelled = false
+            downloadUnifiedBlocking(cleanUrl)
+            _state.value.unifiedModel
+        }
+
+    /** Devam eden birleşik indirmeyi anında iptal eder ve `.part` dosyasını temizler. */
+    fun cancelUnifiedDownload() {
+        cancelUnifiedDownloadInternal(clearTransient = true)
+        refreshState()
+    }
+
+    private fun cancelUnifiedDownloadInternal(clearTransient: Boolean) {
+        unifiedCancelled = true
+        runCatching { unifiedActiveCall?.cancel() }
+        unifiedActiveCall = null
+        unifiedDownloadJob?.cancel()
+        unifiedDownloadJob = null
+        cleanupPartFiles()
+        if (clearTransient) {
+            unifiedTransientState = null
+        }
+    }
+
+    /** Birleşik `.litertlm` paketini ve yarım kalmış `.part` dosyalarını siler. */
+    fun deleteUnifiedModel() {
+        cancelUnifiedDownloadInternal(clearTransient = true)
+        runCatching {
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.endsWith(LITERTLM_EXT, ignoreCase = true) ||
+                        f.name.endsWith(".litertlm.part", ignoreCase = true))
+                ) {
+                    f.delete()
+                }
+            }
+        }
+        activeAccel = Accelerator.NONE
+        refreshState()
+    }
+
+    /**
+     * Kullanıcının tarayıcıdan/dosya yöneticisinden seçtiği `.litertlm` dosyasını (`OpenDocument` URI)
+     * `Dispatchers.IO` üzerinde `filesDir/models/embeddinggemma2/` içine kopyalar.
+     */
+    suspend fun importLocalModelFromUri(appContext: Context, uri: Uri): Boolean =
+        withContext(Dispatchers.IO) {
+            val resolver = appContext.contentResolver
+            val displayName = runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) c.getString(idx) else null
+                    } else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment
+
+            val stream = runCatching { resolver.openInputStream(uri) }.getOrNull()
+            if (stream == null) {
+                unifiedTransientState = UnifiedModelState(
+                    status = DownloadStatus.ERROR,
+                    enabled = textEnabled,
+                    errorMessage = "Seçilen dosya açılamadı.",
+                )
+                refreshState()
+                return@withContext false
+            }
+            stream.use { input ->
+                importLocalModel(input, displayName)
+            }
+        }
+
+    /**
+     * Verilen akışı `Dispatchers.IO` üzerinde `filesDir/models/embeddinggemma2/` içine `.litertlm` olarak kopyalar.
+     */
+    suspend fun importLocalModel(source: InputStream, displayName: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            val validationError = validateLocalModelName(displayName)
+            if (validationError != null) {
+                unifiedTransientState = UnifiedModelState(
+                    status = DownloadStatus.ERROR,
+                    fileName = displayName.orEmpty(),
+                    enabled = textEnabled,
+                    errorMessage = validationError,
+                )
+                refreshState()
+                return@withContext false
+            }
+
+            cancelUnifiedDownloadInternal(clearTransient = false)
+            runCatching { modelsDir.mkdirs() }
+
+            val targetName = sanitizeImportedFileName(displayName)
+            val tmpFile = File(modelsDir, "$targetName.part")
+            val finalFile = File(modelsDir, targetName)
+            unifiedTransientState = UnifiedModelState(
+                status = DownloadStatus.DOWNLOADING,
+                fileName = targetName,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                activeAccelerator = activeAccel,
+                enabled = textEnabled,
+            )
+            refreshState()
+
+            val copyResult = runCatching {
+                if (tmpFile.exists()) tmpFile.delete()
+                val buffer = ByteArray(32 * 1024)
+                var totalWritten = 0L
+                var lastEmit = 0L
+                FileOutputStream(tmpFile).use { out ->
+                    while (true) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw CancellationException("İçe aktarma iptal edildi")
+                        }
+                        val read = source.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        totalWritten += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 100L) {
+                            lastEmit = now
+                            unifiedTransientState = UnifiedModelState(
+                                status = DownloadStatus.DOWNLOADING,
+                                fileName = targetName,
+                                downloadedBytes = totalWritten,
+                                totalBytes = 0L,
+                                activeAccelerator = activeAccel,
+                                enabled = textEnabled,
+                            )
+                            refreshState()
+                        }
+                    }
+                }
+                if (totalWritten <= 0L) {
+                    tmpFile.delete()
+                    error("Seçilen dosya boş (0 byte).")
+                }
+                removeOtherUnifiedModels(keepFileName = targetName)
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            }
+
+            if (copyResult.isFailure) {
+                runCatching { tmpFile.delete() }
+                val err = copyResult.exceptionOrNull()
+                if (err is CancellationException) {
+                    unifiedTransientState = null
+                    refreshState()
+                    return@withContext false
+                }
+                unifiedTransientState = UnifiedModelState(
+                    status = DownloadStatus.ERROR,
+                    fileName = targetName,
+                    enabled = textEnabled,
+                    errorMessage = (err?.message ?: "Dosya kopyalama hatası").take(180),
+                )
+                refreshState()
+                return@withContext false
+            }
+
+            resetEngineSessionsSafely()
+            activeAccel = Accelerator.NONE
+            unifiedTransientState = null
+            refreshState()
+            true
+        }
+
+    private suspend fun resetEngineSessionsSafely() {
+        val engine = runtime as? LiteRtEmbeddingEngine ?: return
+        try {
+            engine.resetSessions()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+        }
+    }
+
     fun startDownload(kind: ModuleKind, url: String = kind.defaultUrl) {
         val cleanUrl = url.trim().ifBlank { kind.defaultUrl }
-        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+        if (!isValidHttpUrl(cleanUrl)) {
             updateModuleError(kind, "Geçersiz model URL'si (http/https gerekli).")
             return
         }
@@ -220,24 +519,22 @@ class OnDeviceEmbeddingManager(
 
     /**
      * Metin veya kod parçasını cihaz üzerinde 256-dim Matryoshka vektörüne gömer.
-     * Hızlandırıcı önceliği: Accelerator.NPU -> Accelerator.GPU -> Accelerator.CPU.
-     * Model indirilmemişse, bellek yetersizse veya LiteRT köprüsü yoksa null döner (VPS/BM25 fallback).
+     * Hızlandırıcı önceliği: NPU → GPU → CPU.
+     * Model indirilmemişse, bellek yetersizse veya LiteRT-LM köprüsü yoksa null döner (VPS/BM25 fallback).
      */
     suspend fun embedText(text: String): EmbeddingResult? = withContext(Dispatchers.IO) {
         val clean = text.trim()
-        if (clean.isEmpty() || !isReady(ModuleKind.TEXT_CODE)) return@withContext null
+        val file = resolveTextModelFile()
+        if (clean.isEmpty() || file == null) return@withContext null
         val clipped = clean.take(MAX_CONTEXT_CHARS)
         if (runtime is LiteRtEmbeddingEngine) {
             if (!runtime.isEngineAvailable()) return@withContext null
             if (!hasEnoughMemoryFor(ModuleKind.TEXT_CODE)) {
-                updateModuleError(
-                    ModuleKind.TEXT_CODE,
-                    "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi.",
-                )
+                val msg = "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi."
+                unifiedTransientState = unifiedTransientState?.copy(errorMessage = msg)
+                updateModuleError(ModuleKind.TEXT_CODE, msg)
                 return@withContext null
             }
-            val file = modelFile(ModuleKind.TEXT_CODE)
-            if (!file.isFile || file.length() == 0L) return@withContext null
             val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS) }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
@@ -248,17 +545,17 @@ class OnDeviceEmbeddingManager(
             refreshState()
             return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
         }
-        embedWithAcceleratorFallback(ModuleKind.TEXT_CODE) { accel, file ->
-            runtime.runTextEmbedding(file, accel, clipped, MATRYOSHKA_DIMS)
+        embedWithAcceleratorFallback(ModuleKind.TEXT_CODE, file) { accel, model ->
+            runtime.runTextEmbedding(model, accel, clipped, MATRYOSHKA_DIMS)
         }
     }
 
     /**
      * Ekran görüntüsü / UI görselini Metin+Kod ile AYNI 256-dim Matryoshka uzayına gömer.
-     * Vision modülü sonradan açılıp kapatıldığında metin indeksi yeniden kurulmaz.
      */
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
-        if (imageBytes.isEmpty() || !isReady(ModuleKind.VISION)) return@withContext null
+        val file = resolveVisionModelFile()
+        if (imageBytes.isEmpty() || file == null) return@withContext null
         if (runtime is LiteRtEmbeddingEngine) {
             if (!runtime.isEngineAvailable()) return@withContext null
             if (!hasEnoughMemoryFor(ModuleKind.VISION)) {
@@ -268,8 +565,6 @@ class OnDeviceEmbeddingManager(
                 )
                 return@withContext null
             }
-            val file = modelFile(ModuleKind.VISION)
-            if (!file.isFile || file.length() == 0L) return@withContext null
             val res = runCatching { runtime.embedImage(file, imageBytes, MATRYOSHKA_DIMS) }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
@@ -280,27 +575,27 @@ class OnDeviceEmbeddingManager(
             refreshState()
             return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
         }
-        embedWithAcceleratorFallback(ModuleKind.VISION) { accel, file ->
-            runtime.runImageEmbedding(file, accel, imageBytes, MATRYOSHKA_DIMS)
+        embedWithAcceleratorFallback(ModuleKind.VISION, file) { accel, model ->
+            runtime.runImageEmbedding(model, accel, imageBytes, MATRYOSHKA_DIMS)
         }
     }
 
     /**
-     * Settings ve Kokpit üzerinden tek dokunuşla çalışan canlı LiteRT / BM25 gecikme testi.
-     * Tüm ağır çıkarım işlemleri `Dispatchers.IO` (+ LiteRT tek-thread) üzerinde yürütülür.
+     * Settings ve Kokpit üzerinden tek dokunuşla çalışan canlı LiteRT-LM / BM25 gecikme testi.
+     * Tüm ağır çıkarım işlemleri `Dispatchers.IO` (+ LiteRT-LM tek-thread) üzerinde yürütülür.
      */
     suspend fun runLiveBenchmark(sampleImageBytes: ByteArray? = null): LiteRtEmbeddingEngine.BenchmarkResult =
         withContext(Dispatchers.IO) {
             benchmarking = true
             refreshState()
             try {
-                val textFile = modelFile(ModuleKind.TEXT_CODE).takeIf { textEnabled && it.isFile && it.length() > 0L }
-                val visionFile = modelFile(ModuleKind.VISION).takeIf { visionEnabled && it.isFile && it.length() > 0L }
+                val textFile = resolveTextModelFile()
+                val visionFile = resolveVisionModelFile()
                 val res = if (runtime is LiteRtEmbeddingEngine) {
                     runtime.benchmark(textFile, visionFile, sampleImageBytes)
                 } else {
                     val t0 = System.nanoTime()
-                    val tEmb = if (textFile != null) embedText("LiteRT benchmark probe") else null
+                    val tEmb = if (textFile != null) embedText("LiteRT-LM benchmark probe") else null
                     val textMs = if (textFile != null) {
                         ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     } else null
@@ -314,7 +609,7 @@ class OnDeviceEmbeddingManager(
                         totalLatencyMs = textMs ?: 1L,
                         textModelBytes = textFile?.length() ?: 0L,
                         visionModelBytes = visionFile?.length() ?: 0L,
-                        note = if (textFile == null) "270M Metin modeli indirilmedi" else "",
+                        note = if (textFile == null) "EmbeddingGemma 2 (.litertlm) modeli indirilmedi" else "",
                     )
                 }
                 activeAccel = res.activeAccelerator.legacyAccelerator
@@ -339,6 +634,7 @@ class OnDeviceEmbeddingManager(
 
     override fun close() {
         runCatching {
+            cancelUnifiedDownloadInternal(clearTransient = false)
             downloadJobs.values.forEach { it.cancel() }
             downloadJobs.clear()
         }
@@ -347,11 +643,9 @@ class OnDeviceEmbeddingManager(
         }
     }
 
-    /**
-     * Belirtilen hızlandırıcıyı öncelik sırasına göre dener; her çağrıda `runCatching` + RAM koruması uygular.
-     */
     private fun embedWithAcceleratorFallback(
         kind: ModuleKind,
+        file: File,
         invoke: (Accelerator, File) -> FloatArray?,
     ): EmbeddingResult? {
         if (!runtime.isEngineAvailable()) return null
@@ -359,7 +653,6 @@ class OnDeviceEmbeddingManager(
             updateModuleError(kind, "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi.")
             return null
         }
-        val file = modelFile(kind)
         if (!file.isFile || file.length() == 0L) return null
 
         for (accel in ACCELERATOR_PRIORITY) {
@@ -386,7 +679,135 @@ class OnDeviceEmbeddingManager(
         return freeMb >= minRequiredFreeMb
     }
 
-    private fun downloadModuleBlocking(kind: ModuleKind, url: String) {
+    private suspend fun downloadUnifiedBlocking(url: String) {
+        val fileName = deriveUnifiedFileName(url)
+        val finalFile = File(modelsDir, fileName)
+        val tmpFile = File(modelsDir, "$fileName.part")
+        runCatching { modelsDir.mkdirs() }
+
+        unifiedTransientState = UnifiedModelState(
+            status = DownloadStatus.DOWNLOADING,
+            fileName = fileName,
+            filePath = finalFile.absolutePath,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            activeAccelerator = activeAccel,
+            enabled = textEnabled,
+        )
+        refreshState()
+
+        val result = runCatching {
+            val req = Request.Builder().url(url).build()
+            val call = httpClient.newCall(req)
+            unifiedActiveCall = call
+            call.execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    error("HTTP ${resp.code}")
+                }
+                val body = resp.body ?: error("Boş yanıt gövdesi")
+                val totalBytes = body.contentLength().coerceAtLeast(0L)
+                if (tmpFile.exists()) tmpFile.delete()
+
+                val buffer = ByteArray(32 * 1024)
+                var written = 0L
+                var lastEmit = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile, false).use { out ->
+                        while (true) {
+                            if (unifiedCancelled || !currentCoroutineContext().isActive) {
+                                throw CancellationException("İndirme iptal edildi")
+                            }
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                            written += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 100L) {
+                                lastEmit = now
+                                unifiedTransientState = UnifiedModelState(
+                                    status = DownloadStatus.DOWNLOADING,
+                                    fileName = fileName,
+                                    filePath = finalFile.absolutePath,
+                                    downloadedBytes = written,
+                                    totalBytes = totalBytes,
+                                    activeAccelerator = activeAccel,
+                                    enabled = textEnabled,
+                                )
+                                refreshState()
+                            }
+                        }
+                    }
+                }
+
+                if (unifiedCancelled || !currentCoroutineContext().isActive) {
+                    throw CancellationException("İndirme iptal edildi")
+                }
+
+                if (written <= 0L) {
+                    tmpFile.delete()
+                    error("İndirilen model dosyası boş.")
+                }
+
+                removeOtherUnifiedModels(keepFileName = fileName)
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            }
+        }
+
+        unifiedActiveCall = null
+
+        if (result.isSuccess) {
+            resetEngineSessionsSafely()
+            activeAccel = Accelerator.NONE
+            unifiedTransientState = null
+            refreshState()
+            return
+        }
+
+        val err = result.exceptionOrNull()
+        runCatching { tmpFile.delete() }
+        if (err is CancellationException || unifiedCancelled) {
+            unifiedTransientState = null
+            refreshState()
+            return
+        }
+
+        unifiedTransientState = UnifiedModelState(
+            status = DownloadStatus.ERROR,
+            fileName = fileName,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            activeAccelerator = activeAccel,
+            enabled = textEnabled,
+            errorMessage = (err?.message ?: "İndirme hatası").take(180),
+        )
+        refreshState()
+    }
+
+    private fun removeOtherUnifiedModels(keepFileName: String) {
+        runCatching {
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(LITERTLM_EXT, ignoreCase = true) && f.name != keepFileName) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private fun cleanupPartFiles() {
+        runCatching {
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".litertlm.part", ignoreCase = true)) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadModuleBlocking(kind: ModuleKind, url: String) {
         val finalFile = modelFile(kind)
         val tmpFile = partFile(kind)
         runCatching { modelsDir.mkdirs() }
@@ -427,7 +848,7 @@ class OnDeviceEmbeddingManager(
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile, append).use { out ->
                         while (true) {
-                            if (pausedFlags[kind] == true || !scope.isActive) {
+                            if (pausedFlags[kind] == true || !currentCoroutineContext().isActive) {
                                 return@use
                             }
                             val read = input.read(buffer)
@@ -545,6 +966,28 @@ class OnDeviceEmbeddingManager(
                 enabled = enabled,
             )
         }
+
+        val unified = unifiedTransientState ?: run {
+            val file = activeUnifiedModelFile()
+            if (file != null) {
+                val len = file.length()
+                UnifiedModelState(
+                    status = DownloadStatus.READY,
+                    fileName = file.name,
+                    filePath = file.absolutePath,
+                    downloadedBytes = len,
+                    totalBytes = len,
+                    activeAccelerator = if (textEnabled) activeAccel else Accelerator.NONE,
+                    enabled = textEnabled,
+                )
+            } else {
+                UnifiedModelState(
+                    status = DownloadStatus.NOT_DOWNLOADED,
+                    enabled = textEnabled,
+                )
+            }
+        }
+
         return ManagerState(
             textModule = stateFor(ModuleKind.TEXT_CODE, textEnabled),
             visionModule = stateFor(ModuleKind.VISION, visionEnabled),
@@ -557,6 +1000,7 @@ class OnDeviceEmbeddingManager(
             lastVisionBenchmarkMs = lastVisionBenchmarkMs,
             isBenchmarking = benchmarking,
             benchmarkSummary = benchmarkSummary,
+            unifiedModel = unified,
         )
     }
 
@@ -565,16 +1009,82 @@ class OnDeviceEmbeddingManager(
         const val MAX_CONTEXT_CHARS = 8_000 * 4
         const val DEFAULT_MIN_FREE_MB = 32L
         const val MODELS_SUBDIR = "models/embeddinggemma2"
-        const val DEFAULT_TEXT_URL =
-            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite"
-        const val DEFAULT_VISION_URL =
-            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-170m-vision.tflite"
+        const val LITERTLM_EXT = ".litertlm"
+
+        const val DEFAULT_MT6993_URL =
+            "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm"
+        const val DEFAULT_LITE_TEXT_URL =
+            "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm"
+
+        const val DEFAULT_UNIFIED_FILE_NAME = "embeddinggemma-2-text-vision-440m_MediaTek_MT6993.litertlm"
+        const val LITE_TEXT_FILE_NAME = "embeddinggemma-2-text-270m.litertlm"
+
+        const val DEFAULT_TEXT_URL = DEFAULT_MT6993_URL
+        const val DEFAULT_VISION_URL = DEFAULT_MT6993_URL
+
+        private val LEGACY_BROKEN_URLS = setOf(
+            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite",
+            "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-170m-vision.tflite",
+        )
+
+        private val UNSUPPORTED_LOCAL_EXTENSIONS = setOf("gguf", "txt", "json", "md", "zip", "apk", "pdf")
 
         val ACCELERATOR_PRIORITY = listOf(
             Accelerator.NPU,
             Accelerator.GPU,
             Accelerator.CPU,
         )
+
+        /** Hatalı eski `.tflite` linklerini veya boş değerleri otomatik resmi MT6993 `.litertlm` linkine geçirir. */
+        fun resolveModelUrl(rawUrl: String): String {
+            val clean = rawUrl.trim()
+            if (clean.isBlank() || clean in LEGACY_BROKEN_URLS) {
+                return DEFAULT_MT6993_URL
+            }
+            return clean
+        }
+
+        fun isValidHttpUrl(url: String): Boolean {
+            val clean = url.trim()
+            return (clean.startsWith("https://", ignoreCase = true) ||
+                clean.startsWith("http://", ignoreCase = true)) &&
+                clean.substringAfter("://", "").substringBefore('/').isNotBlank()
+        }
+
+        fun deriveUnifiedFileName(url: String): String {
+            val pathPart = url.trim().substringBefore('?').substringBefore('#')
+            val rawSeg = pathPart.substringAfterLast('/', "").trim()
+            if (rawSeg.isBlank()) return DEFAULT_UNIFIED_FILE_NAME
+            val clean = rawSeg.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            return if (clean.endsWith(LITERTLM_EXT, ignoreCase = true)) {
+                clean
+            } else {
+                "$clean$LITERTLM_EXT"
+            }
+        }
+
+        internal fun validateLocalModelName(displayName: String?): String? {
+            val clean = displayName?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            val ext = clean.substringAfterLast('.', "").lowercase()
+            if (ext in UNSUPPORTED_LOCAL_EXTENSIONS) {
+                return "Desteklenmeyen dosya türü (.$ext). Lütfen .litertlm paketi seçin."
+            }
+            return null
+        }
+
+        internal fun sanitizeImportedFileName(displayName: String?): String {
+            val raw = displayName?.trim()?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
+            val clean = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('_', '.')
+            if (clean.isBlank()) return "imported-$DEFAULT_UNIFIED_FILE_NAME"
+            return if (clean.endsWith(LITERTLM_EXT, ignoreCase = true)) {
+                clean
+            } else {
+                val stem = clean.substringBeforeLast('.', clean).ifBlank { "embeddinggemma-2" }
+                "$stem$LITERTLM_EXT"
+            }
+        }
 
         fun defaultDir(filesDir: File): File = File(filesDir, MODELS_SUBDIR)
 
