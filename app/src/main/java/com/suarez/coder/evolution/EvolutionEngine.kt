@@ -33,7 +33,12 @@ class EvolutionEngine(
     val trajectoryRecorder: DeterministicTrajectoryRecorder =
         DeterministicTrajectoryRecorder(File(context.filesDir, "trajectories.jsonl"))
     val synthesizer: ToolAndSkillSynthesizer = ToolAndSkillSynthesizer(ToolAndSkillSynthesizer.defaultFile(store.dir))
-    val researchBridge: ResearchToEvolutionBridge = ResearchToEvolutionBridge(ResearchToEvolutionBridge.defaultFile(store.dir))
+    val semanticHub: com.suarez.coder.memory.SemanticMemoryHub =
+        com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(context)
+    val researchBridge: ResearchToEvolutionBridge = ResearchToEvolutionBridge(
+        queueFile = ResearchToEvolutionBridge.defaultFile(store.dir),
+        semanticHub = semanticHub,
+    )
     val mapElitesArchive: MapElitesEvolutionArchive =
         MapElitesEvolutionArchive(MapElitesEvolutionArchive.defaultFile(store.dir))
     val memoryConsolidator: com.suarez.coder.memory.MemoryConsolidator =
@@ -214,6 +219,23 @@ class EvolutionEngine(
             crossover?.evaluation?.takeIf { crossover.promoted }?.let { add(it) }
         }
         for (winner in allParetoWinners) {
+            val (isUniqueEvo, dedupVerdict) = runCatching {
+                semanticHub.recordUniqueProposal(
+                    repoKey = repo,
+                    kind = com.suarez.coder.memory.SemanticMemoryHub.RecordKind.EVOLUTION_PROPOSAL,
+                    id = winner.candidateId,
+                    title = winner.title,
+                    summary = "${winner.diffSummary} · ${winner.reason}",
+                    sourceTag = winner.branchName,
+                )
+            }.getOrDefault(true to com.suarez.coder.memory.SemanticMemoryHub.DedupVerdict(false, 0.0))
+            if (!isUniqueEvo) {
+                store.addLog(
+                    EvoTier.MEMORY,
+                    "Evrim Tekilleştirme (≥0.90): '${winner.title}' elendi (${dedupVerdict.reason}).",
+                )
+                continue
+            }
             val rrsiReport = heldOutEvaluator.evaluate(
                 candidateId = winner.candidateId,
                 suite = goldenSuite,

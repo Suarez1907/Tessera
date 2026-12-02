@@ -155,9 +155,19 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                     }
                 }
             }
+            val recoveryText = if (recovery.ledger.size > 0) "\n\n" + recovery.report() else ""
+            if (recoveryText.isNotBlank()) {
+                runCatching {
+                    com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub().archiveAutoRecoveryReport(
+                        repoKey = plan.repo,
+                        report = recoveryText,
+                        relatedFiles = plan.tasks.flatMap { it.files.map { f -> f.path } }.distinct(),
+                    )
+                }
+            }
             history += ChatMessage.Assistant("✅ Çoklu ajan planı tamamlandı: ${plan.tasks.size} alt görev, ${plan.reviewRound} düzeltme turu.\n\n" +
                 plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" } +
-                (if (recovery.ledger.size > 0) "\n\n" + recovery.report() else ""), model = "coder")
+                recoveryText, model = "coder")
             return save(plan.copy(state = PlanState.DONE, note = null), ui)
         }
     }

@@ -82,6 +82,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val settings = Settings(app)
     val embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
         setUnifiedEnabled(settings.embeddingGemmaEnabled)
+        setVisionTowerEnabled(settings.embeddingGemmaVisionTowerEnabled)
+        setTargetDimension(settings.embeddingGemmaTargetDim)
     }
     /** Agent of the chat on screen. A chat that keeps running in the background keeps its own agent. */
     var agent = Agent(settings, app.filesDir)
@@ -397,6 +399,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         com.suarez.coder.memory.MemoryRuntime.attachVpsBridge(vpsBridge)
         a.multimodalMemory = com.suarez.coder.memory.MemoryRuntime.multimodal(getApplication())
         a.semanticDecisionCache = com.suarez.coder.memory.MemoryRuntime.semanticDecisionCache(getApplication())
+        a.hybridCodeRetriever = com.suarez.coder.memory.MemoryRuntime.codeRetriever(getApplication())
+        a.semanticRouter = com.suarez.coder.memory.MemoryRuntime.semanticRouter(getApplication())
+        a.visionEmbedder = com.suarez.coder.memory.MemoryRuntime.visionEmbedder(getApplication())
+        a.semanticMemoryHub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(getApplication())
         a.lessonsFor = { repo -> if (settings.evoEnabled && settings.evoMemory) evoStore.lessons(repo) else null }
         a.context.ruleStore = evoStore.scopedRules
         a.context.rulesEnabled = { settings.evoEnabled && settings.evoMemory }
@@ -1106,6 +1112,125 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
+    var hybridSearchTestResult by mutableStateOf("")
+        private set
+
+    var hybridSearchTesting by mutableStateOf(false)
+        private set
+
+    data class OnDeviceIntelligenceTelemetry(
+        val activeModelLabel: String,
+        val targetDim: Int,
+        val indexedFilesCount: Int,
+        val indexedChunksCount: Int,
+        val offlineDecisionCount: Int,
+        val offlinePrCount: Int,
+        val offlineRecoveryCount: Int,
+        val deduplicatedProposalsCount: Int,
+        val visionTowerReady: Boolean,
+        val visionTowerFileName: String,
+        val visionTowerBytes: Long,
+        val signatureKey: String,
+    )
+
+    fun setEmbeddingTargetDim(dim: Int) {
+        val normalized = com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(dim)
+        settings.embeddingGemmaTargetDim = normalized
+        embeddingManager.setTargetDimension(normalized)
+        refreshSettings()
+    }
+
+    fun downloadVisionTower(url: String = settings.embeddingGemmaVisionOnnxUrl) {
+        val resolved = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveVisionUrl(url)
+        settings.embeddingGemmaVisionOnnxUrl = resolved
+        embeddingManager.startVisionTowerDownload(resolved)
+    }
+
+    fun cancelVisionTowerDownload() {
+        embeddingManager.cancelVisionTowerDownload()
+    }
+
+    fun deleteVisionTower() {
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddingManager.deleteVisionTower()
+            refreshSettings()
+        }
+    }
+
+    fun setVisionTowerEnabled(enabled: Boolean) {
+        settings.embeddingGemmaVisionTowerEnabled = enabled
+        embeddingManager.setVisionTowerEnabled(enabled)
+        refreshSettings()
+    }
+
+    fun onDeviceIntelligenceTelemetry(): OnDeviceIntelligenceTelemetry {
+        val app = getApplication<Application>()
+        val embState = embeddingManager.state.value
+        val repo = settings.contextRepo.ifBlank { settings.defaultRepo }
+        val codeStats = runCatching {
+            com.suarez.coder.memory.MemoryRuntime.codeRetriever(app).stats(repo.ifBlank { null })
+        }.getOrNull()
+        val hubStats = runCatching {
+            com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(app).stats()
+        }.getOrNull()
+        return OnDeviceIntelligenceTelemetry(
+            activeModelLabel = embState.unifiedModel.fileName.ifBlank { "Model seçilmedi (BM25/VPS)" },
+            targetDim = embState.targetVectorDim,
+            indexedFilesCount = codeStats?.totalIndexedFiles ?: 0,
+            indexedChunksCount = codeStats?.totalChunks ?: 0,
+            offlineDecisionCount = hubStats?.decisionCount ?: 0,
+            offlinePrCount = hubStats?.prCount ?: 0,
+            offlineRecoveryCount = hubStats?.recoveryCount ?: 0,
+            deduplicatedProposalsCount = hubStats?.deduplicatedCount ?: 0,
+            visionTowerReady = embState.visionTower.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY && embState.visionTower.enabled,
+            visionTowerFileName = embState.visionTower.fileName.ifBlank { "vision_encoder_q4.onnx" },
+            visionTowerBytes = embState.visionTower.downloadedBytes,
+            signatureKey = embState.indexSignatureKey,
+        )
+    }
+
+    /** Aktif repo kaynaklarını veya yerleşik prob dosyalarını BM25 + ONNX RRF (k=60) ile sınar. */
+    fun runHybridSearchDiagnostic(query: String = "5G soket koptu Http.kt pingInterval") {
+        if (hybridSearchTesting) return
+        hybridSearchTesting = true
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val retriever = com.suarez.coder.memory.MemoryRuntime.codeRetriever(app)
+                val repo = settings.contextRepo.ifBlank { settings.defaultRepo }.ifBlank { "local/probe" }
+                val graphSources = agent.tools.dependencyGraph.sources()
+                val files = if (graphSources.isNotEmpty()) {
+                    graphSources.entries.take(40).map { (path, content) ->
+                        com.suarez.coder.context.HybridCodeRetriever.CodeFile(path, content)
+                    }
+                } else {
+                    listOf(
+                        com.suarez.coder.context.HybridCodeRetriever.CodeFile(
+                            path = "app/src/main/java/com/suarez/coder/llm/Http.kt",
+                            content = "object Http { val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).retryOnConnectionFailure(true).build() }",
+                        ),
+                        com.suarez.coder.context.HybridCodeRetriever.CodeFile(
+                            path = "app/src/main/java/com/suarez/coder/memory/OnnxEmbeddingEngine.kt",
+                            content = "class OnnxEmbeddingEngine { suspend fun embedText() {} fun normalizeL2() {} }",
+                        ),
+                        com.suarez.coder.context.HybridCodeRetriever.CodeFile(
+                            path = "app/src/main/java/com/suarez/coder/ui/OnDeviceNpuScreen.kt",
+                            content = "@Composable fun OnDeviceNpuScreen() { Text(\"Cihaz-İçi NPU\") }",
+                        ),
+                    )
+                }
+                val idxStats = retriever.indexFilesIncremental(repo, files, pruneMissing = false)
+                val res = retriever.retrieveTopCodeMap(repo, query, topK = 8)
+                val topPaths = res.hits.take(3).joinToString(" · ") {
+                    "${it.path.substringAfterLast('/')} (${it.signals.joinToString("+")})"
+                }
+                "${res.backendUsed} · ${res.latencyMs}ms · ${idxStats.totalIndexedFiles} dosya (${idxStats.skippedUnchangedFiles} önbellekten) → Top: $topPaths"
+            }
+            hybridSearchTestResult = summary
+            hybridSearchTesting = false
+        }
+    }
+
     /** Ayarlar ve Kokpit üzerinden tek dokunuşla ONNX (NNAPI / CPU / BM25) kosinüs benchmark çalıştırır. */
     fun benchmarkEmbeddings(
         onResult: ((com.suarez.coder.memory.OnnxEmbeddingEngine.BenchmarkResult) -> Unit)? = null,
@@ -1813,7 +1938,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         .mapNotNull { it.args.optString("path").takeIf { p -> p.isNotBlank() } }
                         .distinct()
                         .take(4)
-                    com.suarez.coder.memory.SessionMemoryCrystallizer(com.suarez.coder.memory.MemoryRuntime.store(getApplication())).crystallize(
+                    val crystallized = com.suarez.coder.memory.SessionMemoryCrystallizer(com.suarez.coder.memory.MemoryRuntime.store(getApplication())).crystallize(
                         com.suarez.coder.memory.SessionMemoryCrystallizer.Session(
                             sessionId = sid,
                             repoKey = trace.repo,
@@ -1824,6 +1949,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             succeeded = trace.success,
                         ),
                     )
+                    if (crystallized.isNotEmpty()) {
+                        val hub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(getApplication())
+                        crystallized.filter { it.kind == com.suarez.coder.memory.MemoryKind.ARCHITECTURAL_DECISION }.forEach { entry ->
+                            hub.archiveArchitecturalDecision(
+                                repoKey = trace.repo,
+                                title = entry.title,
+                                summary = entry.summary,
+                                relatedFiles = entry.relatedFiles,
+                                id = entry.id,
+                            )
+                        }
+                    }
                 }
             }
             lastTraceId = trace.id

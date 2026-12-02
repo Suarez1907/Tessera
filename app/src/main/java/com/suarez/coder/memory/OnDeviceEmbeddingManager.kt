@@ -23,6 +23,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.sqrt
 
 /**
@@ -79,7 +80,7 @@ class OnDeviceEmbeddingManager(
         EMBEDDING_GEMMA_2(
             id = "embeddinggemma_2",
             title = "Amiral Gemisi (EmbeddingGemma 2 ONNX INT8 · ~300 MB)",
-            subtitle = "8K bağlam · 256-dim Matryoshka · onnx-community",
+            subtitle = "8K bağlam · 768-dim tam kalite (opsiyonel 256-dim) · onnx-community",
             defaultUrl = DEFAULT_GEMMA2_ONNX_URL,
             defaultFileName = GEMMA2_FILE_NAME,
             tokenizerUrl = DEFAULT_GEMMA2_TOKENIZER_URL,
@@ -164,11 +165,37 @@ class OnDeviceEmbeddingManager(
             else if (status == DownloadStatus.READY) 1f else 0f
     }
 
+    data class IndexSignature(
+        val modelId: String,
+        val dimension: Int,
+    ) {
+        val key: String get() = "$modelId:$dimension"
+    }
+
+    data class VisionTowerState(
+        val status: DownloadStatus = DownloadStatus.NOT_DOWNLOADED,
+        val fileName: String = "",
+        val filePath: String = "",
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
+        val activeAccelerator: Accelerator = Accelerator.NONE,
+        val enabled: Boolean = true,
+        val errorMessage: String? = null,
+        val activeFileLabel: String = "",
+    ) {
+        val progress: Float
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            else if (status == DownloadStatus.READY) 1f else 0f
+
+        val progressPercent: Int
+            get() = (progress * 100f).toInt().coerceIn(0, 100)
+    }
+
     data class ManagerState(
         val textModule: ModuleState,
         val visionModule: ModuleState,
         val activeAccelerator: Accelerator = Accelerator.NONE,
-        val vectorDim: Int = MATRYOSHKA_DIMS,
+        val vectorDim: Int = DEFAULT_TARGET_DIMS,
         val modelDirPath: String = "",
         val hardwareCapabilities: Set<OnnxEmbeddingEngine.ActiveAccelerator> = emptySet(),
         val lastBenchmarkMs: Long? = null,
@@ -179,6 +206,9 @@ class OnDeviceEmbeddingManager(
         val unifiedModel: UnifiedModelState = UnifiedModelState(),
         val lastErrorDiagnostics: String = "",
         val lastCosineSimilarity: Double? = null,
+        val targetVectorDim: Int = DEFAULT_TARGET_DIMS,
+        val visionTower: VisionTowerState = VisionTowerState(),
+        val indexSignatureKey: String = "",
     ) {
         val activeBadgeLabel: String
             get() = OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel
@@ -191,7 +221,7 @@ class OnDeviceEmbeddingManager(
     data class EmbeddingResult(
         val vector: FloatArray,
         val accelerator: Accelerator,
-        val dim: Int = MATRYOSHKA_DIMS,
+        val dim: Int = DEFAULT_TARGET_DIMS,
     )
 
     interface LiteRtEmbeddingRuntime {
@@ -208,16 +238,25 @@ class OnDeviceEmbeddingManager(
 
     private val downloadJobs = ConcurrentHashMap<ModuleKind, Job>()
     private val pausedFlags = ConcurrentHashMap<ModuleKind, Boolean>()
+    private val signatureListeners = CopyOnWriteArrayList<(IndexSignature) -> Unit>()
 
     @Volatile private var unifiedDownloadJob: Job? = null
     @Volatile private var unifiedActiveCall: Call? = null
     @Volatile private var unifiedCancelled: Boolean = false
     @Volatile private var unifiedTransientState: UnifiedModelState? = null
 
+    @Volatile private var visionTowerDownloadJob: Job? = null
+    @Volatile private var visionTowerActiveCall: Call? = null
+    @Volatile private var visionTowerCancelled: Boolean = false
+    @Volatile private var visionTowerTransientState: VisionTowerState? = null
+    @Volatile private var attachedVisionDelegate: VisionEmbeddingDelegate? = null
+    @Volatile private var attachedVisionResetCallback: (() -> Unit)? = null
+
     @Volatile private var textEnabled: Boolean = true
     @Volatile private var visionEnabled: Boolean = true
     @Volatile private var activeAccel: Accelerator = Accelerator.NONE
-    @Volatile private var activeVectorDim: Int = MATRYOSHKA_DIMS
+    @Volatile private var targetVectorDim: Int = DEFAULT_TARGET_DIMS
+    @Volatile private var activeVectorDim: Int = DEFAULT_TARGET_DIMS
     @Volatile private var hwCapabilities: Set<OnnxEmbeddingEngine.ActiveAccelerator> = emptySet()
     @Volatile private var lastBenchmarkMs: Long? = null
     @Volatile private var lastTextBenchmarkMs: Long? = null
@@ -261,11 +300,70 @@ class OnDeviceEmbeddingManager(
 
     fun resolveVisionModelFile(): File? {
         if (!visionEnabled) return null
+        return activeVisionTowerFile()
+    }
+
+    fun visionDir(): File = File(modelsDir, VISION_SUBDIR)
+
+    fun activeVisionTowerFile(): File? {
+        val vDir = visionDir()
+        if (vDir.isDirectory) {
+            val found = vDir.listFiles { f ->
+                f.isFile && f.name.endsWith(ONNX_EXT, ignoreCase = true) && f.length() > 0L
+            }?.maxByOrNull { it.lastModified() }
+            if (found != null) return found
+        }
         return modelFile(ModuleKind.VISION).takeIf { it.isFile && it.length() > 0L }
+    }
+
+    fun isVisionTowerReady(): Boolean = visionEnabled && activeVisionTowerFile() != null
+
+    fun setTargetDimension(dim: Int) {
+        val normalized = normalizeTargetDimension(dim)
+        val changed = targetVectorDim != normalized
+        targetVectorDim = normalized
+        activeVectorDim = normalized
+        if (changed) {
+            notifySignatureChanged()
+        }
+        refreshState()
+    }
+
+    fun targetDimension(): Int = targetVectorDim
+
+    fun currentIndexSignature(): IndexSignature {
+        val file = activeUnifiedModelFile() ?: modelFile(ModuleKind.TEXT_CODE).takeIf { it.isFile && it.length() > 0L }
+        val modelId = if (file != null) "${file.name}:${file.length()}" else "none"
+        return IndexSignature(modelId = modelId, dimension = targetVectorDim)
+    }
+
+    fun registerSignatureChangeListener(listener: (IndexSignature) -> Unit) {
+        if (listener !in signatureListeners) {
+            signatureListeners += listener
+        }
+    }
+
+    fun interface VisionEmbeddingDelegate {
+        suspend fun embedImage(imageBytes: ByteArray, targetDim: Int): EmbeddingResult?
+    }
+
+    fun attachVisionEmbedder(delegate: VisionEmbeddingDelegate?) {
+        attachedVisionDelegate = delegate
+    }
+
+    private fun notifySignatureChanged() {
+        val sig = currentIndexSignature()
+        signatureListeners.forEach { listener ->
+            runCatching { listener(sig) }
+        }
     }
 
     fun setUnifiedEnabled(enabled: Boolean) {
         textEnabled = enabled
+        refreshState()
+    }
+
+    fun setVisionTowerEnabled(enabled: Boolean) {
         visionEnabled = enabled
         refreshState()
     }
@@ -287,6 +385,79 @@ class OnDeviceEmbeddingManager(
 
     fun refreshState() {
         _state.value = buildSnapshot()
+    }
+
+    /** İndirilebilir EmbeddingGemma 2 Vision Tower (`vision_encoder_q4.onnx` + `.onnx_data`) başlatır. */
+    fun startVisionTowerDownload(url: String = DEFAULT_GEMMA2_VISION_ONNX_URL) {
+        val cleanUrl = resolveVisionUrl(url)
+        if (!isValidHttpUrl(cleanUrl)) {
+            visionTowerTransientState = VisionTowerState(
+                status = DownloadStatus.ERROR,
+                fileName = deriveVisionFileName(cleanUrl),
+                enabled = visionEnabled,
+                errorMessage = "Geçersiz Vision Tower URL'si (http/https gerekli).",
+            )
+            refreshState()
+            return
+        }
+        cancelVisionTowerDownloadInternal(clearTransient = false)
+        visionTowerCancelled = false
+        val job = scope.launch(Dispatchers.IO) {
+            downloadVisionTowerBlocking(cleanUrl)
+        }
+        visionTowerDownloadJob = job
+    }
+
+    suspend fun downloadVisionTowerNow(url: String = DEFAULT_GEMMA2_VISION_ONNX_URL): VisionTowerState =
+        withContext(Dispatchers.IO) {
+            val cleanUrl = resolveVisionUrl(url)
+            if (!isValidHttpUrl(cleanUrl)) {
+                val err = VisionTowerState(
+                    status = DownloadStatus.ERROR,
+                    fileName = deriveVisionFileName(cleanUrl),
+                    enabled = visionEnabled,
+                    errorMessage = "Geçersiz Vision Tower URL'si (http/https gerekli).",
+                )
+                visionTowerTransientState = err
+                refreshState()
+                return@withContext err
+            }
+            cancelVisionTowerDownloadInternal(clearTransient = false)
+            visionTowerCancelled = false
+            downloadVisionTowerBlocking(cleanUrl)
+            _state.value.visionTower
+        }
+
+    fun cancelVisionTowerDownload() {
+        cancelVisionTowerDownloadInternal(clearTransient = true)
+        refreshState()
+    }
+
+    private fun cancelVisionTowerDownloadInternal(clearTransient: Boolean) {
+        visionTowerCancelled = true
+        runCatching { visionTowerActiveCall?.cancel() }
+        visionTowerActiveCall = null
+        visionTowerDownloadJob?.cancel()
+        visionTowerDownloadJob = null
+        runCatching {
+            visionDir().listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part", ignoreCase = true)) f.delete()
+            }
+        }
+        if (clearTransient) {
+            visionTowerTransientState = null
+        }
+    }
+
+    fun deleteVisionTower() {
+        cancelVisionTowerDownloadInternal(clearTransient = true)
+        runCatching {
+            visionDir().listFiles()?.forEach { f -> if (f.isFile) f.delete() }
+            modelFile(ModuleKind.VISION).takeIf { it.exists() }?.delete()
+            partFile(ModuleKind.VISION).takeIf { it.exists() }?.delete()
+        }
+        attachedVisionResetCallback?.invoke()
+        refreshState()
     }
 
     /** Seçilen ONNX modelini (+ gerekiyorsa `.onnx_data` ve `tokenizer.json`/`vocab.txt`) indirir. */
@@ -358,6 +529,7 @@ class OnDeviceEmbeddingManager(
         activeAccel = Accelerator.NONE
         lastErrorDiagnostics = ""
         lastCosineSimilarity = null
+        notifySignatureChanged()
         refreshState()
     }
 
@@ -489,9 +661,14 @@ class OnDeviceEmbeddingManager(
             activeAccel = Accelerator.NONE
             lastErrorDiagnostics = ""
             unifiedTransientState = null
+            notifySignatureChanged()
             refreshState()
             true
         }
+
+    fun registerVisionResetCallback(cb: () -> Unit) {
+        attachedVisionResetCallback = cb
+    }
 
     private suspend fun resetEngineSessionsSafely() {
         val engine = runtime as? OnnxEmbeddingEngine ?: return
@@ -563,11 +740,13 @@ class OnDeviceEmbeddingManager(
     suspend fun embedText(
         text: String,
         role: OnnxEmbeddingEngine.EmbeddingRole = OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+        documentTitle: String? = null,
     ): EmbeddingResult? = withContext(Dispatchers.IO) {
         val clean = text.trim()
         val file = resolveTextModelFile()
         if (clean.isEmpty() || file == null) return@withContext null
         val clipped = clean.take(MAX_CONTEXT_CHARS)
+        val desiredDim = targetVectorDim
         if (runtime is OnnxEmbeddingEngine) {
             if (!runtime.isEngineAvailable()) return@withContext null
             if (!hasEnoughMemoryFor(ModuleKind.TEXT_CODE)) {
@@ -576,7 +755,15 @@ class OnDeviceEmbeddingManager(
                 updateModuleError(ModuleKind.TEXT_CODE, msg)
                 return@withContext null
             }
-            val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS, role) }
+            val res = runCatching {
+                runtime.embedText(
+                    modelFile = file,
+                    text = clipped,
+                    targetDim = desiredDim,
+                    role = role,
+                    documentTitle = documentTitle,
+                )
+            }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
                     lastErrorDiagnostics = OnnxEmbeddingEngine.formatThrowable(err)
@@ -596,22 +783,25 @@ class OnDeviceEmbeddingManager(
             return@withContext EmbeddingResult(res.first, accel, res.first.size)
         }
         embedWithAcceleratorFallback(ModuleKind.TEXT_CODE, file) { accel, model ->
-            runtime.runTextEmbedding(model, accel, clipped, MATRYOSHKA_DIMS)
+            runtime.runTextEmbedding(model, accel, clipped, desiredDim)
         }
     }
 
     suspend fun embedQuery(text: String): EmbeddingResult? =
         embedText(text, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
 
-    suspend fun embedDocument(text: String): EmbeddingResult? =
-        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
+    suspend fun embedDocument(text: String, title: String? = null): EmbeddingResult? =
+        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = title)
 
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
         val file = resolveVisionModelFile()
         if (imageBytes.isEmpty() || file == null) return@withContext null
+        attachedVisionDelegate?.let { delegate ->
+            return@withContext runCatching { delegate.embedImage(imageBytes, targetVectorDim) }.getOrNull()
+        }
         if (runtime is OnnxEmbeddingEngine) return@withContext null
         embedWithAcceleratorFallback(ModuleKind.VISION, file) { accel, model ->
-            runtime.runImageEmbedding(model, accel, imageBytes, MATRYOSHKA_DIMS)
+            runtime.runImageEmbedding(model, accel, imageBytes, targetVectorDim)
         }
     }
 
@@ -626,15 +816,20 @@ class OnDeviceEmbeddingManager(
         refreshState()
         try {
             val modelFile = resolveTextModelFile()
+            val desiredDim = targetVectorDim
             val res = if (runtime is OnnxEmbeddingEngine) {
-                runtime.benchmark(modelFile, queryA, queryB)
+                runtime.benchmark(modelFile, queryA, queryB, desiredDim)
             } else {
                 val t0 = System.nanoTime()
                 val embA = if (modelFile != null) {
                     embedText(queryA, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
                 } else null
                 val embB = if (embA != null) {
-                    embedText(queryB, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
+                    embedText(
+                        queryB,
+                        OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                        documentTitle = if (queryB == OnnxEmbeddingEngine.DEFAULT_PROBE_QUERY_B) "Http.kt" else null,
+                    )
                 } else null
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val active = OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
@@ -646,7 +841,7 @@ class OnDeviceEmbeddingManager(
                     textLatencyMs = if (embA != null) elapsedMs else null,
                     totalLatencyMs = elapsedMs,
                     textModelBytes = modelFile?.length() ?: 0L,
-                    vectorDim = embA?.dim ?: MATRYOSHKA_DIMS,
+                    vectorDim = embA?.dim ?: desiredDim,
                     note = when {
                         modelFile == null -> "ONNX modeli (.onnx) indirilmedi"
                         cos != null -> String.format(
@@ -688,6 +883,7 @@ class OnDeviceEmbeddingManager(
     override fun close() {
         runCatching {
             cancelUnifiedDownloadInternal(clearTransient = false)
+            cancelVisionTowerDownloadInternal(clearTransient = false)
             downloadJobs.values.forEach { it.cancel() }
             downloadJobs.clear()
         }
@@ -716,7 +912,12 @@ class OnDeviceEmbeddingManager(
             }.getOrNull()
 
             if (res != null && res.isNotEmpty()) {
-                val normalized = normalizeMatryoshka(res, res.size.coerceAtLeast(MATRYOSHKA_DIMS))
+                val outDim = if (res.size >= NATIVE_DIMS && targetVectorDim in 1 until res.size) {
+                    targetVectorDim
+                } else {
+                    res.size
+                }
+                val normalized = normalizeMatryoshka(res, outDim)
                 activeAccel = accel
                 activeVectorDim = normalized.size
                 refreshState()
@@ -839,6 +1040,7 @@ class OnDeviceEmbeddingManager(
             activeAccel = Accelerator.NONE
             lastErrorDiagnostics = ""
             unifiedTransientState = null
+            notifySignatureChanged()
             refreshState()
             return
         }
@@ -860,6 +1062,136 @@ class OnDeviceEmbeddingManager(
             activeAccelerator = activeAccel,
             enabled = textEnabled,
             errorMessage = (err?.message ?: "İndirme hatası").take(180),
+        )
+        refreshState()
+    }
+
+    private suspend fun downloadVisionTowerBlocking(modelUrl: String) {
+        val modelFileName = deriveVisionFileName(modelUrl)
+        val assets = buildVisionAssetList(modelUrl, modelFileName)
+        val dir = visionDir()
+        runCatching { dir.mkdirs() }
+
+        visionTowerTransientState = VisionTowerState(
+            status = DownloadStatus.DOWNLOADING,
+            fileName = modelFileName,
+            filePath = File(dir, modelFileName).absolutePath,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            activeAccelerator = activeAccel,
+            enabled = visionEnabled,
+            activeFileLabel = modelFileName,
+        )
+        refreshState()
+
+        val tempFiles = ArrayList<Pair<File, File>>(assets.size)
+        var completedBytesBefore = 0L
+
+        val result = runCatching {
+            for (asset in assets) {
+                val finalFile = File(dir, asset.targetFileName)
+                val tmpFile = File(dir, "${asset.targetFileName}.part")
+                val call = httpClient.newCall(Request.Builder().url(asset.url).build())
+                visionTowerActiveCall = call
+                val ok = call.execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        if (!asset.required && resp.code == 404) return@use false
+                        error("${asset.targetFileName}: HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: error("${asset.targetFileName}: Boş yanıt gövdesi")
+                    val contentLen = body.contentLength().coerceAtLeast(0L)
+                    if (tmpFile.exists()) tmpFile.delete()
+
+                    val buffer = ByteArray(32 * 1024)
+                    var written = 0L
+                    var lastEmit = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile, false).use { out ->
+                            while (true) {
+                                if (visionTowerCancelled || !currentCoroutineContext().isActive) {
+                                    throw CancellationException("Vision Tower indirmesi iptal edildi")
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                out.write(buffer, 0, read)
+                                written += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit >= 100L) {
+                                    lastEmit = now
+                                    visionTowerTransientState = VisionTowerState(
+                                        status = DownloadStatus.DOWNLOADING,
+                                        fileName = modelFileName,
+                                        filePath = File(dir, modelFileName).absolutePath,
+                                        downloadedBytes = completedBytesBefore + written,
+                                        totalBytes = if (contentLen > 0L) completedBytesBefore + contentLen else 0L,
+                                        activeAccelerator = activeAccel,
+                                        enabled = visionEnabled,
+                                        activeFileLabel = asset.targetFileName,
+                                    )
+                                    refreshState()
+                                }
+                            }
+                        }
+                    }
+                    if (written <= 0L) {
+                        tmpFile.delete()
+                        if (!asset.required) return@use false
+                        error("${asset.targetFileName}: Boş dosya indirildi.")
+                    }
+                    completedBytesBefore += written
+                    tempFiles += (tmpFile to finalFile)
+                    true
+                }
+                if (!ok && asset.required) {
+                    error("${asset.targetFileName} indirilemedi.")
+                }
+            }
+
+            if (visionTowerCancelled || !currentCoroutineContext().isActive) {
+                throw CancellationException("Vision Tower indirmesi iptal edildi")
+            }
+
+            for ((tmp, final) in tempFiles) {
+                if (final.exists()) final.delete()
+                if (!tmp.renameTo(final)) {
+                    tmp.copyTo(final, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            val keepNames = tempFiles.mapTo(HashSet()) { it.second.name }
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name !in keepNames) f.delete()
+            }
+        }
+
+        visionTowerActiveCall = null
+
+        if (result.isSuccess) {
+            attachedVisionResetCallback?.invoke()
+            visionTowerTransientState = null
+            refreshState()
+            return
+        }
+
+        val err = result.exceptionOrNull()
+        tempFiles.forEach { (tmp, _) -> runCatching { tmp.delete() } }
+        runCatching {
+            dir.listFiles()?.forEach { f -> if (f.isFile && f.name.endsWith(".part", true)) f.delete() }
+        }
+        if (err is CancellationException || visionTowerCancelled) {
+            visionTowerTransientState = null
+            refreshState()
+            return
+        }
+
+        visionTowerTransientState = VisionTowerState(
+            status = DownloadStatus.ERROR,
+            fileName = modelFileName,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            activeAccelerator = activeAccel,
+            enabled = visionEnabled,
+            errorMessage = (err?.message ?: "Vision Tower indirme hatası").take(180),
         )
         refreshState()
     }
@@ -1110,6 +1442,27 @@ class OnDeviceEmbeddingManager(
             }
         }
 
+        val visionTower = visionTowerTransientState ?: run {
+            val vFile = activeVisionTowerFile()
+            if (vFile != null) {
+                val vBytes = computeTotalVisionBytes().coerceAtLeast(vFile.length())
+                VisionTowerState(
+                    status = DownloadStatus.READY,
+                    fileName = vFile.name,
+                    filePath = vFile.absolutePath,
+                    downloadedBytes = vBytes,
+                    totalBytes = vBytes,
+                    activeAccelerator = if (visionEnabled) activeAccel else Accelerator.NONE,
+                    enabled = visionEnabled,
+                )
+            } else {
+                VisionTowerState(
+                    status = DownloadStatus.NOT_DOWNLOADED,
+                    enabled = visionEnabled,
+                )
+            }
+        }
+
         return ManagerState(
             textModule = stateFor(ModuleKind.TEXT_CODE, textEnabled),
             visionModule = stateFor(ModuleKind.VISION, visionEnabled),
@@ -1125,14 +1478,26 @@ class OnDeviceEmbeddingManager(
             unifiedModel = unified,
             lastErrorDiagnostics = lastErrorDiagnostics,
             lastCosineSimilarity = lastCosineSimilarity,
+            targetVectorDim = targetVectorDim,
+            visionTower = visionTower,
+            indexSignatureKey = currentIndexSignature().key,
         )
+    }
+
+    private fun computeTotalVisionBytes(): Long {
+        val dir = visionDir()
+        if (!dir.isDirectory) return modelFile(ModuleKind.VISION).takeIf { it.isFile }?.length() ?: 0L
+        return dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
     }
 
     companion object {
         const val MATRYOSHKA_DIMS = 256
+        const val NATIVE_DIMS = 768
+        const val DEFAULT_TARGET_DIMS = NATIVE_DIMS
         const val MAX_CONTEXT_CHARS = 8_000 * 4
         const val DEFAULT_MIN_FREE_MB = 32L
         const val MODELS_SUBDIR = "models/embeddinggemma2"
+        const val VISION_SUBDIR = "vision"
         const val ONNX_EXT = ".onnx"
         const val ONNX_DATA_EXT = ".onnx_data"
 
@@ -1153,13 +1518,57 @@ class OnDeviceEmbeddingManager(
         const val DEFAULT_GEMMA2_TOKENIZER_URL =
             "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/tokenizer.json"
 
+        const val DEFAULT_GEMMA2_VISION_ONNX_URL =
+            "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/vision_encoder_q4.onnx"
+        const val DEFAULT_GEMMA2_VISION_DATA_URL =
+            "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/main/onnx/vision_encoder_q4.onnx_data"
+
         const val MINILM_FILE_NAME = "all-MiniLM-L6-v2-int8.onnx"
         const val E5_SMALL_FILE_NAME = "multilingual-e5-small-int8.onnx"
         const val GEMMA2_FILE_NAME = "model_quantized.onnx"
         const val GEMMA2_DATA_FILE_NAME = "model_quantized.onnx_data"
+        const val GEMMA2_VISION_FILE_NAME = "vision_encoder_q4.onnx"
+        const val GEMMA2_VISION_DATA_FILE_NAME = "vision_encoder_q4.onnx_data"
 
         const val DEFAULT_TEXT_URL = DEFAULT_MINILM_URL
-        const val DEFAULT_VISION_URL = DEFAULT_MINILM_URL
+        const val DEFAULT_VISION_URL = DEFAULT_GEMMA2_VISION_ONNX_URL
+
+        fun normalizeTargetDimension(dim: Int): Int =
+            if (dim <= MATRYOSHKA_DIMS) MATRYOSHKA_DIMS else NATIVE_DIMS
+
+        fun resolveVisionUrl(rawUrl: String): String {
+            val clean = rawUrl.trim()
+            if (clean.isBlank() ||
+                clean in LEGACY_NON_ONNX_URLS ||
+                clean.endsWith(".litertlm", ignoreCase = true) ||
+                clean.endsWith(".tflite", ignoreCase = true)
+            ) {
+                return DEFAULT_GEMMA2_VISION_ONNX_URL
+            }
+            return clean
+        }
+
+        fun deriveVisionFileName(url: String): String {
+            val pathPart = url.trim().substringBefore('?').substringBefore('#')
+            val rawSeg = pathPart.substringAfterLast('/', "").trim()
+            if (rawSeg.isBlank()) return GEMMA2_VISION_FILE_NAME
+            val clean = rawSeg.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            return if (clean.endsWith(ONNX_EXT, ignoreCase = true)) clean else "$clean$ONNX_EXT"
+        }
+
+        private fun buildVisionAssetList(modelUrl: String, modelFileName: String): List<DownloadAsset> {
+            val list = ArrayList<DownloadAsset>(2)
+            list += DownloadAsset(modelUrl, modelFileName, required = true)
+            if (modelUrl.trim() == DEFAULT_GEMMA2_VISION_ONNX_URL) {
+                list += DownloadAsset(DEFAULT_GEMMA2_VISION_DATA_URL, GEMMA2_VISION_DATA_FILE_NAME, required = true)
+            } else {
+                val baseNoQuery = modelUrl.trim().substringBefore('?').substringBefore('#')
+                if (baseNoQuery.endsWith(ONNX_EXT, ignoreCase = true)) {
+                    list += DownloadAsset("${baseNoQuery}_data", "${modelFileName}_data", required = false)
+                }
+            }
+            return list
+        }
 
         private val LEGACY_NON_ONNX_URLS = setOf(
             "https://huggingface.co/litert-community/embeddinggemma-2/resolve/main/embeddinggemma-2-270m-it.tflite",

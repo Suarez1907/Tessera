@@ -145,6 +145,46 @@ class MultimodalSemanticMemory(
     private val lock = Any()
     private val items = LinkedHashMap<String, VectorItem>()
     private var loaded = false
+    private var storedModelId: String = ""
+    private var storedDim: Int = 0
+
+    fun vectorIndexStats(): Pair<Int, Int> = synchronized(lock) {
+        load()
+        val live = items.values.filter { !it.superseded }
+        live.size to live.count { it.vector != null && it.vector.isNotEmpty() }
+    }
+
+    fun syncSignature(sig: OnDeviceEmbeddingManager.IndexSignature? = embeddingManager?.currentIndexSignature()): Boolean =
+        synchronized(lock) {
+            load()
+            syncSignatureLocked(sig, forceSave = true)
+        }
+
+    private fun syncSignatureLocked(
+        sig: OnDeviceEmbeddingManager.IndexSignature?,
+        forceSave: Boolean,
+    ): Boolean {
+        if (sig == null) return false
+        val targetDim = sig.dimension.coerceAtLeast(1)
+        val sigChanged = sig.modelId != "none" && storedModelId.isNotBlank() &&
+            (storedModelId != sig.modelId || (storedDim > 0 && storedDim != targetDim))
+        val dimMismatch = items.values.any { it.vector != null && it.vector.isNotEmpty() && it.vector.size != targetDim }
+        if (sig.modelId != "none") {
+            storedModelId = sig.modelId
+        }
+        storedDim = targetDim
+        if (!sigChanged && !dimMismatch) {
+            if (forceSave) save()
+            return false
+        }
+        for ((k, v) in items.entries.toList()) {
+            if (v.vector != null) {
+                items[k] = v.copy(vector = null)
+            }
+        }
+        if (forceSave) save()
+        return true
+    }
 
     fun allItems(
         repoKey: String? = null,
@@ -205,10 +245,12 @@ class MultimodalSemanticMemory(
         relatedFiles: List<String> = emptyList(),
         tags: List<String> = emptyList(),
     ): VectorItem = withContext(Dispatchers.IO) {
+        syncSignature()
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val combined = "$title\n$summary\n${relatedFiles.joinToString(" ")}"
+        val docTitle = relatedFiles.firstOrNull() ?: title
         val localVec = runCatching {
-            embeddingManager?.embedText(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+            embeddingManager?.embedText(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
         }.getOrNull()
         val item = VectorItem(
             id = id.ifBlank { "vec-${System.nanoTime()}" },
@@ -256,13 +298,16 @@ class MultimodalSemanticMemory(
         relatedFiles: List<String> = emptyList(),
         tags: List<String> = emptyList(),
     ): VectorItem = withContext(Dispatchers.IO) {
+        syncSignature()
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val imageVec = runCatching { embeddingManager?.embedImage(imageBytes)?.vector }.getOrNull()
         val textVec = if (imageVec == null) {
+            val docTitle = relatedFiles.firstOrNull() ?: title
             runCatching {
-                embeddingManager?.embedText("$title\n$summary", OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+                embeddingManager?.embedText("$title\n$summary", OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
             }.getOrNull()
         } else null
+        val dimTag = "${imageVec?.size ?: textVec?.size ?: embeddingManager?.targetDimension() ?: OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS}d"
         val item = VectorItem(
             id = id.ifBlank { "vis-${System.nanoTime()}" },
             repoKey = normRepo,
@@ -270,7 +315,7 @@ class MultimodalSemanticMemory(
             title = title.trim().take(120),
             summary = summary.trim().take(600),
             relatedFiles = relatedFiles.map { HybridMemoryStore.normPath(it) }.filter { it.isNotBlank() }.distinct(),
-            tags = (tags + listOf("visual", "256d")).distinct(),
+            tags = (tags + listOf("visual", dimTag)).distinct(),
             vector = imageVec ?: textVec,
         )
         synchronized(lock) {
@@ -307,6 +352,7 @@ class MultimodalSemanticMemory(
         graph: RepoDependencyGraph? = null,
         topK: Int = HybridMemorySearch.TOP_K,
     ): CrossModalSearchResult = withContext(Dispatchers.IO) {
+        syncSignature()
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val localScope = allItems(normRepo, includeSuperseded = false, includeUniversal = true)
         val memoryAsItems = memoryEntries
@@ -470,7 +516,10 @@ class MultimodalSemanticMemory(
         val f = storeFile ?: return
         val raw = runCatching { if (f.isFile) f.readText() else "" }.getOrDefault("")
         if (raw.isBlank()) return
-        val arr = runCatching { JSONObject(raw).optJSONArray("items") }.getOrNull() ?: return
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        storedModelId = root.optString("modelId", "")
+        storedDim = root.optInt("dim", 0)
+        val arr = root.optJSONArray("items") ?: return
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val item = VectorItem.fromJson(obj) ?: continue
@@ -484,7 +533,13 @@ class MultimodalSemanticMemory(
             f.parentFile?.mkdirs()
             val arr = JSONArray()
             items.values.forEach { arr.put(it.toJson()) }
-            val body = JSONObject().put("v", 1).put("dim", OnDeviceEmbeddingManager.MATRYOSHKA_DIMS).put("items", arr).toString()
+            val resolvedDim = if (storedDim > 0) storedDim else embeddingManager?.targetDimension() ?: OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS
+            val body = JSONObject()
+                .put("v", 1)
+                .put("modelId", storedModelId)
+                .put("dim", resolvedDim)
+                .put("items", arr)
+                .toString()
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(body)
             if (!tmp.renameTo(f)) {

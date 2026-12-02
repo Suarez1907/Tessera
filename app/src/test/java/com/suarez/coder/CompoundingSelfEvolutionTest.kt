@@ -98,7 +98,7 @@ class CompoundingSelfEvolutionTest {
 
         val textEmb = mgr.embedText("SettingsScreen Compose layout")
         assertNotNull(textEmb)
-        assertEquals(256, textEmb!!.vector.size)
+        assertEquals(OnDeviceEmbeddingManager.NATIVE_DIMS, textEmb!!.vector.size)
         assertEquals(OnDeviceEmbeddingManager.Accelerator.CPU, textEmb.accelerator)
         assertEquals(
             listOf(
@@ -108,6 +108,13 @@ class CompoundingSelfEvolutionTest {
             ),
             attemptedOrder,
         )
+
+        // Optional 256-dim Matryoshka compression remains available
+        mgr.setTargetDimension(OnDeviceEmbeddingManager.MATRYOSHKA_DIMS)
+        val compactEmb = mgr.embedText("SettingsScreen Compose layout")
+        assertNotNull(compactEmb)
+        assertEquals(OnDeviceEmbeddingManager.MATRYOSHKA_DIMS, compactEmb!!.vector.size)
+        mgr.setTargetDimension(OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS)
 
         // Vision toggle off keeps text index ready & functional
         mgr.setModuleEnabled(OnDeviceEmbeddingManager.ModuleKind.VISION, false)

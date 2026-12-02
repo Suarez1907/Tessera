@@ -336,7 +336,8 @@ class OngoingDotWorker(
                 )
                 reportStore.save(rep)
                 val bridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
-                    com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(File(ctx.filesDir, "evolution")),
+                    queueFile = com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(File(ctx.filesDir, "evolution")),
+                    semanticHub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(ctx),
                 )
                 runCatching { bridge.enqueueFromReport(rep) }
             }
@@ -366,7 +367,8 @@ class OngoingDotWorker(
         }.getOrDefault(emptyList())
 
         if (settings.proactiveBriefingEnabled && (executedSummaries.isNotEmpty() || pendingWinners.isNotEmpty() || metaPending.isNotEmpty() || alphaRecords.isNotEmpty())) {
-            val card = ProactiveBriefingEngine.buildBriefing(
+            val hub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(ctx)
+            val rawCard = ProactiveBriefingEngine.buildBriefing(
                 missions = queueStore.all(),
                 researchReports = reportStore.all(),
                 roomMessages = mailbox.inbox("user", unackedOnly = true),
@@ -387,6 +389,13 @@ class OngoingDotWorker(
                 },
                 crossPollinationCount = expCardsCount,
             )
+            val dedupedEvo = runCatching {
+                hub.deduplicateEvidenceCards(
+                    repoKey = settings.contextRepo.ifBlank { settings.defaultRepo },
+                    cards = rawCard.evolutionCards,
+                )
+            }.getOrDefault(rawCard.evolutionCards)
+            val card = rawCard.copy(evolutionCards = dedupedEvo)
             CoderMissionNotification.notifyBriefing(
                 ctx,
                 card.title,

@@ -16,8 +16,15 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
     /** Otonom müdahaleler burada toplanır; görev sonunda tek bir Türkçe rapora dönüşür. */
     private val recovery = AutoRecoveryLedger()
 
-    private fun emitRecoveryReport(history: MutableList<ChatMessage>) {
-        recovery.report().takeIf { it.isNotBlank() }?.let { history += ChatMessage.Assistant(it, model = "coder") }
+    private suspend fun emitRecoveryReport(history: MutableList<ChatMessage>, repoKey: String = "") {
+        val text = recovery.report().takeIf { it.isNotBlank() } ?: return
+        history += ChatMessage.Assistant(text, model = "coder")
+        runCatching {
+            com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub().archiveAutoRecoveryReport(
+                repoKey = repoKey,
+                report = text,
+            )
+        }
     }
 
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
@@ -148,13 +155,13 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
             val cost = costSince(history, from)
             plan = save(plan.withTask(result.copy(costUsd = t.costUsd + cost)).addCost("Görev ${t.id}", cost), ui)
             if (result.status == TaskStatus.FAILED) {
-                emitRecoveryReport(history)
+                emitRecoveryReport(history, plan.repo)
                 val note = pausedReason ?: "${t.id} başarısız oldu ($maxRetries otomatik deneme tükendi); Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."
                 return save(plan.copy(state = PlanState.PAUSED, note = note), ui)
             }
         }
         if (!settle()) return plan
-        emitRecoveryReport(history)
+        emitRecoveryReport(history, plan.repo)
         history += ChatMessage.Assistant("✅ Sıralı plan tamamlandı: ${plan.tasks.size} alt görev.\n\n" +
             plan.tasks.joinToString("\n") { "${it.status.icon} ${it.id} ${it.title}" }, model = "coder")
         return save(plan.copy(state = PlanState.DONE, note = null), ui)

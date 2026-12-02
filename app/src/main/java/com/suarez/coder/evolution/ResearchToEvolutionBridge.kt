@@ -20,7 +20,10 @@ import java.util.UUID
  *
  * Kırmızı çizgi: `allowAutoMerge` her zaman `false` kalır.
  */
-class ResearchToEvolutionBridge(private val queueFile: File?) {
+class ResearchToEvolutionBridge(
+    private val queueFile: File?,
+    private val semanticHub: com.suarez.coder.memory.SemanticMemoryHub? = null,
+) {
 
     enum class RiskLevel { LOW, MEDIUM, HIGH }
     enum class TargetArea { MODEL_POOL, HARNESS, MEMORY, TOOLING }
@@ -153,6 +156,17 @@ class ResearchToEvolutionBridge(private val queueFile: File?) {
             targetArea = targetArea,
             suggestedModelId = modelMatch,
         )
+        if (semanticHub != null) {
+            val (unique, _) = semanticHub.recordUniqueProposal(
+                repoKey = "",
+                kind = com.suarez.coder.memory.SemanticMemoryHub.RecordKind.RESEARCH_PROPOSAL,
+                id = proposal.id,
+                title = proposal.title,
+                summary = "${proposal.summary}\n${proposal.expectedBenefit}",
+                sourceTag = proposal.sourceUrl,
+            )
+            if (!unique) return@withContext null
+        }
         if (enqueueBlocking(proposal)) proposal else null
     }
 
