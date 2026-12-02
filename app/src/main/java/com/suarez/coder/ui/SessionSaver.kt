@@ -8,10 +8,12 @@ import com.suarez.coder.llm.ChatMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -35,6 +37,7 @@ class SessionSaver(
     private val pending = LinkedHashMap<String, Pending>()
     private var job: Job? = null
     private val lock = Mutex()
+    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ledgerLen = -1L
 
     fun save(sid: String, work: List<ChatMessage>, now: Boolean = false) {
@@ -67,6 +70,15 @@ class SessionSaver(
 
     fun flush() { scope.launch(Dispatchers.IO) { writePending() } }
 
-    /** On teardown, from the main thread: no hop back to it. */
-    fun flushBlocking() { kotlinx.coroutines.runBlocking(Dispatchers.IO) { runCatching { writePending(refreshList = false) } } }
+    suspend fun flushAsync(refreshList: Boolean = false) {
+        withContext(Dispatchers.IO) { runCatching { writePending(refreshList = refreshList) } }
+    }
+
+    /** On teardown, dispatches asynchronously on an independent IO scope so the main thread never ANRs. */
+    fun flushOnTeardown(): Job = teardownScope.launch { runCatching { writePending(refreshList = false) } }
+
+    /** Preserved alias that flushes asynchronously on IO to avoid main-thread ANR on teardown. */
+    fun flushBlocking() {
+        flushOnTeardown()
+    }
 }

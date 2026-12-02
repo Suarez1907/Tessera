@@ -31,7 +31,12 @@ class OpenAiCompatClient(
     /** Optional provider + multi-key pool for automatic 429/402 Retry-After key rotation. */
     private val provider: com.suarez.coder.data.Provider? = null,
     private val keyPoolRaw: String? = null,
+    private val http: okhttp3.OkHttpClient = Http.client,
 ) : LlmClient {
+
+    private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+    private val azureEndpoint: Boolean = isAzureEndpoint(cleanBaseUrl)
+    private val bedrockMantleEndpoint: Boolean = isBedrockMantleEndpoint(cleanBaseUrl)
 
     @Volatile
     private var activeKey: String = apiKey
@@ -47,9 +52,33 @@ class OpenAiCompatClient(
 
         fun isTransient(code: Int) = code in TRANSIENT_CODES
 
+        fun isAzureEndpoint(baseUrl: String): Boolean {
+            val u = baseUrl.lowercase()
+            return u.contains("azure.com") || u.contains("services.ai.azure.com")
+        }
+
+        fun isBedrockMantleEndpoint(baseUrl: String): Boolean =
+            baseUrl.lowercase().contains("bedrock-mantle")
+
         /** Retry-After in seconds (dates are ignored); capped so a run never stalls for long. */
         fun retryAfterMs(header: String?): Long? =
             header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { (it * 1000).coerceAtMost(MAX_RETRY_AFTER_MS) }
+    }
+
+    internal fun endpointUrl(path: String): String {
+        val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        val qIdx = cleanBaseUrl.indexOf('?')
+        val rawBase = if (qIdx >= 0) cleanBaseUrl.substring(0, qIdx).trimEnd('/') else cleanBaseUrl
+        val query = if (qIdx >= 0) cleanBaseUrl.substring(qIdx) else ""
+        val effectiveBase = if (bedrockMantleEndpoint &&
+            !rawBase.endsWith("/v1", ignoreCase = true) &&
+            !rawBase.contains("/v1/", ignoreCase = true)
+        ) {
+            "$rawBase/v1"
+        } else {
+            rawBase
+        }
+        return "$effectiveBase$normalizedPath$query"
     }
 
     private fun tryRotateKey(code: Int, retryAfterHeader: String?): Boolean {
@@ -75,7 +104,7 @@ class OpenAiCompatClient(
         var rotations = 0
         val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
         var curReq = if (freshSocket) req.newBuilder().header("Connection", "close").build() else req
-        val client = Http.streamClient(idleTimeoutMs, freshSocket)
+        val client = Http.streamClient(idleTimeoutMs, freshSocket, base = http)
         while (true) {
             val res = try {
                 Http.execute(curReq, client)
@@ -94,7 +123,7 @@ class OpenAiCompatClient(
             }
             if (res.code in setOf(402, 429) && rotations < maxRotations && tryRotateKey(res.code, res.retryAfter)) {
                 rotations++
-                curReq = curReq.newBuilder().header("Authorization", "Bearer $activeKey").build()
+                curReq = curReq.newBuilder().withHeaders().build()
                 continue
             }
             if (!isTransient(res.code) || attempt >= backoffMs.size) return res
@@ -105,6 +134,9 @@ class OpenAiCompatClient(
 
     private fun Request.Builder.withHeaders(): Request.Builder = apply {
         header("Authorization", "Bearer $activeKey")
+        if (azureEndpoint) {
+            header("api-key", activeKey)
+        }
         extraHeaders.forEach { (k, v) -> header(k, v) }
     }
 
@@ -165,7 +197,9 @@ class OpenAiCompatClient(
             options.parallelToolCalls?.let { body.put("parallel_tool_calls", it) }
         }
         if (options.priceSort && openRouter) body.put("provider", JSONObject().put("sort", "price"))
-        if (options.serviceTier == "flex" && !name.equals("DeepSeek", true)) body.put("service_tier", "flex")
+        if (options.serviceTier == "flex" && !name.equals("DeepSeek", true) && !bedrockMantleEndpoint && !azureEndpoint) {
+            body.put("service_tier", "flex")
+        }
         val idleMs = options.stallTimeoutMs ?: 60_000L
         if (options.watchdog != null || options.onProgress != null) {
             observe(
@@ -177,7 +211,7 @@ class OpenAiCompatClient(
             )?.let { return it }
         }
         val req = Request.Builder()
-            .url("$baseUrl/chat/completions")
+            .url(endpointUrl("/chat/completions"))
             .withHeaders()
             .post(body.toString().toRequestBody(Http.JSON))
             .build()
@@ -256,11 +290,12 @@ class OpenAiCompatClient(
         var rotations = 0
         val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
         while (true) {
-            val req = Request.Builder().url("$baseUrl/chat/completions").withHeaders()
+            val req = Request.Builder().url(endpointUrl("/chat/completions")).withHeaders()
+                .header("Accept", "text/event-stream")
                 .apply { if (freshSocket) header("Connection", "close") }
                 .post(body.toString().toRequestBody(Http.JSON)).build()
             try {
-                return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations, idleTimeoutMs, freshSocket)
+                return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations, idleTimeoutMs, freshSocket, body.has("stream_options"))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: StreamTransientRetry) {
@@ -289,8 +324,9 @@ class OpenAiCompatClient(
         canRotateKey: Boolean,
         idleTimeoutMs: Long = 60_000L,
         freshSocket: Boolean = false,
+        hasStreamOptions: Boolean = false,
     ): LlmResponse? {
-        val streamClient = Http.streamClient(idleTimeoutMs, freshSocket)
+        val streamClient = Http.streamClient(idleTimeoutMs, freshSocket, base = http)
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = streamClient.newCall(req)
@@ -314,7 +350,11 @@ class OpenAiCompatClient(
                                     val text = r.body?.string().orEmpty()
                                     val errMsg = errorMessage(text)
                                     val retryAfter = r.header("Retry-After")
-                                    if (r.code == 400 && errMsg.contains("stream_options", ignoreCase = true)) {
+                                    if (hasStreamOptions && (r.code == 400 || r.code == 422) &&
+                                        (errMsg.contains("stream_options", ignoreCase = true) ||
+                                            errMsg.contains("unknown", ignoreCase = true) ||
+                                            errMsg.contains("unrecognized", ignoreCase = true))
+                                    ) {
                                         if (cont.isActive) cont.resumeWithException(StreamTransientRetry(0L, r.code, errMsg, stripStreamOptions = true))
                                     } else if (r.code == 400 && errMsg.contains("stream", ignoreCase = true)) {
                                         if (cont.isActive) cont.resume(null)
@@ -582,7 +622,7 @@ class OpenAiCompatClient(
     /** Raw body of GET /models (OpenRouter puts prices and capabilities in it). */
     suspend fun modelsBody(): String {
         if (activeKey.isBlank()) throw LlmException("Önce $name API anahtarını girin.")
-        val req = Request.Builder().url("$baseUrl/models").withHeaders().get().build()
+        val req = Request.Builder().url(endpointUrl("/models")).withHeaders().get().build()
         val res = send(req)
         if (res.code !in 200..299) throw LlmException("$name hatası (${res.code}): ${errorMessage(res.body)}", res.code, res.retryAfter)
         return res.body
@@ -591,7 +631,14 @@ class OpenAiCompatClient(
     private class ToolPiece(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
 
     override suspend fun listModels(): List<String> {
-        val arr = JSONObject(modelsBody()).optJSONArray("data") ?: return emptyList()
-        return (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }.sorted()
+        val root = JSONObject(modelsBody())
+        val arr = root.optJSONArray("data") ?: root.optJSONArray("models") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            when (val item = arr.opt(i)) {
+                is JSONObject -> item.optString("id").ifBlank { item.optString("modelId") }.takeIf { it.isNotBlank() }
+                is String -> item.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }.distinct().sorted()
     }
 }

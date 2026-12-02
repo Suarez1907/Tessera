@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -24,6 +23,8 @@ import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.nio.ShortBuffer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -191,6 +192,7 @@ class OnnxEmbeddingEngine(
     }
 
     private val closed = AtomicBoolean(false)
+    private val backgroundScope = CoroutineScope(SupervisorJob() + inferenceDispatcher)
     private val sessions = LinkedHashMap<String, PreparedSession>()
 
     @Volatile
@@ -232,7 +234,7 @@ class OnnxEmbeddingEngine(
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
             return null
         }
-        return runOnEngineThreadBlocking {
+        return runOnEngineThreadOffMain {
             val errors = LinkedHashMap<ActiveAccelerator, String>()
             val vec = runTextInternal(modelFile, mapped, text, targetDim, errors, EmbeddingRole.QUERY)
             if (vec == null && errors.isNotEmpty()) {
@@ -240,6 +242,30 @@ class OnnxEmbeddingEngine(
             }
             vec
         }
+    }
+
+    /** Ana iş parçacığını asla bloklamadan tek-iş-parçacıklı ONNX motorunda metin çıkarımı yapar. */
+    suspend fun runTextEmbeddingAsync(
+        modelFile: File,
+        accelerator: OnDeviceEmbeddingManager.Accelerator,
+        text: String,
+        targetDim: Int,
+    ): FloatArray? = withContext(inferenceDispatcher) {
+        if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L) {
+            activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+            return@withContext null
+        }
+        val mapped = ActiveAccelerator.fromLegacy(accelerator)
+        if (mapped == ActiveAccelerator.FALLBACK_BM25) {
+            activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+            return@withContext null
+        }
+        val errors = LinkedHashMap<ActiveAccelerator, String>()
+        val vec = runTextInternal(modelFile, mapped, text, targetDim, errors, EmbeddingRole.QUERY)
+        if (vec == null && errors.isNotEmpty()) {
+            lastError = formatDiagnostics(errors)
+        }
+        vec
     }
 
     override fun runImageEmbedding(
@@ -519,27 +545,29 @@ class OnnxEmbeddingEngine(
         sessions.remove(mapKey)?.let { runCatching { it.close() } }
     }
 
-    private fun <T> runOnEngineThreadBlocking(block: () -> T): T {
+    private fun <T> runOnEngineThreadOffMain(block: () -> T): T? {
         if (isMainThread()) {
-            throw IllegalStateException("OnnxEmbeddingEngine cannot execute synchronously on the Android main thread")
+            lastError = "Ana iş parçacığında senkron ONNX çıkarımı engellendi (ANR koruması); suspend embedText kullanın."
+            return null
         }
-        return runBlocking(inferenceDispatcher) { block() }
+        val future = CompletableFuture<T>()
+        backgroundScope.launch {
+            try {
+                future.complete(block())
+            } catch (t: Throwable) {
+                future.completeExceptionally(t)
+            }
+        }
+        return runCatching { future.get(30L, TimeUnit.SECONDS) }.getOrNull()
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        val closer = {
+        backgroundScope.launch {
             sessions.values.toList().forEach { runCatching { it.close() } }
             sessions.clear()
             cachedTokenizer = null
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
-        }
-        if (isMainThread()) {
-            CoroutineScope(SupervisorJob() + inferenceDispatcher).launch {
-                closer()
-            }
-        } else {
-            runCatching { runBlocking(inferenceDispatcher) { closer() } }
         }
     }
 

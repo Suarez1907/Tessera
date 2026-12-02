@@ -13,9 +13,12 @@ import com.suarez.coder.data.CompactionJournal
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionMeta
 import com.suarez.coder.data.SessionStore
+import com.suarez.coder.tools.GitHub
 import com.suarez.coder.tools.ToolRegistry
 import com.suarez.coder.llm.Http
 import com.suarez.coder.media.ImagePrep
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -409,6 +412,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             cycle.watchCrashes()
             val msg = runCatching { cycle.rollbackIfNeeded() }.getOrNull()
             withContext(Dispatchers.Main) { crashNotice = msg }
+            triggerAutoNpuIndexIfNeeded()
         }
         refreshEvolution()
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".
@@ -500,6 +504,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agent.context.invalidate()
         agent.invalidateSnapshot()
         refreshSettings()
+        triggerAutoNpuIndexIfNeeded()
     }
 
     val sessionCostText: String
@@ -1168,6 +1173,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (ok) {
                 settings.embeddingGemmaLastAccelerator = "NONE"
                 refreshSettings()
+                triggerAutoNpuIndexIfNeeded()
             }
         }
     }
@@ -1176,6 +1182,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         settings.embeddingGemmaEnabled = enabled
         embeddingManager.setUnifiedEnabled(enabled)
         refreshSettings()
+        if (enabled) triggerAutoNpuIndexIfNeeded()
     }
 
     fun downloadEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
@@ -2864,6 +2871,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshBackground()
         preview = null
         pauseRequested = false
+        triggerAutoNpuIndexIfNeeded()
     }
 
     fun deleteSession(id: String) {
@@ -2902,6 +2910,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agent.context.invalidate()
         agent.invalidateSnapshot()
         refreshSettings()
+        triggerAutoNpuIndexIfNeeded()
     }
 
     // ---- Cost dashboard ----
@@ -3327,6 +3336,105 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadTree(repo: String, ref: String?): List<String> =
         agent.tools.filteredTree(agent.tools.normalizeRepo(repo), ref?.ifBlank { null }).map { it.path }
 
+    private var autoNpuIndexJob: Job? = null
+    @Volatile
+    private var autoNpuIndexingRepo: String? = null
+    internal var autoNpuFileLoaderOverride: (suspend (repo: String, ref: String?, limit: Int) -> List<com.suarez.coder.context.HybridCodeRetriever.CodeFile>)? = null
+
+    internal fun autoNpuIndexJobForTest(): Job? = autoNpuIndexJob
+
+    fun cancelAutoNpuIndex() {
+        autoNpuIndexJob?.cancel()
+        autoNpuIndexJob = null
+        autoNpuIndexingRepo = null
+    }
+
+    /**
+     * Aktif repo seçildiğinde veya açıldığında, cihaz-içi ONNX modeli hazırsa ve o reponun indeksi boşsa (0 dosya),
+     * UI'yi bloklamadan Dispatchers.IO üzerinde ilk 40 çekirdek dosyayı artımlı olarak indeksler.
+     */
+    fun triggerAutoNpuIndexIfNeeded(
+        explicitRepo: String? = null,
+        explicitRef: String? = null,
+    ): Job? {
+        val repo = agent.tools.normalizeRepo((explicitRepo ?: repoNow()).trim())
+        if (repo.isBlank() || '/' !in repo) return null
+        val ref = (explicitRef ?: settings.contextRef.ifBlank { settings.defaultBranch }).trim().ifBlank { null }
+        val emb = embeddingManager.state.value.unifiedModel
+        if (emb.status != com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY || !emb.enabled) {
+            return null
+        }
+        if (autoNpuFileLoaderOverride == null && settings.githubToken.isBlank() && !agent.tools.vpsSelected()) {
+            return null
+        }
+        val active = autoNpuIndexJob
+        if (active?.isActive == true) {
+            if (autoNpuIndexingRepo.equals(repo, ignoreCase = true)) return active
+            active.cancel()
+        }
+        val app = getApplication<Application>()
+        autoNpuIndexingRepo = repo
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val retriever = com.suarez.coder.memory.MemoryRuntime.codeRetriever(app)
+                if (retriever.stats(repo).totalIndexedFiles > 0) return@launch
+                currentCoroutineContext().ensureActive()
+                val codeFiles = autoNpuFileLoaderOverride?.invoke(repo, ref, AUTO_NPU_MAX_FILES)
+                    ?.take(AUTO_NPU_MAX_FILES)
+                    ?: loadCoreFilesForAutoNpu(repo, ref, AUTO_NPU_MAX_FILES)
+                currentCoroutineContext().ensureActive()
+                if (codeFiles.isEmpty()) return@launch
+                val stats = retriever.indexFilesIncremental(repoKey = repo, files = codeFiles, pruneMissing = false)
+                if (stats.totalIndexedFiles > 0) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) { settingsVersion++ }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Sessiz arka plan indeksleme hatası UI'yi etkilemez.
+            } finally {
+                if (autoNpuIndexingRepo.equals(repo, ignoreCase = true)) {
+                    autoNpuIndexingRepo = null
+                }
+            }
+        }
+        autoNpuIndexJob = job
+        return job
+    }
+
+    private suspend fun loadCoreFilesForAutoNpu(
+        repo: String,
+        ref: String?,
+        limit: Int,
+    ): List<com.suarez.coder.context.HybridCodeRetriever.CodeFile> {
+        val tree = runCatching { agent.tools.filteredTree(repo, ref) }.getOrDefault(emptyList())
+        val selectedPaths = selectCoreFilesForNpuIndex(tree, limit)
+        if (selectedPaths.isEmpty()) return emptyList()
+        currentCoroutineContext().ensureActive()
+        val out = ArrayList<com.suarez.coder.context.HybridCodeRetriever.CodeFile>(selectedPaths.size)
+        val vpsFiles = if (agent.tools.vpsSelected()) {
+            runCatching { agent.tools.hotBackend().readRepoFiles(repo, ref.orEmpty(), selectedPaths) }.getOrNull()
+        } else null
+        if (vpsFiles != null) {
+            for (path in selectedPaths) {
+                currentCoroutineContext().ensureActive()
+                val content = vpsFiles[path] ?: continue
+                if (content.isNotBlank()) {
+                    out += com.suarez.coder.context.HybridCodeRetriever.CodeFile(path, content)
+                }
+            }
+            if (out.isNotEmpty()) return out
+        }
+        for (path in selectedPaths) {
+            currentCoroutineContext().ensureActive()
+            val content = runCatching { agent.tools.github.readFileRaw(repo, path, ref) }.getOrNull() ?: continue
+            if (content.isNotBlank()) {
+                out += com.suarez.coder.context.HybridCodeRetriever.CodeFile(path, content)
+            }
+        }
+        return out
+    }
+
     fun saveContext(repo: String, ref: String, files: List<String>) {
         settings.contextRepo = repo
         settings.contextRef = ref
@@ -3334,6 +3442,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agent.context.invalidate()
         agent.invalidateSnapshot()
         refreshSettings()
+        triggerAutoNpuIndexIfNeeded(explicitRepo = repo, explicitRef = ref)
     }
 
     // ---- Timeline: where a task's time and money went ----
@@ -3374,11 +3483,51 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun flushSaves() = saver.flush()
 
     override fun onCleared() {
-        saver.flushBlocking()
+        cancelAutoNpuIndex()
+        saver.flushOnTeardown()
         super.onCleared()
     }
 
     companion object {
+        const val AUTO_NPU_MAX_FILES = 40
+        private val CORE_CODE_EXTENSIONS = setOf(
+            "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx",
+            "go", "rs", "gd", "cpp", "c", "h", "swift", "dart", "rb", "cs",
+        )
+
+        internal fun selectCoreFilesForNpuIndex(
+            entries: List<GitHub.TreeEntry>,
+            limit: Int = AUTO_NPU_MAX_FILES,
+        ): List<String> {
+            if (limit <= 0) return emptyList()
+            return entries.asSequence()
+                .map { it.path.trim().removePrefix("./") to it.size }
+                .filter { (path, size) ->
+                    val ext = path.substringAfterLast('.', "").lowercase()
+                    path.isNotBlank() && ext in CORE_CODE_EXTENSIONS && size in 0L..250_000L
+                }
+                .map { it.first }
+                .distinct()
+                .sortedWith(
+                    compareBy<String>(
+                        { p -> com.suarez.coder.context.Turn0ContextPacker.isTestPath(p) },
+                        { p ->
+                            val low = p.lowercase()
+                            when {
+                                low.startsWith("app/src/main/") || low.startsWith("src/main/") -> 0
+                                low.startsWith("src/") || low.startsWith("lib/") || low.startsWith("core/") -> 1
+                                else -> 2
+                            }
+                        },
+                        { p -> p.count { it == '/' } },
+                        { p -> p.length },
+                        { p -> p },
+                    ),
+                )
+                .take(limit)
+                .toList()
+        }
+
         /** 0..messageIndex (dahil) mesajların saf kopyası; geçersiz indekste null. */
         internal fun forkSlice(all: List<ChatMessage>, messageIndex: Int): List<ChatMessage>? =
             if (messageIndex < 0 || messageIndex >= all.size) null else all.take(messageIndex + 1).toList()
