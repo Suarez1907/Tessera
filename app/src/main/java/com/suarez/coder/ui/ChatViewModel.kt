@@ -33,6 +33,9 @@ import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.notifications.CoderMissionNotification
 import com.suarez.coder.notifications.TaskNotificationOutcome
+import com.suarez.coder.execution.ExecutionMode
+import com.suarez.coder.execution.ExecutionModeResolver
+import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
@@ -69,6 +72,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.Collections
+import kotlin.coroutines.coroutineContext
 
 class PendingConfirm(
     val title: String,
@@ -162,12 +167,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             reply.text
         },
         worktreeProvisioner = { repo, branch, worktreeId ->
-            if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
                 Agent(settings, app.filesDir).tools.hotBackend().createWorktree(repo, branch, worktreeId)
             }
         },
         worktreeCleaner = { worktreeId ->
-            if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+            if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
                 Agent(settings, app.filesDir).tools.hotBackend().removeWorktree(worktreeId)
             }
         },
@@ -314,6 +319,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var settingsVersion by mutableStateOf(0)
         private set
 
+    var effectiveExecutionMode by mutableStateOf(settings.executionMode)
+        private set
+    var executionModeNotice by mutableStateOf<String?>(null)
+        private set
+    var activeVpsJobId by mutableStateOf<String?>(null)
+        private set
+    var activeVpsJobPaused by mutableStateOf(false)
+        private set
+    private var modeOverriddenByFallback = false
+    private val vpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val lastVpsJobStreams = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    internal var persistentRunnerClientFactory: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
+
     /** A run and the chat it belongs to; it keeps going when the user switches chats (background task). */
     private class Run(val sid: String, val agent: Agent, val work: MutableList<ChatMessage>) {
         var job: Job? = null
@@ -413,6 +431,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val msg = runCatching { cycle.rollbackIfNeeded() }.getOrNull()
             withContext(Dispatchers.Main) { crashNotice = msg }
             triggerAutoNpuIndexIfNeeded()
+            if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
+                val activeTarget = latest?.takeIf { !it.vpsJobId.isNullOrBlank() }
+                    ?: allSessions.firstOrNull { !it.vpsJobId.isNullOrBlank() }
+                val jobId = activeTarget?.vpsJobId
+                if (activeTarget != null && !jobId.isNullOrBlank()) {
+                    reconnectActiveVpsJob(
+                        sid = activeTarget.id,
+                        jobId = jobId,
+                        lastEventId = activeTarget.lastVpsEventId,
+                    )
+                }
+            }
         }
         refreshEvolution()
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".
@@ -422,7 +452,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Connects an agent to the app: memory, learned choices, plans, CI notifications, similar tasks. */
     private fun wire(a: Agent): Agent {
         a.memoryStore = com.suarez.coder.memory.MemoryRuntime.store(getApplication())
-        val vpsBridge = if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+        val vpsBridge = if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
             a.tools.hotBackend().asVpsMemoryBridge()
         } else null
         com.suarez.coder.memory.MemoryRuntime.attachVpsBridge(vpsBridge)
@@ -497,7 +527,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         else agent.resetSession()
     }
 
-    fun refreshSettings() { settingsVersion++; profiles = settings.profiles() }
+    fun refreshSettings() {
+        settingsVersion++
+        profiles = settings.profiles()
+        if (!modeOverriddenByFallback || !running) {
+            effectiveExecutionMode = settings.executionMode
+        }
+    }
+
+    fun setExecutionMode(mode: ExecutionMode) {
+        settings.executionMode = mode
+        modeOverriddenByFallback = false
+        effectiveExecutionMode = mode
+        executionModeNotice = null
+        agent.context.invalidate()
+        agent.invalidateSnapshot()
+        refreshSettings()
+    }
 
     /** Repo, branch or instructions changed in Settings: the next request must not reuse the old project context. */
     fun projectSettingsChanged() {
@@ -831,8 +877,428 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun start(override: Route?) = launchRun { work, agentUi ->
-        withCompactionLock(currentSessionId) { agent.run(work, agentUi, override) }
+    private fun start(override: Route?) {
+        val capturedSid = currentSessionId
+        val capturedAgent = agent
+        launchRun { work, agentUi ->
+            if (override == null && settings.executionMode == ExecutionMode.VPS_PERSISTENT) {
+                runVpsPersistentOrFallback(capturedSid, capturedAgent, work, agentUi, override)
+            } else {
+                withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, override) }
+            }
+        }
+    }
+
+    private fun buildPersistentRunnerClient(baseUrl: String): PersistentVpsRunnerClient {
+        val factory = testPersistentRunnerFactoryOverride ?: persistentRunnerClientFactory
+        return factory?.invoke(baseUrl, settings.sandboxToken)
+            ?: PersistentVpsRunnerClient(baseUrl = baseUrl, token = settings.sandboxToken)
+    }
+
+    private fun updateEffectiveModeUi(
+        mode: ExecutionMode,
+        notice: String?,
+        fellBack: Boolean,
+    ) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            modeOverriddenByFallback = fellBack
+            effectiveExecutionMode = mode
+            executionModeNotice = notice
+            settingsVersion++
+        }
+    }
+
+    private suspend fun runVpsPersistentOrFallback(
+        sid: String,
+        a: Agent,
+        work: MutableList<ChatMessage>,
+        agentUi: AgentUi,
+        override: Route?,
+    ) {
+        val resolution = withContext(Dispatchers.IO) {
+            ExecutionModeResolver.resolve(
+                requested = settings.executionMode,
+                sandboxUrl = settings.sandboxUrl,
+                sandboxWakeUrl = settings.sandboxWakeUrl,
+                hotBackend = a.tools.hotBackend(),
+            )
+        }
+        updateEffectiveModeUi(resolution.effective, resolution.notice, resolution.fellBack)
+        if (resolution.effective != ExecutionMode.VPS_PERSISTENT) {
+            resolution.notice?.let { work += ChatMessage.Notice(it) }
+            agentUi.update()
+            withCompactionLock(sid) { a.run(work, agentUi, override) }
+            return
+        }
+
+        val targetUrl = resolution.resolvedSandboxUrl.ifBlank { settings.sandboxUrl }
+        val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
+            settings.contextRepo.ifBlank { settings.defaultRepo }
+        }
+        val baseBranch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { "main" }
+        val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
+            ?.text.orEmpty()
+        val client = buildPersistentRunnerClient(targetUrl)
+        val req = PersistentVpsRunnerClient.CreateJobRequest(
+            repo = repo,
+            baseBranch = baseBranch,
+            prompt = promptText,
+            modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings),
+            redLines = PersistentVpsRunnerClient.RedLines(
+                allowAutoMerge = false,
+                blockMain = true,
+                lockedArchitectModel = settings.architectModel,
+            ),
+        )
+        val created = try {
+            withContext(Dispatchers.IO) { client.createJob(req) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val fallback = withContext(Dispatchers.IO) {
+                if (settings.sandboxUrl.isNotBlank() &&
+                    a.tools.hotBackend().health(com.suarez.coder.execution.HotSandboxBackend.RESOLVER_HEALTH_TIMEOUT_MS).ok
+                ) {
+                    ExecutionMode.HYBRID_PHONE_VPS
+                } else {
+                    ExecutionMode.ZERO_VPS_ACTIONS
+                }
+            }
+            val msg = "VPS Persistent (/v2/jobs) başlatılamadı (${t.message?.take(80) ?: "hata"}); ${fallback.badgeLabel} moduna düşüldü."
+            updateEffectiveModeUi(fallback, msg, fellBack = true)
+            work += ChatMessage.Notice(msg)
+            agentUi.update()
+            withCompactionLock(sid) { a.run(work, agentUi, override) }
+            return
+        }
+
+        withContext(Dispatchers.IO) {
+            sessionStore.save(sid, work.toList(), repo, a.sessionCost(work))
+            sessionStore.updateVpsJob(sid, created.jobId, null, repo)
+            val updated = sessionStore.list()
+            viewModelScope.launch(Dispatchers.Main.immediate) { sessions = updated }
+        }
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (sid == currentSessionId) {
+                activeVpsJobId = created.jobId
+                activeVpsJobPaused = false
+            }
+        }
+        work += ChatMessage.Notice("VPS Persistent görev başlatıldı (${created.jobId})")
+        agentUi.update()
+
+        val currentJob = coroutineContext[Job]
+        if (currentJob != null) {
+            vpsJobStreams[sid] = currentJob
+            lastVpsJobStreams[sid] = currentJob
+        }
+        try {
+            val terminal = streamVpsJobEvents(
+                sid = sid,
+                jobId = created.jobId,
+                initialLastEventId = null,
+                client = client,
+                work = work,
+                agentUi = agentUi,
+                repo = repo,
+            )
+            applyVpsTerminalOutcome(terminal, work)
+            if (terminal != null) {
+                withContext(Dispatchers.IO) {
+                    sessionStore.clearVpsJob(sid)
+                    val updated = sessionStore.list()
+                    viewModelScope.launch(Dispatchers.Main.immediate) { sessions = updated }
+                }
+            }
+        } finally {
+            if (currentJob != null) vpsJobStreams.remove(sid, currentJob)
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (sid == currentSessionId) {
+                    activeVpsJobId = null
+                    activeVpsJobPaused = false
+                }
+            }
+        }
+    }
+
+    internal fun activeVpsJobStreamForTest(sid: String = currentSessionId): Job? =
+        vpsJobStreams[sid] ?: lastVpsJobStreams[sid]
+
+    internal fun reconnectActiveVpsJob(
+        sid: String,
+        jobId: String,
+        lastEventId: String?,
+        baseUrlOverride: String? = null,
+    ): Job? {
+        val cleanJobId = jobId.trim()
+        if (sid.isBlank() || cleanJobId.isBlank()) return null
+        if (settings.executionMode == ExecutionMode.ZERO_VPS_ACTIONS) return null
+        val targetUrl = (baseUrlOverride ?: settings.sandboxUrl).trim()
+        if (targetUrl.isBlank()) return null
+        val existing = vpsJobStreams[sid]
+        if (existing?.isActive == true) return existing
+
+        val launched = viewModelScope.launch(Dispatchers.IO) {
+            val meta = sessionStore.getMeta(sid)
+            val repo = meta?.repo?.takeIf { it.isNotBlank() } ?: repoNow()
+            val reqTitle = meta?.title.orEmpty().ifBlank { repo }
+            val loaded = sessionStore.load(sid)
+            val work = Collections.synchronizedList(ArrayList<ChatMessage>(loaded))
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (sid == currentSessionId) {
+                    activeVpsJobId = cleanJobId
+                    running = true
+                    status = "VPS görevine bağlanılıyor ($cleanJobId)…"
+                    streamingText = null
+                    if (messages.isEmpty()) {
+                        messages.addAll(loaded)
+                    }
+                }
+            }
+            val agentUi = object : AgentUi {
+                override fun update() {
+                    val snap = synchronized(work) { work.toList() }
+                    if (sid == currentSessionId) {
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (sid == currentSessionId) sync(snap)
+                        }
+                    }
+                    saveSession(sid, snap, now = false)
+                }
+                override fun status(text: String?) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) status = text
+                    }
+                }
+                override fun streamText(text: String?) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) streamingText = text
+                    }
+                }
+                override fun step(stepNumber: Int, toolName: String?) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) {
+                            liveStepCount = stepNumber
+                            liveToolName = toolName
+                        }
+                    }
+                }
+                override fun meaningfulProgress(atMs: Long) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) lastMeaningfulProgressMs = atMs
+                    }
+                }
+                override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+            }
+
+            val client = buildPersistentRunnerClient(targetUrl)
+            var terminal: PersistentVpsRunnerClient.JobEvent? = null
+            try {
+                terminal = streamVpsJobEvents(
+                    sid = sid,
+                    jobId = cleanJobId,
+                    initialLastEventId = lastEventId,
+                    client = client,
+                    work = work,
+                    agentUi = agentUi,
+                    repo = repo,
+                )
+                applyVpsTerminalOutcome(terminal, work)
+                if (terminal != null) {
+                    val finalSnap = synchronized(work) { work.toList() }
+                    saveSession(sid, finalSnap, now = true)
+                    sessionStore.save(sid, finalSnap, repo, agent.sessionCost(finalSnap))
+                    sessionStore.clearVpsJob(sid)
+                    val updatedList = sessionStore.list()
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        sessions = updatedList
+                        if (sid == currentSessionId) sync(finalSnap)
+                    }
+                    notifyVpsOutcome(terminal, reqTitle, repo)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val errNotice = ChatMessage.Notice(
+                    "VPS Persistent yeniden bağlanma hatası ($cleanJobId): ${e.message ?: e::class.java.simpleName}",
+                    isError = true,
+                )
+                work += errNotice
+                val snap = synchronized(work) { work.toList() }
+                saveSession(sid, snap, now = true)
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (sid == currentSessionId) {
+                        sync(snap)
+                        runError = e.message?.take(300)
+                    }
+                }
+            } finally {
+                vpsJobStreams.remove(sid)
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (sid == currentSessionId) {
+                        activeVpsJobId = null
+                        activeVpsJobPaused = false
+                        status = null
+                        streamingText = null
+                        running = false
+                    }
+                }
+            }
+        }
+        vpsJobStreams[sid] = launched
+        lastVpsJobStreams[sid] = launched
+        return launched
+    }
+
+    private suspend fun streamVpsJobEvents(
+        sid: String,
+        jobId: String,
+        initialLastEventId: String?,
+        client: PersistentVpsRunnerClient,
+        work: MutableList<ChatMessage>,
+        agentUi: AgentUi,
+        repo: String,
+    ): PersistentVpsRunnerClient.JobEvent? {
+        val streamBuf = StringBuilder()
+        var currentStatus = ""
+        return client.streamEvents(
+            jobId = jobId,
+            initialLastEventId = initialLastEventId,
+            onEvent = { evt ->
+                if (!evt.id.isNullOrBlank()) {
+                    sessionStore.updateVpsJob(sid, jobId, evt.id, repo)
+                }
+                val kind = evt.type.lowercase()
+                val text = evt.message
+                when (kind) {
+                    "status", "progress", "phase", "step" -> {
+                        val clean = text.take(80)
+                        if (clean.isNotBlank() && clean != currentStatus) {
+                            currentStatus = clean
+                            agentUi.status(clean)
+                        }
+                        evt.json?.optInt("step", -1)?.takeIf { it > 0 }?.let { stepNum ->
+                            agentUi.step(stepNum, evt.json.optString("tool").takeIf { it.isNotBlank() })
+                        }
+                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                    }
+                    "paused" -> {
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (sid == currentSessionId) activeVpsJobPaused = true
+                        }
+                        work += ChatMessage.Notice(text.ifBlank { "VPS görevi duraklatıldı." })
+                        agentUi.update()
+                    }
+                    "resumed" -> {
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (sid == currentSessionId) activeVpsJobPaused = false
+                        }
+                        work += ChatMessage.Notice(text.ifBlank { "VPS görevi sürdürüldü." })
+                        agentUi.update()
+                    }
+                    "delta", "token", "stream" -> {
+                        streamBuf.append(evt.data)
+                        agentUi.streamText(streamBuf.toString())
+                    }
+                    "assistant", "message" -> {
+                        streamBuf.setLength(0)
+                        agentUi.streamText(null)
+                        if (text.isNotBlank()) {
+                            work += ChatMessage.Assistant(text)
+                            agentUi.update()
+                        }
+                    }
+                    "notice", "warning" -> {
+                        if (text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
+                    }
+                    else -> {
+                        if (!evt.isTerminal && text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
+                    }
+                }
+            },
+            onReconnect = { attempt, lastId, _ ->
+                agentUi.status("VPS yeniden bağlanılıyor (#$attempt · ${lastId ?: "-"})")
+            },
+        )
+    }
+
+    private fun applyVpsTerminalOutcome(
+        terminal: PersistentVpsRunnerClient.JobEvent?,
+        work: MutableList<ChatMessage>,
+    ) {
+        if (terminal == null) return
+        val msgText = terminal.message
+        when {
+            terminal.isStalled -> {
+                work += ChatMessage.Notice("Watchdog Seviye 3 (VPS durduruldu): $msgText", isError = true)
+            }
+            terminal.isFailed -> {
+                val prefix = if (msgText.contains("HARD_STOP", ignoreCase = true)) "" else "HARD_STOP: "
+                work += ChatMessage.Notice("$prefix$msgText", isError = true)
+            }
+            terminal.isCancelled -> {
+                work += ChatMessage.Notice(msgText.ifBlank { "VPS görevi iptal edildi." })
+            }
+            else -> {
+                val answer = msgText.ifBlank { "VPS Persistent görevi tamamlandı." }
+                val alreadyAdded = (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
+                if (!alreadyAdded) work += ChatMessage.Assistant(answer)
+            }
+        }
+    }
+
+    private fun notifyVpsOutcome(
+        terminal: PersistentVpsRunnerClient.JobEvent,
+        reqTitle: String,
+        repo: String,
+    ) {
+        val outcome = when {
+            terminal.isStalled -> TaskNotificationOutcome.WATCHDOG_STAGNATION
+            terminal.isFailed -> TaskNotificationOutcome.HARD_STOP
+            terminal.isCancelled -> return
+            else -> TaskNotificationOutcome.COMPLETED
+        }
+        CoderMissionNotification.notifyTaskOutcome(
+            getApplication(),
+            outcome,
+            reqTitle.ifBlank { repo },
+            terminal.message,
+        )
+    }
+
+    fun controlActiveVpsJob(action: PersistentVpsRunnerClient.JobControlAction) {
+        val sid = currentSessionId
+        val targetJobId = activeVpsJobId ?: sessionStore.getMeta(sid)?.vpsJobId ?: return
+        val targetUrl = settings.sandboxUrl
+        if (targetUrl.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val client = buildPersistentRunnerClient(targetUrl)
+            val res = runCatching { client.control(targetJobId, action) }.getOrNull()
+            if (action == PersistentVpsRunnerClient.JobControlAction.CANCEL) {
+                sessionStore.clearVpsJob(sid)
+                vpsJobStreams.remove(sid)?.cancel()
+            }
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                when (action) {
+                    PersistentVpsRunnerClient.JobControlAction.PAUSE -> if (res?.ok == true) activeVpsJobPaused = true
+                    PersistentVpsRunnerClient.JobControlAction.RESUME -> if (res?.ok == true) activeVpsJobPaused = false
+                    PersistentVpsRunnerClient.JobControlAction.CANCEL -> {
+                        if (sid == currentSessionId) {
+                            activeVpsJobId = null
+                            activeVpsJobPaused = false
+                            running = false
+                            status = null
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit) {
@@ -2802,7 +3268,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         activePlan = null
     }
 
-    fun stop() { job?.cancel() }
+    fun stop() {
+        job?.cancel()
+        if (activeVpsJobId != null) controlActiveVpsJob(PersistentVpsRunnerClient.JobControlAction.CANCEL)
+    }
 
     /** Starts a fresh chat; the current one stays in the history. */
     fun newChat() {
@@ -2810,6 +3279,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         save(now = true)
         releaseForegroundAgent()
         running = false; status = null; streamingText = null
+        activeVpsJobId = null; activeVpsJobPaused = false
         runStartedAtMs = 0L; lastMeaningfulProgressMs = 0L; liveStepCount = 0; liveToolName = null
         currentSessionId = sessionStore.newId()
         messages.clear()
@@ -2841,12 +3311,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         currentSessionId = id
         messages.clear()
         streamingText = null
+        activeVpsJobPaused = false
         val live = runs[id]
         if (live != null) {
             // Back to a chat that is still running: show its live messages and give it back its agent.
             agent = live.agent
             messages.addAll(live.work)
             running = true
+            activeVpsJobId = sessionStore.getMeta(id)?.vpsJobId
             viewModelScope.launch(Dispatchers.IO) {
                 val p = planStore.recover(id)
                 withContext(Dispatchers.Main) { if (currentSessionId == id) activePlan = p }
@@ -2854,17 +3326,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             running = false; status = null
             activePlan = null
+            activeVpsJobId = null
             viewModelScope.launch(Dispatchers.IO) {
                 val loaded = sessionStore.load(id)
                 val closed = com.suarez.coder.security.Guard.closeDangling(loaded)
                 val p = planStore.recover(id)
+                val meta = sessionStore.getMeta(id)
                 withContext(Dispatchers.Main) {
                     if (currentSessionId == id && runs[id] == null) {
                         messages.clear()
                         messages.addAll(loaded)
                         messages.addAll(closed)
                         activePlan = p
+                        activeVpsJobId = meta?.vpsJobId
                     }
+                }
+                if (meta != null && !meta.vpsJobId.isNullOrBlank() &&
+                    settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS &&
+                    settings.sandboxUrl.isNotBlank()
+                ) {
+                    reconnectActiveVpsJob(id, meta.vpsJobId, meta.lastVpsEventId)
                 }
             }
         }
@@ -2875,13 +3356,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSession(id: String) {
+        vpsJobStreams.remove(id)?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             sessionStore.delete(id)
             planStore.delete(id)
             withContext(Dispatchers.Main) {
                 sessions = sessionStore.list()
                 runs[id]?.job?.cancel()
-                if (id == currentSessionId) { currentSessionId = sessionStore.newId(); messages.clear(); releaseForegroundAgent(); running = false; activePlan = null }
+                if (id == currentSessionId) {
+                    currentSessionId = sessionStore.newId()
+                    messages.clear()
+                    releaseForegroundAgent()
+                    running = false
+                    activePlan = null
+                    activeVpsJobId = null
+                    activeVpsJobPaused = false
+                }
             }
         }
     }
@@ -3226,7 +3716,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 isMetered = isMeteredNetwork(),
                 isPowerSaveMode = isPowerSaveMode(),
             )
-            val canWarmVps = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+            val canWarmVps = settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()
             val warmFn: (suspend () -> Boolean)? = if (canWarmVps) {
                 suspend {
                     val hot = com.suarez.coder.execution.HotSandboxBackend(
@@ -3454,7 +3944,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // Kotlin runs initializers in source order: after the timeline state.
     init {
         viewModelScope.launch(Dispatchers.IO) { val t = spanStore.load(currentSessionId); withContext(Dispatchers.Main) { timeline = t } }
-        if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+        if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
             refreshWebhookEvents()
         }
     }
@@ -3484,11 +3974,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cancelAutoNpuIndex()
+        // Yalnızca yerel SSE okuyucu işlerini durdur; VPS üzerindeki kalıcı iş arka planda yaşamaya devam eder.
+        vpsJobStreams.values.forEach { it.cancel() }
+        vpsJobStreams.clear()
         saver.flushOnTeardown()
         super.onCleared()
     }
 
     companion object {
+        internal var testPersistentRunnerFactoryOverride: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
         const val AUTO_NPU_MAX_FILES = 40
         private val CORE_CODE_EXTENSIONS = setOf(
             "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx",

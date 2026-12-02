@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.memory.OnnxEmbeddingEngine
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
@@ -443,6 +444,11 @@ fun OnDeviceNpuScreen(
                             }
                         }
                     }
+                }
+
+                // 1b. Yürütme Modu 3'lü Seçici (Sıfır VPS · Hibrit · VPS Persistent)
+                item(key = "execution-mode-selector") {
+                    ExecutionModeSelectorCard(vm = vm)
                 }
 
                 // 2. 3 Model Karşılaştırma Çubukları
@@ -1016,5 +1022,97 @@ private fun NpuComparisonTrack(
             style = Mono.micro,
             color = MaterialTheme.colorScheme.onSurface,
         )
+    }
+}
+
+@Composable
+fun ExecutionModeSelectorCard(
+    vm: ChatViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val selectedMode = remember(vm.settings.executionMode, vm.settingsVersion) { vm.settings.executionMode }
+    val effectiveMode = vm.effectiveExecutionMode
+    val fallbackNotice = vm.executionModeNotice
+
+    TesseraSurfaceCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Bolt,
+                    tone = TesseraTone.VPS,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Yürütme Modu",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Aktif: ${effectiveMode.badgeLabel}" +
+                            if (effectiveMode != selectedMode) " (Seçili: ${selectedMode.badgeLabel} → düşüldü)" else "",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ExecutionMode.entries.forEach { mode ->
+                    val isSelected = selectedMode == mode
+                    Surface(
+                        onClick = { vm.setExecutionMode(mode) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) {
+                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.dp else 0.6.dp,
+                            color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else coder.border,
+                        ),
+                        modifier = Modifier.weight(1f).pressScale(hapticOnPress = false),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mode.badgeLabel,
+                                style = Mono.micro.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = selectedMode.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = coder.muted,
+            )
+
+            if (!fallbackNotice.isNullOrBlank()) {
+                Text(
+                    text = fallbackNotice,
+                    style = Mono.tiny,
+                    color = TesseraSpatialPalette.WarningAmber,
+                )
+            }
+        }
     }
 }

@@ -724,7 +724,7 @@ private fun ChatTopBar(
 ) {
     val s = vm.settings
     val repo = s.contextRepo.ifBlank { s.defaultRepo }.substringAfterLast('/').ifBlank { "coder" }
-    val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
+    val isVps = s.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS && s.sandboxUrl.isNotBlank()
     val vpsOk = vm.vpsTelemetry?.ok == true
     val dotColor = when {
         vpsOk -> SapphirePalette.EmeraldLive
@@ -808,6 +808,7 @@ private fun ChatTopBar(
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
             TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
         }
