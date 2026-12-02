@@ -2,6 +2,7 @@ package com.suarez.coder.evolution
 
 import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
+import com.suarez.coder.memory.OnnxEmbeddingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -295,10 +296,11 @@ class DarwinLineageArchive(
         internal suspend fun embedText256(
             embeddingManager: OnDeviceEmbeddingManager?,
             text: String,
+            role: OnnxEmbeddingEngine.EmbeddingRole = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
         ): FloatArray {
             val clean = text.trim()
             if (clean.isNotEmpty() && embeddingManager != null) {
-                val npu = runCatching { embeddingManager.embedText(clean) }.getOrNull()
+                val npu = runCatching { embeddingManager.embedText(clean, role) }.getOrNull()
                 if (npu != null && npu.vector.isNotEmpty()) {
                     return OnDeviceEmbeddingManager.normalizeMatryoshka(npu.vector)
                 }

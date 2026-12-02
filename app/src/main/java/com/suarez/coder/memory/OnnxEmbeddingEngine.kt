@@ -1,5 +1,6 @@
 package com.suarez.coder.memory
 
+import ai.onnxruntime.NodeInfo
 import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -19,8 +20,10 @@ import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.lang.reflect.InvocationTargetException
+import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.nio.LongBuffer
+import java.nio.ShortBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -32,10 +35,12 @@ import kotlin.math.sqrt
  *   `Dispatchers.IO.limitedParallelism(1)` üzerinde çalışır (main thread asla bloklanmaz).
  * - Öncelik sırası: `ActiveAccelerator.NNAPI` (`sessionOptions.addNnapi()`, Android NNAPI / MediaTek NPU/GPU)
  *   → `ActiveAccelerator.CPU` (4 iş parçacıklı XNNPACK CPU) → `ActiveAccelerator.FALLBACK_BM25`.
- * - Çıktı tensörü üzerinde dikkat-maskeli **mean-pooling** + **L2 birim normalizasyonu** uygulanır
- *   (EmbeddingGemma 2 gibi `>= 768` boyutlu Matryoshka modellerde `256-dim` dilimleme yapılır).
- * - Tüm `OnnxTensor`, `OrtSession.Result`, `SessionOptions` ve `OrtSession` nesneleri sızıntısız kapatılır;
- *   JVM/Robolectric testlerinde native `.so` yoksa çökmeden BM25 yedeğine düşer.
+ * - EmbeddingGemma 2 gibi multimodal grafiklerde (`image_features`, `video_features`, `audio_features`)
+ *   `session.inputInfo` üzerinden eksik float tensörler tespit edilip `[0, 512]` boş tensör beslenir.
+ * - Çıktıda `sentence_embedding` varsa doğrudan okunur (yoksa `last_hidden_state` dikkat-maskeli
+ *   **mean-pooling** uygulanır); Matryoshka `256-dim` kırpmasından sonra L2 birim normalizasyonu yapılır.
+ * - Tüm `OnnxTensor`, `OrtSession.Result`, `SessionOptions` ve `OrtSession` nesneleri `use {}` ile
+ *   sızıntısız kapatılır; JVM/Robolectric testlerinde native `.so` yoksa çökmeden BM25 yedeğine düşer.
  */
 class OnnxEmbeddingEngine(
     private val context: Context? = null,
@@ -79,9 +84,68 @@ class OnnxEmbeddingEngine(
         val probePairLabel: String = DEFAULT_PROBE_PAIR_LABEL,
     )
 
+    enum class EmbeddingRole {
+        QUERY,
+        DOCUMENT,
+    }
+
     interface ModelSession : AutoCloseable {
         val accelerator: ActiveAccelerator
+        val hasMultimodalFeatureInputs: Boolean
+            get() = false
         fun embedText(encoded: OnnxTokenizer.EncodedSequence, targetDim: Int, matryoshka: Boolean): FloatArray
+    }
+
+    internal class ManagedInputMap<T : AutoCloseable> : AutoCloseable {
+        val map = LinkedHashMap<String, T>(8)
+
+        fun put(name: String, tensor: T) {
+            map.put(name, tensor)?.let { previous -> runCatching { previous.close() } }
+        }
+
+        override fun close() {
+            val tensors = map.values.toList()
+            map.clear()
+            tensors.forEach { tensor -> runCatching { tensor.close() } }
+        }
+    }
+
+    internal data class InputDescriptor(
+        val name: String,
+        val type: OnnxJavaType?,
+        val shape: LongArray?,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is InputDescriptor) return false
+            return name == other.name && type == other.type && shape.contentEquals(other.shape)
+        }
+
+        override fun hashCode(): Int {
+            var result = name.hashCode()
+            result = 31 * result + (type?.hashCode() ?: 0)
+            result = 31 * result + (shape?.contentHashCode() ?: 0)
+            return result
+        }
+    }
+
+    internal data class EmptyFloatTensorSpec(
+        val name: String,
+        val shape: LongArray,
+        val javaType: OnnxJavaType = OnnxJavaType.FLOAT,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is EmptyFloatTensorSpec) return false
+            return name == other.name && shape.contentEquals(other.shape) && javaType == other.javaType
+        }
+
+        override fun hashCode(): Int {
+            var result = name.hashCode()
+            result = 31 * result + shape.contentHashCode()
+            result = 31 * result + javaType.hashCode()
+            return result
+        }
     }
 
     interface BackendFactory {
@@ -163,7 +227,7 @@ class OnnxEmbeddingEngine(
         }
         return runOnEngineThreadBlocking {
             val errors = LinkedHashMap<ActiveAccelerator, String>()
-            val vec = runTextInternal(modelFile, mapped, text, targetDim, errors)
+            val vec = runTextInternal(modelFile, mapped, text, targetDim, errors, EmbeddingRole.QUERY)
             if (vec == null && errors.isNotEmpty()) {
                 lastError = formatDiagnostics(errors)
             }
@@ -183,6 +247,7 @@ class OnnxEmbeddingEngine(
         modelFile: File,
         text: String,
         targetDim: Int = MATRYOSHKA_DIMS,
+        role: EmbeddingRole = EmbeddingRole.QUERY,
     ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
         if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L) {
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
@@ -191,7 +256,7 @@ class OnnxEmbeddingEngine(
         }
         val attemptErrors = LinkedHashMap<ActiveAccelerator, String>()
         for (accel in PRIORITY_ORDER) {
-            val vec = runTextInternal(modelFile, accel, text, targetDim, attemptErrors)
+            val vec = runTextInternal(modelFile, accel, text, targetDim, attemptErrors, role)
             if (vec != null && vec.isNotEmpty()) {
                 lastError = if (attemptErrors.isEmpty()) null else formatDiagnostics(attemptErrors)
                 return@withContext vec to accel
@@ -242,9 +307,9 @@ class OnnxEmbeddingEngine(
         var vecB: FloatArray? = null
 
         for (accel in PRIORITY_ORDER) {
-            val a = runTextInternal(modelFile, accel, queryA, MATRYOSHKA_DIMS, attemptErrors)
+            val a = runTextInternal(modelFile, accel, queryA, MATRYOSHKA_DIMS, attemptErrors, EmbeddingRole.QUERY)
             if (a != null && a.isNotEmpty()) {
-                val b = runTextInternal(modelFile, accel, queryB, MATRYOSHKA_DIMS, attemptErrors)
+                val b = runTextInternal(modelFile, accel, queryB, MATRYOSHKA_DIMS, attemptErrors, EmbeddingRole.DOCUMENT)
                 if (b != null && b.isNotEmpty()) {
                     vecA = a
                     vecB = b
@@ -299,6 +364,7 @@ class OnnxEmbeddingEngine(
         text: String,
         targetDim: Int,
         attemptErrors: MutableMap<ActiveAccelerator, String>,
+        role: EmbeddingRole = EmbeddingRole.QUERY,
     ): FloatArray? {
         return try {
             val tokenizer = resolveTokenizer(modelFile)
@@ -306,10 +372,18 @@ class OnnxEmbeddingEngine(
                     "Tokenizer (tokenizer.json / vocab.txt) bulunamadı: ${modelFile.parentFile?.absolutePath ?: "."}",
                 )
             val prepared = getOrCreateSession(modelFile, accelerator)
-            val encoded = tokenizer.encode(text)
-            val isMatryoshka = tokenizer.kind == OnnxTokenizer.Kind.BPE ||
-                modelFile.name.contains("embeddinggemma", ignoreCase = true)
-            val raw = prepared.session.embedText(encoded, targetDim, isMatryoshka)
+            val isGemma2 = isEmbeddingGemma2Model(
+                modelFile = modelFile,
+                tokenizerKind = tokenizer.kind,
+                hasMultimodalInputs = prepared.session.hasMultimodalFeatureInputs,
+            )
+            val preparedText = if (isGemma2) {
+                applyEmbeddingGemma2Prefix(text, role)
+            } else {
+                text
+            }
+            val encoded = tokenizer.encode(preparedText)
+            val raw = prepared.session.embedText(encoded, targetDim, isGemma2)
             if (raw.isEmpty()) {
                 attemptErrors[accelerator] = "EmptyEmbedding: model boş vektör döndürdü"
                 return null
@@ -476,6 +550,11 @@ class OnnxEmbeddingEngine(
         private val inputInfoMap = runCatching { session.inputInfo }.getOrDefault(emptyMap())
         private val inputNames = session.inputNames
         private val outputNames = session.outputNames
+        private val emptyMultimodalInputs: List<EmptyFloatTensorSpec> =
+            resolveEmptyMultimodalInputs(inputInfoMap, inputNames)
+
+        override val hasMultimodalFeatureInputs: Boolean
+            get() = emptyMultimodalInputs.isNotEmpty()
 
         override fun embedText(
             encoded: OnnxTokenizer.EncodedSequence,
@@ -485,10 +564,13 @@ class OnnxEmbeddingEngine(
             check(!sessionClosed.get()) { "ONNX OrtSession is closed" }
             val seqLen = encoded.inputIds.size
             val shape = longArrayOf(1L, seqLen.toLong())
-            val inputs = LinkedHashMap<String, OnnxTensor>(4)
+            val orderedInputNames = LinkedHashSet<String>(8).apply {
+                addAll(inputInfoMap.keys)
+                addAll(inputNames)
+            }
 
-            try {
-                for (name in inputNames) {
+            return ManagedInputMap<OnnxTensor>().use { inputBag ->
+                for (name in orderedInputNames) {
                     val info = inputInfoMap[name]?.info as? TensorInfo
                     val isInt32 = info?.type == OnnxJavaType.INT32
                     val tensor = when (name) {
@@ -501,43 +583,50 @@ class OnnxEmbeddingEngine(
                         }
                         else -> continue
                     }
-                    inputs[name] = tensor
+                    inputBag.put(name, tensor)
                 }
 
-                session.run(inputs).use { result ->
-                    val preferredOutput = when {
-                        "sentence_embedding" in outputNames -> result.get("sentence_embedding").orElse(null)
-                        "last_hidden_state" in outputNames -> result.get("last_hidden_state").orElse(null)
-                        "token_embeddings" in outputNames -> result.get("token_embeddings").orElse(null)
-                        else -> if (result.size() > 0) result.get(0) else null
-                    } ?: return FloatArray(0)
+                for (spec in emptyMultimodalInputs) {
+                    inputBag.put(spec.name, createEmptyMultimodalTensor(spec))
+                }
 
-                    val tensor = preferredOutput as? OnnxTensor ?: return FloatArray(0)
+                session.run(inputBag.map).use { result ->
+                    val tensor = resolvePreferredOutputTensor(result) ?: return@use FloatArray(0)
                     val info = tensor.info
                     val outShape = info.shape
-                    val fb = tensor.floatBuffer ?: return FloatArray(0)
+                    val fb = tensor.floatBuffer ?: return@use FloatArray(0)
                     val rawFloats = FloatArray(fb.remaining())
                     fb.get(rawFloats)
 
-                    val pooled = when {
-                        outShape.size >= 3 -> {
-                            val outSeq = outShape[1].toInt().coerceAtLeast(1)
-                            val hidden = outShape[2].toInt().coerceAtLeast(1)
-                            meanPool(rawFloats, outSeq, hidden, encoded.attentionMask)
-                        }
-                        outShape.size == 2 -> rawFloats
-                        else -> rawFloats
-                    }
-
-                    val outDim = if (matryoshka || pooled.size >= 768) {
-                        minOf(targetDim.coerceAtLeast(1), pooled.size)
-                    } else {
-                        pooled.size
-                    }
-                    return normalizeL2(pooled, outDim)
+                    postProcessOutputTensor(
+                        outShape = outShape,
+                        rawFloats = rawFloats,
+                        attentionMask = encoded.attentionMask,
+                        targetDim = targetDim,
+                        matryoshka = matryoshka,
+                    )
                 }
-            } finally {
-                inputs.values.forEach { tensor -> runCatching { tensor.close() } }
+            }
+        }
+
+        private fun resolvePreferredOutputTensor(result: OrtSession.Result): OnnxTensor? {
+            for (preferredName in PREFERRED_OUTPUT_NAMES) {
+                if (preferredName in outputNames) {
+                    val tensor = result.get(preferredName).orElse(null) as? OnnxTensor
+                    if (tensor != null) return tensor
+                }
+            }
+            return if (result.size() > 0) result.get(0) as? OnnxTensor else null
+        }
+
+        private fun createEmptyMultimodalTensor(spec: EmptyFloatTensorSpec): OnnxTensor {
+            val lastDim = spec.shape.lastOrNull()?.takeIf { it > 0L } ?: DEFAULT_MULTIMODAL_FEATURE_DIM
+            val emptyShape = longArrayOf(0L, lastDim)
+            return when (spec.javaType) {
+                OnnxJavaType.FLOAT16, OnnxJavaType.BFLOAT16 ->
+                    OnnxTensor.createTensor(env, ShortBuffer.allocate(0), emptyShape, spec.javaType)
+                else ->
+                    OnnxTensor.createTensor(env, FloatBuffer.allocate(0), emptyShape)
             }
         }
 
@@ -562,15 +651,160 @@ class OnnxEmbeddingEngine(
 
     companion object {
         const val MATRYOSHKA_DIMS = 256
+        const val DEFAULT_MULTIMODAL_FEATURE_DIM = 512L
         const val DEFAULT_CPU_THREADS = 4
         const val DEFAULT_PROBE_QUERY_A = "5G soket koptu"
         const val DEFAULT_PROBE_QUERY_B = "Http.kt pingInterval"
         const val DEFAULT_PROBE_PAIR_LABEL = "\"5G soket koptu\" ↔ \"Http.kt pingInterval\""
+        const val GEMMA2_QUERY_PREFIX = "task: search result | query: "
+        const val GEMMA2_DOCUMENT_PREFIX = "title: none | text: "
+
+        val STANDARD_TEXT_INPUT_NAMES = setOf(
+            "input_ids",
+            "attention_mask",
+            "token_type_ids",
+            "position_ids",
+        )
+
+        val MULTIMODAL_FEATURE_INPUT_NAMES = setOf(
+            "image_features",
+            "video_features",
+            "audio_features",
+        )
+
+        val PREFERRED_OUTPUT_NAMES = listOf(
+            "sentence_embedding",
+            "last_hidden_state",
+            "token_embeddings",
+        )
+
+        private val FLOAT_LIKE_TYPES = setOf(
+            OnnxJavaType.FLOAT,
+            OnnxJavaType.FLOAT16,
+            OnnxJavaType.BFLOAT16,
+        )
 
         val PRIORITY_ORDER = listOf(
             ActiveAccelerator.NNAPI,
             ActiveAccelerator.CPU,
         )
+
+        internal fun isExtraMultimodalFloatInput(name: String, type: OnnxJavaType?): Boolean {
+            if (name in STANDARD_TEXT_INPUT_NAMES) return false
+            if (name in MULTIMODAL_FEATURE_INPUT_NAMES) {
+                return type == null || type in FLOAT_LIKE_TYPES
+            }
+            return type in FLOAT_LIKE_TYPES && name.endsWith("_features", ignoreCase = true)
+        }
+
+        internal fun resolveEmptyMultimodalInputs(
+            inputInfoMap: Map<String, NodeInfo>,
+            inputNames: Collection<String> = inputInfoMap.keys,
+        ): List<EmptyFloatTensorSpec> {
+            val orderedNames = LinkedHashSet<String>(inputInfoMap.size + inputNames.size).apply {
+                addAll(inputInfoMap.keys)
+                addAll(inputNames)
+            }
+            val descriptors = orderedNames.map { name ->
+                val tensorInfo = inputInfoMap[name]?.info as? TensorInfo
+                InputDescriptor(
+                    name = name,
+                    type = tensorInfo?.type,
+                    shape = tensorInfo?.shape,
+                )
+            }
+            return resolveEmptyMultimodalInputs(descriptors)
+        }
+
+        internal fun resolveEmptyMultimodalInputs(
+            descriptors: List<InputDescriptor>,
+        ): List<EmptyFloatTensorSpec> {
+            val out = ArrayList<EmptyFloatTensorSpec>(descriptors.size)
+            for (desc in descriptors) {
+                if (!isExtraMultimodalFloatInput(desc.name, desc.type)) continue
+                val lastDim = desc.shape?.lastOrNull()?.takeIf { it > 0L } ?: DEFAULT_MULTIMODAL_FEATURE_DIM
+                val resolvedType = when (desc.type) {
+                    OnnxJavaType.FLOAT16, OnnxJavaType.BFLOAT16 -> desc.type
+                    else -> OnnxJavaType.FLOAT
+                }
+                out += EmptyFloatTensorSpec(
+                    name = desc.name,
+                    shape = longArrayOf(0L, lastDim),
+                    javaType = resolvedType,
+                )
+            }
+            return out
+        }
+
+        internal fun selectPreferredOutputName(availableOutputNames: Collection<String>): String? {
+            for (preferred in PREFERRED_OUTPUT_NAMES) {
+                if (preferred in availableOutputNames) return preferred
+            }
+            return availableOutputNames.firstOrNull()
+        }
+
+        internal fun postProcessOutputTensor(
+            outShape: LongArray,
+            rawFloats: FloatArray,
+            attentionMask: LongArray,
+            targetDim: Int,
+            matryoshka: Boolean,
+        ): FloatArray {
+            if (rawFloats.isEmpty()) return FloatArray(0)
+            val pooled = when {
+                outShape.size >= 3 -> {
+                    val outSeq = outShape[1].toInt().coerceAtLeast(1)
+                    val hidden = outShape[2].toInt().coerceAtLeast(1)
+                    meanPool(rawFloats, outSeq, hidden, attentionMask)
+                }
+                outShape.size == 2 -> {
+                    val hidden = outShape[1].toInt()
+                    if (hidden > 0 && rawFloats.size > hidden) rawFloats.copyOf(hidden) else rawFloats
+                }
+                else -> rawFloats
+            }
+
+            val outDim = if (matryoshka || pooled.size >= 768) {
+                minOf(targetDim.coerceAtLeast(1), pooled.size)
+            } else {
+                pooled.size
+            }
+            return normalizeL2(pooled, outDim)
+        }
+
+        internal fun isEmbeddingGemma2Model(
+            modelFile: File,
+            tokenizerKind: OnnxTokenizer.Kind,
+            hasMultimodalInputs: Boolean = false,
+        ): Boolean {
+            return hasMultimodalInputs ||
+                modelFile.name.contains("embeddinggemma", ignoreCase = true) ||
+                modelFile.name.contains("gemma", ignoreCase = true) ||
+                tokenizerKind == OnnxTokenizer.Kind.BPE
+        }
+
+        fun hasEmbeddingGemma2Prefix(text: String): Boolean {
+            val firstLine = text.trimStart().substringBefore('\n')
+            return firstLine.startsWith(GEMMA2_QUERY_PREFIX, ignoreCase = true) ||
+                firstLine.startsWith(GEMMA2_DOCUMENT_PREFIX, ignoreCase = true) ||
+                (firstLine.startsWith("task:", ignoreCase = true) &&
+                    firstLine.contains("| query:", ignoreCase = true)) ||
+                (firstLine.startsWith("title:", ignoreCase = true) &&
+                    firstLine.contains("| text:", ignoreCase = true))
+        }
+
+        fun applyEmbeddingGemma2Prefix(
+            text: String,
+            role: EmbeddingRole = EmbeddingRole.QUERY,
+        ): String {
+            val clean = text.trim()
+            if (clean.isEmpty() || hasEmbeddingGemma2Prefix(clean)) return clean
+            val prefix = when (role) {
+                EmbeddingRole.QUERY -> GEMMA2_QUERY_PREFIX
+                EmbeddingRole.DOCUMENT -> GEMMA2_DOCUMENT_PREFIX
+            }
+            return prefix + clean
+        }
 
         /** Dikkat-maskesi ağırlıklı ortalama havuzlama (`[1, seqLen, hidden] -> [hidden]`). */
         fun meanPool(

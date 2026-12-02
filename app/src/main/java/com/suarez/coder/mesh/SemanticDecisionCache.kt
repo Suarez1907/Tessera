@@ -4,6 +4,7 @@ import com.suarez.coder.memory.Bm25Scorer
 import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.MultimodalSemanticMemory
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
+import com.suarez.coder.memory.OnnxEmbeddingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -148,7 +149,9 @@ class SemanticDecisionCache(
         costUsd: Double = 0.0,
     ): DecisionTrace = withContext(Dispatchers.IO) {
         val cleanQuery = queryText.trim().take(600)
-        val emb = runCatching { embeddingManager?.embedText(cleanQuery)?.vector }.getOrNull()
+        val emb = runCatching {
+            embeddingManager?.embedText(cleanQuery, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+        }.getOrNull()
         val trace = DecisionTrace(
             id = id.ifBlank { "sdc-${System.nanoTime()}" },
             repo = repo.trim(),
@@ -234,7 +237,9 @@ class SemanticDecisionCache(
             return@withContext null
         }
 
-        val embRes = runCatching { embeddingManager?.embedText(clean) }.getOrNull()
+        val embRes = runCatching {
+            embeddingManager?.embedText(clean, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+        }.getOrNull()
         val scored: List<Pair<DecisionTrace, Double>>
         val backendUsed: String
 

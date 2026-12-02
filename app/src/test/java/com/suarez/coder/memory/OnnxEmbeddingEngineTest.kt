@@ -1,5 +1,8 @@
 package com.suarez.coder.memory
 
+import ai.onnxruntime.NodeInfo
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.TensorInfo
 import android.content.Context
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -18,6 +21,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -411,6 +416,348 @@ class OnnxEmbeddingEngineTest {
             assertFalse(File(tempDir, "vocab.txt").exists())
         } finally {
             server.shutdown()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. EmbeddingGemma 2 Multimodal [0, 512] Inputs, sentence_embedding & Prefixes
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun resolvesMultimodalEmptyFloatTensorsWith0x512ShapeAndClosesViaUse() {
+        val gemma2Descriptors = listOf(
+            OnnxEmbeddingEngine.InputDescriptor("input_ids", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+            OnnxEmbeddingEngine.InputDescriptor("attention_mask", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+            OnnxEmbeddingEngine.InputDescriptor("image_features", OnnxJavaType.FLOAT, longArrayOf(-1L, 512L)),
+            OnnxEmbeddingEngine.InputDescriptor("video_features", OnnxJavaType.FLOAT, longArrayOf(-1L, 512L)),
+            OnnxEmbeddingEngine.InputDescriptor("audio_features", OnnxJavaType.FLOAT, longArrayOf(-1L, 512L)),
+        )
+
+        val specs = OnnxEmbeddingEngine.resolveEmptyMultimodalInputs(gemma2Descriptors)
+        assertEquals(3, specs.size)
+        assertEquals(
+            listOf("image_features", "video_features", "audio_features"),
+            specs.map { it.name },
+        )
+
+        val nodeInfoMap = LinkedHashMap<String, NodeInfo>()
+        nodeInfoMap["input_ids"] = NodeInfo(
+            "input_ids",
+            TensorInfo.constructFromBuffer(LongBuffer.allocate(2), longArrayOf(1L, 2L), OnnxJavaType.INT64),
+        )
+        nodeInfoMap["attention_mask"] = NodeInfo(
+            "attention_mask",
+            TensorInfo.constructFromBuffer(LongBuffer.allocate(2), longArrayOf(1L, 2L), OnnxJavaType.INT64),
+        )
+
+        for (spec in specs) {
+            assertArrayEquals(longArrayOf(0L, 512L), spec.shape)
+            assertEquals(OnnxJavaType.FLOAT, spec.javaType)
+
+            val emptyFloatBuffer = FloatBuffer.allocate(0)
+            val tensorInfo = TensorInfo.constructFromBuffer(emptyFloatBuffer, spec.shape, OnnxJavaType.FLOAT)
+            assertArrayEquals(longArrayOf(0L, 512L), tensorInfo.shape)
+            assertEquals(OnnxJavaType.FLOAT, tensorInfo.type)
+            assertEquals(0L, tensorInfo.numElements)
+            nodeInfoMap[spec.name] = NodeInfo(spec.name, tensorInfo)
+        }
+
+        val resolvedFromNodeInfo = OnnxEmbeddingEngine.resolveEmptyMultimodalInputs(nodeInfoMap)
+        assertEquals(specs, resolvedFromNodeInfo)
+
+        // Dynamic [-1, -1] falls back to 512, custom [-1, 768] preserves 768, FLOAT16 preserved
+        val dynamicAndCustom = OnnxEmbeddingEngine.resolveEmptyMultimodalInputs(
+            listOf(
+                OnnxEmbeddingEngine.InputDescriptor("image_features", OnnxJavaType.FLOAT, longArrayOf(-1L, -1L)),
+                OnnxEmbeddingEngine.InputDescriptor("audio_features", OnnxJavaType.FLOAT16, longArrayOf(-1L, 768L)),
+                OnnxEmbeddingEngine.InputDescriptor("token_type_ids", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+            ),
+        )
+        assertEquals(2, dynamicAndCustom.size)
+        assertArrayEquals(longArrayOf(0L, 512L), dynamicAndCustom[0].shape)
+        assertEquals(OnnxJavaType.FLOAT, dynamicAndCustom[0].javaType)
+        assertArrayEquals(longArrayOf(0L, 768L), dynamicAndCustom[1].shape)
+        assertEquals(OnnxJavaType.FLOAT16, dynamicAndCustom[1].javaType)
+
+        // Text-only MiniLM / E5 models produce zero multimodal specs
+        val textOnlySpecs = OnnxEmbeddingEngine.resolveEmptyMultimodalInputs(
+            listOf(
+                OnnxEmbeddingEngine.InputDescriptor("input_ids", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+                OnnxEmbeddingEngine.InputDescriptor("attention_mask", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+                OnnxEmbeddingEngine.InputDescriptor("token_type_ids", OnnxJavaType.INT64, longArrayOf(-1L, -1L)),
+            ),
+        )
+        assertTrue(textOnlySpecs.isEmpty())
+
+        // ManagedInputMap closes every tensor via use {} on both normal and error paths
+        val closedCounter = AtomicInteger(0)
+        OnnxEmbeddingEngine.ManagedInputMap<AutoCloseable>().use { bag ->
+            repeat(5) { idx ->
+                bag.put("tensor_$idx", AutoCloseable { closedCounter.incrementAndGet() })
+            }
+            assertEquals(5, bag.map.size)
+        }
+        assertEquals(5, closedCounter.get())
+
+        val errorClosedCounter = AtomicInteger(0)
+        runCatching {
+            OnnxEmbeddingEngine.ManagedInputMap<AutoCloseable>().use { bag ->
+                repeat(3) { idx ->
+                    bag.put("err_$idx", AutoCloseable { errorClosedCounter.incrementAndGet() })
+                }
+                error("ORT_FAIL simulated")
+            }
+        }
+        assertEquals(3, errorClosedCounter.get())
+    }
+
+    @Test
+    fun prefersSentenceEmbeddingWithMatryoshka256RenormalizationAndFallsBackToLastHiddenState() {
+        assertEquals(
+            "sentence_embedding",
+            OnnxEmbeddingEngine.selectPreferredOutputName(listOf("last_hidden_state", "sentence_embedding")),
+        )
+        assertEquals(
+            "last_hidden_state",
+            OnnxEmbeddingEngine.selectPreferredOutputName(listOf("last_hidden_state", "token_embeddings")),
+        )
+
+        // [1, 768] unit-normalized vector whose first 256 dims have norm < 1.0 before Matryoshka slice
+        val unnorm768 = FloatArray(768) { idx -> if (idx < 256) 0.5f else 1.0f }
+        val unit768 = OnnxEmbeddingEngine.normalizeL2(unnorm768, targetDim = 768)
+        val rawSliceSumSq = (0 until 256).sumOf { unit768[it].toDouble() * unit768[it].toDouble() }
+        assertTrue("Expected truncated slice norm < 0.5 before re-normalization", sqrt(rawSliceSumSq) < 0.5)
+
+        val matryoshka256 = OnnxEmbeddingEngine.postProcessOutputTensor(
+            outShape = longArrayOf(1L, 768L),
+            rawFloats = unit768,
+            attentionMask = longArrayOf(1L, 1L),
+            targetDim = 256,
+            matryoshka = true,
+        )
+        assertEquals(256, matryoshka256.size)
+        val norm256 = sqrt(matryoshka256.sumOf { it.toDouble() * it.toDouble() })
+        assertTrue("Expected unit L2 norm after Matryoshka truncation, got $norm256", abs(norm256 - 1.0) < 1e-4)
+        val expectedVal = (1.0 / sqrt(256.0)).toFloat()
+        assertEquals(expectedVal, matryoshka256[0], 1e-4f)
+        assertEquals(expectedVal, matryoshka256[255], 1e-4f)
+
+        // [2, 768] extracts only batch row 0 before slicing & normalizing
+        val twoRows = FloatArray(2 * 768) { idx -> if (idx < 768) 1f else 99f }
+        val row0 = OnnxEmbeddingEngine.postProcessOutputTensor(
+            outShape = longArrayOf(2L, 768L),
+            rawFloats = twoRows,
+            attentionMask = longArrayOf(1L),
+            targetDim = 256,
+            matryoshka = true,
+        )
+        assertEquals(256, row0.size)
+        assertEquals(expectedVal, row0[0], 1e-4f)
+
+        // Fallback to last_hidden_state [1, 3, 768] ignores masked token 2 and re-normalizes 256-dim slice
+        val hidden3x768 = FloatArray(3 * 768) { idx ->
+            when (idx / 768) {
+                0 -> 1f
+                1 -> 3f
+                else -> 999f
+            }
+        }
+        val pooled256 = OnnxEmbeddingEngine.postProcessOutputTensor(
+            outShape = longArrayOf(1L, 3L, 768L),
+            rawFloats = hidden3x768,
+            attentionMask = longArrayOf(1L, 1L, 0L),
+            targetDim = 256,
+            matryoshka = true,
+        )
+        assertEquals(256, pooled256.size)
+        val pooledNorm = sqrt(pooled256.sumOf { it.toDouble() * it.toDouble() })
+        assertTrue("Expected unit L2 norm for pooled 256-dim vector, got $pooledNorm", abs(pooledNorm - 1.0) < 1e-4)
+        assertEquals(expectedVal, pooled256[0], 1e-4f)
+
+        // Non-Matryoshka 384-dim model keeps 384 dims
+        val miniLm384 = OnnxEmbeddingEngine.postProcessOutputTensor(
+            outShape = longArrayOf(1L, 384L),
+            rawFloats = FloatArray(384) { 1f },
+            attentionMask = longArrayOf(1L),
+            targetDim = 256,
+            matryoshka = false,
+        )
+        assertEquals(384, miniLm384.size)
+    }
+
+    @Test
+    fun appliesEmbeddingGemma2QueryAndDocumentPrefixesOnlyWhenMissing() = runBlocking {
+        assertEquals(
+            "task: search result | query: 5G soket koptu",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "5G soket koptu",
+                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+            ),
+        )
+        assertEquals(
+            "title: none | text: Http.kt pingInterval",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "Http.kt pingInterval",
+                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            ),
+        )
+        assertEquals(
+            "task: search result | query: mevcut",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "task: search result | query: mevcut",
+                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+            ),
+        )
+        assertEquals(
+            "title: none | text: mevcut dokuman",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "title: none | text: mevcut dokuman",
+                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            ),
+        )
+        assertEquals(
+            "task: code retrieval | query: fn foo()",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "task: code retrieval | query: fn foo()",
+                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+            ),
+        )
+        assertEquals(
+            "title: Http.kt | text: pingInterval = 30s",
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
+                "title: Http.kt | text: pingInterval = 30s",
+                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            ),
+        )
+
+        val tempDir = Files.createTempDirectory("onnx-gemma2-prefixes").toFile()
+        try {
+            val bpeJson = """
+                {
+                  "added_tokens": [
+                    {"id": 0, "content": "<pad>", "special": true},
+                    {"id": 1, "content": "<eos>", "special": true},
+                    {"id": 2, "content": "<bos>", "special": true},
+                    {"id": 3, "content": "<unk>", "special": true}
+                  ],
+                  "model": {
+                    "type": "BPE",
+                    "vocab": {
+                      "<pad>": 0,
+                      "<eos>": 1,
+                      "<bos>": 2,
+                      "<unk>": 3,
+                      "task:": 4,
+                      "▁search": 5,
+                      "▁result": 6,
+                      "▁|": 7,
+                      "▁query:": 8,
+                      "▁title:": 9,
+                      "▁none": 10,
+                      "▁text:": 11,
+                      "▁ping": 12,
+                      "ping": 13,
+                      "task": 14,
+                      "title": 15
+                    },
+                    "merges": []
+                  }
+                }
+            """.trimIndent()
+            File(tempDir, "tokenizer.json").writeText(bpeJson)
+            val gemmaModel = File(tempDir, "model_quantized.onnx").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val tokenizer = OnnxTokenizer.loadFromDirectory(tempDir)!!
+
+            val capturedSequences = mutableListOf<OnnxTokenizer.EncodedSequence>()
+            val capturedMatryoshka = mutableListOf<Boolean>()
+            val fakeFactory = object : OnnxEmbeddingEngine.BackendFactory {
+                override fun availableHardwareAccelerators(context: Context?) = setOf(
+                    OnnxEmbeddingEngine.ActiveAccelerator.CPU,
+                )
+
+                override fun openSession(
+                    modelFile: File,
+                    accelerator: OnnxEmbeddingEngine.ActiveAccelerator,
+                    context: Context?,
+                ): OnnxEmbeddingEngine.ModelSession {
+                    return object : OnnxEmbeddingEngine.ModelSession {
+                        override val accelerator = accelerator
+                        override val hasMultimodalFeatureInputs = true
+                        override fun embedText(
+                            encoded: OnnxTokenizer.EncodedSequence,
+                            targetDim: Int,
+                            matryoshka: Boolean,
+                        ): FloatArray {
+                            capturedSequences += encoded
+                            capturedMatryoshka += matryoshka
+                            return OnnxEmbeddingEngine.normalizeL2(FloatArray(targetDim) { 1f }, targetDim)
+                        }
+
+                        override fun close() {}
+                    }
+                }
+            }
+
+            val engine = OnnxEmbeddingEngine(backendFactory = fakeFactory)
+            engine.embedText(gemmaModel, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+            engine.embedText(gemmaModel, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
+            engine.embedText(
+                gemmaModel,
+                "task: search result | query: ping",
+                role = OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+            )
+            engine.benchmark(gemmaModel, queryA = "ping", queryB = "ping")
+
+            val expectedQueryIds = tokenizer.encode("task: search result | query: ping").inputIds
+            val expectedDocIds = tokenizer.encode("title: none | text: ping").inputIds
+            assertEquals(5, capturedSequences.size)
+            assertArrayEquals(expectedQueryIds, capturedSequences[0].inputIds)
+            assertArrayEquals(expectedDocIds, capturedSequences[1].inputIds)
+            assertArrayEquals(expectedQueryIds, capturedSequences[2].inputIds)
+            assertArrayEquals(expectedQueryIds, capturedSequences[3].inputIds)
+            assertArrayEquals(expectedDocIds, capturedSequences[4].inputIds)
+            assertTrue(capturedMatryoshka.all { it })
+            engine.closeAsync()
+
+            // MiniLM (WordPiece, non-multimodal) must NOT get EmbeddingGemma 2 prefixes
+            val miniLmDir = Files.createTempDirectory("onnx-minilm-noprefix").toFile()
+            try {
+                File(miniLmDir, "vocab.txt").writeText("[PAD]\n[UNK]\n[CLS]\n[SEP]\nping\n")
+                val miniLmFile = File(miniLmDir, "all-MiniLM-L6-v2-int8.onnx").apply { writeBytes(byteArrayOf(1, 2)) }
+                val miniLmTok = OnnxTokenizer.loadFromDirectory(miniLmDir)!!
+                val miniLmCaptured = mutableListOf<OnnxTokenizer.EncodedSequence>()
+                val miniLmEngine = OnnxEmbeddingEngine(
+                    backendFactory = object : OnnxEmbeddingEngine.BackendFactory {
+                        override fun availableHardwareAccelerators(context: Context?) =
+                            setOf(OnnxEmbeddingEngine.ActiveAccelerator.CPU)
+
+                        override fun openSession(
+                            modelFile: File,
+                            accelerator: OnnxEmbeddingEngine.ActiveAccelerator,
+                            context: Context?,
+                        ): OnnxEmbeddingEngine.ModelSession = object : OnnxEmbeddingEngine.ModelSession {
+                            override val accelerator = accelerator
+                            override fun embedText(
+                                encoded: OnnxTokenizer.EncodedSequence,
+                                targetDim: Int,
+                                matryoshka: Boolean,
+                            ): FloatArray {
+                                miniLmCaptured += encoded
+                                return OnnxEmbeddingEngine.normalizeL2(FloatArray(384) { 1f }, 384)
+                            }
+
+                            override fun close() {}
+                        }
+                    },
+                )
+                miniLmEngine.embedText(miniLmFile, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+                assertArrayEquals(miniLmTok.encode("ping").inputIds, miniLmCaptured.single().inputIds)
+                miniLmEngine.closeAsync()
+            } finally {
+                miniLmDir.deleteRecursively()
+            }
+        } finally {
             tempDir.deleteRecursively()
         }
     }

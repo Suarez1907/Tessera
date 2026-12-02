@@ -560,7 +560,10 @@ class OnDeviceEmbeddingManager(
      * Metin veya kod parçasını cihaz üzerinde ONNX Runtime (`NNAPI → CPU XNNPACK`) ile gömer.
      * Model indirilmemişse, bellek yetersizse veya native köprü yoksa null döner (VPS/BM25 fallback).
      */
-    suspend fun embedText(text: String): EmbeddingResult? = withContext(Dispatchers.IO) {
+    suspend fun embedText(
+        text: String,
+        role: OnnxEmbeddingEngine.EmbeddingRole = OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+    ): EmbeddingResult? = withContext(Dispatchers.IO) {
         val clean = text.trim()
         val file = resolveTextModelFile()
         if (clean.isEmpty() || file == null) return@withContext null
@@ -573,7 +576,7 @@ class OnDeviceEmbeddingManager(
                 updateModuleError(ModuleKind.TEXT_CODE, msg)
                 return@withContext null
             }
-            val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS) }
+            val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS, role) }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
                     lastErrorDiagnostics = OnnxEmbeddingEngine.formatThrowable(err)
@@ -596,6 +599,12 @@ class OnDeviceEmbeddingManager(
             runtime.runTextEmbedding(model, accel, clipped, MATRYOSHKA_DIMS)
         }
     }
+
+    suspend fun embedQuery(text: String): EmbeddingResult? =
+        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+
+    suspend fun embedDocument(text: String): EmbeddingResult? =
+        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
 
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
         val file = resolveVisionModelFile()
@@ -621,8 +630,12 @@ class OnDeviceEmbeddingManager(
                 runtime.benchmark(modelFile, queryA, queryB)
             } else {
                 val t0 = System.nanoTime()
-                val embA = if (modelFile != null) embedText(queryA) else null
-                val embB = if (embA != null) embedText(queryB) else null
+                val embA = if (modelFile != null) {
+                    embedText(queryA, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+                } else null
+                val embB = if (embA != null) {
+                    embedText(queryB, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
+                } else null
                 val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                 val active = OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
                     embA?.accelerator ?: Accelerator.NONE,

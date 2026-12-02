@@ -1,6 +1,7 @@
 package com.suarez.coder.evolution
 
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
+import com.suarez.coder.memory.OnnxEmbeddingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -118,7 +119,11 @@ class CrossLineageExperienceHub(
             ?: summarizeMechanism(domain, diffSummary, gainDelta)).take(280)
         val embedInput = "${domain.name} $mechanismText $diffSummary"
         val vec = explicitEmbedding256?.let { OnDeviceEmbeddingManager.normalizeMatryoshka(it) }
-            ?: DarwinLineageArchive.embedText256(embeddingManager, embedInput)
+            ?: DarwinLineageArchive.embedText256(
+                embeddingManager,
+                embedInput,
+                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            )
 
         val card = MechanismCard(
             sourceBranch = sourceBranch,
@@ -159,7 +164,11 @@ class CrossLineageExperienceHub(
         if (snapshot.isEmpty()) return@withContext emptyList()
         val otherBranches = snapshot.filterNot { it.sourceBranch.equals(currentBranch, ignoreCase = true) }
         val pool = if (otherBranches.isNotEmpty()) otherBranches else snapshot
-        val qVec = DarwinLineageArchive.embedText256(embeddingManager, queryContext)
+        val qVec = DarwinLineageArchive.embedText256(
+            embeddingManager,
+            queryContext,
+            OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+        )
 
         pool.map { card ->
             val sim = OnDeviceEmbeddingManager.cosine(qVec, card.embedding256).coerceIn(0.0, 1.0)
