@@ -25,6 +25,8 @@ object ProactiveBriefingEngine {
         val prUrl: String? = null,
         val allowAutoMerge: Boolean = false,
         val selectionVsHeldOutSummary: String = "",
+        val proposalId: String = candidateId,
+        val sourceBadge: String = "",
     )
 
     data class BriefingCard(
@@ -73,7 +75,12 @@ object ProactiveBriefingEngine {
             evolutionCandidates
                 .filter { it.verdict == ParetoEvolutionGate.Verdict.WINNER && it.status == "PENDING_USER" }
                 .forEach { c ->
-                    seenIds += c.candidateId
+                    val isV2 = c.candidateId.startsWith("mapx-") ||
+                        c.branchName.contains("map-xover", ignoreCase = true) ||
+                        c.title.contains("MAP-Elites", ignoreCase = true)
+                    val pid = "${if (isV2) "v2" else "v1"}:${c.candidateId}"
+                    if (pid in seenIds) return@forEach
+                    seenIds += pid
                     val idx = size + 1
                     add(
                         EvolutionEvidenceCard(
@@ -87,13 +94,17 @@ object ProactiveBriefingEngine {
                             prUrl = c.prUrl,
                             allowAutoMerge = false,
                             selectionVsHeldOutSummary = c.formatSelectionVsHeldOut(),
+                            proposalId = pid,
+                            sourceBadge = if (isV2) "V2 MAP-Elites" else "V1 Trajectory",
                         ),
                     )
                 }
             metaEvolutionCandidates
-                .filter { it.status == "PENDING_USER" && it.candidateId !in seenIds }
+                .filter { it.status == "PENDING_USER" }
                 .forEach { m ->
-                    seenIds += m.candidateId
+                    val pid = "v3:${m.candidateId}"
+                    if (pid in seenIds) return@forEach
+                    seenIds += pid
                     val idx = size + 1
                     val cmp = String.format(
                         Locale.US,
@@ -111,15 +122,21 @@ object ProactiveBriefingEngine {
                             branchName = m.branchName,
                             summaryLine = "Meta-Evrim Adayı #$idx — $cmp",
                             diffSummary = "diversity=${m.proposedConfig.mutationDiversity}, snippet=${m.proposedConfig.contextSnippetLines}, cluster=${m.proposedConfig.errorClusterThreshold}",
+                            prNumber = m.prNumber,
+                            prUrl = m.prUrl,
                             allowAutoMerge = false,
                             selectionVsHeldOutSummary = cmp,
+                            proposalId = pid,
+                            sourceBadge = "V3 Meta-Evrim",
                         ),
                     )
                 }
             alphaEvolveRecords
-                .filter { it.bestCandidateId.isNotBlank() && it.bestCandidateId !in seenIds }
+                .filter { it.bestCandidateId.isNotBlank() && it.status == "PENDING_USER" }
                 .forEach { a ->
-                    seenIds += a.bestCandidateId
+                    val pid = a.canonicalProposalId()
+                    if (pid in seenIds) return@forEach
+                    seenIds += pid
                     val idx = size + 1
                     val scoreLine = String.format(
                         Locale.US,
@@ -137,8 +154,12 @@ object ProactiveBriefingEngine {
                             branchName = a.branchName,
                             summaryLine = "AlphaEvolve Adayı #$idx — $scoreLine",
                             diffSummary = a.diffSummary,
+                            prNumber = a.prNumber,
+                            prUrl = a.prUrl,
                             allowAutoMerge = false,
                             selectionVsHeldOutSummary = scoreLine,
+                            proposalId = pid,
+                            sourceBadge = "AlphaEvolve",
                         ),
                     )
                 }

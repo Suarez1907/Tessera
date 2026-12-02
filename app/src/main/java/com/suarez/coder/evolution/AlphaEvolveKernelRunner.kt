@@ -102,8 +102,14 @@ class AlphaEvolveKernelRunner(
         val score: KernelBenchmarkScore,
         val architectModelUsed: String,
         val updatedAt: Long = System.currentTimeMillis(),
+        val status: String = "PENDING_USER", // PENDING_USER | APPROVED | REJECTED
+        val prNumber: Int? = null,
+        val prUrl: String? = null,
     ) {
         val allowAutoMerge: Boolean = false
+
+        fun canonicalProposalId(): String =
+            "alpha:${kernel.name.lowercase()}:$bestCandidateId"
 
         fun toJson(): JSONObject = JSONObject()
             .put("kernel", kernel.name)
@@ -113,6 +119,9 @@ class AlphaEvolveKernelRunner(
             .put("score", score.toJson())
             .put("architectModelUsed", architectModelUsed)
             .put("updatedAt", updatedAt)
+            .put("status", status)
+            .put("prNumber", prNumber ?: JSONObject.NULL)
+            .put("prUrl", prUrl ?: JSONObject.NULL)
             .put("allowAutoMerge", false)
 
         companion object {
@@ -120,6 +129,8 @@ class AlphaEvolveKernelRunner(
                 val target = runCatching { KernelTarget.valueOf(o.optString("kernel")) }.getOrNull() ?: return null
                 val scoreObj = o.optJSONObject("score") ?: return null
                 val score = KernelBenchmarkScore.fromJson(scoreObj) ?: return null
+                val prNum = if (!o.has("prNumber") || o.isNull("prNumber")) null else o.optInt("prNumber")
+                val prUrl = if (!o.has("prUrl") || o.isNull("prUrl")) null else o.optString("prUrl").takeIf { it.isNotBlank() }
                 return KernelRecord(
                     kernel = target,
                     bestCandidateId = o.optString("bestCandidateId"),
@@ -128,6 +139,9 @@ class AlphaEvolveKernelRunner(
                     score = score,
                     architectModelUsed = o.optString("architectModelUsed"),
                     updatedAt = o.optLong("updatedAt", 0L),
+                    status = o.optString("status", "PENDING_USER").ifBlank { "PENDING_USER" },
+                    prNumber = prNum,
+                    prUrl = prUrl,
                 )
             }
         }
@@ -166,9 +180,50 @@ class AlphaEvolveKernelRunner(
         LinkedHashMap(records)
     }
 
+    fun pendingRecordsBlocking(): List<KernelRecord> = synchronized(lock) {
+        load()
+        records.values.filter { it.bestCandidateId.isNotBlank() && it.status == "PENDING_USER" }
+    }
+
     fun recordFor(kernel: KernelTarget): KernelRecord? = synchronized(lock) {
         load()
         records[kernel]
+    }
+
+    private fun matchesRecord(rec: KernelRecord, candidateIdOrProposalId: String): Boolean {
+        val clean = candidateIdOrProposalId.trim()
+        if (clean.isEmpty()) return false
+        return rec.bestCandidateId == clean ||
+            rec.canonicalProposalId() == clean ||
+            rec.branchName == clean
+    }
+
+    fun approveRecord(
+        candidateIdOrProposalId: String,
+        prNumber: Int? = null,
+        prUrl: String? = null,
+    ): KernelRecord? = synchronized(lock) {
+        load()
+        val entry = records.entries.firstOrNull { matchesRecord(it.value, candidateIdOrProposalId) }
+            ?: return null
+        val updated = entry.value.copy(
+            status = "APPROVED",
+            prNumber = prNumber ?: entry.value.prNumber,
+            prUrl = prUrl ?: entry.value.prUrl,
+        )
+        records[entry.key] = updated
+        save()
+        updated
+    }
+
+    fun rejectRecord(candidateIdOrProposalId: String): KernelRecord? = synchronized(lock) {
+        load()
+        val entry = records.entries.firstOrNull { matchesRecord(it.value, candidateIdOrProposalId) }
+            ?: return null
+        val updated = entry.value.copy(status = "REJECTED")
+        records[entry.key] = updated
+        save()
+        updated
     }
 
     /**

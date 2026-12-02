@@ -261,6 +261,13 @@ class ParetoEvolutionGate(
         }
     }
 
+    private fun matchesCandidateId(storedId: String, candidateIdOrProposalId: String): Boolean {
+        val clean = candidateIdOrProposalId.trim()
+        if (clean.isEmpty()) return false
+        val stripped = clean.removePrefix("v1:").removePrefix("v2:")
+        return storedId == clean || storedId == stripped
+    }
+
     @Synchronized
     fun pendingWinnerCandidates(): List<CandidateEvaluation> =
         historyBlocking().filter { it.verdict == Verdict.WINNER && it.status == "PENDING_USER" }
@@ -269,9 +276,22 @@ class ParetoEvolutionGate(
     fun updateCandidateStatus(candidateId: String, newStatus: String) {
         val f = historyFile ?: return
         val next = historyBlocking().map {
-            if (it.candidateId == candidateId) it.copy(status = newStatus) else it
+            if (matchesCandidateId(it.candidateId, candidateId)) it.copy(status = newStatus) else it
         }
         saveHistory(f, next)
+    }
+
+    @Synchronized
+    fun markPrOpened(candidateId: String, prNumber: Int, prUrl: String): CandidateEvaluation? {
+        val f = historyFile ?: return null
+        var updated: CandidateEvaluation? = null
+        val next = historyBlocking().map {
+            if (matchesCandidateId(it.candidateId, candidateId)) {
+                it.copy(status = "APPROVED", prNumber = prNumber, prUrl = prUrl).also { u -> updated = u }
+            } else it
+        }
+        if (updated != null) saveHistory(f, next)
+        return updated
     }
 
     @Synchronized

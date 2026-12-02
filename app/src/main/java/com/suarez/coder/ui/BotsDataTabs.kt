@@ -1,9 +1,13 @@
 package com.suarez.coder.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +19,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +71,8 @@ import com.suarez.coder.bots.ResearchReport
 import com.suarez.coder.bots.ResearchReportStore
 import com.suarez.coder.bots.ResearchSkillLoader
 import com.suarez.coder.bots.ResearcherBotProfile
+import com.suarez.coder.evolution.EvolutionAutoTriageJudge
+import com.suarez.coder.evolution.EvolutionProposalStore
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
@@ -78,9 +91,37 @@ fun ProactiveBriefingCard(
     onTestNotification: () -> Unit,
     onApproveEvolutionCandidate: (String) -> Unit = {},
     onRejectEvolutionCandidate: (String) -> Unit = {},
+    activeProposals: List<EvolutionProposalStore.UnifiedEvolutionProposal> = emptyList(),
+    showInlineEvolutionCards: Boolean = true,
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    var inspectingCard by remember { mutableStateOf<ProactiveBriefingEngine.EvolutionEvidenceCard?>(null) }
+    var inspectingProposal by remember { mutableStateOf<EvolutionProposalStore.UnifiedEvolutionProposal?>(null) }
+
+    val inlineProposals = remember(activeProposals, briefing.evolutionCards, showInlineEvolutionCards) {
+        if (!showInlineEvolutionCards) emptyList()
+        else if (activeProposals.isNotEmpty()) activeProposals
+        else briefing.evolutionCards.map { card ->
+            EvolutionProposalStore.UnifiedEvolutionProposal(
+                proposalId = card.proposalId.ifBlank { card.candidateId },
+                rawCandidateId = card.candidateId,
+                source = when {
+                    card.proposalId.startsWith("alpha:") -> EvolutionProposalStore.ProposalSource.ALPHA_EVOLVE
+                    card.proposalId.startsWith("v3:") -> EvolutionProposalStore.ProposalSource.V3_META_EVOLUTION
+                    card.proposalId.startsWith("v2:") -> EvolutionProposalStore.ProposalSource.V2_MAP_ELITES
+                    else -> EvolutionProposalStore.ProposalSource.V1_TRAJECTORY_GUIDED
+                },
+                indexNumber = card.indexNumber,
+                title = card.title,
+                branchName = card.branchName,
+                summaryLine = card.summaryLine,
+                diffSummary = card.diffSummary,
+                selectionVsHeldOutSummary = card.selectionVsHeldOutSummary,
+                prNumber = card.prNumber,
+                prUrl = card.prUrl,
+                allowAutoMerge = false,
+            )
+        }
+    }
 
     TesseraDarkSapphireCard(showMosaicGrid = true) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,85 +158,457 @@ fun ProactiveBriefingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (briefing.evolutionCards.isNotEmpty()) {
+            if (inlineProposals.isNotEmpty()) {
                 HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                briefing.evolutionCards.forEach { evo ->
+                inlineProposals.forEach { evo ->
+                    EvolutionProposalCard(
+                        proposal = evo,
+                        darkSapphireSurface = true,
+                        onInspectDiff = { inspectingProposal = evo },
+                        onApprovePr = { onApproveEvolutionCandidate(evo.proposalId) },
+                        onReject = { onRejectEvolutionCandidate(evo.proposalId) },
+                    )
+                }
+            }
+        }
+    }
+    inspectingProposal?.let { card ->
+        EvolutionDiffInspectDialog(
+            proposal = card,
+            onOpenUrl = { url -> uriHandler.openUri(url) },
+            onDismiss = { inspectingProposal = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EvolutionProposalCard(
+    proposal: EvolutionProposalStore.UnifiedEvolutionProposal,
+    darkSapphireSurface: Boolean = false,
+    onInspectDiff: () -> Unit,
+    onApprovePr: () -> Unit,
+    onReject: () -> Unit,
+) {
+    val isDark = LocalIsDark.current || darkSapphireSurface
+    val ink = if (darkSapphireSurface) Color.White else MaterialTheme.colorScheme.onSurface
+    val dim = if (darkSapphireSurface) Color.White.copy(alpha = 0.74f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val accentBlue = if (darkSapphireSurface) Color(0xFF93C5FD) else TesseraSpatialPalette.PrimaryBlue
+    val isOpening = proposal.prStatus == EvolutionProposalStore.PrSubmissionStatus.OPENING
+    val isError = proposal.prStatus == EvolutionProposalStore.PrSubmissionStatus.ERROR
+
+    val cardContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .padding(if (darkSapphireSurface) 12.dp else 16.dp)
+                .animateContentSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (darkSapphireSurface) Color.White.copy(alpha = 0.14f) else TesseraTone.BOTS.containerColor(isDark),
+                ) {
+                    Text(
+                        proposal.source.badge,
+                        style = Mono.micro,
+                        color = if (darkSapphireSurface) Color.White else TesseraSpatialPalette.BotsFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                proposal.judgeRecommendation?.let { judge ->
+                    val isApprove = judge.verdict == "ONAYLA"
+                    val judgeBg = if (isApprove) {
+                        TesseraSpatialPalette.SuccessEmerald.copy(alpha = if (darkSapphireSurface) 0.25f else 0.14f)
+                    } else {
+                        Color(0xFFFB7185).copy(alpha = if (darkSapphireSurface) 0.25f else 0.14f)
+                    }
+                    val judgeFg = if (isApprove) {
+                        if (darkSapphireSurface) Color(0xFF6EE7B7) else TesseraSpatialPalette.SuccessEmerald
+                    } else {
+                        Color(0xFFFB7185)
+                    }
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White.copy(alpha = 0.09f),
-                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+                        shape = RoundedCornerShape(8.dp),
+                        color = judgeBg,
+                        border = BorderStroke(0.6.dp, judgeFg.copy(alpha = 0.55f)),
+                    ) {
+                        Text(
+                            judge.formattedHeader(),
+                            style = Mono.micro,
+                            fontWeight = FontWeight.SemiBold,
+                            color = judgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                proposal.summaryLine,
+                style = Mono.small,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+            )
+
+            if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
+                Text(
+                    proposal.selectionVsHeldOutSummary,
+                    style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                    color = accentBlue,
+                )
+            }
+
+            Text(
+                "${proposal.title} (${proposal.branchName}) · Taslak PR (autoMerge=false)",
+                style = Mono.tiny,
+                color = dim,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            proposal.judgeRecommendation?.let { judge ->
+                Text(
+                    "Gerekçe: ${judge.reasonTr}",
+                    style = Mono.micro,
+                    color = if (darkSapphireSurface) Color.White.copy(alpha = 0.88f) else ink.copy(alpha = 0.86f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (isOpening) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentBlue.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, accentBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = accentBlue,
+                        )
+                        Text(
+                            "GitHub'da taslak PR açılıyor...",
+                            style = Mono.tiny,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ink,
+                        )
+                    }
+                }
+            }
+
+            if (isError) {
+                val errCoral = Color(0xFFFB7185)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = errCoral.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, errCoral.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = errCoral,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            proposal.prErrorMessage?.ifBlank { "Taslak PR açılamadı." } ?: "Taslak PR açılamadı.",
+                            style = Mono.micro,
+                            color = if (darkSapphireSurface) Color(0xFFFDA4AF) else Color(0xFFBE123C),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onInspectDiff,
+                    enabled = !isOpening,
+                    border = BorderStroke(
+                        0.7.dp,
+                        if (darkSapphireSurface) Color.White.copy(alpha = 0.35f) else coder.border,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "Diff İncele",
+                        style = Mono.tiny,
+                        color = if (darkSapphireSurface) Color.White else ink,
+                    )
+                }
+                Button(
+                    onClick = onApprovePr,
+                    enabled = !isOpening,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isError) Color(0xFFDC2626) else TesseraSpatialPalette.PrimaryBlue,
+                        contentColor = Color.White,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(if (isError) "Tekrar Dene" else "PR Onayla", style = Mono.tiny)
+                }
+                OutlinedButton(
+                    onClick = onReject,
+                    enabled = !isOpening,
+                    border = BorderStroke(
+                        0.7.dp,
+                        if (darkSapphireSurface) Color.White.copy(alpha = 0.35f) else coder.border,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "Reddet",
+                        style = Mono.tiny,
+                        color = if (darkSapphireSurface) Color.White else ink,
+                    )
+                }
+            }
+        }
+    }
+
+    if (darkSapphireSurface) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color.White.copy(alpha = 0.09f),
+            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            cardContent()
+        }
+    } else {
+        TesseraSurfaceCard {
+            cardContent()
+        }
+    }
+}
+
+@Composable
+fun OpenedEvolutionPrCard(
+    pr: EvolutionProposalStore.OpenedEvolutionPr,
+    onOpenUrl: (String) -> Unit,
+) {
+    val isDark = LocalIsDark.current
+    val ink = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = TesseraSpatialPalette.SuccessEmerald,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Taslak PR #${pr.prNumber} · ${pr.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${pr.source.badge} · ${pr.headBranch} → ${pr.baseBranch} · allowAutoMerge=false",
+                        style = Mono.micro,
+                        color = dim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (pr.touchedFiles.isNotEmpty()) {
+                Text(
+                    "Dosyalar: ${pr.touchedFiles.joinToString(", ")}",
+                    style = Mono.micro,
+                    color = dim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                onClick = { onOpenUrl(pr.prUrl) },
+                shape = RoundedCornerShape(10.dp),
+                color = TesseraTone.CHAT.containerColor(isDark),
+                border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = null,
+                        tint = TesseraSpatialPalette.PrimaryBlue,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        "GitHub'da Aç (#${pr.prNumber}) · ${pr.headBranch}",
+                        style = Mono.tiny,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TesseraSpatialPalette.PrimaryBlue,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AutoRejectedProposalsSection(
+    items: List<EvolutionAutoTriageJudge.AutoRejectedProposal>,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val ink = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    TesseraSurfaceCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Otomatik Elenenler (${items.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                    )
+                    Text(
+                        "Katman 1 deterministik filtre (\$0) · Ana listeyi temiz tutar",
+                        style = Mono.micro,
+                        color = dim,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Daralt" else "Genişlet",
+                    tint = dim,
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                items.forEach { entry ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(evo.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold, color = Color.White)
-                            if (evo.selectionVsHeldOutSummary.isNotBlank()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
-                                    evo.selectionVsHeldOutSummary,
-                                    style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                                    color = Color(0xFF93C5FD),
+                                    entry.proposal.source.badge,
+                                    style = Mono.micro,
+                                    color = TesseraSpatialPalette.BotsFg,
+                                )
+                                Text("·", style = Mono.micro, color = dim)
+                                Text(
+                                    entry.rule.label,
+                                    style = Mono.micro,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFD97706),
                                 )
                             }
                             Text(
-                                "${evo.title} (${evo.branchName}) · Taslak PR (autoMerge=false)",
+                                entry.proposal.title,
                                 style = Mono.tiny,
-                                color = Color.White.copy(alpha = 0.74f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ink,
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { inspectingCard = evo },
-                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.35f)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("Diff İncele", style = Mono.tiny, color = Color.White) }
-                                Button(
-                                    onClick = { onApproveEvolutionCandidate(evo.candidateId) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("PR Onayla", style = Mono.tiny) }
-                                OutlinedButton(
-                                    onClick = { onRejectEvolutionCandidate(evo.candidateId) },
-                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.35f)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("Reddet", style = Mono.tiny, color = Color.White) }
-                            }
+                            Text(
+                                entry.reasonTr,
+                                style = Mono.micro,
+                                color = dim,
+                            )
                         }
                     }
                 }
             }
         }
     }
-    inspectingCard?.let { card ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { inspectingCard = null },
-            title = { Text("Evrim Adayı #${card.indexNumber}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(card.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
-                    if (card.selectionVsHeldOutSummary.isNotBlank()) {
-                        Text(card.selectionVsHeldOutSummary, style = Mono.tiny, color = TesseraSpatialPalette.PrimaryBlue)
-                    }
-                    Text("Dal: ${card.branchName}", style = Mono.tiny, color = coder.muted)
-                    Text(card.diffSummary, style = Mono.tiny)
-                    Text("Güvenlik: allowAutoMerge = ${card.allowAutoMerge} (insan onayı zorunlu)", style = Mono.micro, color = coder.muted)
+}
+
+@Composable
+fun EvolutionDiffInspectDialog(
+    proposal: EvolutionProposalStore.UnifiedEvolutionProposal,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Evrim Adayı #${proposal.indexNumber} · ${proposal.source.badge}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(proposal.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
+                if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
+                    Text(proposal.selectionVsHeldOutSummary, style = Mono.tiny, color = TesseraSpatialPalette.PrimaryBlue)
                 }
-            },
-            confirmButton = {
-                if (!card.prUrl.isNullOrBlank()) {
-                    TextButton(onClick = { uriHandler.openUri(card.prUrl) }) { Text("GitHub'da Aç") }
-                } else {
-                    TextButton(onClick = { inspectingCard = null }) { Text("Tamam") }
+                Text("Dal: ${proposal.branchName}", style = Mono.tiny, color = coder.muted)
+                Text(proposal.diffSummary, style = Mono.tiny)
+                proposal.judgeRecommendation?.let { judge ->
+                    Text(
+                        "${judge.formattedHeader()} — ${judge.reasonTr}",
+                        style = Mono.tiny,
+                        color = if (judge.verdict == "ONAYLA") TesseraSpatialPalette.SuccessEmerald else Color(0xFFFB7185),
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { inspectingCard = null }) { Text("Kapat") }
-            },
-        )
-    }
+                Text(
+                    "Güvenlik: allowAutoMerge = ${proposal.allowAutoMerge} (insan onayı zorunlu)",
+                    style = Mono.micro,
+                    color = coder.muted,
+                )
+            }
+        },
+        confirmButton = {
+            if (!proposal.prUrl.isNullOrBlank()) {
+                TextButton(onClick = { onOpenUrl(proposal.prUrl) }) { Text("GitHub'da Aç") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Tamam") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Kapat") }
+        },
+    )
 }
 
 @Composable
