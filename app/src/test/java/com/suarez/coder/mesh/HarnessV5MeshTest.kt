@@ -130,7 +130,7 @@ class HarnessV5MeshTest {
     }
 
     @Test
-    fun symbolContractGuard_blocksMissingInternalImportWithoutLlm() {
+    fun symbolContractGuard_warnsOnMissingInternalImportAndAcceptsIndexedObject() {
         val graph = RepoDependencyGraph()
         graph.update(
             "app/src/main/java/com/suarez/coder/valid/RealHelper.kt",
@@ -148,8 +148,8 @@ class HarnessV5MeshTest {
                 ),
             ),
         )
-        assertTrue(bad.blocked)
-        assertTrue(bad.violations.any { "GhostHelper" in it.symbolOrImport })
+        assertFalse(bad.blocked)
+        assertTrue(bad.warnings.any { "GhostHelper" in it })
 
         val good = guard.check(
             listOf(
@@ -161,6 +161,7 @@ class HarnessV5MeshTest {
             ),
         )
         assertFalse(good.blocked)
+        assertTrue(good.warnings.isEmpty())
     }
 
     @Test
