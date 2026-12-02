@@ -76,7 +76,7 @@ class VisualRegressionMemoryTest {
         assertFalse(passOutcome.triggeredCloudCritic)
         assertEquals(0, cloudCriticCalls)
         assertTrue(passOutcome.distance <= 0.18)
-        assertEquals("NPU_VISION_NPU", passOutcome.backendUsed)
+        assertEquals("NPU_VISION_NNAPI", passOutcome.backendUsed)
 
         // 2. Unexpected large visual drift (distance > 0.18) -> triggers cloud Vision LLM critic
         val driftedBytes = ByteArray(64) { 99 }

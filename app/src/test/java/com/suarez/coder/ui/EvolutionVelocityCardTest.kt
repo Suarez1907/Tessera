@@ -96,7 +96,7 @@ class EvolutionVelocityCardTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("Öz-Gelişim Hızı").assertIsDisplayed()
-        compose.onNodeWithText("NPU (MediaTek NeuroPilot)").assertIsDisplayed()
+        compose.onNodeWithText("ONNX NNAPI (NPU/GPU)").assertIsDisplayed()
         compose.onNodeWithText("%75 → %92 (+%17)").assertIsDisplayed()
         compose.onNodeWithText("%60 (6/10)").assertIsDisplayed()
         compose.onNodeWithText("6/12 (%50)").assertIsDisplayed()

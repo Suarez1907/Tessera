@@ -1551,20 +1551,19 @@ private fun ExecutionPage(vm: ChatViewModel) {
     )
     Group {
         Title(
-            "EmbeddingGemma 2 (LiteRT-LM · NPU Hızlandırmalı)",
-            "Ağırlıklar ASLA APK/assets içine gömülmez; tek birleşik .litertlm paketi filesDir/models/embeddinggemma2/ klasörüne indirilir veya telefondan kopyalanır. 256-dim Matryoshka uzayı.",
+            "Cihaz-içi Anlamsal Hafıza (ONNX Runtime · EmbeddingGemma 2 / E5 / MiniLM)",
+            "Ağırlıklar ASLA APK içine gömülmez; seçtiğiniz .onnx + tokenizer dosyası filesDir/models/embeddinggemma2/ klasörüne indirilir veya telefondan kopyalanır. NNAPI → 4-thread CPU XNNPACK.",
         )
         val embState by vm.embeddingManager.state.collectAsState()
         val unified = embState.unifiedModel
         var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
-        val activeAccel = com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(
+        val activeAccel = com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
             embState.activeAccelerator,
         )
         val accelColor = when (activeAccel) {
-            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.NPU -> Color(0xFF10B981)
-            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.GPU -> SapphirePalette.SapphireAccent
-            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.CPU -> Color(0xFFF59E0B)
-            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> coder.muted
+            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> Color(0xFF10B981)
+            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.CPU -> SapphirePalette.SapphireAccent
+            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> coder.muted
         }
         val embSizeText = if (embState.totalDownloadedBytes > 0L) {
             String.format(java.util.Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
@@ -1584,7 +1583,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 border = BorderStroke(1.dp, accelColor.copy(alpha = 0.5f)),
             ) {
                 Text(
-                    "Hızlandırıcı: ${activeAccel.shortLabel} (${activeAccel.badgeLabel})",
+                    "Hızlandırıcı: ${activeAccel.badgeLabel}",
                     style = Mono.tiny,
                     color = accelColor,
                     fontWeight = FontWeight.SemiBold,
@@ -1604,7 +1603,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
         ) {
             Text(
                 if (embState.benchmarkSummary.isNotBlank()) "Son Test: ${embState.benchmarkSummary}"
-                else "Öncelik: NPU → GPU → CPU → BM25/VPS · Süre: $embBenchText",
+                else "Öncelik: ONNX NNAPI → CPU (XNNPACK) → BM25/VPS · Süre: $embBenchText",
                 style = Mono.tiny,
                 color = coder.muted,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1616,9 +1615,8 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
             }
         }
-        if (embState.lastErrorDiagnostics.isNotBlank() || embState.crashBlockedReason.isNotBlank()) {
-            val diagIsError = activeAccel == com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25
-            val diagText = embState.lastErrorDiagnostics.ifBlank { embState.crashBlockedReason }
+        if (embState.lastErrorDiagnostics.isNotBlank()) {
+            val diagIsError = activeAccel == com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (diagIsError) {
@@ -1634,22 +1632,13 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            "Motor Teşhisi: $diagText",
-                            style = Mono.tiny,
-                            color = if (diagIsError) MaterialTheme.colorScheme.error else coder.muted,
-                        )
-                    }
-                    if (embState.crashBlockedReason.isNotBlank()) {
-                        OutlinedButton(onClick = { vm.resetEmbeddingCrashGuard() }) {
-                            Text("CrashGuard Sıfırla")
-                        }
-                    }
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        "Motor Teşhisi: ${embState.lastErrorDiagnostics}",
+                        style = Mono.tiny,
+                        color = if (diagIsError) MaterialTheme.colorScheme.error else coder.muted,
+                        modifier = Modifier.padding(10.dp),
+                    )
                 }
             }
         }
@@ -1715,24 +1704,27 @@ private fun EmbeddingGemmaUnifiedCard(
     val statusLabel = when (unifiedState.status) {
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> "İndirilmedi"
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+            val fileTag = unifiedState.activeFileLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             if (unifiedState.totalBytes > 0L) {
                 String.format(
                     java.util.Locale.US,
-                    "%%%d · %.1f MB / %.1f MB",
+                    "%%%d · %.1f MB / %.1f MB%s",
                     unifiedState.progressPercent,
                     downloadedMb,
                     totalMb,
+                    fileTag,
                 )
             } else {
-                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB", downloadedMb)
+                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
             }
         }
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
             java.util.Locale.US,
-            "Hazır · %s (%.1f MB)",
-            unifiedState.fileName.ifBlank { "model.litertlm" },
+            "Hazır · %s (%.1f MB%s)",
+            unifiedState.fileName.ifBlank { "model.onnx" },
             downloadedMb,
+            if (unifiedState.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik!",
         )
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
             "Hata: ${unifiedState.errorMessage ?: "bilinmeyen"}"
@@ -1751,12 +1743,12 @@ private fun EmbeddingGemmaUnifiedCard(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Tek Birleşik EmbeddingGemma 2 (.litertlm)",
+                        "ONNX Embedding Modeli (.onnx + Tokenizer)",
                         style = Mono.small,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "MediaTek Dimensity 9500 MT6993 NPU · Metin + Kod + Vision tek pakette",
+                        "MiniLM 22 MB · E5 Multilingual 113 MB · EmbeddingGemma 2 ONNX",
                         style = Mono.tiny,
                         color = coder.muted,
                     )
@@ -1801,10 +1793,10 @@ private fun EmbeddingGemmaUnifiedCard(
             OutlinedTextField(
                 value = url,
                 onValueChange = onUrlChange,
-                label = { Text("Özel LiteRT-LM (.litertlm) Model URL") },
+                label = { Text("Özel ONNX (.onnx) Model URL") },
                 placeholder = {
                     Text(
-                        com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+                        com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
                         style = Mono.tiny,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

@@ -192,24 +192,11 @@ object MemoryRuntime {
         if (appCtx != null) appContextRef = appCtx
     }
 
-    private fun isIsolatedLiteRtProcess(): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 28) return false
-        return runCatching {
-            android.app.Application.getProcessName().endsWith(":litert")
-        }.getOrDefault(false)
-    }
-
     fun createDriver(
-        modelsDir: File,
         context: android.content.Context? = appContextRef,
-    ): LiteRtEmbeddingEngine.EmbeddingEngineDriver {
+    ): OnnxEmbeddingEngine {
         val appCtx = (context?.applicationContext ?: context) ?: appContextRef
-        val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-        return if (appCtx != null && !isRobolectric && !isIsolatedLiteRtProcess()) {
-            LiteRtIsolatedClient(appCtx, modelsDir)
-        } else {
-            LiteRtEmbeddingEngine(context = appCtx)
-        }
+        return OnnxEmbeddingEngine(context = appCtx)
     }
 
     fun store(context: android.content.Context? = null): HybridMemoryStore {
@@ -239,7 +226,7 @@ object MemoryRuntime {
             ?: File(System.getProperty("java.io.tmpdir", "."), "embeddinggemma2")
         val created = OnDeviceEmbeddingManager(
             modelsDir = dir,
-            runtime = createDriver(dir, appCtx),
+            runtime = createDriver(appCtx),
             context = appCtx,
         )
         embeddingInstance = created

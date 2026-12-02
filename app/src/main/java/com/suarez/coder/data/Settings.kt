@@ -1100,22 +1100,22 @@ class Settings(context: Context) {
             embeddingGemmaVisionEnabled = v
         }
 
-    /** Legacy key preserved for backward compatibility; defaults to unified MT6993 .litertlm URL. */
+    /** Legacy key preserved for backward compatibility; defaults to ONNX INT8 URL. */
     var embeddingGemmaTextUrl: String
         get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
             str(
                 "embedding_gemma_text_url",
-                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
             ),
         )
         set(v) = put("embedding_gemma_text_url", v.trim())
 
-    /** Legacy key preserved for backward compatibility; defaults to unified MT6993 .litertlm URL. */
+    /** Legacy key preserved for backward compatibility; defaults to ONNX INT8 URL. */
     var embeddingGemmaVisionUrl: String
         get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
             str(
                 "embedding_gemma_vision_url",
-                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
             ),
         )
         set(v) = put("embedding_gemma_vision_url", v.trim())

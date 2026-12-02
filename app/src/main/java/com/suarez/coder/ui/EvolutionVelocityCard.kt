@@ -24,9 +24,9 @@ import androidx.compose.ui.unit.sp
 import com.suarez.coder.evolution.GoldenEvalSuite
 import com.suarez.coder.evolution.MapElitesEvolutionArchive
 import com.suarez.coder.evolution.ParetoEvolutionGate
-import com.suarez.coder.memory.LiteRtEmbeddingEngine
 import com.suarez.coder.memory.MemoryConsolidator
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
+import com.suarez.coder.memory.OnnxEmbeddingEngine
 import com.suarez.coder.mesh.SemanticDecisionCache
 import com.suarez.coder.qa.VisualRegressionMemory
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -60,7 +60,7 @@ data class EvolutionVelocitySnapshot(
     val metaRoundsCount: Int = 0,
     val alphaEvolveRecordsCount: Int = 0,
     val experienceCardsCount: Int = 0,
-    val acceleratorBadge: String = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel,
+    val acceleratorBadge: String = OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel,
     val modelSizeBytes: Long = 0L,
     val lastBenchmarkMs: Long? = null,
     val isBenchmarking: Boolean = false,
@@ -137,7 +137,7 @@ data class EvolutionVelocitySnapshot(
                 alphaEvolveRecordsCount = alphaEvolveRecordsCount,
                 experienceCardsCount = experienceCardsCount,
                 acceleratorBadge = embeddingState?.activeBadgeLabel
-                    ?: LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25.badgeLabel,
+                    ?: OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25.badgeLabel,
                 modelSizeBytes = embeddingState?.totalDownloadedBytes ?: 0L,
                 lastBenchmarkMs = embeddingState?.lastBenchmarkMs,
                 isBenchmarking = embeddingState?.isBenchmarking ?: false,

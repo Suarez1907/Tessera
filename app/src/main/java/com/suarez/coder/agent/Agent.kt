@@ -88,7 +88,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 storeFile = com.suarez.coder.memory.MultimodalSemanticMemory.defaultFile(dir),
                 embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
                     modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(embDir),
+                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
                 ),
             )
         }
@@ -251,7 +251,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 storeFile = com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(dir),
                 embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
                     modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(embDir),
+                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
                 ),
             )
         }

@@ -1070,13 +1070,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
-    fun resetEmbeddingCrashGuard() {
-        viewModelScope.launch(Dispatchers.IO) {
-            embeddingManager.resetCrashGuard()
-            refreshSettings()
-        }
-    }
-
     fun downloadEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {
         val url = when (kind) {
             com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE -> settings.embeddingGemmaTextUrl
@@ -1107,9 +1100,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
-    /** Ayarlar ve Kokpit üzerinden tek dokunuşla LiteRT-LM NPU/GPU/CPU/BM25 benchmark çalıştırır. */
+    /** Ayarlar ve Kokpit üzerinden tek dokunuşla ONNX (NNAPI / CPU / BM25) kosinüs benchmark çalıştırır. */
     fun benchmarkEmbeddings(
-        onResult: ((com.suarez.coder.memory.LiteRtEmbeddingEngine.BenchmarkResult) -> Unit)? = null,
+        onResult: ((com.suarez.coder.memory.OnnxEmbeddingEngine.BenchmarkResult) -> Unit)? = null,
     ) {
         viewModelScope.launch {
             val result = embeddingManager.runLiveBenchmark()
