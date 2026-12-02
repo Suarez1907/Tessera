@@ -94,6 +94,8 @@ object PlanJson {
         if (branch.isBlank()) return null to "Planda 'branch' yok. $FORMAT"
         val els = Args.elements(a, "tasks") ?: return null to "Planda 'tasks' yok. $FORMAT"
         val tasks = ArrayList<SubTask>()
+        // Dosya değişikliği olmayan doğrulama/CI/PR görevleri buraya katlanır: katlanan id -> hedef görev id.
+        val folded = LinkedHashMap<String, String>()
         for ((i, e) in els.withIndex()) {
             val o = when (e) {
                 is JSONObject -> e
@@ -112,22 +114,37 @@ object PlanJson {
                     else -> null
                 }
             }.filter { Args.looksLikePath(it.path) }.distinctBy { it.path }
-            if (files.isEmpty()) return null to "'$id' görevinde geçerli dosya yok. $FORMAT"
+            val title = o.optString("title").trim().ifBlank { "Görev ${i + 1}" }
+            val acceptance = stringsOf(o, "acceptance_criteria", "acceptanceCriteria", "acceptance")
+            if (files.isEmpty()) {
+                // Doğrulama/CI/PR alt görevi: dosya değişikliği yok. Reddetmek yerine önceki dosya sahibi göreve
+                // katla (requires_ci = true + kabul ölçütleri) ve planlayıcıyı tekrar çağırma.
+                val target = tasks.lastOrNull()
+                    ?: return null to "'$id' görevinde geçerli dosya yok ve katlanacak önceki dosya sahibi görev de yok. $FORMAT"
+                folded[id] = target.id
+                tasks[tasks.lastIndex] = target.copy(
+                    acceptance = (target.acceptance + listOf("Doğrulama ($id): $title") + acceptance).distinct(),
+                    requiresCi = true,
+                )
+                continue
+            }
             tasks += SubTask(
                 id = id,
-                title = o.optString("title").trim().ifBlank { "Görev ${i + 1}" },
+                title = title,
                 description = o.optString("description").trim(),
                 files = files,
-                acceptance = stringsOf(o, "acceptance_criteria", "acceptanceCriteria", "acceptance"),
+                acceptance = acceptance,
                 requiresCi = o.optBoolean("requires_ci", o.optBoolean("requiresCi", false)),
                 dependsOn = stringsOf(o, "depends_on", "dependsOn"),
             )
         }
-        if (tasks.isEmpty()) return null to "Görev listesi boş. $FORMAT"
+        if (tasks.isEmpty()) return null to "Görev listesi boş (dosya sahibi görev yok). $FORMAT"
         if (tasks.map { it.id }.toSet().size != tasks.size) return null to "Görev id'leri benzersiz olmalı. $FORMAT"
         val ids = tasks.map { it.id }.toSet()
-        // Unknown dependencies are dropped rather than blocking the queue forever.
-        val clean = tasks.map { t -> t.copy(dependsOn = t.dependsOn.filter { it in ids && it != t.id }) }
+        // Katlanan doğrulama görevlerine verilen bağımlılıklar hedef göreve taşınır; bilinmeyenler düşürülür.
+        val clean = tasks.map { t ->
+            t.copy(dependsOn = t.dependsOn.map { folded[it] ?: it }.filter { it in ids && it != t.id }.distinct())
+        }
         Scheduler.cycle(clean)?.let { return null to "Bağımlılıklarda döngü var: $it. $FORMAT" }
         return OrchestratorPlan(mode = mode, request = request, repo = repo, branch = branch,
             base = a.optString("base_branch").trim().takeIf { it.isNotBlank() && it != "null" },
