@@ -12,8 +12,8 @@ class AutoRecoveryPolicyTest {
     @Test
     fun blockerMessagesAreClassifiedAndFedBack() {
         assertEquals(AutoRecoveryPolicy.Kind.SECRET_SCAN, AutoRecoveryPolicy.classify("SecretScanner: sahte anahtar"))
-        assertEquals(AutoRecoveryPolicy.Kind.CROSS_MODEL, AutoRecoveryPolicy.classify("Capraz-Model Kor Denetim durdurdu"))
-        assertEquals(AutoRecoveryPolicy.Kind.SYMBOL_CONTRACT, AutoRecoveryPolicy.classify("Sembol Sozlesmesi commit'i durdurdu"))
+        assertEquals(AutoRecoveryPolicy.Kind.CROSS_MODEL, AutoRecoveryPolicy.classify("Çapraz-Model Kör Denetim durdurdu"))
+        assertEquals(AutoRecoveryPolicy.Kind.SYMBOL_CONTRACT, AutoRecoveryPolicy.classify("Sembol Sözleşmesi commit'i durdurdu"))
         assertEquals(AutoRecoveryPolicy.Kind.BUILD, AutoRecoveryPolicy.classify("derleme hatasi: unresolved reference foo"))
         val d = AutoRecoveryPolicy().onBlocked("derleme hatasi: unresolved reference foo")
         assertEquals(AutoRecoveryPolicy.Action.FEED_WORKER, d.action)
@@ -42,7 +42,7 @@ class AutoRecoveryPolicyTest {
         assertEquals(1, p.ledger.size)
         val report = p.report()
         assertTrue(report.contains("Ne oldu"))
-        assertTrue(report.contains("Nasil duzelttim"))
+        assertTrue(report.contains("Nasıl düzelttim"))
         assertTrue(report.contains("Sana etkisi ne"))
         assertTrue(report.contains("import duzeltildi"))
     }
@@ -57,7 +57,7 @@ class AutoRecoveryPolicyTest {
         assertEquals(1, ledger.size)
         val r = ledger.report()
         assertTrue(r.contains("Ne oldu: Sahte anahtar engeli"))
-        assertTrue(r.contains("Nasil duzelttim: anahtar temizlendi"))
+        assertTrue(r.contains("Nasıl düzelttim: anahtar temizlendi"))
         assertTrue(r.contains("Sana etkisi ne: Commit gonderildi"))
     }
 }
