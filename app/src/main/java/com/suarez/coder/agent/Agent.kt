@@ -53,9 +53,13 @@ interface AgentUi {
     fun status(text: String?) {}
     /** Live streamed assistant text preview; null clears it when the turn finishes. */
     fun streamText(text: String?) {}
+    /** Step & active tool updates for the live chat progress indicator. */
+    fun step(stepNumber: Int, toolName: String?) {}
+    /** Notifies the UI whenever meaningful progress (file/test/stage) advances. */
+    fun meaningfulProgress(atMs: Long) {}
 }
 
-class StopException(message: String) : Exception(message)
+open class StopException(message: String) : Exception(message)
 
 /** How a bounded architect turn ended. */
 sealed class ArchOutcome {
@@ -210,6 +214,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** The conversation of the current run (hooks called from tools write their notices and costs here). */
     internal var liveHistory: MutableList<ChatMessage>? = null
     internal var liveUi: AgentUi? = null
+    @Volatile var activeWatchdog: ExecutionWatchdog? = null
+        internal set
     internal val guards by lazy { CommitGuards(this) }
     internal val foresight by lazy { Foresight(this) }
     internal val cloudSkills by lazy { CloudSkills(this) }
@@ -474,8 +480,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         const val AUTO_NUDGE = "[Otomatik denetleyici] "
         const val MAX_FAILOVERS = 2
         /** Read-only tools that may run at the same time. */
-        val PARALLEL_SAFE = setOf("github_read_file", "github_read_files", "github_get_tree", "github_search_code", "github_list_repos",
-            "web_search", "web_fetch", "fetch_live_docs", "lookup_docs", "find_references", "ci_errors", "load_skill")
+        val PARALLEL_SAFE = setOf(
+            "github_read_file", "github_read_files", "github_get_tree", "github_search_code", "github_list_repos",
+            "github_list_symbols", "github_find_impact", "read_symbol", "semantic_search", "lsp_query",
+            "web_search", "web_fetch", "fetch_live_docs", "lookup_docs", "fetch_md",
+            "find_references", "ci_errors", "load_skill", "discover_tools",
+        )
         /** Roles whose output cap is learned (adaptive budget). */
         val ADAPTIVE_ROLES = setOf("agent", "editor", "escalation", "architect")
 
@@ -810,12 +820,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     suspend fun executePlan(history: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan) {
         flexDisabledForRun = false
         val start = history.size
+        val runStartMs = System.currentTimeMillis()
+        activeWatchdog = ExecutionWatchdog(onProgressUpdated = { ts -> ui.meaningfulProgress(ts) })
         try {
             history += ChatMessage.Notice("▶️ Plan ${if (plan.state == PlanState.AWAITING_APPROVAL) "başlatıldı" else "devam ediyor"}: ${plan.tasks.count { it.status != TaskStatus.DONE }} alt görev kaldı")
             ui.update()
             runPlanSteps(history, ui, plan)
         } finally {
-            usageSummary(history, start)?.let { history += it }
+            activeWatchdog = null
+            tools.onToolHeartbeat = null
+            val durationMs = (System.currentTimeMillis() - runStartMs).coerceAtLeast(0L)
+            usageSummary(history, start, durationMs)?.let { history += it }
             ui.update()
         }
     }
@@ -1210,33 +1225,50 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val think = o0.thinkingLevel?.let { " · düşünme $it" } ?: if (o0.minimalThinking) " · düşünme minimal" else ""
             val base = "${ref.model} yanıtı bekleniyor ($role)$think$tier"
             ui.status(base)
-            // Timeout per hop: Flex may queue for minutes; long-decode hops may take up to 10 minutes each.
             var hopNo = 1
-            // Streaming: the hop may run long while data keeps coming; it is "stuck" only when nothing arrives for the stall time.
-            val thinksHard = o0.thinkingLevel in setOf("medium", "high", "xhigh")
-            val stallMs = if (thinksHard) maxOf(settings.requestTimeoutSec * 1000L, 240_000L) else settings.requestTimeoutSec * 1000L
-            val o = o0.copy(
-                hopTimeoutMs = 20 * 60_000L,
-                stallTimeoutMs = stallMs,
-                onHop = { n -> hopNo = n; ui.status("$base · uzun yanıt, parça $n") },
-                onProgress = { p ->
-                    val parts = ArrayList<String>()
-                    if (hopNo > 1) parts += "parça $hopNo"
-                    if (p.lastThought.isNotBlank() && p.textChars == 0 && p.toolCalls == 0) parts += "düşünüyor: “${p.lastThought.take(60)}”"
-                    else if (p.thoughtChars > 0 && p.textChars == 0 && p.toolCalls == 0) parts += "düşünüyor"
-                    if (p.textChars > 0) parts += "yazıyor ~${Pricing.formatTokens((p.textChars / 4).toLong())} token"
-                    if (p.toolCalls > 0) parts += "${p.toolCalls} araç çağrısı"
-                    ui.status("$base · " + parts.joinToString(" · "))
-                    if (p.previewText.isNotEmpty() && role in setOf("agent", "editor", "architect", "escalation")) {
-                        ui.streamText(p.previewText)
-                    }
-                },
-            )
+            // Seviye 1 (60 sn Ağ/Stream Kesici): 60 sn boyunca yeni token/bayt gelmezse iptal + 1 kez temiz soketle yeniden dene.
+            val idleMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS
+            val dog = activeWatchdog ?: ExecutionWatchdog()
             return try {
-                once(o)
+                dog.runWithIdleBreaker(
+                    operationName = "${ref.model} ($role)",
+                    idleTimeoutMs = idleMs,
+                    maxRetries = ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
+                    onRetry = { _, reason ->
+                        ui.status("$base · temiz soketle yeniden deneniyor")
+                        ui.streamText(null)
+                    },
+                ) { _, freshSocket, heartbeat ->
+                    val o = o0.copy(
+                        hopTimeoutMs = 20 * 60_000L,
+                        stallTimeoutMs = idleMs,
+                        freshSocket = freshSocket,
+                        onHop = { n ->
+                            hopNo = n
+                            heartbeat()
+                            ui.status("$base · uzun yanıt, parça $n")
+                        },
+                        onProgress = { p ->
+                            heartbeat()
+                            val parts = ArrayList<String>()
+                            if (hopNo > 1) parts += "parça $hopNo"
+                            if (p.lastThought.isNotBlank() && p.textChars == 0 && p.toolCalls == 0) parts += "düşünüyor: “${p.lastThought.take(60)}”"
+                            else if (p.thoughtChars > 0 && p.textChars == 0 && p.toolCalls == 0) parts += "düşünüyor"
+                            if (p.textChars > 0) parts += "yazıyor ~${Pricing.formatTokens((p.textChars / 4).toLong())} token"
+                            if (p.toolCalls > 0) parts += "${p.toolCalls} araç çağrısı"
+                            ui.status("$base · " + parts.joinToString(" · "))
+                            if (p.previewText.isNotEmpty() && role in setOf("agent", "editor", "architect", "escalation")) {
+                                ui.streamText(p.previewText)
+                            }
+                        },
+                    )
+                    once(o)
+                }
             } catch (e: com.suarez.coder.llm.WatchdogCut) {
-                noteCut(e, o.maxOutputTokens)
+                noteCut(e, o0.maxOutputTokens)
                 throw e
+            } catch (e: StreamIdleTimeoutException) {
+                throw com.suarez.coder.llm.LlmException("${ref.model}: ${e.message}")
             } catch (e: GeminiClient.StallException) {
                 throw com.suarez.coder.llm.LlmException(
                     "${ref.model}: ${e.message}; istek takıldı. Tekrar deneyin; sürerse düşünme seviyesini düşürün veya başka model seçin."
@@ -1370,7 +1402,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     /** [override] forces a route for this request (e.g. the user re-runs it in Architect mode). */
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, override: Route? = null) {
+        val runStartMs = System.currentTimeMillis()
         flexDisabledForRun = false
+        activeWatchdog = ExecutionWatchdog(onProgressUpdated = { ts -> ui.meaningfulProgress(ts) })
         sessionFloorByRole.clear()
         lastArm = null
         lastRoute = null
@@ -1779,7 +1813,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             }
             liveHistory = null
             liveUi = null
-            usageSummary(history, start)?.let { history += it }
+            activeWatchdog = null
+            tools.onToolHeartbeat = null
+            val totalDurationMs = (System.currentTimeMillis() - runStartMs).coerceAtLeast(0L)
+            usageSummary(history, start, totalDurationMs)?.let { history += it }
             architectOverride = null
             architectThinkingOverride = null
             roleOverrides = emptyMap()
@@ -2091,9 +2128,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         return ChatMessage.RouteInfo(text, detail, d.route.name, d.route != Route.COMPLEX_ARCHITECT)
     }
 
-    private fun usageSummary(history: List<ChatMessage>, from: Int): ChatMessage.Notice? {
+    private fun usageSummary(history: List<ChatMessage>, from: Int, durationMs: Long = 0L): ChatMessage.Notice? {
         val recs = history.drop(from).filterIsInstance<ChatMessage.UsageRecord>()
-        if (recs.isEmpty()) return null
+        val durLabel = if (durationMs >= 1_000L) DurationFormatter.formatDurationTr(durationMs) else null
+        if (recs.isEmpty()) {
+            return durLabel?.let { ChatMessage.Notice("⏱ Süre $it") }
+        }
         val overrides = Pricing.parseOverrides(settings.priceOverrides)
         fun estimated(model: String) = !Pricing.isKnown(model) && model !in openRouterModels() && overrides.keys.none { model.lowercase().contains(it) } &&
             recs.any { it.model == model && it.actualUsd == null }
@@ -2111,6 +2151,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val hit = cacheHitRate(callRecs)
         val flexCalls = recs.count { it.label == "flex" }
         val detail = (lastAnatomy?.let { "İstek anatomisi (son ana çağrı, yaklaşık): $it\n" } ?: "") +
+            (durLabel?.let { "Toplam süre: $it\n" } ?: "") +
             (hit?.let { "Önbellekten okunan giriş: %${(it * 100).roundToInt()} (${callRecs.sumOf { r -> r.usage.cached }} / ${callRecs.sumOf { r -> r.usage.input }} token)\n" } ?: "") +
             (if (flexCalls > 0) "Flex (%50 indirimli) çağrı: $flexCalls\n" else "") +
             "Önbellek durumu: ${cache.describe()}\n" + recs.groupBy { it.role to it.model }.entries.joinToString("\n") { (k, list) ->
@@ -2131,7 +2172,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             "$p toplamı: ${money(l.sumOf { costOf(it) })}"
         } + "\nOturum toplamı: ${money(sessionCost(history))}" +
             (if (recs.any { estimated(it.model) }) "\n* Tahmini fiyat: bu model fiyat tablosunda yok; Ayarlar > Fiyat düzeltmeleri'nden girin." else "")
-        val hitText = hit?.let { " · önbellek %${(it * 100).roundToInt()}" } ?: ""
+        val durPart = durLabel?.let { " · Süre $it" } ?: ""
+        val hitText = hit?.let { " · KV %${(it * 100).roundToInt()}" } ?: ""
         val counters = HashMap<String, Int>()
         val steps = recs.filter { it.role in setOf("architect", "agent", "editor", "escalation", "planner", "reviewer") }.joinToString("\n") { r ->
             val n = counters.merge(r.role, 1, Int::plus)
@@ -2142,7 +2184,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 if (r.label == "flex") " (Flex)" else ""
         }
         val detailWithSteps = if (steps.isBlank()) detail else "Adım adım:\n$steps\n\n$detail"
-        return ChatMessage.Notice("💰 " + parts.joinToString(" · ") + " · Toplam ${money(total)}$hitText", detailWithSteps)
+        return ChatMessage.Notice("💰 " + parts.joinToString(" · ") + " · Toplam ${money(total)}$durPart$hitText", detailWithSteps)
     }
 
     /** Folds compacted old turns into a short summary once they get large (only right after a checkpoint). */
@@ -2239,6 +2281,34 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         try {
         for (step in 1..settings.maxSteps) {
+            ui.step(step, null)
+            when (val wv = activeWatchdog?.evaluate()) {
+                is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
+                    val arch = architectRef()
+                    cur = arch
+                    think = architectThinking()
+                    history += ChatMessage.Notice(
+                        "🛡️ Watchdog Seviye 2 (3 dk ilerlemesiz): Kilitli Mimara (${arch.model}) cerrahi kurtarma devri",
+                        wv.reason,
+                    )
+                    history += ChatMessage.User(
+                        "[WATCHDOG CERRAHİ KURTARMA — KİLİTLİ MİMAR]: Son 3 dakikada yeni dosya değişikliği, test geçişi veya aşama ilerlemesi olmadı. " +
+                            "Son hata: ${activeWatchdog?.lastObservedError.orEmpty().ifBlank { "tekrarlayan döngü" }}. " +
+                            "Aynı başarısız adımı tekrarlama; mevcut temiz işi koruyarak doğrudan cerrahi düzeltme uygula.",
+                        isHarnessInternal = true,
+                    )
+                    ui.update()
+                }
+                is ExecutionWatchdog.Verdict.HardStopStagnation -> {
+                    history += ChatMessage.Notice(
+                        "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${wv.rootCause3Lines}",
+                        isError = true,
+                    )
+                    ui.update()
+                    throw WatchdogStagnationException(wv.rootCause3Lines, wv.stagnantMs)
+                }
+                else -> Unit
+            }
             val steers = drainSteers()
             if (steers.isNotEmpty()) {
                 val combined = steers.joinToString("\n- ")
@@ -2338,19 +2408,43 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
             var stopCall: ToolCall? = null
             val calls = reply.toolCalls
-            // Several read-only calls in one step run at the same time (results stay in order).
+            // Same-turn read-only calls run concurrently with coroutineScope { map { async { ... } }.awaitAll() } in original order.
+            var startIdx = 0
             if (calls.size > 1 && calls.all { it.name in PARALLEL_SAFE } && maxReads == null) {
-                ui.status("${calls.size} okuma aynı anda çalışıyor")
-                val results = kotlinx.coroutines.coroutineScope {
-                    calls.map { c -> async { executeTool(c, ro, allowOps, NoStatusUi(ui), role) } }.map { it.await() }
-                }
+                ui.step(step, calls.firstOrNull()?.name)
+                ui.status("${calls.size} salt-okunur çağrı paralel çalışıyor")
+                val results = ParallelToolExecutor.executeOrdered(
+                    calls = calls,
+                    isParallelSafe = { true },
+                ) { c -> executeTool(c, ro, allowOps, NoStatusUi(ui), role) }
                 ui.status(null)
                 results.forEach { (r, _) -> history += r }
                 consecutiveFailures = if (results.all { it.first.isError }) consecutiveFailures + 1 else 0
+                if (results.all { it.first.isError }) {
+                    activeWatchdog?.recordFailure(results.firstOrNull()?.first?.content.orEmpty())
+                }
                 ui.update()
                 continue
+            } else if (calls.size > 1 && maxReads == null) {
+                var leadReads = 0
+                while (leadReads < calls.size && calls[leadReads].name in PARALLEL_SAFE) leadReads++
+                if (leadReads >= 2) {
+                    val readBatch = calls.subList(0, leadReads)
+                    ui.step(step, readBatch.firstOrNull()?.name)
+                    ui.status("$leadReads salt-okunur çağrı paralel çalışıyor")
+                    val results = ParallelToolExecutor.executeOrdered(
+                        calls = readBatch,
+                        isParallelSafe = { true },
+                    ) { c -> executeTool(c, ro, allowOps, NoStatusUi(ui), role) }
+                    ui.status(null)
+                    results.forEach { (r, _) -> history += r }
+                    ui.update()
+                    startIdx = leadReads
+                }
             }
-            for ((i, call) in calls.withIndex()) {
+            for (i in startIdx until calls.size) {
+                val call = calls[i]
+                ui.step(step, call.name)
                 if (call.name == stopTool) { stopCall = call; continue }
                 val readCount = if (call.name == "github_read_files") call.args.optJSONArray("paths")?.length() ?: 1 else 1
                 if (maxReads != null && call.name in setOf("github_read_file", "github_read_files") && reads >= maxReads) {
@@ -2366,6 +2460,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     result = r2
                     if (ci.lastFailed) {
                         raiseThinking("kırmızı CI")
+                        activeWatchdog?.recordFailure(result.content.take(200))
                         val key = "${tools.activeRepo()}@${context.ref ?: settings.defaultBranch}"
                         lastCheckpointByBranch[key]?.let { cpId ->
                             val rb = speculativeStack?.checkAndRollback(cpId, errorsAfter = 1)
@@ -2376,6 +2471,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     } else {
                         loopPassingTests++
                         runCompletedSteps += "CI geçti"
+                        activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "CI geçti (${call.args.optString("ref").ifBlank { "HEAD" }})")
                     }
                     if (next == null) {
                         history += result
@@ -2384,12 +2480,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         return null
                     }
                     cur = next
-                } else if (!result.isError && call.name in setOf("github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
+                } else if (!result.isError && call.name in setOf("patch_file", "github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
                     runCompletedSteps += "${call.name} uygulandı"
+                    val editedPath = call.args.optString("path").ifBlank { call.name }
+                    activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, editedPath)
+                } else if (!result.isError && call.name in setOf("github_create_branch", "github_create_pull_request", "submit_plan", "github_run_workflow")) {
+                    val stageTag = "${call.name}:${call.args.optString("branch").ifBlank { call.args.optString("title") }}"
+                    activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, stageTag)
                 }
-                if (ci.pendingSig != null && !result.isError && call.name in setOf("github_apply_diff", "github_write_files")) {
-                    ci.fixes += (call.args.optString("message").ifBlank { "değişiklik" }) + " [" +
-                        Regex("(?m)^([\\w./-]+\\.[\\w]+)\\s*$").findAll(call.args.optString("diff")).map { it.groupValues[1] }.distinct().take(4).joinToString() + "]"
+                if (ci.pendingSig != null && !result.isError && call.name in setOf("patch_file", "github_apply_diff", "github_write_files")) {
+                    val desc = call.args.optString("path").takeIf { it.isNotBlank() }
+                        ?: Regex("(?m)^([\\w./-]+\\.[\\w]+)\\s*$").findAll(call.args.optString("diff")).map { it.groupValues[1] }.distinct().take(4).joinToString()
+                    ci.fixes += (call.args.optString("message").ifBlank { "değişiklik" }) + " [" + desc + "]"
                 }
                 history += result
                 ui.update()
@@ -2406,6 +2508,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 consecutiveFailures = if (result.isError && !rejected) consecutiveFailures + 1 else 0
                 if (wasFailing && consecutiveFailures == 0) loopResolvedErrors++
                 if (result.isError && !rejected) {
+                    activeWatchdog?.recordFailure(result.content.take(200))
                     val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(result.content)
                     if (digest.isNotBlank()) runFailedDigests += digest
                 }
@@ -2569,7 +2672,6 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     private suspend fun executeToolTimed(call: ToolCall, readOnly: Boolean, allowOps: Boolean, ui: AgentUi, role: String?): Pair<ChatMessage.ToolResult, Boolean> {
         val vpsActive = (call.name == "ci_wait" || call.name == "run_cloud_tool") &&
             settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
-        if (vpsActive) tools.onVpsPhase = { m -> ui.status(m) } // VPS aşamaları canlı akar (uyandırılıyor → derleniyor)
         ui.status(when {
             call.name == "ci_wait" && vpsActive -> "Sıcak VPS uyandırılıyor..."
             call.name == "ci_wait" -> "GitHub Actions derlemesi bekleniyor"
@@ -2597,13 +2699,32 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             ) {
                 ChatMessage.ToolResult(call.id, call.name, "Kullanıcı bu işlemi reddetti. Ne yapmak istediğini kullanıcıya sor.", true) to true
             } else {
-                ChatMessage.ToolResult(call.id, call.name, tools.execute(call, readOnly, allowOps, role)) to false
+                // Onay adımından SONRA 60 sn ağ/stream kesicisini devreye al (kullanıcı onayı beklerken tetiklenmez).
+                val dog = activeWatchdog ?: ExecutionWatchdog()
+                val rawOut = dog.runWithIdleBreaker(
+                    operationName = "Araç:${call.name}",
+                    idleTimeoutMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS,
+                    maxRetries = ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
+                    onRetry = { _, _ ->
+                        ui.status("${call.name}: 60 sn yanıtsız · temiz soketle yeniden deneniyor")
+                    },
+                ) { _, _, heartbeat ->
+                    tools.onToolHeartbeat = heartbeat
+                    if (vpsActive) tools.onVpsPhase = { m -> heartbeat(); ui.status(m) }
+                    try {
+                        tools.execute(call, readOnly, allowOps, role)
+                    } finally {
+                        tools.onToolHeartbeat = null
+                    }
+                }
+                ChatMessage.ToolResult(call.id, call.name, rawOut) to false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             ChatMessage.ToolResult(call.id, call.name, e.message ?: e.toString(), true) to false
         } finally {
+            tools.onToolHeartbeat = null
             ui.status(null)
         }
     }

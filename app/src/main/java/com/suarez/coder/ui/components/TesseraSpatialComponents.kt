@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -451,21 +452,38 @@ fun TesseraLiveStatusPill(
         maxOf(plan?.totalCost ?: 0.0, vm.agent.sessionCost(vm.messages))
     }
 
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isWorking, vm.runStartedAtMs) {
+        if (isWorking) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
+    val elapsedClock = remember(isWorking, nowMs, vm.runStartedAtMs, vm.statusSince) {
+        if (!isWorking) null
+        else {
+            val startRef = vm.runStartedAtMs.takeIf { it > 0L } ?: vm.statusSince.takeIf { it > 0L } ?: nowMs
+            com.suarez.coder.agent.DurationFormatter.formatLiveClock(nowMs - startRef)
+        }
+    }
+
     val statusText = when {
+        plan != null && isWorking -> {
+            val done = plan.tasks.count { it.status == TaskStatus.DONE }
+            "● DAG $done/${plan.tasks.size} · ${elapsedClock ?: "00:00"}"
+        }
         plan != null -> {
             val done = plan.tasks.count { it.status == TaskStatus.DONE }
             val stateTag = when {
                 isPaused -> "Duraklatıldı"
-                plan.state == PlanState.RUNNING -> "DAG $done/${plan.tasks.size}"
                 plan.state == PlanState.AWAITING_APPROVAL -> "Onay $done/${plan.tasks.size}"
                 else -> "DAG $done/${plan.tasks.size}"
             }
             "$stateTag · ${Pricing.formatUsd(sessionCost)}"
         }
-        vm.running -> {
-            val st = vm.status?.trim()?.takeIf { it.isNotBlank() }?.take(14) ?: "Çalışıyor"
-            "$st · ${Pricing.formatUsd(sessionCost)}"
-        }
+        vm.running -> "● Çalışıyor · ${elapsedClock ?: "00:00"}"
         else -> "Hazır · ${Pricing.formatUsd(sessionCost)}"
     }
 
@@ -501,7 +519,7 @@ fun TesseraLiveStatusPill(
                 )
                 Text(
                     text = statusText,
-                    style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                    style = Mono.micro.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                     color = if (isDark) SapphirePalette.TextPrimary else accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -522,8 +540,9 @@ fun TesseraLiveStatusPill(
                             style = MaterialTheme.typography.labelLarge,
                         )
                         Text(
-                            "Maliyet: ${Pricing.formatUsd(sessionCost)} (${Pricing.formatTry(sessionCost * vm.settings.usdTry)})",
-                            style = Mono.tiny,
+                            "Maliyet: ${Pricing.formatUsd(sessionCost)} (${Pricing.formatTry(sessionCost * vm.settings.usdTry)})" +
+                                (elapsedClock?.let { " · Süre $it" } ?: ""),
+                            style = Mono.tiny.copy(fontFeatureSettings = "tnum"),
                             color = coder.muted,
                         )
                     }

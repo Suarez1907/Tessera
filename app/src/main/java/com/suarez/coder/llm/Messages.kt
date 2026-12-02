@@ -85,7 +85,9 @@ data class CallOptions(
     /** Timeout for one request/continuation hop; null = client default. */
     val hopTimeoutMs: Long? = null,
     /** Fail when no data arrives for this long while streaming (the request is stuck rather than slow). */
-    val stallTimeoutMs: Long? = null,
+    val stallTimeoutMs: Long? = 60_000L,
+    /** Force a clean/fresh TCP socket on level-1 idle breaker retry. */
+    val freshSocket: Boolean = false,
     /** Live progress of a streamed answer (throttled). */
     val onProgress: ((StreamProgress) -> Unit)? = null,
     /** Called when a long answer continues in another hop (Gemini long decode), with the hop number. */
@@ -135,7 +137,7 @@ interface LlmClient {
     suspend fun listModels(): List<String>
 }
 
-class LlmException(
+open class LlmException(
     message: String,
     val httpCode: Int? = null,
     val retryAfter: String? = null,

@@ -52,10 +52,13 @@ class AnthropicClient(
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
+            .apply { if (options.freshSocket) header("Connection", "close") }
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        executeWithRetry(req) { responseBody, cancel ->
+        val idleMs = options.stallTimeoutMs ?: 60_000L
+        val streamHttp = Http.streamClient(idleMs, options.freshSocket, base = http)
+        executeWithRetry(req, streamHttp, idleMs) { responseBody, cancel ->
             parseSseStream(responseBody, options.onProgress, options.watchdog, cancel)
         }
     }
@@ -298,6 +301,8 @@ class AnthropicClient(
 
     private suspend fun <T> executeWithRetry(
         request: Request,
+        client: OkHttpClient = http,
+        idleTimeoutMs: Long = 60_000L,
         onSuccess: (ResponseBody, () -> Unit) -> T,
     ): T {
         var attempt = 0
@@ -306,11 +311,18 @@ class AnthropicClient(
             attempt++
             try {
                 return suspendCancellableCoroutine { cont ->
-                    val call = http.newCall(request)
+                    val call = client.newCall(request)
                     cont.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
                         override fun onFailure(call: Call, e: IOException) {
-                            if (cont.isActive) cont.resumeWithException(e)
+                            val mapped = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                                com.suarez.coder.agent.StreamIdleTimeoutException(
+                                    "anthropic:$model",
+                                    idleTimeoutMs,
+                                    "Anthropic akışı ${idleTimeoutMs / 1000L} sn boyunca yeni veri üretmedi (takıldı / timeout).",
+                                )
+                            } else e
+                            if (cont.isActive) cont.resumeWithException(mapped)
                         }
 
                         override fun onResponse(call: Call, response: Response) {
@@ -339,7 +351,14 @@ class AnthropicClient(
                                 } catch (e: WatchdogCut) {
                                     if (cont.isActive) cont.resumeWithException(e)
                                 } catch (e: IOException) {
-                                    if (cont.isActive) cont.resumeWithException(e)
+                                    val mapped = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                                        com.suarez.coder.agent.StreamIdleTimeoutException(
+                                            "anthropic:$model",
+                                            idleTimeoutMs,
+                                            "Anthropic akışı ${idleTimeoutMs / 1000L} sn boyunca yeni veri üretmedi (takıldı / timeout).",
+                                        )
+                                    } else e
+                                    if (cont.isActive) cont.resumeWithException(mapped)
                                 } catch (e: Exception) {
                                     if (cont.isActive) cont.resumeWithException(e)
                                 }
@@ -350,6 +369,8 @@ class AnthropicClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: WatchdogCut) {
+                throw e
+            } catch (e: com.suarez.coder.agent.StreamIdleTimeoutException) {
                 throw e
             } catch (e: RetryResponseException) {
                 lastError = e.err

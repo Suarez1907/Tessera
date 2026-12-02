@@ -36,6 +36,7 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         val serial = SerialUi(ui)
         val nodeLocals: MutableMap<String, MutableList<ChatMessage>> = Collections.synchronizedMap(LinkedHashMap())
         val nodeCosts: MutableMap<String, Double> = Collections.synchronizedMap(HashMap())
+        val nodeDurations: MutableMap<String, Long> = Collections.synchronizedMap(HashMap())
         val completedEdits: MutableMap<String, List<FileEdit>> = Collections.synchronizedMap(LinkedHashMap())
         val initiallyDone = start.tasks
             .filter { it.status == TaskStatus.DONE || it.status == TaskStatus.SKIPPED }
@@ -56,7 +57,13 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
                     (if (gate.blocked) listOf(gate.repairPrompt()) else emptyList()) +
                     symErrors
             }, initiallyDone = initiallyDone, worker = { node, locked ->
-                val res = editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
+                val nodeT0 = System.currentTimeMillis()
+                val res = try {
+                    editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
+                } finally {
+                    val elapsed = (System.currentTimeMillis() - nodeT0).coerceAtLeast(1L)
+                    synchronized(nodeDurations) { nodeDurations[node.id] = (nodeDurations[node.id] ?: 0L) + elapsed }
+                }
                 if (res is NodeResult.Ok) {
                     completedEdits[node.id] = res.edits
                     res.edits.forEach { e ->
@@ -73,8 +80,10 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         }
         for (t in plan.tasks) {
             val spent = nodeCosts[t.id] ?: 0.0
-            if (spent > 0.0) {
-                plan = plan.withTask(t.copy(costUsd = t.costUsd + spent)).addCost("DAG ${t.id}", spent)
+            val dur = nodeDurations[t.id] ?: 0L
+            if (spent > 0.0 || dur > 0L) {
+                plan = plan.withTask(t.copy(costUsd = t.costUsd + spent, durationMs = t.durationMs + dur))
+                    .let { if (spent > 0.0) it.addCost("DAG ${t.id}", spent) else it }
             }
         }
         if (!run.committed) {

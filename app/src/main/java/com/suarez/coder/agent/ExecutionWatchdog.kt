@@ -1,0 +1,289 @@
+package com.suarez.coder.agent
+
+import com.suarez.coder.llm.GeminiClient
+import com.suarez.coder.llm.LlmException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.net.SocketTimeoutException
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Canlı kronometre ve kalıcı süre özeti biçimleyicileri.
+ * Saf, deterministik ve saat-agnostik işlevler içerir.
+ */
+object DurationFormatter {
+    /** Canlı kronometre biçimi: `02:14` (60 dk+ için `1:02:14`). */
+    fun formatLiveClock(elapsedMs: Long): String {
+        val totalSec = (elapsedMs.coerceAtLeast(0L)) / 1000L
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format(Locale.US, "%02d:%02d", mins, secs)
+        }
+    }
+
+    /** Kalıcı kısa Türkçe süre biçimi: `48 sn`, `1 dk 42 sn`, `1 sa 5 dk`. */
+    fun formatDurationTr(elapsedMs: Long): String {
+        val totalSec = (elapsedMs.coerceAtLeast(0L)) / 1000L
+        if (totalSec < 60L) return "$totalSec sn"
+        if (totalSec < 3600L) {
+            val mins = totalSec / 60L
+            val secs = totalSec % 60L
+            return if (secs == 0L) "$mins dk" else "$mins dk $secs sn"
+        }
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        return if (mins == 0L) "$hours sa" else "$hours sa $mins dk"
+    }
+
+    /** Göreli son ilerleme metni: `12 sn önce`, `2 dk 5 sn önce`. */
+    fun formatSinceTr(idleMs: Long): String = "${formatDurationTr(idleMs)} önce"
+}
+
+/**
+ * Seviye 1 kesici: akış veya araç çağrısı [idleMs] boyunca yeni token/bayt üretmediğinde fırlatılır.
+ * Mesaj içinde "takıldı" ve "timeout" geçer; böylece geçici ağ hatası kurtarması da tetiklenebilir.
+ */
+class StreamIdleTimeoutException(
+    val operationName: String,
+    val idleMs: Long,
+    message: String,
+) : LlmException(message)
+
+/**
+ * Seviye 3 kesin durdurma: üst üste 6 dakika gerçek ilerleme yoksa temiz işi koruyup güvenli durdurur.
+ */
+class WatchdogStagnationException(
+    val summary3Lines: String,
+    val stagnantMs: Long,
+) : StopException(summary3Lines)
+
+/**
+ * 3 Seviyeli İlerleme Bazlı Watchdog:
+ * - Seviye 1 (60 sn Ağ/Stream Kesici): Herhangi bir LLM akışı veya araç çağrısı 60 sn yeni token/bayt
+ *   üretmezse isteği anında iptal eder ve 1 kez temiz soketle yeniden dener.
+ * - Seviye 2 (3 dk İlerleme Kalp Atışı — `lastMeaningfulProgressMs`): Son 3 dakikada yeni bir dosya değişikliği,
+ *   geçilen test veya farklı bir aşama yoksa Kilitli Mimar'a (`architectModel`) cerrahi kurtarma devri önerir.
+ * - Seviye 3 (6 dk İlerlemesiz Kesin Durdurma): Sağlıklı uzun görevlerde ASLA toplam süre tavanı uygulamaz;
+ *   ancak Mimar devri dahil üst üste 6 dk gerçek ilerleme yoksa temiz işi koruyup 3 satırlık kök nedenle durdurur.
+ */
+class ExecutionWatchdog(
+    val streamIdleTimeoutMs: Long = STREAM_IDLE_TIMEOUT_MS,
+    val maxCleanSocketRetries: Int = MAX_CLEAN_SOCKET_RETRIES,
+    val architectHandoffMs: Long = PROGRESS_ARCHITECT_HANDOFF_MS,
+    val hardStopStagnationMs: Long = STAGNATION_HARD_STOP_MS,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val onProgressUpdated: ((Long) -> Unit)? = null,
+) {
+    companion object {
+        const val STREAM_IDLE_TIMEOUT_MS = 60_000L
+        const val MAX_CLEAN_SOCKET_RETRIES = 1
+        const val PROGRESS_ARCHITECT_HANDOFF_MS = 180_000L
+        const val STAGNATION_HARD_STOP_MS = 360_000L
+    }
+
+    enum class ProgressKind {
+        FILE_CHANGED,
+        TEST_PASSED,
+        STAGE_CHANGED,
+    }
+
+    sealed class Verdict {
+        object Healthy : Verdict()
+        data class HandoffToLockedArchitect(val stagnantMs: Long, val reason: String) : Verdict()
+        data class HardStopStagnation(val stagnantMs: Long, val rootCause3Lines: String) : Verdict()
+    }
+
+    private class IdleBreakerCancelException(val idleMs: Long) : CancellationException("Idle timeout ($idleMs ms)")
+
+    val startedAtMs: Long = clock()
+
+    @Volatile
+    var lastMeaningfulProgressMs: Long = startedAtMs
+        private set
+
+    @Volatile
+    var lastProgressStage: String = "init"
+        private set
+
+    @Volatile
+    var lastProgressDetail: String = "Oturum başladı"
+        private set
+
+    @Volatile
+    var lastObservedError: String = ""
+        private set
+
+    @Volatile
+    var architectHandoffTriggered: Boolean = false
+        private set
+
+    @Volatile
+    var streamRetryCount: Int = 0
+        private set
+
+    val touchedFiles: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    val passedTests: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+    /** Gerçek ilerlemeyi (`FILE_CHANGED`, `TEST_PASSED`, farklı `STAGE_CHANGED`) kaydeder ve kalp atışını günceller. */
+    fun recordProgress(kind: ProgressKind, detail: String): Boolean {
+        val clean = detail.trim()
+        if (kind == ProgressKind.STAGE_CHANGED) {
+            if (clean.isBlank() || clean == lastProgressStage) return false
+            lastProgressStage = clean
+        } else {
+            if (kind == ProgressKind.FILE_CHANGED && clean.isNotBlank()) touchedFiles += clean
+            if (kind == ProgressKind.TEST_PASSED && clean.isNotBlank()) passedTests += clean
+        }
+        val now = clock()
+        lastMeaningfulProgressMs = now
+        if (clean.isNotBlank()) lastProgressDetail = clean
+        onProgressUpdated?.invoke(now)
+        return true
+    }
+
+    /** Hata özetini kök neden raporu için saklar; kalp atışını ASLA sıfırlamaz. */
+    fun recordFailure(errorSummary: String) {
+        val clean = errorSummary.trim().replace(Regex("\\s+"), " ")
+        if (clean.isNotBlank()) lastObservedError = clean.take(200)
+    }
+
+    /** Son anlamlı ilerlemeden geçen süreyi döndürür (toplam çalışma süresi tavanı yoktur). */
+    fun idleSinceLastProgressMs(): Long = (clock() - lastMeaningfulProgressMs).coerceAtLeast(0L)
+
+    /** Toplam çalışma süresinden bağımsız olarak Seviye 2 / Seviye 3 kararını verir. */
+    fun evaluate(): Verdict {
+        val stagnantMs = idleSinceLastProgressMs()
+        if (stagnantMs >= hardStopStagnationMs) {
+            return Verdict.HardStopStagnation(stagnantMs, buildThreeLineRootCause(stagnantMs))
+        }
+        if (stagnantMs >= architectHandoffMs && !architectHandoffTriggered) {
+            architectHandoffTriggered = true
+            return Verdict.HandoffToLockedArchitect(
+                stagnantMs = stagnantMs,
+                reason = "Son ${DurationFormatter.formatDurationTr(stagnantMs)} içinde yeni dosya değişikliği, test geçişi veya yeni aşama ilerlemesi yok.",
+            )
+        }
+        return Verdict.Healthy
+    }
+
+    fun buildThreeLineRootCause(stagnantMs: Long): String {
+        val line1 = "Watchdog Durdurdu: ${DurationFormatter.formatDurationTr(stagnantMs)} boyunca gerçek ilerleme yok (Mimar devri: ${if (architectHandoffTriggered) "yapıldı" else "gerekmedi"})."
+        val cause = lastObservedError.ifBlank { "Aynı aşamada tekrar eden döngü veya yanıtsız bekleme ($lastProgressStage)." }.take(150)
+        val line2 = "Kök neden: $cause"
+        val cleanWork = if (touchedFiles.isEmpty()) "Henüz dosya değişikliği yok" else touchedFiles.take(4).joinToString(", ")
+        val line3 = "Korunan temiz iş: $cleanWork (son ilerleme: ${lastProgressDetail.take(80)})."
+        return "$line1\n$line2\n$line3"
+    }
+
+    /**
+     * Seviye 1 (60 sn Ağ/Stream Kesici):
+     * [block] [idleTimeoutMs] boyunca `heartbeat()` çağırmazsa isteği anında iptal eder ve
+     * `freshSocket = true` ile en fazla [maxRetries] (varsayılan 1) kez temiz soketten tekrar dener.
+     */
+    suspend fun <T> runWithIdleBreaker(
+        operationName: String,
+        idleTimeoutMs: Long = streamIdleTimeoutMs,
+        maxRetries: Int = maxCleanSocketRetries,
+        checkIntervalMs: Long = 200L,
+        onRetry: (attempt: Int, reason: String) -> Unit = { _, _ -> },
+        block: suspend (attempt: Int, freshSocket: Boolean, heartbeat: () -> Unit) -> T,
+    ): T {
+        val effectiveIdleMs = idleTimeoutMs.coerceAtLeast(10L)
+        val pollMs = minOf(checkIntervalMs.coerceAtLeast(5L), (effectiveIdleMs / 4L).coerceAtLeast(5L))
+        var attempt = 0
+        while (true) {
+            val freshSocket = attempt > 0
+            val lastBeatMs = AtomicLong(clock())
+            val heartbeat: () -> Unit = { lastBeatMs.set(clock()) }
+            try {
+                return coroutineScope {
+                    var workerJob: Job? = null
+                    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                        while (true) {
+                            delay(pollMs)
+                            val idle = clock() - lastBeatMs.get()
+                            if (idle >= effectiveIdleMs) {
+                                workerJob?.cancel(IdleBreakerCancelException(idle))
+                                break
+                            }
+                        }
+                    }
+                    try {
+                        async {
+                            block(attempt, freshSocket, heartbeat)
+                        }.also { workerJob = it }.await()
+                    } finally {
+                        watcher.cancel()
+                    }
+                }
+            } catch (e: CancellationException) {
+                val root = unwrapIdleCancel(e)
+                if (root == null) throw e
+                if (attempt < maxRetries) {
+                    attempt++
+                    streamRetryCount++
+                    onRetry(attempt, "$operationName: ${DurationFormatter.formatDurationTr(effectiveIdleMs)} veri akışı olmadı — temiz soketle yeniden deneniyor.")
+                    continue
+                }
+                throw StreamIdleTimeoutException(
+                    operationName = operationName,
+                    idleMs = effectiveIdleMs,
+                    message = "$operationName ${effectiveIdleMs / 1000L} sn boyunca yeni token/bayt üretmedi (takıldı / timeout; temiz soket denemesi de başarısız).",
+                )
+            } catch (e: StreamIdleTimeoutException) {
+                if (attempt < maxRetries) {
+                    attempt++
+                    streamRetryCount++
+                    onRetry(attempt, "$operationName: akış takıldı — temiz soketle yeniden deneniyor.")
+                    continue
+                }
+                throw e
+            } catch (e: GeminiClient.StallException) {
+                if (attempt < maxRetries) {
+                    attempt++
+                    streamRetryCount++
+                    onRetry(attempt, "$operationName: akış kesildi (${e.message}) — temiz soketle yeniden deneniyor.")
+                    continue
+                }
+                throw StreamIdleTimeoutException(
+                    operationName = operationName,
+                    idleMs = effectiveIdleMs,
+                    message = "$operationName takıldı (timeout): ${e.message}",
+                )
+            } catch (e: SocketTimeoutException) {
+                if (attempt < maxRetries) {
+                    attempt++
+                    streamRetryCount++
+                    onRetry(attempt, "$operationName: soket zaman aşımı — temiz soketle yeniden deneniyor.")
+                    continue
+                }
+                throw StreamIdleTimeoutException(
+                    operationName = operationName,
+                    idleMs = effectiveIdleMs,
+                    message = "$operationName soket timeout (${effectiveIdleMs / 1000L} sn, takıldı).",
+                )
+            }
+        }
+    }
+
+    private fun unwrapIdleCancel(t: Throwable?): IdleBreakerCancelException? {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth++ < 12) {
+            if (cur is IdleBreakerCancelException) return cur
+            cur = cur.cause
+        }
+        return null
+    }
+}

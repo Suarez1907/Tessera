@@ -186,12 +186,12 @@ class HotSandboxBackend(
         val paths = files.keys
         val cmd = when {
             paths.any { it.endsWith(".kt") || it.endsWith(".kts") || it.endsWith(".java") } ->
-                "./gradlew :app:compileDebugKotlin --no-daemon -q"
+                INTERMEDIATE_COMPILE_CMD
             paths.any { it.endsWith(".py") } ->
                 "python3 -m py_compile " + paths.filter { it.endsWith(".py") }.joinToString(" ")
             paths.any { it.endsWith(".ts") || it.endsWith(".tsx") } ->
                 "npx tsc --noEmit"
-            else -> "./gradlew :app:compileDebugKotlin --no-daemon -q"
+            else -> INTERMEDIATE_COMPILE_CMD
         }
         return runQuickCheck(repo, branch, cmd, files, worktreeId)
     }
@@ -851,6 +851,8 @@ class HotSandboxBackend(
 
     companion object {
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
+        const val INTERMEDIATE_COMPILE_CMD = "./gradlew compileDebugKotlin --daemon --build-cache -q"
+        const val FULL_VERIFY_TEST_CMD = "./gradlew testDebugUnitTest --daemon --build-cache"
         const val SHORT_TIMEOUT_MS = 4_000L
         const val LSP_TIMEOUT_MS = 45_000L
         const val APK_TIMEOUT_MS = 240_000L

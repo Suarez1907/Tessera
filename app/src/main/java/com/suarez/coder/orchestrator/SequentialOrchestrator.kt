@@ -57,6 +57,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
             history += ChatMessage.Notice("▶️ Alt görev ${t.id}: ${t.title}")
             ui.update()
             val from = history.size
+            val taskT0 = System.currentTimeMillis()
             val baseHandoffs = plan.tasks.mapNotNull { it.handoff } + listOfNotNull(t.error?.let { "Önceki deneme başarısız oldu: ${it.take(400)}" })
             val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
             var result: SubTask = t
@@ -70,8 +71,8 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                     val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
                     if (decision.hardStop) {
                         recovery.record(t.id, attempt, decision)
-                        pausedReason = decision.stopReason ?: "Geri döndürülemez kırmızı çizgi: ${decision.what}"
-                        history += ChatMessage.Notice("⛔ ${t.id} durduruldu", decision.what, isError = true)
+                        pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
+                        history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true)
                         ui.update()
                         break
                     }
@@ -130,7 +131,8 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
                 recovery.record(t.id, attempt + 1, decision)
                 if (decision.hardStop) {
-                    pausedReason = decision.stopReason ?: "Geri döndürülemez kırmızı çizgi: ${decision.what}"
+                    pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
+                    history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true)
                     break
                 }
                 if (decision.kind == ObstacleKind.EXTERNAL_INFO_MISSING) {
@@ -153,7 +155,8 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 }
             }
             val cost = costSince(history, from)
-            plan = save(plan.withTask(result.copy(costUsd = t.costUsd + cost)).addCost("Görev ${t.id}", cost), ui)
+            val taskElapsedMs = (System.currentTimeMillis() - taskT0).coerceAtLeast(1L)
+            plan = save(plan.withTask(result.copy(costUsd = t.costUsd + cost, durationMs = t.durationMs + taskElapsedMs)).addCost("Görev ${t.id}", cost), ui)
             if (result.status == TaskStatus.FAILED) {
                 emitRecoveryReport(history, plan.repo)
                 val note = pausedReason ?: "${t.id} başarısız oldu ($maxRetries otomatik deneme tükendi); Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."

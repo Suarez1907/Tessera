@@ -6,6 +6,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,6 +28,26 @@ object Http {
         .build()
 
     val JSON = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * Akış / kısa araç çağrıları için 60 sn chunk idle kesicili HTTP istemcisi.
+     * [freshSocket] true olduğunda yeni bağlantı havuzu ile temiz TCP/TLS soketi zorlar.
+     */
+    fun streamClient(
+        idleTimeoutMs: Long = 60_000L,
+        freshSocket: Boolean = false,
+        base: OkHttpClient = client,
+    ): OkHttpClient {
+        val readMs = idleTimeoutMs.coerceAtLeast(1_000L)
+        val b = base.newBuilder()
+            .readTimeout(readMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(minOf(readMs, 120_000L), TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+        if (freshSocket) {
+            b.connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
+        }
+        return b.build()
+    }
 
     data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
                       val etag: String? = null, val mcpSessionId: String? = null)

@@ -127,6 +127,7 @@ object ResearcherBotProfile {
         "write_file",
         "github_write_files",
         "replace_lines",
+        "patch_file",
         "apply_diff",
         "github_apply_diff",
         "git_commit",

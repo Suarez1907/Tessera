@@ -31,6 +31,8 @@ data class SubTask(
     val handoff: String? = null,
     val error: String? = null,
     val costUsd: Double = 0.0,
+    /** Elapsed duration of this subtask in milliseconds (`t1 · 48 sn`). */
+    val durationMs: Long = 0L,
     /** Review-round fix tickets are marked so the card can tell them apart. */
     val fix: Boolean = false,
 ) {
@@ -163,7 +165,7 @@ object PlanJson {
                     .put("files", JSONArray().also { fa -> t.files.forEach { f -> fa.put(JSONObject().put("path", f.path).put("action", f.action).put("instr", f.instructions)) } })
                     .put("acc", JSONArray(t.acceptance)).put("ci", t.requiresCi).put("deps", JSONArray(t.dependsOn))
                     .put("status", t.status.name).put("handoff", t.handoff ?: JSONObject.NULL).put("error", t.error ?: JSONObject.NULL)
-                    .put("cost", t.costUsd).put("fix", t.fix))
+                    .put("cost", t.costUsd).put("durationMs", t.durationMs).put("fix", t.fix))
             }
         }).toString()
 
@@ -180,7 +182,7 @@ object PlanJson {
                     files = (0 until fa.length()).map { fa.getJSONObject(it) }.map { TaskFile(it.optString("path"), it.optString("action", "modify"), it.optString("instr")) },
                     acceptance = strings(t.optJSONArray("acc")), requiresCi = t.optBoolean("ci"), dependsOn = strings(t.optJSONArray("deps")),
                     status = runCatching { TaskStatus.valueOf(t.optString("status")) }.getOrDefault(TaskStatus.PENDING),
-                    handoff = t.optNullable("handoff"), error = t.optNullable("error"), costUsd = t.optDouble("cost", 0.0), fix = t.optBoolean("fix"),
+                    handoff = t.optNullable("handoff"), error = t.optNullable("error"), costUsd = t.optDouble("cost", 0.0), durationMs = t.optLong("durationMs", 0L), fix = t.optBoolean("fix"),
                 )
             }
         }
