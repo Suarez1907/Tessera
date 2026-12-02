@@ -254,6 +254,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var pending by mutableStateOf<PendingConfirm?>(null)
         private set
+    /** Görünür hata kartı: çalışma istisnası asla sessizce yutulmaz; "Sıkıştır & Tekrar Dene" sunar. */
+    var runError by mutableStateOf<String?>(null)
+        private set
     var architectOpinion by mutableStateOf<String?>(null)
         private set
     var askingArchitect by mutableStateOf(false)
@@ -802,6 +805,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         running = true
+        runError = null
         canRate = false
         lastRating = 0
         val sid = currentSessionId
@@ -843,6 +847,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 work += ChatMessage.Notice(e.message ?: "Durduruldu.")
             } catch (e: Exception) {
                 work += ChatMessage.Notice("Hata: ${e.message ?: e.toString()}", isError = true)
+                // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
+                if (sid == currentSessionId) runError = (e.message ?: e.toString()).take(300)
             } finally {
                 runs.remove(sid)
                 (work.drop(runStart).firstOrNull { it is ChatMessage.User } as? ChatMessage.User ?: work.take(runStart).lastOrNull { it is ChatMessage.User } as? ChatMessage.User)
@@ -2218,6 +2224,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Orchestrator ----
 
     fun setOrchestratorMode(mode: OrchestratorMode) { settings.orchestratorMode = mode.name; refreshSettings() }
+
+    fun dismissRunError() { runError = null }
+
+    /**
+     * "Sıkıştır & Tekrar Dene": eski bağlamı budayıp son kullanıcı isteğini yeniden çalıştırır.
+     * Takılı kalan isRunning durumunu da temizler; hata kartı kapanır.
+     */
+    fun compressAndRetry() {
+        val err = runError ?: return
+        runError = null
+        val lastUser = messages.lastOrNull { it is ChatMessage.User } as? ChatMessage.User
+        val retryText = lastUser?.text?.take(4_000).orEmpty().ifBlank { "Önceki isteği sürdür." }
+        // Takılı çalışma kilidi: aktif job yoksa running mutlaka false olmalı.
+        if (job?.isActive != true) running = false
+        if (messages.size > 16) {
+            val recent = messages.takeLast(12)
+            messages.clear()
+            messages += ChatMessage.Notice("🗜 Bağlam sıkıştırıldı: eski mesajlar budandı, son 12 mesaj korundu.")
+            messages.addAll(recent)
+        }
+        messages += ChatMessage.Notice("🔁 Sıkıştır & Tekrar Dene: ${err.take(160)}")
+        save()
+        doSend(retryText)
+    }
 
     /** "Planı Başlat" / "Devam Et". */
     fun startPlan() {
