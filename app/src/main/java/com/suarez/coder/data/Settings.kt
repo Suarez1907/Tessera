@@ -1028,10 +1028,36 @@ class Settings(context: Context) {
         get() = bool("adversarial_critic", true)
         set(v) = putBool("adversarial_critic", v)
 
+    /** 3 yürütme modu: ZERO_VPS_ACTIONS, HYBRID_PHONE_VPS (varsayılan), VPS_PERSISTENT. */
+    var executionMode: com.suarez.coder.execution.ExecutionMode
+        get() {
+            val saved = str("execution_mode")
+            if (saved.isNotBlank()) return com.suarez.coder.execution.ExecutionMode.fromIdOrName(saved)
+            if (prefs.contains("execution_backend") && str("execution_backend") == "github") {
+                return com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS
+            }
+            return com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS
+        }
+        set(v) {
+            put("execution_mode", v.name)
+            put(
+                "execution_backend",
+                if (v == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS) "github" else "sandbox",
+            )
+        }
+
     /** "github" (default) or "sandbox". An unreachable sandbox falls back to GitHub Actions. */
     var executionBackend: String
         get() = str("execution_backend", "github").let { if (it == "sandbox") it else "github" }
-        set(v) = put("execution_backend", if (v == "sandbox") "sandbox" else "github")
+        set(v) {
+            val clean = if (v == "sandbox") "sandbox" else "github"
+            put("execution_backend", clean)
+            if (clean == "github") {
+                put("execution_mode", com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS.name)
+            } else if (executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS) {
+                put("execution_mode", com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS.name)
+            }
+        }
 
     /** Sandbox backend'te her kod commit'inden önce sıcak VPS derlemesi (preflight) çalışsın. */
     var sandboxPreflightCompile: Boolean

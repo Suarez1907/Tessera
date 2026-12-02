@@ -1,0 +1,412 @@
+package com.suarez.coder.execution
+
+import com.suarez.coder.data.AgentRole
+import com.suarez.coder.data.Settings
+import com.suarez.coder.llm.Http
+import com.suarez.coder.llm.RoleBindingResolver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Kalıcı VPS koşucusu istemcisi (`POST /v2/jobs`, `GET /v2/jobs/{id}/events` SSE, `POST /v2/jobs/{id}/control`).
+ *
+ * - API anahtarları yalnızca HTTP istek başlığı / bellek içi gövdeyle iletilir; diske asla yazılmaz.
+ * - `redLines` her zaman `allowAutoMerge = false` ve `blockMain = true` olarak zorlanır.
+ * - SSE akışı 5G handoff veya ekran kilidinde koparsa son `eventId` ile `Last-Event-ID` göndererek otomatik bağlanır.
+ */
+class PersistentVpsRunnerClient(
+    baseUrl: String,
+    private val token: String = "",
+    private val http: OkHttpClient = Http.client,
+    private val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECTS,
+    private val reconnectBackoffMs: Long = DEFAULT_RECONNECT_BACKOFF_MS,
+) {
+    private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+
+    enum class JobControlAction(val wire: String) {
+        PAUSE("pause"),
+        RESUME("resume"),
+        CANCEL("cancel"),
+    }
+
+    data class ModelBindingPayload(
+        val role: String,
+        val provider: String,
+        val model: String,
+        val baseUrl: String,
+        val apiKey: String,
+        val locked: Boolean,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("role", role)
+            .put("provider", provider)
+            .put("model", model)
+            .put("baseUrl", baseUrl)
+            .put("apiKey", apiKey)
+            .put("locked", locked)
+    }
+
+    data class RedLines(
+        val allowAutoMerge: Boolean = false,
+        val blockMain: Boolean = true,
+        val lockedArchitectModel: String = "",
+    )
+
+    data class CreateJobRequest(
+        val repo: String,
+        val baseBranch: String,
+        val prompt: String,
+        val modelBindings: List<ModelBindingPayload> = emptyList(),
+        val redLines: RedLines = RedLines(),
+    )
+
+    data class CreatedJob(
+        val jobId: String,
+        val status: String = "queued",
+        val branch: String? = null,
+    )
+
+    data class JobEvent(
+        val id: String?,
+        val type: String,
+        val data: String,
+        val json: JSONObject? = null,
+    ) {
+        private val effectiveType: String = type.lowercase().ifBlank {
+            json?.optString("type").orEmpty().lowercase()
+        }
+
+        private val effectiveStatus: String = json?.optString("status").orEmpty().lowercase()
+
+        val message: String
+            get() = json?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: json?.optString("summary")?.takeIf { it.isNotBlank() }
+                ?: json?.optString("text")?.takeIf { it.isNotBlank() }
+                ?: data
+
+        val isStalled: Boolean
+            get() = effectiveType in STALLED_EVENT_TYPES || effectiveStatus in STALLED_EVENT_TYPES
+
+        val isFailed: Boolean
+            get() = effectiveType in FAILED_EVENT_TYPES || effectiveStatus in FAILED_EVENT_TYPES
+
+        val isCancelled: Boolean
+            get() = effectiveType in CANCELLED_EVENT_TYPES || effectiveStatus in CANCELLED_EVENT_TYPES
+
+        val isTerminal: Boolean
+            get() = json?.optBoolean("terminal", false) == true ||
+                effectiveType in TERMINAL_EVENT_TYPES ||
+                effectiveStatus in TERMINAL_EVENT_TYPES
+    }
+
+    data class ControlResult(
+        val ok: Boolean,
+        val action: JobControlAction,
+        val status: String,
+        val code: Int,
+        val message: String = "",
+    )
+
+    class PersistentRunnerException(val code: Int, message: String) : IOException(message)
+
+    fun buildCreateJobPayload(req: CreateJobRequest): JSONObject {
+        val safeRedLines = enforceRedLines(req.redLines)
+        val redLinesJson = JSONObject()
+            .put("allowAutoMerge", false)
+            .put("blockMain", true)
+        if (safeRedLines.lockedArchitectModel.isNotBlank()) {
+            redLinesJson.put("lockedArchitectModel", safeRedLines.lockedArchitectModel)
+        }
+        val bindingsArr = JSONArray().apply {
+            req.modelBindings.forEach { put(it.toJson()) }
+        }
+        return JSONObject()
+            .put("repo", req.repo.trim())
+            .put("baseBranch", req.baseBranch.trim())
+            .put("prompt", req.prompt)
+            .put("modelBindings", bindingsArr)
+            .put("redLines", redLinesJson)
+    }
+
+    /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
+    suspend fun createJob(req: CreateJobRequest): CreatedJob {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        val payload = buildCreateJobPayload(req)
+        val b = Request.Builder()
+            .url("$cleanBaseUrl/v2/jobs")
+            .header("Accept", "application/json")
+            .withAuth()
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+        val client = http.newBuilder()
+            .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val res = Http.execute(b.build(), client)
+        if (res.code !in 200..299) {
+            throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}")
+        }
+        val obj = runCatching { JSONObject(res.body) }.getOrNull()
+            ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs JSON yanıtı")
+        val jobId = obj.optString("jobId").ifBlank { obj.optString("job_id") }.ifBlank { obj.optString("id") }
+        if (jobId.isBlank()) {
+            throw PersistentRunnerException(res.code, "VPS /v2/jobs yanıtında jobId eksik")
+        }
+        val status = obj.optString("status", "queued").ifBlank { "queued" }
+        val branch = obj.optString("branch", "").ifBlank { null }
+        return CreatedJob(jobId = jobId, status = status, branch = branch)
+    }
+
+    /**
+     * `GET {sandboxUrl}/v2/jobs/{jobId}/events`: `Last-Event-ID` başlığı destekli canlı SSE akışı.
+     * Bağlantı koptuğunda (5G handoff / ekran kilidi / erken EOF) son `eventId` ile otomatik yeniden bağlanır.
+     */
+    suspend fun streamEvents(
+        jobId: String,
+        initialLastEventId: String? = null,
+        idleTimeoutMs: Long = 65_000L,
+        onEvent: suspend (JobEvent) -> Unit,
+        onReconnect: (suspend (attempt: Int, lastEventId: String?, reason: String) -> Unit)? = null,
+    ): JobEvent? {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+        val eventsUrl = "$cleanBaseUrl/v2/jobs/$encodedId/events"
+        var lastEventId: String? = initialLastEventId?.takeIf { it.isNotBlank() }
+        var consecutiveDisconnects = 0
+
+        val streamHttp = http.newBuilder()
+            .readTimeout(idleTimeoutMs.coerceAtLeast(1_000L), TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val reqBuilder = Request.Builder()
+                .url(eventsUrl)
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-cache")
+                .withAuth()
+            lastEventId?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Last-Event-ID", it) }
+
+            var receivedAnyInAttempt = false
+            var failureReason: String? = null
+            var terminalEvent: JobEvent? = null
+
+            try {
+                terminalEvent = withContext(Dispatchers.IO) {
+                    val call = streamHttp.newCall(reqBuilder.build())
+                    val job = coroutineContext[kotlinx.coroutines.Job]
+                    val cancelHandle = job?.invokeOnCompletion { cause ->
+                        if (cause != null) call.cancel()
+                    }
+                    try {
+                        call.execute().use { resp ->
+                            if (resp.code in 400..499) {
+                                val errBody = resp.body?.string().orEmpty()
+                                throw PersistentRunnerException(
+                                    resp.code,
+                                    "VPS SSE istemci hatası (${resp.code}): ${errBody.take(240)}",
+                                )
+                            }
+                            if (resp.code !in 200..299) {
+                                failureReason = "HTTP ${resp.code}"
+                                return@withContext null
+                            }
+                            val bodyStream = resp.body?.byteStream() ?: run {
+                                failureReason = "Boş SSE akışı"
+                                return@withContext null
+                            }
+                            val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
+                            var curId: String? = null
+                            var curType: String = ""
+                            val curData = StringBuilder()
+
+                            suspend fun flushBuffer(): JobEvent? {
+                                if (curData.isEmpty() && curType.isBlank() && curId == null) return null
+                                val dataStr = curData.toString().trimEnd('\n')
+                                val evtJson = runCatching {
+                                    if (dataStr.trimStart().startsWith("{")) JSONObject(dataStr) else null
+                                }.getOrNull()
+                                val resolvedId = curId?.takeIf { it.isNotBlank() }
+                                    ?: evtJson?.optString("id")?.takeIf { it.isNotBlank() }
+                                val evt = JobEvent(
+                                    id = resolvedId,
+                                    type = curType.ifBlank { evtJson?.optString("type").orEmpty().ifBlank { "message" } },
+                                    data = dataStr,
+                                    json = evtJson,
+                                )
+                                curId = null
+                                curType = ""
+                                curData.setLength(0)
+
+                                receivedAnyInAttempt = true
+                                consecutiveDisconnects = 0
+                                if (!evt.id.isNullOrBlank()) {
+                                    lastEventId = evt.id
+                                }
+                                onEvent(evt)
+                                return if (evt.isTerminal) evt else null
+                            }
+
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val line = reader.readLine() ?: break
+                                when {
+                                    line.isEmpty() -> {
+                                        flushBuffer()?.let { return@withContext it }
+                                    }
+                                    line.startsWith(":") -> Unit
+                                    line.startsWith("id:") -> {
+                                        curId = line.removePrefix("id:").trim()
+                                    }
+                                    line.startsWith("event:") -> {
+                                        curType = line.removePrefix("event:").trim()
+                                    }
+                                    line.startsWith("data:") -> {
+                                        val piece = line.removePrefix("data:").let {
+                                            if (it.startsWith(" ")) it.substring(1) else it
+                                        }
+                                        if (curData.isNotEmpty()) curData.append('\n')
+                                        curData.append(piece)
+                                    }
+                                    else -> {
+                                        if (line.trimStart().startsWith("{")) {
+                                            if (curData.isNotEmpty()) curData.append('\n')
+                                            curData.append(line)
+                                        }
+                                    }
+                                }
+                            }
+                            flushBuffer()?.let { return@withContext it }
+                            failureReason = "Akış tamamlanmadan kapandı (EOF)"
+                            null
+                        }
+                    } finally {
+                        cancelHandle?.dispose()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (pe: PersistentRunnerException) {
+                throw pe
+            } catch (io: IOException) {
+                currentCoroutineContext().ensureActive()
+                failureReason = io.message ?: io::class.java.simpleName
+            }
+
+            if (terminalEvent != null) return terminalEvent
+
+            if (receivedAnyInAttempt) {
+                consecutiveDisconnects = 1
+            } else {
+                consecutiveDisconnects++
+            }
+            if (consecutiveDisconnects > maxReconnectAttempts) {
+                throw PersistentRunnerException(
+                    0,
+                    "VPS SSE bağlantısı $maxReconnectAttempts denemeden sonra kurulamadı: ${failureReason.orEmpty()}",
+                )
+            }
+            onReconnect?.invoke(consecutiveDisconnects, lastEventId, failureReason ?: "bağlantı koptu")
+            if (reconnectBackoffMs > 0L) delay(reconnectBackoffMs)
+        }
+    }
+
+    /** `POST {sandboxUrl}/v2/jobs/{jobId}/control`: `pause` / `resume` / `cancel` komutu yollar. */
+    suspend fun control(jobId: String, action: JobControlAction): ControlResult {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+        val payload = JSONObject().put("action", action.wire).toString()
+        val req = Request.Builder()
+            .url("$cleanBaseUrl/v2/jobs/$encodedId/control")
+            .header("Accept", "application/json")
+            .withAuth()
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        val client = http.newBuilder()
+            .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val res = Http.execute(req, client)
+        val obj = runCatching { JSONObject(res.body) }.getOrNull()
+        val ok = res.code in 200..299 && (obj?.optBoolean("ok", true) ?: true)
+        val status = obj?.optString("status").orEmpty().ifBlank { action.wire }
+        val message = obj?.optString("message").orEmpty().ifBlank { res.body.take(240) }
+        return ControlResult(ok = ok, action = action, status = status, code = res.code, message = message)
+    }
+
+    suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
+    suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
+    suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
+
+    private fun Request.Builder.withAuth(): Request.Builder = apply {
+        if (token.isNotBlank()) header("Authorization", "Bearer $token")
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        const val CREATE_TIMEOUT_MS = 15_000L
+        const val CONTROL_TIMEOUT_MS = 10_000L
+        const val DEFAULT_MAX_RECONNECTS = 6
+        const val DEFAULT_RECONNECT_BACKOFF_MS = 1_500L
+
+        private val STALLED_EVENT_TYPES = setOf("stalled", "watchdog_stagnation", "watchdog")
+        private val FAILED_EVENT_TYPES = setOf("failed", "error", "hard_stop")
+        private val CANCELLED_EVENT_TYPES = setOf("cancelled", "canceled")
+        private val TERMINAL_EVENT_TYPES = setOf(
+            "completed",
+            "done",
+            "failed",
+            "error",
+            "cancelled",
+            "canceled",
+            "hard_stop",
+            "watchdog_stagnation",
+            "stalled",
+        )
+
+        /** Her zaman `allowAutoMerge=false` ve `blockMain=true` kırmızı çizgilerini zorlar. */
+        fun enforceRedLines(raw: RedLines): RedLines = RedLines(
+            allowAutoMerge = false,
+            blockMain = true,
+            lockedArchitectModel = raw.lockedArchitectModel.trim(),
+        )
+
+        /** Aktif rol yönlendirmelerinden bellek içi model bağlamalarını toplar (diske yazmaz). */
+        fun collectModelBindings(settings: Settings): List<ModelBindingPayload> =
+            AgentRole.entries.mapNotNull { role ->
+                val resolved = runCatching { RoleBindingResolver.resolve(settings, role) }.getOrNull()
+                    ?: return@mapNotNull null
+                val isLocked = RoleBindingResolver.isLocked(settings, role) ||
+                    (role == AgentRole.ARCHITECT && settings.architectModel.isNotBlank())
+                ModelBindingPayload(
+                    role = role.id,
+                    provider = resolved.ref.provider.name,
+                    model = resolved.ref.model,
+                    baseUrl = resolved.baseUrl,
+                    apiKey = resolved.apiKey,
+                    locked = isLocked,
+                )
+            }
+    }
+}

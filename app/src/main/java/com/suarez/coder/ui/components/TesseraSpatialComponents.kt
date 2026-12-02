@@ -446,8 +446,10 @@ fun TesseraLiveStatusPill(
     var menuOpen by remember { mutableStateOf(false) }
 
     val plan = vm.activePlan
-    val isWorking = vm.running || plan?.state == PlanState.RUNNING
-    val isPaused = plan?.state == PlanState.PAUSED || vm.pauseRequested
+    val execMode = remember(vm.effectiveExecutionMode, vm.settingsVersion) { vm.effectiveExecutionMode }
+    val hasActiveVpsJob = !vm.activeVpsJobId.isNullOrBlank()
+    val isWorking = vm.running || plan?.state == PlanState.RUNNING || hasActiveVpsJob
+    val isPaused = plan?.state == PlanState.PAUSED || vm.pauseRequested || vm.activeVpsJobPaused
     val sessionCost = remember(vm.messages.size, plan?.totalCost) {
         maxOf(plan?.totalCost ?: 0.0, vm.agent.sessionCost(vm.messages))
     }
@@ -483,6 +485,7 @@ fun TesseraLiveStatusPill(
             }
             "$stateTag · ${Pricing.formatUsd(sessionCost)}"
         }
+        hasActiveVpsJob -> if (isPaused) "VPS Duraklatıldı" else "● VPS · ${elapsedClock ?: "00:00"}"
         vm.running -> "● Çalışıyor · ${elapsedClock ?: "00:00"}"
         else -> "Hazır · ${Pricing.formatUsd(sessionCost)}"
     }
@@ -517,6 +520,18 @@ fun TesseraLiveStatusPill(
                     timeSec = telemetry.frameTimeSec.toFloat(),
                     color = accent,
                 )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = if (isDark) 0.24f else 0.15f),
+                ) {
+                    Text(
+                        text = execMode.badgeLabel,
+                        style = Mono.micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (isDark) SapphirePalette.TextPrimary else accent,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
                 Text(
                     text = statusText,
                     style = Mono.micro.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
@@ -536,19 +551,59 @@ fun TesseraLiveStatusPill(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            if (plan != null) "DAG: ${plan.state.label}" else if (vm.running) "Aktif Oturum Çalışıyor" else "Oturum Hazır",
+                            if (plan != null) "DAG: ${plan.state.label}"
+                            else if (hasActiveVpsJob) "VPS Persistent: ${vm.activeVpsJobId}"
+                            else if (vm.running) "Aktif Oturum Çalışıyor"
+                            else "Oturum Hazır",
                             style = MaterialTheme.typography.labelLarge,
                         )
                         Text(
-                            "Maliyet: ${Pricing.formatUsd(sessionCost)} (${Pricing.formatTry(sessionCost * vm.settings.usdTry)})" +
+                            "Mod: ${execMode.badgeLabel} · Maliyet: ${Pricing.formatUsd(sessionCost)} (${Pricing.formatTry(sessionCost * vm.settings.usdTry)})" +
                                 (elapsedClock?.let { " · Süre $it" } ?: ""),
                             style = Mono.tiny.copy(fontFeatureSettings = "tnum"),
                             color = coder.muted,
                         )
+                        if (!vm.executionModeNotice.isNullOrBlank()) {
+                            Text(
+                                vm.executionModeNotice.orEmpty(),
+                                style = Mono.micro,
+                                color = TesseraSpatialPalette.WarningAmber,
+                            )
+                        }
                     }
                 },
                 onClick = { menuOpen = false },
             )
+            if (hasActiveVpsJob && !vm.activeVpsJobPaused) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null, tint = TesseraSpatialPalette.WarningAmber) },
+                    text = { Text("VPS Görevini Duraklat") },
+                    onClick = {
+                        vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.PAUSE)
+                        menuOpen = false
+                    },
+                )
+            }
+            if (hasActiveVpsJob && vm.activeVpsJobPaused) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = TesseraSpatialPalette.SuccessEmerald) },
+                    text = { Text("VPS Görevini Sürdür") },
+                    onClick = {
+                        vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.RESUME)
+                        menuOpen = false
+                    },
+                )
+            }
+            if (hasActiveVpsJob) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, tint = TesseraSpatialPalette.AlertCoral) },
+                    text = { Text("VPS Görevini İptal Et") },
+                    onClick = {
+                        vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.CANCEL)
+                        menuOpen = false
+                    },
+                )
+            }
             if (plan?.state == PlanState.RUNNING && !vm.pauseRequested) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null, tint = TesseraSpatialPalette.WarningAmber) },

@@ -14,6 +14,8 @@ data class SessionMeta(
     val createdAt: Long,
     val updatedAt: Long,
     val costUsd: Double,
+    val vpsJobId: String? = null,
+    val lastVpsEventId: String? = null,
 )
 
 /**
@@ -82,8 +84,67 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         val now = System.currentTimeMillis()
         val list = readIndex()
         val old = list.firstOrNull { it.id == id }
-        val meta = SessionMeta(id, titleOf(messages), old?.repo?.ifBlank { repo } ?: repo, old?.createdAt ?: now, now, costUsd)
+        val meta = SessionMeta(
+            id = id,
+            title = titleOf(messages),
+            repo = old?.repo?.ifBlank { repo } ?: repo,
+            createdAt = old?.createdAt ?: now,
+            updatedAt = now,
+            costUsd = costUsd,
+            vpsJobId = old?.vpsJobId,
+            lastVpsEventId = old?.lastVpsEventId,
+        )
         writeIndex(list.filter { it.id != id } + meta)
+    }
+
+    @Synchronized
+    fun getMeta(id: String): SessionMeta? = readIndex().firstOrNull { it.id == id }
+
+    @Synchronized
+    fun sessionsWithActiveVpsJob(): List<SessionMeta> =
+        list().filter { !it.vpsJobId.isNullOrBlank() }
+
+    /** Aktif VPS Persistent iş kimliğini ve son işlenen SSE eventId değerini oturum dizinine kaydeder. */
+    @Synchronized
+    fun updateVpsJob(
+        id: String,
+        vpsJobId: String?,
+        lastVpsEventId: String?,
+        repo: String = "",
+    ) {
+        if (id.isBlank()) return
+        val now = System.currentTimeMillis()
+        val list = readIndex()
+        val old = list.firstOrNull { it.id == id }
+        val cleanJobId = vpsJobId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanEventId = if (cleanJobId == null) null else lastVpsEventId?.trim()?.takeIf { it.isNotBlank() }
+        if (old == null && cleanJobId == null) return
+        val meta = if (old != null) {
+            old.copy(
+                repo = old.repo.ifBlank { repo },
+                updatedAt = now,
+                vpsJobId = cleanJobId,
+                lastVpsEventId = cleanEventId ?: if (cleanJobId == old.vpsJobId) old.lastVpsEventId else null,
+            )
+        } else {
+            val loaded = runCatching { load(id) }.getOrDefault(emptyList())
+            SessionMeta(
+                id = id,
+                title = titleOf(loaded),
+                repo = repo,
+                createdAt = now,
+                updatedAt = now,
+                costUsd = 0.0,
+                vpsJobId = cleanJobId,
+                lastVpsEventId = cleanEventId,
+            )
+        }
+        writeIndex(list.filter { it.id != id } + meta)
+    }
+
+    @Synchronized
+    fun clearVpsJob(id: String) {
+        updateVpsJob(id, vpsJobId = null, lastVpsEventId = null)
     }
 
     /** Deletes the session and the screenshots only it referenced. */
@@ -114,15 +175,29 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         val arr = JSONArray(indexFile.readText())
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            SessionMeta(o.getString("id"), o.optString("title"), o.optString("repo"), o.optLong("created"), o.optLong("updated"), o.optDouble("cost", 0.0))
+            val jobId = o.optString("vpsJobId", "").takeIf { it.isNotBlank() }
+            val lastEventId = o.optString("lastVpsEventId", "").takeIf { it.isNotBlank() }
+            SessionMeta(
+                id = o.getString("id"),
+                title = o.optString("title"),
+                repo = o.optString("repo"),
+                createdAt = o.optLong("created"),
+                updatedAt = o.optLong("updated"),
+                costUsd = o.optDouble("cost", 0.0),
+                vpsJobId = jobId,
+                lastVpsEventId = lastEventId,
+            )
         }
     }.getOrDefault(emptyList())
 
     private fun writeIndex(list: List<SessionMeta>) {
         val arr = JSONArray()
         list.forEach { m ->
-            arr.put(JSONObject().put("id", m.id).put("title", m.title).put("repo", m.repo)
-                .put("created", m.createdAt).put("updated", m.updatedAt).put("cost", m.costUsd))
+            val obj = JSONObject().put("id", m.id).put("title", m.title).put("repo", m.repo)
+                .put("created", m.createdAt).put("updated", m.updatedAt).put("cost", m.costUsd)
+            if (!m.vpsJobId.isNullOrBlank()) obj.put("vpsJobId", m.vpsJobId)
+            if (!m.lastVpsEventId.isNullOrBlank()) obj.put("lastVpsEventId", m.lastVpsEventId)
+            arr.put(obj)
         }
         indexFile.writeText(arr.toString())
     }

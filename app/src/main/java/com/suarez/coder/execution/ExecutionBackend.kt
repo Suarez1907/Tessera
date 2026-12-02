@@ -8,6 +8,157 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
+ * Uygulamanın 3 çalışma modu:
+ * - [ZERO_VPS_ACTIONS]: VPS'e hiç dokunmaz; yalnızca GitHub REST + GitHub Actions kullanır.
+ * - [HYBRID_PHONE_VPS]: Mevcut telefon ajanı + sıcak VPS hızlı Gradle akışı (VPS yoksa Sıfır VPS).
+ * - [VPS_PERSISTENT]: Görevi VPS üzerindeki kalıcı /v2/jobs koşucusuna verir; ulaşılamazsa otomatik düşer.
+ */
+enum class ExecutionMode(
+    val id: String,
+    val badgeLabel: String,
+    val description: String,
+) {
+    ZERO_VPS_ACTIONS(
+        id = "zero_vps",
+        badgeLabel = "Sıfır VPS",
+        description = "VPS'e dokunmaz; yalnızca GitHub REST + GitHub Actions kullanır.",
+    ),
+    HYBRID_PHONE_VPS(
+        id = "hybrid",
+        badgeLabel = "Hibrit",
+        description = "Telefon ajanı + sıcak VPS hızlı Gradle (VPS yoksa otomatik Sıfır VPS).",
+    ),
+    VPS_PERSISTENT(
+        id = "vps_persistent",
+        badgeLabel = "VPS Persistent",
+        description = "Görevi kalıcı VPS koşucusunda (/v2/jobs SSE) sürdürür; VPS yoksa otomatik düşer.",
+    );
+
+    companion object {
+        val DEFAULT: ExecutionMode = HYBRID_PHONE_VPS
+
+        fun fromIdOrName(raw: String?): ExecutionMode {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty()) return DEFAULT
+            return entries.firstOrNull {
+                it.name.equals(clean, ignoreCase = true) || it.id.equals(clean, ignoreCase = true)
+            } ?: DEFAULT
+        }
+    }
+}
+
+data class ExecutionModeResolution(
+    val requested: ExecutionMode,
+    val effective: ExecutionMode,
+    val fellBack: Boolean = false,
+    val wokeVps: Boolean = false,
+    val fallbackChain: List<ExecutionMode> = listOf(requested),
+    val notice: String? = null,
+    val resolvedSandboxUrl: String = "",
+    val healthElapsedMs: Long? = null,
+)
+
+/**
+ * Mod çözümleme & kademeli düşüş (graceful fallback):
+ * - [ExecutionMode.ZERO_VPS_ACTIONS] → VPS'e hiç dokunmaz.
+ * - [ExecutionMode.HYBRID_PHONE_VPS] → VPS sağlık/uyandırma başarılıysa Hibrit, değilse Sıfır VPS.
+ * - [ExecutionMode.VPS_PERSISTENT] → 3 sn health + sandboxWakeUrl; kalıcı koşucu yoksa Hibrit,
+ *   VPS ulaşılamıyorsa kullanıcıyı kilitlemeden otomatik Sıfır VPS'e düşer.
+ */
+object ExecutionModeResolver {
+
+    fun stepDown(mode: ExecutionMode): ExecutionMode? = when (mode) {
+        ExecutionMode.VPS_PERSISTENT -> ExecutionMode.HYBRID_PHONE_VPS
+        ExecutionMode.HYBRID_PHONE_VPS -> ExecutionMode.ZERO_VPS_ACTIONS
+        ExecutionMode.ZERO_VPS_ACTIONS -> null
+    }
+
+    suspend fun resolve(
+        requested: ExecutionMode,
+        sandboxUrl: String,
+        sandboxWakeUrl: String = "",
+        hotBackend: HotSandboxBackend? = null,
+        healthTimeoutMs: Long = HotSandboxBackend.RESOLVER_HEALTH_TIMEOUT_MS,
+    ): ExecutionModeResolution {
+        if (requested == ExecutionMode.ZERO_VPS_ACTIONS) {
+            return ExecutionModeResolution(
+                requested = requested,
+                effective = ExecutionMode.ZERO_VPS_ACTIONS,
+                fellBack = false,
+                fallbackChain = listOf(ExecutionMode.ZERO_VPS_ACTIONS),
+            )
+        }
+
+        val cleanUrl = sandboxUrl.trim()
+        if (cleanUrl.isBlank() || hotBackend == null) {
+            val chain = if (requested == ExecutionMode.VPS_PERSISTENT) {
+                listOf(ExecutionMode.VPS_PERSISTENT, ExecutionMode.HYBRID_PHONE_VPS, ExecutionMode.ZERO_VPS_ACTIONS)
+            } else {
+                listOf(ExecutionMode.HYBRID_PHONE_VPS, ExecutionMode.ZERO_VPS_ACTIONS)
+            }
+            return ExecutionModeResolution(
+                requested = requested,
+                effective = ExecutionMode.ZERO_VPS_ACTIONS,
+                fellBack = true,
+                fallbackChain = chain,
+                notice = "VPS adresi tanımsız; Sıfır VPS (GitHub Actions) moduna düşüldü.",
+            )
+        }
+
+        val (health, woke) = if (sandboxWakeUrl.isNotBlank()) {
+            hotBackend.healthOrWake(healthTimeoutMs)
+        } else {
+            hotBackend.health(healthTimeoutMs) to false
+        }
+
+        if (!health.ok) {
+            val chain = if (requested == ExecutionMode.VPS_PERSISTENT) {
+                listOf(ExecutionMode.VPS_PERSISTENT, ExecutionMode.HYBRID_PHONE_VPS, ExecutionMode.ZERO_VPS_ACTIONS)
+            } else {
+                listOf(ExecutionMode.HYBRID_PHONE_VPS, ExecutionMode.ZERO_VPS_ACTIONS)
+            }
+            val msg = if (requested == ExecutionMode.VPS_PERSISTENT) {
+                "VPS ulaşılamadı; otomatik Sıfır VPS (GitHub Actions) moduna düşüldü."
+            } else {
+                "VPS erişilemedi; Sıfır VPS (GitHub Actions) moduna düşüldü."
+            }
+            return ExecutionModeResolution(
+                requested = requested,
+                effective = ExecutionMode.ZERO_VPS_ACTIONS,
+                fellBack = true,
+                wokeVps = woke,
+                fallbackChain = chain,
+                notice = msg,
+            )
+        }
+
+        val activeUrl = hotBackend.currentBaseUrl().ifBlank { cleanUrl }
+        if (requested == ExecutionMode.VPS_PERSISTENT && !health.persistentRunnerSupported) {
+            return ExecutionModeResolution(
+                requested = requested,
+                effective = ExecutionMode.HYBRID_PHONE_VPS,
+                fellBack = true,
+                wokeVps = woke,
+                fallbackChain = listOf(ExecutionMode.VPS_PERSISTENT, ExecutionMode.HYBRID_PHONE_VPS),
+                notice = "VPS Persistent (/v2/jobs) desteklenmiyor; Hibrit moda düşüldü.",
+                resolvedSandboxUrl = activeUrl,
+                healthElapsedMs = health.elapsedMs,
+            )
+        }
+
+        return ExecutionModeResolution(
+            requested = requested,
+            effective = requested,
+            fellBack = false,
+            wokeVps = woke,
+            fallbackChain = listOf(requested),
+            resolvedSandboxUrl = activeUrl,
+            healthElapsedMs = health.elapsedMs,
+        )
+    }
+}
+
+/**
  * Build, cloud-tool and snapshot entry points. GitHub Actions is the default.
  * The hot sandbox is optional and falls back without blocking the user.
  */
@@ -64,7 +215,11 @@ class HotSandboxBackend(
     override val id = "sandbox"
     private var activeBaseUrl: String = baseUrl
 
-    data class Health(val ok: Boolean, val elapsedMs: Long)
+    data class Health(
+        val ok: Boolean,
+        val elapsedMs: Long,
+        val persistentRunnerSupported: Boolean = true,
+    )
 
     data class SandboxTelemetry(
         val ok: Boolean,
@@ -76,10 +231,40 @@ class HotSandboxBackend(
         val features: List<String> = emptyList(),
     )
 
-    suspend fun health(): Health = runCatching {
-        val res = http.request("GET", endpoint("/health"), token, null, 2_000)
-        Health(res.code in 200..299, res.elapsedMs)
-    }.getOrDefault(Health(false, 2_000))
+    fun currentBaseUrl(): String = activeBaseUrl
+
+    suspend fun health(timeoutMs: Long = HEALTH_TIMEOUT_MS): Health = runCatching {
+        val res = http.request("GET", endpoint("/health"), token, null, timeoutMs)
+        if (res.code !in 200..299) {
+            return@runCatching Health(ok = false, elapsedMs = res.elapsedMs, persistentRunnerSupported = false)
+        }
+        val obj = runCatching { JSONObject(res.body) }.getOrNull()
+        val ok = obj?.optBoolean("ok", true) ?: true
+        val persistent = obj?.let {
+            val hasExplicitFlag = it.has("persistent_runner") || it.has("v2_jobs")
+            if (hasExplicitFlag) {
+                it.optBoolean("persistent_runner", true) && it.optBoolean("v2_jobs", true)
+            } else {
+                val featuresArr = it.optJSONArray("features")
+                val featuresList = if (featuresArr == null) emptyList() else (0 until featuresArr.length()).mapNotNull { idx ->
+                    featuresArr.optString(idx).takeIf { s -> s.isNotBlank() }?.lowercase()
+                }
+                if (it.has("legacy_v1_only") && it.optBoolean("legacy_v1_only", false)) false
+                else if (featuresList.isNotEmpty() && it.optBoolean("features_strict", false)) {
+                    "persistent_runner" in featuresList || "v2_jobs" in featuresList
+                } else {
+                    true
+                }
+            }
+        } ?: true
+        Health(ok = ok, elapsedMs = res.elapsedMs, persistentRunnerSupported = persistent)
+    }.getOrDefault(Health(ok = false, elapsedMs = timeoutMs, persistentRunnerSupported = false))
+
+    suspend fun healthOrWake(healthTimeoutMs: Long = RESOLVER_HEALTH_TIMEOUT_MS): Pair<Health, Boolean> {
+        val initial = health(healthTimeoutMs)
+        if (initial.ok || wakeUrl.isBlank()) return initial to false
+        return wakeAndPollHealth(healthTimeoutMs) to true
+    }
 
     /** `/health` ucundan canlı VPS/LSP/iş/webhook telemetrisini okur. */
     suspend fun telemetry(): SandboxTelemetry {
@@ -800,24 +985,28 @@ class HotSandboxBackend(
     private fun looksFailed(out: String): Boolean =
         out.contains("[BASARISIZ") || out.contains("BUILD FAILED") || out.contains("FAILURE:")
 
-    private suspend fun ensureAwakeAndHealthy(): Health {
-        var h = health()
-        if (!h.ok && wakeUrl.isNotBlank()) {
-            val wakeRes = runCatching {
-                http.request("POST", wakeUrl.trim(), token, "{}", WAKE_TIMEOUT_MS)
-            }.getOrNull()
-            wakeRes?.body?.let(::parseWakeUrl)?.let {
-                activeBaseUrl = it
-                onUrlUpdated(it)
-            }
-            val deadline = System.currentTimeMillis() + wakeMaxWaitMs
-            while (!h.ok) {
-                h = health()
-                if (h.ok) break
-                val remaining = deadline - System.currentTimeMillis()
-                if (remaining <= 0L) break
-                delay(minOf(wakePollIntervalMs, remaining))
-            }
+    private suspend fun ensureAwakeAndHealthy(healthTimeoutMs: Long = HEALTH_TIMEOUT_MS): Health {
+        val h = health(healthTimeoutMs)
+        if (h.ok || wakeUrl.isBlank()) return h
+        return wakeAndPollHealth(healthTimeoutMs)
+    }
+
+    private suspend fun wakeAndPollHealth(healthTimeoutMs: Long): Health {
+        var h = Health(ok = false, elapsedMs = healthTimeoutMs, persistentRunnerSupported = false)
+        val wakeRes = runCatching {
+            http.request("POST", wakeUrl.trim(), token, "{}", WAKE_TIMEOUT_MS)
+        }.getOrNull()
+        wakeRes?.body?.let(::parseWakeUrl)?.let {
+            activeBaseUrl = it
+            onUrlUpdated(it)
+        }
+        val deadline = System.currentTimeMillis() + wakeMaxWaitMs
+        while (!h.ok) {
+            h = health(healthTimeoutMs)
+            if (h.ok) break
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            delay(minOf(wakePollIntervalMs, remaining))
         }
         return h
     }
@@ -853,6 +1042,8 @@ class HotSandboxBackend(
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
         const val INTERMEDIATE_COMPILE_CMD = "./gradlew compileDebugKotlin --daemon --build-cache -q"
         const val FULL_VERIFY_TEST_CMD = "./gradlew testDebugUnitTest --daemon --build-cache"
+        const val HEALTH_TIMEOUT_MS = 2_000L
+        const val RESOLVER_HEALTH_TIMEOUT_MS = 3_000L
         const val SHORT_TIMEOUT_MS = 4_000L
         const val LSP_TIMEOUT_MS = 45_000L
         const val APK_TIMEOUT_MS = 240_000L

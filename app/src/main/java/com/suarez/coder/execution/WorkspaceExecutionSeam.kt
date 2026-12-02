@@ -56,6 +56,18 @@ class VpsFirstExecutionSeam(
         /** Ayarlardan (executionBackend + sandboxUrl) VPS yolunun açık olup olmadığını belirler. */
         fun shouldUseVps(executionBackend: String?, sandboxUrl: String?): Boolean =
             executionBackend == "sandbox" && !sandboxUrl.isNullOrBlank()
+
+        /** 3 yürütme moduna göre VPS yolunun kullanılıp kullanılmayacağını belirler. */
+        fun shouldUseVps(mode: ExecutionMode, sandboxUrl: String?): Boolean =
+            mode != ExecutionMode.ZERO_VPS_ACTIONS && !sandboxUrl.isNullOrBlank()
+
+        /** Mod bazlı VpsFirstExecutionSeam kurucusu. */
+        fun forMode(
+            mode: ExecutionMode,
+            sandboxUrl: String?,
+            hot: VpsHotExecutor,
+            ghSeam: WorkspaceExecutionSeam,
+        ): VpsFirstExecutionSeam = VpsFirstExecutionSeam(shouldUseVps(mode, sandboxUrl), hot, ghSeam)
     }
 
     override suspend fun runBuildAndTest(req: WorkspaceExecutionSeam.ExecRequest): WorkspaceExecutionSeam.ExecResult =

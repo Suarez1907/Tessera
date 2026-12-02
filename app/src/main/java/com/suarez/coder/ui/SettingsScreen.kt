@@ -252,7 +252,7 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val s = vm.settings
     val isDark = LocalIsDark.current
     var theme by remember(s.themeMode) { mutableStateOf(s.themeMode) }
-    val isVps = s.executionBackend == "sandbox" && s.sandboxUrl.isNotBlank()
+    val isVps = s.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS && s.sandboxUrl.isNotBlank()
     val status = listOf(
         "Gemini" to s.geminiKey.isNotBlank(),
         "DeepSeek" to s.deepseekKey.isNotBlank(),
@@ -1518,10 +1518,20 @@ private fun ExecutionPage(vm: ChatViewModel) {
         }
     }
     Group {
-        Title("Yürütme motoru", "GitHub Actions varsayılandır. Sıcak sandbox kapalıysa uygulama aynı hatta kalır. Yayın APK yine Actions ile imzalanır.")
-        var engine by remember(s.executionBackend) { mutableStateOf(s.executionBackend) }
-        Segmented(listOf("github" to "GitHub Actions", "sandbox" to "Sıcak VPS Sandbox"), engine) {
-            engine = it; s.executionBackend = it; vm.refreshSettings()
+        Title(
+            "Yürütme motoru & Modlar",
+            "Sıfır VPS (GitHub Actions), Hibrit (telefon + sıcak VPS hızlı Gradle, varsayılan) veya VPS Persistent (/v2/jobs SSE).",
+        )
+        val execMode = remember(s.executionMode, vm.settingsVersion) { s.executionMode }
+        Segmented(
+            com.suarez.coder.execution.ExecutionMode.entries.map { it.name to it.badgeLabel },
+            execMode.name,
+        ) { picked ->
+            vm.setExecutionMode(com.suarez.coder.execution.ExecutionMode.fromIdOrName(picked))
+        }
+        Text(execMode.description, style = Mono.tiny, color = coder.muted)
+        if (!vm.executionModeNotice.isNullOrBlank()) {
+            Text(vm.executionModeNotice.orEmpty(), style = Mono.tiny, color = TesseraSpatialPalette.WarningAmber)
         }
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://34.x.y.z.sslip.io") { s.sandboxUrl = it }
         TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") { s.sandboxWakeUrl = it }

@@ -1707,7 +1707,10 @@ class ToolRegistry(private val settings: Settings) {
     }
 
     /** VPS seçili mi ve adresi dolu mu? */
-    internal fun vpsSelected(): Boolean = settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
+    internal fun vpsSelected(): Boolean =
+        settings.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS &&
+            settings.executionBackend == "sandbox" &&
+            settings.sandboxUrl.isNotBlank()
 
     /** Yeni HotSandboxBackend; testlerde sandboxHttpFactory kullanılır. */
     internal fun hotBackend(): com.suarez.coder.execution.HotSandboxBackend =
