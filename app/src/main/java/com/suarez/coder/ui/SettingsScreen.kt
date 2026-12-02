@@ -1616,6 +1616,33 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
             }
         }
+        if (embState.lastErrorDiagnostics.isNotBlank()) {
+            val diagIsError = activeAccel == com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (diagIsError) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                } else if (LocalIsDark.current) {
+                    SapphirePalette.Interactive
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (diagIsError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else coder.border,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        "Motor Teşhisi: ${embState.lastErrorDiagnostics}",
+                        style = Mono.tiny,
+                        color = if (diagIsError) MaterialTheme.colorScheme.error else coder.muted,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+        }
         EmbeddingGemmaUnifiedCard(
             unifiedState = unified,
             url = modelUrl,

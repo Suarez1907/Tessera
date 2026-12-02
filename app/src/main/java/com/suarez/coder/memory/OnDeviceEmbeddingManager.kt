@@ -154,6 +154,7 @@ class OnDeviceEmbeddingManager(
         val isBenchmarking: Boolean = false,
         val benchmarkSummary: String = "",
         val unifiedModel: UnifiedModelState = UnifiedModelState(),
+        val lastErrorDiagnostics: String = "",
     ) {
         val activeBadgeLabel: String
             get() = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel
@@ -192,6 +193,7 @@ class OnDeviceEmbeddingManager(
     @Volatile private var lastVisionBenchmarkMs: Long? = null
     @Volatile private var benchmarking: Boolean = false
     @Volatile private var benchmarkSummary: String = ""
+    @Volatile private var lastErrorDiagnostics: String = ""
 
     private val _state = MutableStateFlow(buildSnapshot())
     val state: StateFlow<ManagerState> = _state.asStateFlow()
@@ -321,6 +323,7 @@ class OnDeviceEmbeddingManager(
             }
         }
         activeAccel = Accelerator.NONE
+        lastErrorDiagnostics = ""
         refreshState()
     }
 
@@ -538,10 +541,18 @@ class OnDeviceEmbeddingManager(
             val res = runCatching { runtime.embedText(file, clipped, MATRYOSHKA_DIMS) }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
+                    lastErrorDiagnostics = LiteRtEmbeddingEngine.formatThrowable(err)
                 }
-                .getOrNull() ?: return@withContext null
+                .getOrNull()
+            if (res == null) {
+                lastErrorDiagnostics = runtime.lastError.orEmpty()
+                activeAccel = Accelerator.NONE
+                refreshState()
+                return@withContext null
+            }
             val accel = res.second.legacyAccelerator
             activeAccel = accel
+            lastErrorDiagnostics = runtime.lastError.orEmpty()
             refreshState()
             return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
         }
@@ -568,10 +579,17 @@ class OnDeviceEmbeddingManager(
             val res = runCatching { runtime.embedImage(file, imageBytes, MATRYOSHKA_DIMS) }
                 .onFailure { err ->
                     if (err is OutOfMemoryError) System.gc()
+                    lastErrorDiagnostics = LiteRtEmbeddingEngine.formatThrowable(err)
                 }
-                .getOrNull() ?: return@withContext null
+                .getOrNull()
+            if (res == null) {
+                lastErrorDiagnostics = runtime.lastError.orEmpty()
+                refreshState()
+                return@withContext null
+            }
             val accel = res.second.legacyAccelerator
             activeAccel = accel
+            lastErrorDiagnostics = runtime.lastError.orEmpty()
             refreshState()
             return@withContext EmbeddingResult(res.first, accel, MATRYOSHKA_DIMS)
         }
@@ -617,6 +635,9 @@ class OnDeviceEmbeddingManager(
                 lastBenchmarkMs = res.totalLatencyMs
                 lastTextBenchmarkMs = res.textLatencyMs
                 lastVisionBenchmarkMs = res.visionLatencyMs
+                lastErrorDiagnostics = res.errorDiagnostics.ifBlank {
+                    (runtime as? LiteRtEmbeddingEngine)?.lastError.orEmpty()
+                }
                 benchmarkSummary = buildString {
                     append(res.activeAccelerator.badgeLabel)
                     append(" • ")
@@ -1001,6 +1022,7 @@ class OnDeviceEmbeddingManager(
             isBenchmarking = benchmarking,
             benchmarkSummary = benchmarkSummary,
             unifiedModel = unified,
+            lastErrorDiagnostics = lastErrorDiagnostics,
         )
     }
 

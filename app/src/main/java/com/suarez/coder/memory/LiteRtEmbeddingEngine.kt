@@ -20,18 +20,20 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Resmi Google LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android:0.18.0`) tabanlı,
- * tek-iş-parçacıklı NPU (MediaTek Dimensity 9500 `MT6993`) → GPU → CPU → BM25 çıkarım motoru.
+ * Resmi Google LiteRT-LM (`com.google.ai.edge.litertlm:litertlm-android:0.18.0` +
+ * `litert-npu-runtime-mediatek:2.3.0`) tabanlı, tek-iş-parçacıklı
+ * NPU (MediaTek Dimensity 9500 `MT6993`) → GPU → CPU → BM25 çıkarım motoru.
  *
  * - `.litertlm` paketi `EmbeddingEngine` + `EmbeddingEngineConfig` ile `Dispatchers.IO.limitedParallelism(1)`
  *   üzerinde başlatılır; `initialize()` ve `close()` asla Android main thread'de çalışmaz.
  * - `Backend.NPU(nativeLibraryDir)` hata verirse `Backend.GPU()` → `Backend.CPU()` → `FALLBACK_BM25`
- *   sırasıyla çökmeden düşüş (fallback) yapar.
+ *   sırasıyla çökmeden düşüş (fallback) yapar ve her aşamanın gerçek istisna sınıfını/mesajını korur.
  * - Çıktı vektörleri daima 256-dim Matryoshka L2 birim normalizasyonuna indirgenir.
  * - `close()` yalnızca bir kez güvenli şekilde çağrılır.
  */
@@ -41,6 +43,17 @@ class LiteRtEmbeddingEngine(
     @OptIn(ExperimentalCoroutinesApi::class)
     internal val inferenceDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) : OnDeviceEmbeddingManager.LiteRtEmbeddingRuntime, AutoCloseable, Closeable {
+
+    init {
+        context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let {
+            defaultNativeLibraryDir = it
+        }
+        context?.cacheDir?.let { cache ->
+            defaultCacheDir = File(cache, "litertlm_cache").apply { mkdirs() }
+                .takeIf { it.isDirectory && it.canWrite() }
+                ?.absolutePath
+        }
+    }
 
     enum class ActiveAccelerator(
         val badgeLabel: String,
@@ -73,6 +86,7 @@ class LiteRtEmbeddingEngine(
         val hardwareCapabilities: Set<ActiveAccelerator> = emptySet(),
         val timestampMs: Long = System.currentTimeMillis(),
         val note: String = "",
+        val errorDiagnostics: String = "",
     )
 
     /** LiteRT-LM oturum arayüzü: üretimde gerçek `EmbeddingEngine`, testte sahte sürücü. */
@@ -152,7 +166,12 @@ class LiteRtEmbeddingEngine(
             return null
         }
         return runOnEngineThreadBlocking {
-            runTextInternal(modelFile, mapped, text, targetDim)
+            val errors = LinkedHashMap<ActiveAccelerator, String>()
+            val vec = runTextInternal(modelFile, mapped, text, targetDim, errors)
+            if (vec == null && errors.isNotEmpty()) {
+                lastError = formatDiagnostics(errors)
+            }
+            vec
         }
     }
 
@@ -173,7 +192,12 @@ class LiteRtEmbeddingEngine(
             return null
         }
         return runOnEngineThreadBlocking {
-            runImageInternal(modelFile, mapped, imageBytes, targetDim)
+            val errors = LinkedHashMap<ActiveAccelerator, String>()
+            val vec = runImageInternal(modelFile, mapped, imageBytes, targetDim, errors)
+            if (vec == null && errors.isNotEmpty()) {
+                lastError = formatDiagnostics(errors)
+            }
+            vec
         }
     }
 
@@ -185,15 +209,19 @@ class LiteRtEmbeddingEngine(
     ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
         if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L) {
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+            lastError = "Model dosyası yok veya boş: ${modelFile.name}"
             return@withContext null
         }
+        val attemptErrors = LinkedHashMap<ActiveAccelerator, String>()
         for (accel in PRIORITY_ORDER) {
-            val vec = runTextInternal(modelFile, accel, text, targetDim)
+            val vec = runTextInternal(modelFile, accel, text, targetDim, attemptErrors)
             if (vec != null && vec.isNotEmpty()) {
+                lastError = if (attemptErrors.isEmpty()) null else formatDiagnostics(attemptErrors)
                 return@withContext vec to accel
             }
         }
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+        lastError = formatDiagnostics(attemptErrors).ifBlank { "Tüm donanım motorları boş vektör döndü" }
         null
     }
 
@@ -207,13 +235,18 @@ class LiteRtEmbeddingEngine(
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
             return@withContext null
         }
+        val attemptErrors = LinkedHashMap<ActiveAccelerator, String>()
         for (accel in PRIORITY_ORDER) {
-            val vec = runImageInternal(modelFile, accel, imageBytes, targetDim)
+            val vec = runImageInternal(modelFile, accel, imageBytes, targetDim, attemptErrors)
             if (vec != null && vec.isNotEmpty()) {
+                lastError = if (attemptErrors.isEmpty()) null else formatDiagnostics(attemptErrors)
                 return@withContext vec to accel
             }
         }
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+        if (attemptErrors.isNotEmpty()) {
+            lastError = formatDiagnostics(attemptErrors)
+        }
         null
     }
 
@@ -228,11 +261,13 @@ class LiteRtEmbeddingEngine(
         sessions.values.toList().forEach { runCatching { it.close() } }
         sessions.clear()
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
+        lastError = null
     }
 
     /**
      * Yüklü `.litertlm` paketi üzerinde canlı çıkarım + gecikme (ms) benchmark'ı çalıştırır.
-     * Model indirilmemiş veya native kütüphane yoksa çökmeden BM25 fallback ölçümünü döner.
+     * Model indirilmemiş veya native kütüphane yoksa çökmeden BM25 fallback ölçümünü ve
+     * her hızlandırıcı (`NPU`, `GPU`, `CPU`) için yakalanan gerçek hata teşhisini döner.
      */
     suspend fun benchmark(
         textModelFile: File?,
@@ -248,6 +283,8 @@ class LiteRtEmbeddingEngine(
         var textLatencyMs: Long? = null
         var visionLatencyMs: Long? = null
         val notes = mutableListOf<String>()
+        val textErrors = LinkedHashMap<ActiveAccelerator, String>()
+        val visionErrors = LinkedHashMap<ActiveAccelerator, String>()
 
         if (textModelFile != null && textBytes > 0L) {
             val t0 = System.nanoTime()
@@ -258,6 +295,7 @@ class LiteRtEmbeddingEngine(
                     accel,
                     "LiteRT-LM Dimensity 9500 embedding benchmark check",
                     MATRYOSHKA_DIMS,
+                    textErrors,
                 )
                 if (vec != null && vec.isNotEmpty()) {
                     succeeded = accel
@@ -281,7 +319,7 @@ class LiteRtEmbeddingEngine(
                 val t0 = System.nanoTime()
                 var succeeded: ActiveAccelerator? = null
                 for (accel in PRIORITY_ORDER) {
-                    val vec = runImageInternal(visionModelFile, accel, probeBytes, MATRYOSHKA_DIMS)
+                    val vec = runImageInternal(visionModelFile, accel, probeBytes, MATRYOSHKA_DIMS, visionErrors)
                     if (vec != null && vec.isNotEmpty()) {
                         succeeded = accel
                         break
@@ -294,12 +332,20 @@ class LiteRtEmbeddingEngine(
                         bestAccel = succeeded
                     }
                 } else if (textLatencyMs != null && visionModelFile.absolutePath == textModelFile?.absolutePath) {
-                    notes += "Yalnızca metin paketi (vision yok)"
+                    notes += if (visionErrors.isEmpty()) {
+                        "Yalnızca metin paketi (vision yok)"
+                    } else {
+                        "Vision atlandı"
+                    }
                 } else if (textLatencyMs == null) {
                     notes += "Vision çıkarımı BM25 yedeğine düştü"
                 }
             }
         }
+
+        val combinedErrors = if (textErrors.isNotEmpty()) textErrors else visionErrors
+        val diagnostics = formatDiagnostics(combinedErrors)
+        lastError = diagnostics.ifBlank { null }
 
         val totalMs = if (textLatencyMs == null && visionLatencyMs == null) {
             val t0 = System.nanoTime()
@@ -323,6 +369,7 @@ class LiteRtEmbeddingEngine(
             vectorDim = MATRYOSHKA_DIMS,
             hardwareCapabilities = hwCaps,
             note = notes.joinToString(" • "),
+            errorDiagnostics = diagnostics,
         )
     }
 
@@ -331,18 +378,21 @@ class LiteRtEmbeddingEngine(
         accelerator: ActiveAccelerator,
         text: String,
         targetDim: Int,
+        attemptErrors: MutableMap<ActiveAccelerator, String>,
     ): FloatArray? {
         return try {
-            val prepared = getOrCreateSession(modelFile, accelerator) ?: return null
+            val prepared = getOrCreateSession(modelFile, accelerator)
             val raw = prepared.session.embedText(text, targetDim)
-            if (raw.isEmpty()) return null
+            if (raw.isEmpty()) {
+                attemptErrors[accelerator] = "EmptyEmbedding: model boş vektör döndürdü"
+                return null
+            }
             activeAccelerator = accelerator
-            lastError = null
             normalizeMatryoshka(raw, targetDim)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            lastError = "${accelerator.shortLabel}: ${t.message ?: t.javaClass.simpleName}"
+            attemptErrors[accelerator] = formatThrowable(t)
             invalidateSessionFor(modelFile, accelerator)
             null
         }
@@ -353,22 +403,24 @@ class LiteRtEmbeddingEngine(
         accelerator: ActiveAccelerator,
         imageBytes: ByteArray,
         targetDim: Int,
+        attemptErrors: MutableMap<ActiveAccelerator, String>,
     ): FloatArray? {
         return try {
-            val prepared = getOrCreateSession(modelFile, accelerator) ?: return null
+            val prepared = getOrCreateSession(modelFile, accelerator)
             if (!prepared.session.supportsVision) {
                 return null
             }
             val raw = prepared.session.embedImage(imageBytes, targetDim)
-            if (raw.isEmpty()) return null
+            if (raw.isEmpty()) {
+                attemptErrors[accelerator] = "EmptyVisionEmbedding: boş vektör"
+                return null
+            }
             activeAccelerator = accelerator
-            lastError = null
             normalizeMatryoshka(raw, targetDim)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            lastError = "${accelerator.shortLabel} vision: ${t.message ?: t.javaClass.simpleName}"
-            // Tekil bir görsel hatası metin oturumunu bozmasın; yalnızca oturum açılmadıysa düşer.
+            attemptErrors[accelerator] = formatThrowable(t)
             null
         }
     }
@@ -376,7 +428,7 @@ class LiteRtEmbeddingEngine(
     private fun getOrCreateSession(
         modelFile: File,
         accelerator: ActiveAccelerator,
-    ): PreparedSession? {
+    ): PreparedSession {
         val mapKey = "${modelFile.absolutePath}:${accelerator.name}"
         val desired = SessionKey(
             path = modelFile.absolutePath,
@@ -438,7 +490,8 @@ class LiteRtEmbeddingEngine(
     }
 
     /**
-     * Resmi Google LiteRT-LM 0.18.0 (`EmbeddingEngine` + `EmbeddingEngineConfig`) üretici fabrikası.
+     * Resmi Google LiteRT-LM 0.18.0 (`EmbeddingEngine` + `EmbeddingEngineConfig`) ve
+     * `litert-npu-runtime-mediatek:2.3.0` (`libLiteRtDispatch_MediaTek.so`) üretici fabrikası.
      *
      * MediaTek Dimensity 9500 (`MT6993`) NPU için `Backend.NPU(nativeLibraryDir)` kullanır;
      * başarısız olursa `Backend.GPU()` ve `Backend.CPU(threadCount = 4)` ile devam eder.
@@ -451,11 +504,15 @@ class LiteRtEmbeddingEngine(
                 true
             }.getOrDefault(false)
             if (!nativeLoaded) return emptySet()
-            return linkedSetOf(
-                ActiveAccelerator.NPU,
-                ActiveAccelerator.GPU,
-                ActiveAccelerator.CPU,
-            )
+
+            val out = LinkedHashSet<ActiveAccelerator>()
+            val nativeLibDir = resolveNativeLibDir(context)
+            if (nativeLibDir != null && File(nativeLibDir, MEDIATEK_DISPATCH_SO).isFile) {
+                out += ActiveAccelerator.NPU
+            }
+            out += ActiveAccelerator.GPU
+            out += ActiveAccelerator.CPU
+            return out
         }
 
         override fun openSession(
@@ -466,36 +523,50 @@ class LiteRtEmbeddingEngine(
             if (isMainThread()) {
                 throw IllegalStateException("EmbeddingEngine.initialize() must run on a background thread")
             }
-            val nativeLibDir = context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }
-            val cacheDir = context?.cacheDir?.let { File(it, "litertlm_cache") }?.apply { mkdirs() }?.absolutePath
+            val nativeLibDir = resolveNativeLibDir(context)
+            val cacheDir = resolveWritableCacheDir(context)
             val probedVision = probeVisionSupport(modelFile)
             val includeVision = probedVision ?: true
             val mainBackend = buildBackend(accelerator, nativeLibDir)
-            val visionBackend = if (includeVision) buildBackend(accelerator, nativeLibDir) else null
+            val primaryVisionBackend = if (includeVision) buildBackend(accelerator, nativeLibDir) else null
 
             return try {
                 initializeEngine(
                     modelPath = modelFile.absolutePath,
                     accelerator = accelerator,
                     mainBackend = mainBackend,
-                    visionBackend = visionBackend,
+                    visionBackend = primaryVisionBackend,
                     cacheDir = cacheDir,
                     supportsVision = includeVision,
                 )
-            } catch (t: Throwable) {
-                // ModelInfo okunamadığı durumda paket text-only olabilir: visionBackend = null ile tek sefer daha dene.
-                if (probedVision == null && visionBackend != null) {
-                    initializeEngine(
-                        modelPath = modelFile.absolutePath,
-                        accelerator = accelerator,
-                        mainBackend = buildBackend(accelerator, nativeLibDir),
-                        visionBackend = null,
-                        cacheDir = cacheDir,
-                        supportsVision = false,
-                    )
-                } else {
-                    throw t
+            } catch (primaryErr: Throwable) {
+                // Çoklu modalite paketinde NPU/GPU yalnızca metin grafiğini açabiliyorsa vision'ı CPU'da dene;
+                // aksi halde metin-yalnız başlatmayı dene, o da başarısızsa birincil hatayı fırlat.
+                if (includeVision && accelerator != ActiveAccelerator.CPU) {
+                    runCatching {
+                        initializeEngine(
+                            modelPath = modelFile.absolutePath,
+                            accelerator = accelerator,
+                            mainBackend = buildBackend(accelerator, nativeLibDir),
+                            visionBackend = Backend.CPU(threadCount = DEFAULT_CPU_THREADS),
+                            cacheDir = cacheDir,
+                            supportsVision = true,
+                        )
+                    }.getOrNull()?.let { return it }
                 }
+                if (primaryVisionBackend != null) {
+                    runCatching {
+                        initializeEngine(
+                            modelPath = modelFile.absolutePath,
+                            accelerator = accelerator,
+                            mainBackend = buildBackend(accelerator, nativeLibDir),
+                            visionBackend = null,
+                            cacheDir = cacheDir,
+                            supportsVision = false,
+                        )
+                    }.getOrNull()?.let { return it }
+                }
+                throw primaryErr
             }
         }
 
@@ -535,6 +606,19 @@ class LiteRtEmbeddingEngine(
                     info.inputModalities().vision
                 }
             }.getOrNull()
+        }
+
+        private fun resolveNativeLibDir(context: Context?): String? {
+            return context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }
+                ?: defaultNativeLibraryDir
+        }
+
+        private fun resolveWritableCacheDir(context: Context?): String? {
+            return context?.cacheDir?.let { cache ->
+                File(cache, "litertlm_cache").apply { mkdirs() }
+                    .takeIf { it.isDirectory && it.canWrite() }
+                    ?.absolutePath
+            } ?: defaultCacheDir
         }
 
         private fun buildBackend(
@@ -591,12 +675,37 @@ class LiteRtEmbeddingEngine(
     companion object {
         const val MATRYOSHKA_DIMS = 256
         const val DEFAULT_CPU_THREADS = 4
+        const val MEDIATEK_DISPATCH_SO = "libLiteRtDispatch_MediaTek.so"
+
+        @Volatile
+        internal var defaultNativeLibraryDir: String? = null
+
+        @Volatile
+        internal var defaultCacheDir: String? = null
 
         val PRIORITY_ORDER = listOf(
             ActiveAccelerator.NPU,
             ActiveAccelerator.GPU,
             ActiveAccelerator.CPU,
         )
+
+        internal fun formatThrowable(t: Throwable): String {
+            val root = (t as? InvocationTargetException)?.targetException ?: t
+            val cls = root.javaClass.simpleName.ifBlank { root.javaClass.name }
+            val msg = root.message?.replace('\n', ' ')?.trim().orEmpty()
+            return if (msg.isNotBlank()) {
+                "$cls: ${msg.take(200)}"
+            } else {
+                cls
+            }
+        }
+
+        internal fun formatDiagnostics(errors: Map<ActiveAccelerator, String>): String {
+            if (errors.isEmpty()) return ""
+            return errors.entries.joinToString(" | ") { (acc, msg) ->
+                "${acc.shortLabel}: $msg"
+            }
+        }
 
         /** 256 boyuta Matryoshka dilimleme + L2 birim normalizasyonu. */
         fun normalizeMatryoshka(raw: FloatArray, targetDim: Int = MATRYOSHKA_DIMS): FloatArray {
