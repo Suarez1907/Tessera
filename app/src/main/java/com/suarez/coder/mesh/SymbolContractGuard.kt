@@ -83,7 +83,7 @@ class SymbolContractGuard(
             warns += "Sembol indeksi boş/bayat; içe aktarma doğrulaması VPS derlemesine (compileDebugKotlin/QuickCheck) bırakıldı."
         }
 
-        // 2) Paket + tip/fonksiyon sözlüğü (indeks + aynı dal/yamadaki dosyalar): import yolu bunun üstünden doğrulanır.
+        // 2) Paket + tip/fonksiyon/değer sözlüğü (indeks + aynı dal/yamadaki dosyalar): import yolu bunun üstünden doğrulanır.
         val symbolsByPkg = HashMap<String, MutableSet<String>>()
         val knownPkgs = HashSet<String>()
         val combinedSources = LinkedHashMap<String, String>(graph.sources())
@@ -91,19 +91,19 @@ class SymbolContractGuard(
             if (path.isNotBlank() && src.isNotBlank()) combinedSources[path] = src
         }
         for ((path, _, after) in changes) {
-            if (path.isNotBlank() && !after.isNullOrBlank()) combinedSources[path] = after
+            if (path.isBlank()) continue
+            if (after == null) combinedSources.remove(path)
+            else if (after.isNotBlank()) combinedSources[path] = after
         }
         for ((path, src) in combinedSources) {
             if (path.isBlank() || src.isBlank() || !isJvmSource(path)) continue
-            val pkg = src.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("package ") }
-                ?.removePrefix("package ")?.substringBefore("//")?.trim()?.trimEnd(';').orEmpty()
+            val pkg = extractPackage(src)
             if (pkg.isNotBlank()) knownPkgs += pkg
-            fun registerSymbol(sym: String) {
-                if (sym.isBlank()) return
-                symbolsByPkg.getOrPut(sym) { LinkedHashSet() }.add(if (pkg.isBlank()) sym else "$pkg.$sym")
+            indexDeclarations(path, src) { leaf, qualified ->
+                if (leaf.isBlank() || qualified.isBlank()) return@indexDeclarations
+                val fqn = if (pkg.isBlank()) qualified else "$pkg.$qualified"
+                symbolsByPkg.getOrPut(leaf) { LinkedHashSet() }.add(fqn)
             }
-            for (m in TYPE_DECL.findAll(src)) registerSymbol(m.groupValues[2])
-            for (m in FUN_DECL.findAll(src)) registerSymbol(m.groupValues[1])
         }
 
         // 3) İsteğe bağlı LSP doğrulaması (tüm yamalanan dosyalar).
@@ -115,42 +115,30 @@ class SymbolContractGuard(
         }
 
         // 4) Proje içi import kontrolü (`import com.suarez.coder...`)
-        for ((path, _, after) in changes) {
+        //    Dosyada yamadan önce zaten var olan importlar asla ihlal sayılmaz; yalnızca yeni eklenenler denetlenir.
+        //    SymbolContractGuard gerçek bir Kotlin derleyicisi olmadığı için belirsiz/indekste bulunmayan sembollerde
+        //    hard-rollback tetiklemez, yalnızca uyarı üretir; kesin derleme reddini VpsFastCompile / kotlinc verir.
+        for ((path, before, after) in changes) {
             if (after == null || !isJvmSource(path)) continue
+            val preExistingImports = before?.let(::extractInternalImports).orEmpty()
             after.lineSequence().forEachIndexed { idx, line ->
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("import com.suarez.coder.")) return@forEachIndexed
-                val clean = trimmed.removePrefix("import ").substringBefore(" as ").trim().trimEnd(';')
-                if (clean.endsWith(".*")) return@forEachIndexed
+                val clean = parseInternalImport(line) ?: return@forEachIndexed
+                if (clean in preExistingImports) return@forEachIndexed
                 val leaf = clean.substringAfterLast('.')
                 // Üst düzey küçük-harfli fonksiyon/extension importlarını ve üretilen sınıfları atla
                 if (leaf.firstOrNull()?.isLowerCase() == true || leaf == "R" || leaf == "BuildConfig") return@forEachIndexed
                 val lineNo = idx + 1
                 val pkgOfImport = clean.substringBeforeLast('.')
                 val allMatches = (indexer.searchSymbol(leaf) + symbolsByPkg[leaf].orEmpty()).distinct()
-                if (allMatches.isNotEmpty() && clean !in allMatches) {
-                    out += Violation(
-                        path = path,
-                        symbolOrImport = clean,
-                        detail = "'$clean' proje sembol indeksinde bulunamadı.",
-                        suggestion = "Doğru paket: ${allMatches.joinToString(" veya ")}",
-                        line = lineNo,
-                    )
-                    return@forEachIndexed
-                }
-                if (allMatches.isEmpty() && pkgOfImport in knownPkgs) {
-                    out += Violation(
-                        path = path,
-                        symbolOrImport = clean,
-                        detail = "'$clean' proje sembol indeksinde bulunamadı.",
-                        suggestion = "Mevcut pakette bu adla bir tip tanımlı değil.",
-                        line = lineNo,
-                    )
-                    return@forEachIndexed
-                }
-                // Paket indekste hiç yok: bayat indeks olabilir; körlemesine engellemek yerine derlemeye bırak.
-                if (allMatches.isEmpty()) {
-                    warns += "$path:$lineNo: '$clean' doğrulanamadı (hedef paket indekste yok); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
+                if (clean in allMatches) return@forEachIndexed
+
+                warns += when {
+                    allMatches.isNotEmpty() ->
+                        "$path:$lineNo: '$clean' proje sembol indeksinde bulunamadı (olası paket: ${allMatches.joinToString(" veya ")}); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
+                    pkgOfImport in knownPkgs ->
+                        "$path:$lineNo: '$clean' proje sembol indeksinde bulunamadı (indeks eksik olabilir); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
+                    else ->
+                        "$path:$lineNo: '$clean' doğrulanamadı (hedef paket indekste yok); commit durdurulmadı, doğrulama VPS derlemesine bırakıldı."
                 }
             }
         }
@@ -167,11 +155,194 @@ class SymbolContractGuard(
         }
     }
 
+    private data class DeclScope(val depth: Int, val name: String, val isObject: Boolean)
+
     companion object {
-        private val TYPE_DECL = Regex("""\b(class|interface|object|enum\s+class|typealias)\s+([A-Za-z_][A-Za-z0-9_]*)""")
-        private val FUN_DECL = Regex("""\bfun\s+(?:<[^>]+>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
+        private val TYPE_DECL = Regex(
+            """\b(?:data\s+)?(enum\s+class|class|interface|object|typealias)\s+(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)""",
+        )
+        private val JAVA_ENUM_DECL = Regex("""\benum\s+([A-Za-z_][A-Za-z0-9_]*)""")
+        private val FUN_DECL = Regex(
+            """\bfun\s+(?:<[^>]+>\s*)?(?:[A-Za-z_][A-Za-z0-9_.<>, ?*]*\.)?(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\s*\(""",
+        )
+        private val VAL_DECL = Regex(
+            """\b(?:const\s+)?(?:val|var)\s+(?:<[^>]+>\s*)?(?:[A-Za-z_][A-Za-z0-9_.<>, ?*]*\.)?(`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)\b""",
+        )
 
         private fun isJvmSource(path: String): Boolean =
             path.endsWith(".kt", true) || path.endsWith(".kts", true) || path.endsWith(".java", true)
+
+        private fun extractPackage(src: String): String =
+            src.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("package ") }
+                ?.removePrefix("package ")
+                ?.substringBefore("//")
+                ?.trim()
+                ?.trimEnd(';')
+                .orEmpty()
+
+        private fun parseInternalImport(line: String): String? {
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("import com.suarez.coder.")) return null
+            val clean = trimmed.removePrefix("import ").substringBefore(" as ").trim().trimEnd(';')
+            return clean.takeIf { it.isNotBlank() && !it.endsWith(".*") }
+        }
+
+        private fun extractInternalImports(src: String): Set<String> =
+            src.lineSequence().mapNotNull(::parseInternalImport).toSet()
+
+        /**
+         * Dosyadaki sınıf, object/data object, interface, enum class, typealias, top-level fun/val
+         * ve iç içe tip/object üyelerini çıkarır.
+         */
+        private fun indexDeclarations(
+            path: String,
+            src: String,
+            register: (leaf: String, qualified: String) -> Unit,
+        ) {
+            val isJava = path.endsWith(".java", true)
+            var braceDepth = 0
+            var parenDepth = 0
+            var inBlockComment = false
+            var inTripleQuote = false
+            val scopes = ArrayDeque<DeclScope>()
+            var pendingScope: Pair<String, Boolean>? = null
+
+            for (rawLine in src.lineSequence()) {
+                val (code, nextBlock, nextTriple) = stripCommentsAndStrings(rawLine, inBlockComment, inTripleQuote)
+                inBlockComment = nextBlock
+                inTripleQuote = nextTriple
+                if (code.isBlank()) continue
+
+                val parent = scopes.lastOrNull()
+                val atTopOrObjectBody = parenDepth == 0 && (braceDepth == 0 || (parent?.isObject == true && braceDepth == parent.depth))
+
+                var matchedType = false
+                for (m in TYPE_DECL.findAll(code)) {
+                    matchedType = true
+                    val kind = m.groupValues[1]
+                    val name = m.groupValues[2].trim('`')
+                    val qualified = if (parent == null) name else "${parent.name}.$name"
+                    register(name, qualified)
+                    if (kind != "typealias") {
+                        pendingScope = qualified to (kind == "object")
+                    }
+                }
+                if (isJava && !matchedType) {
+                    for (m in JAVA_ENUM_DECL.findAll(code)) {
+                        matchedType = true
+                        val name = m.groupValues[1]
+                        val qualified = if (parent == null) name else "${parent.name}.$name"
+                        register(name, qualified)
+                        pendingScope = qualified to false
+                    }
+                }
+
+                if (atTopOrObjectBody) {
+                    for (m in FUN_DECL.findAll(code)) {
+                        val name = m.groupValues[1].trim('`')
+                        val qualified = if (parent == null) name else "${parent.name}.$name"
+                        register(name, qualified)
+                        if (!matchedType) pendingScope = null
+                    }
+                    for (m in VAL_DECL.findAll(code)) {
+                        val name = m.groupValues[1].trim('`')
+                        val qualified = if (parent == null) name else "${parent.name}.$name"
+                        register(name, qualified)
+                        if (!matchedType) pendingScope = null
+                    }
+                }
+
+                for (ch in code) {
+                    when (ch) {
+                        '(' -> parenDepth++
+                        ')' -> if (parenDepth > 0) parenDepth--
+                        '{' -> {
+                            braceDepth++
+                            pendingScope?.let { (q, isObj) ->
+                                scopes.addLast(DeclScope(braceDepth, q, isObj))
+                                pendingScope = null
+                            }
+                        }
+                        '}' -> {
+                            if (braceDepth > 0) braceDepth--
+                            while (scopes.isNotEmpty() && scopes.last().depth > braceDepth) {
+                                scopes.removeLast()
+                            }
+                            pendingScope = null
+                        }
+                    }
+                }
+            }
+        }
+
+        private data class StrippedLine(val code: String, val inBlockComment: Boolean, val inTripleQuote: Boolean)
+
+        private fun stripCommentsAndStrings(
+            line: String,
+            startBlockComment: Boolean,
+            startTripleQuote: Boolean,
+        ): StrippedLine {
+            val sb = StringBuilder(line.length)
+            var inBlock = startBlockComment
+            var inTriple = startTripleQuote
+            var i = 0
+            val n = line.length
+            while (i < n) {
+                if (inBlock) {
+                    if (i + 1 < n && line[i] == '*' && line[i + 1] == '/') {
+                        inBlock = false
+                        i += 2
+                    } else {
+                        i++
+                    }
+                    continue
+                }
+                if (inTriple) {
+                    if (i + 2 < n && line[i] == '"' && line[i + 1] == '"' && line[i + 2] == '"') {
+                        inTriple = false
+                        i += 3
+                    } else {
+                        i++
+                    }
+                    continue
+                }
+                if (i + 1 < n && line[i] == '/' && line[i + 1] == '/') {
+                    break
+                }
+                if (i + 1 < n && line[i] == '/' && line[i + 1] == '*') {
+                    inBlock = true
+                    i += 2
+                    continue
+                }
+                if (i + 2 < n && line[i] == '"' && line[i + 1] == '"' && line[i + 2] == '"') {
+                    inTriple = true
+                    sb.append(' ')
+                    i += 3
+                    continue
+                }
+                val ch = line[i]
+                if (ch == '"' || ch == '\'') {
+                    val quote = ch
+                    sb.append(' ')
+                    i++
+                    while (i < n) {
+                        if (line[i] == '\\' && i + 1 < n) {
+                            i += 2
+                        } else if (line[i] == quote) {
+                            i++
+                            break
+                        } else {
+                            i++
+                        }
+                    }
+                    continue
+                }
+                sb.append(ch)
+                i++
+            }
+            return StrippedLine(sb.toString(), inBlock, inTriple)
+        }
     }
 }
