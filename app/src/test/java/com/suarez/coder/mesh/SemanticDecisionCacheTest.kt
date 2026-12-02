@@ -78,7 +78,7 @@ class SemanticDecisionCacheTest {
         val hit = cache.lookup("Resolve Compose status bar overlap in Cockpit", repo = "Suarez1907/coder")
         assertNotNull(hit)
         assertTrue(hit!!.similarity >= 0.88)
-        assertEquals("NPU", hit.backendUsed)
+        assertEquals("NNAPI", hit.backendUsed)
         assertTrue(hit.targetFiles.contains("app/src/main/java/com/suarez/coder/ui/CockpitScreen.kt"))
         assertTrue(hit.recommendedSkills.contains("sapphire-ui-check"))
         assertTrue(hit.failedHypotheses.any { it.contains("24dp") })

@@ -19,7 +19,6 @@
 -dontwarn javax.annotation.**
 -dontwarn com.google.errorprone.annotations.Immutable
 
-# Google LiteRT-LM 0.18.0 (Bundled JNI + MediaTek NPU / GPU / CPU runtime)
--keep class com.google.ai.edge.litertlm.** { *; }
--dontwarn com.qualcomm.qti.**
+# Microsoft ONNX Runtime Android 1.32.0
+-keep class ai.onnxruntime.** { *; }
 -dontwarn java.lang.invoke.StringConcatFactory

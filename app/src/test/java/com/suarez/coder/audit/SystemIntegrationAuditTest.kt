@@ -530,31 +530,30 @@ class SystemIntegrationAuditTest {
         assertTrue(settingsScreenKt.contains("NVIDIA NIM") && settingsScreenKt.contains("Rol Bazlı API & Model Yönlendirme"))
         assertTrue(settingsScreenKt.contains("testProviderConnection"))
 
-        // Google LiteRT-LM 0.18.0 (NPU -> GPU -> CPU -> BM25) gerçek çıkarım + tek birleşik .litertlm kartı
+        // ONNX Runtime Android 1.32.0 (NNAPI -> CPU XNNPACK -> BM25) gerçek çıkarım + 3 hazır ONNX ön-ayarı + tokenizer
         val appDir = File("build.gradle.kts").let { if (it.isFile) File(".") else File("app") }
         val appBuildGradle = File(appDir, "build.gradle.kts").readText()
         val manifestXml = File(appDir, "src/main/AndroidManifest.xml").readText()
         val proguardRules = File(appDir, "proguard-rules.pro").readText()
-        val liteRtEngineKt = File(root, "memory/LiteRtEmbeddingEngine.kt").readText()
+        val onnxEngineKt = File(root, "memory/OnnxEmbeddingEngine.kt").readText()
+        val onnxTokenizerKt = File(root, "memory/OnnxTokenizer.kt").readText()
         val embMgrKt = File(root, "memory/OnDeviceEmbeddingManager.kt").readText()
 
-        assertTrue(appBuildGradle.contains("com.google.ai.edge.litertlm:litertlm-android:0.18.0"))
-        assertTrue(appBuildGradle.contains("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0"))
-        assertTrue(appBuildGradle.contains("useLegacyPackaging = true"))
+        assertTrue(appBuildGradle.contains("com.microsoft.onnxruntime:onnxruntime-android:1.32.0"))
+        assertFalse(appBuildGradle.contains("litertlm-android"))
         assertFalse(appBuildGradle.contains("org.tensorflow:tensorflow-lite"))
         assertFalse(appBuildGradle.contains("play-services-litert"))
         assertFalse(appBuildGradle.contains("filament", ignoreCase = true))
-        assertTrue(manifestXml.contains("libOpenCL.so") && manifestXml.contains("libvndksupport.so"))
-        assertTrue(manifestXml.contains("android:extractNativeLibs=\"true\""))
-        assertTrue(manifestXml.contains("LiteRtIsolatedService") && manifestXml.contains("android:process=\":litert\""))
-        assertTrue(proguardRules.contains("com.google.ai.edge.litertlm.**"))
+        assertFalse(manifestXml.contains("LiteRtIsolatedService"))
+        assertTrue(proguardRules.contains("ai.onnxruntime.**"))
 
-        assertTrue(liteRtEngineKt.contains("EmbeddingEngine") && liteRtEngineKt.contains("Backend.NPU"))
-        assertTrue(liteRtEngineKt.contains("limitedParallelism(1)") && liteRtEngineKt.contains("AutoCloseable"))
-        assertTrue(embMgrKt.contains("LiteRtEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
+        assertTrue(onnxEngineKt.contains("addNnapi()") && onnxEngineKt.contains("limitedParallelism(1)"))
+        assertTrue(onnxEngineKt.contains("AutoCloseable") && onnxEngineKt.contains("meanPool"))
+        assertTrue(onnxTokenizerKt.contains("fromVocabTxt") && onnxTokenizerKt.contains("fromTokenizerJson"))
+        assertTrue(embMgrKt.contains("OnnxEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
         assertTrue(chatVmKt.contains("benchmarkEmbeddings") && cockpitKt.contains("benchmarkEmbeddings"))
         assertTrue(settingsScreenKt.contains("Canlı Test (ms)") && settingsScreenKt.contains("Telefondan Dosya Seç"))
-        assertTrue(settingsScreenKt.contains("Motor Teşhisi:") && settingsScreenKt.contains("CrashGuard Sıfırla"))
+        assertTrue(settingsScreenKt.contains("Motor Teşhisi:"))
         assertTrue(velocityCardKt.contains("Canlı Test / Benchmark (ms)"))
     }
 
