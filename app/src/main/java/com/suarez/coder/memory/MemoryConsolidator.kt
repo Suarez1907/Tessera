@@ -90,7 +90,12 @@ class MemoryConsolidator(
                 vectorMap[item.id] = existing
                 usedVector = true
             } else if (embeddingManager != null) {
-                val emb = runCatching { embeddingManager.embedText(item.searchableText())?.vector }.getOrNull()
+                val emb = runCatching {
+                    embeddingManager.embedText(
+                        item.searchableText(),
+                        OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                    )?.vector
+                }.getOrNull()
                 if (emb != null) {
                     vectorMap[item.id] = emb
                     usedVector = true

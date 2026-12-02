@@ -172,7 +172,10 @@ class MultimodalSemanticMemory(
         supersededIds: Collection<String>,
     ): VectorItem = withContext(Dispatchers.IO) {
         val vec = consolidatedItem.vector ?: runCatching {
-            embeddingManager?.embedText("${consolidatedItem.title}\n${consolidatedItem.summary}")?.vector
+            embeddingManager?.embedText(
+                "${consolidatedItem.title}\n${consolidatedItem.summary}",
+                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            )?.vector
         }.getOrNull()
         val savedItem = consolidatedItem.copy(vector = vec, superseded = false, supersededById = null)
         synchronized(lock) {
@@ -204,7 +207,9 @@ class MultimodalSemanticMemory(
     ): VectorItem = withContext(Dispatchers.IO) {
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val combined = "$title\n$summary\n${relatedFiles.joinToString(" ")}"
-        val localVec = runCatching { embeddingManager?.embedText(combined)?.vector }.getOrNull()
+        val localVec = runCatching {
+            embeddingManager?.embedText(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+        }.getOrNull()
         val item = VectorItem(
             id = id.ifBlank { "vec-${System.nanoTime()}" },
             repoKey = normRepo,
@@ -254,7 +259,9 @@ class MultimodalSemanticMemory(
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val imageVec = runCatching { embeddingManager?.embedImage(imageBytes)?.vector }.getOrNull()
         val textVec = if (imageVec == null) {
-            runCatching { embeddingManager?.embedText("$title\n$summary")?.vector }.getOrNull()
+            runCatching {
+                embeddingManager?.embedText("$title\n$summary", OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+            }.getOrNull()
         } else null
         val item = VectorItem(
             id = id.ifBlank { "vis-${System.nanoTime()}" },
@@ -337,7 +344,9 @@ class MultimodalSemanticMemory(
             }
         }
         if (queryText.isNotBlank()) {
-            val emb = runCatching { embeddingManager?.embedText(queryText) }.getOrNull()
+            val emb = runCatching {
+                embeddingManager?.embedText(queryText, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+            }.getOrNull()
             if (emb != null) {
                 queryVectors += emb.vector
                 if (backendUsed == "LOCAL_BM25") backendUsed = "LOCAL_${emb.accelerator.shortLabel}"
