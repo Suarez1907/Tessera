@@ -124,6 +124,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suarez.coder.agent.Agent
+import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.apk.ApkInstaller
 import com.suarez.coder.apk.ApkLinks
 import com.suarez.coder.cost.Pricing
@@ -160,6 +161,7 @@ import com.suarez.coder.ui.theme.TesseraTone
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 // ---- Display model: all technical intermediate steps per turn collapsed into a single calm capsule ----
 
@@ -174,6 +176,7 @@ private data class TurnImpact(
     val toolCount: Int,
     val durationLabel: String?,
     val costUsd: Double,
+    val kvCachePercent: Int? = null,
     val hasDiff: Boolean,
 )
 
@@ -187,11 +190,22 @@ private sealed class DItem {
         val steps: List<TraceStep>,
         val durationLabel: String?,
         val costUsd: Double,
+        val kvCachePercent: Int? = null,
         val apkText: String,
     ) : DItem()
 }
 
 private fun extractDurationLabel(steps: List<TraceStep>): String? {
+    for (s in steps.asReversed()) {
+        val txt = when (s) {
+            is TraceStep.Notice -> s.title
+            is TraceStep.Route -> s.m.text
+            is TraceStep.Tool -> continue
+        }
+        Regex("""Süre\s+((?:\d+\s*sa(?:\s+\d+\s*dk)?)|(?:\d+\s*dk(?:\s+\d+\s*sn)?)|(?:\d+\s*sn))""").find(txt)?.let { m ->
+            return m.groupValues[1]
+        }
+    }
     for (s in steps) {
         val txt = when (s) {
             is TraceStep.Route -> s.m.text
@@ -204,6 +218,23 @@ private fun extractDurationLabel(steps: List<TraceStep>): String? {
         }
         Regex("""(\d+(?:[.,]\d+)?)\s*(?:s|sn)\b""", RegexOption.IGNORE_CASE).find(txt)?.let { m ->
             return "${m.groupValues[1].replace(',', '.')}s"
+        }
+    }
+    return null
+}
+
+private fun extractKvCachePercent(usages: List<ChatMessage.UsageRecord>, steps: List<TraceStep>): Int? {
+    val callUsages = usages.filter { it.role != "cache" && it.role != "decision" }
+    val totalInput = callUsages.sumOf { it.usage.input }
+    if (totalInput > 0L) {
+        val totalCached = callUsages.sumOf { it.usage.cached }.coerceIn(0L, totalInput)
+        return ((totalCached * 100.0) / totalInput).roundToInt().coerceIn(0, 100)
+    }
+    for (s in steps.asReversed()) {
+        if (s is TraceStep.Notice) {
+            Regex("""(?:KV|önbellek)\s*%(\d+)""", RegexOption.IGNORE_CASE).find(s.title)?.let { m ->
+                return m.groupValues[1].toIntOrNull()?.coerceIn(0, 100)
+            }
         }
     }
     return null
@@ -303,6 +334,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
             val usageCost = if (usages.isNotEmpty()) agent.sessionCost(usages) else 0.0
             val costUsd = if (usageCost > 0.0) usageCost else extractCostFromText(steps)
             val durationLabel = extractDurationLabel(steps)
+            val kvCachePercent = extractKvCachePercent(usages, steps)
             val toolSteps = steps.filterIsInstance<TraceStep.Tool>()
             val hasDiff = toolSteps.any { diffFilesFor(it.call.name, it.call.args) != null } ||
                 steps.filterIsInstance<TraceStep.Notice>().any { !it.detail.isNullOrBlank() && it.detail.contains("@@") }
@@ -311,6 +343,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
                 toolCount = toolSteps.size,
                 durationLabel = durationLabel,
                 costUsd = costUsd,
+                kvCachePercent = kvCachePercent,
                 hasDiff = hasDiff,
             )
             val apkText = toolSteps
@@ -321,6 +354,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
                 steps = steps,
                 durationLabel = durationLabel,
                 costUsd = costUsd,
+                kvCachePercent = kvCachePercent,
                 apkText = apkText,
             )
         }
@@ -1008,6 +1042,7 @@ private fun AutonomousImpactReportBlock(impact: TurnImpact) {
                     if (impact.hasDiff) add("Diff doğrulandı")
                     impact.durationLabel?.let { add(it) }
                     if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
+                    impact.kvCachePercent?.let { add("KV %$it") }
                 }.joinToString(" · ")
                 Text(
                     summary,
@@ -1040,6 +1075,7 @@ private fun TraceCapsuleRow(
         if (item.costUsd > 0.0) {
             append(" · ").append(Pricing.formatUsd(item.costUsd))
         }
+        item.kvCachePercent?.let { append(" · KV %").append(it) }
         append(if (expanded) " ▴" else " ▾")
     }
 
@@ -1900,16 +1936,30 @@ private fun RunningRow(vm: ChatViewModel) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = coder.architect)
         Spacer(Modifier.width(8.dp))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
-        LaunchedEffect(vm.status) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
-        val secs = ((now - vm.statusSince) / 1000).coerceAtLeast(0)
+        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.status) {
+            while (true) {
+                now = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+        val runStart = vm.runStartedAtMs.takeIf { it > 0L } ?: vm.statusSince.takeIf { it > 0L } ?: now
+        val clockText = DurationFormatter.formatLiveClock(now - runStart)
+        val progressRef = vm.lastMeaningfulProgressMs.takeIf { it > 0L } ?: runStart
+        val sinceText = DurationFormatter.formatSinceTr(now - progressRef)
+        val actionLabel = vm.liveToolName?.takeIf { it.isNotBlank() }
+            ?: vm.status?.trim()?.takeIf { it.isNotBlank() }
+            ?: "Çalışıyor"
+        val stepLabel = "Adım ${vm.liveStepCount.coerceAtLeast(1)}"
         Text(
-            when {
-                vm.pending != null -> "Onay bekleniyor…"
-                vm.status != null -> "${vm.status} · ${secs} sn"
-                else -> "Çalışıyor…"
+            if (vm.pending != null) {
+                "Onay bekleniyor… · $clockText"
+            } else {
+                "$actionLabel · $stepLabel · $clockText · Son ilerleme $sinceText"
             },
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = coder.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

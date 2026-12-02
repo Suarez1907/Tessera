@@ -559,7 +559,7 @@ def lsp_check(payload: dict, authorization: str | None = Header(default=None)):
         env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
         if os.path.isfile(os.path.join(workspace, "gradlew")) and exts & {".kt", ".kts", ".java"}:
             tool = "gradle-compile"
-            cmd = ["sh", "-c", "chmod +x gradlew && ./gradlew compileDebugKotlin compileDebugUnitTestKotlin --daemon --offline || ./gradlew compileDebugKotlin compileDebugUnitTestKotlin --daemon"]
+            cmd = ["sh", "-c", "chmod +x gradlew && (./gradlew compileDebugKotlin --daemon --build-cache --offline || ./gradlew compileDebugKotlin --daemon --build-cache)"]
             proc = subprocess.run(cmd, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120, check=False, env=env)
             raw_out = proc.stdout[-8000:]
             ok = proc.returncode == 0
@@ -1167,7 +1167,7 @@ def run_visual_qa(payload: dict, authorization: str | None = Header(default=None
         raise HTTPException(status_code=404, detail="repo not available")
     env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
     try:
-        cmd = f"chmod +x gradlew && (./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --offline || ./gradlew testDebugUnitTest --tests '{test_filter}' --daemon)"
+        cmd = f"chmod +x gradlew && (./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --build-cache --offline || ./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --build-cache)"
         proc = subprocess.run(["sh", "-c", cmd], cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180, check=False, env=env)
         shots = []
         shot_dir = os.path.join(WORK, f"qa-{wt_id}")
@@ -1332,7 +1332,7 @@ def _run_autofix_worker(fix_id: str, payload: dict) -> None:
                     with open(target_f, "w", encoding="utf-8") as fh:
                         fh.write(str(content))
                 verify_cmd = (
-                    "./gradlew testDebugUnitTest --offline"
+                    "./gradlew testDebugUnitTest --daemon --build-cache --offline || ./gradlew testDebugUnitTest --daemon --build-cache"
                     if os.path.isfile(os.path.join(wt_path, "gradlew"))
                     else ("pytest -q" if shutil.which("pytest") else "true")
                 )

@@ -34,6 +34,12 @@ object ToolCallAutoHealer {
             "diff" to listOf("patch", "patch_text"),
             "message" to listOf("commit_message", "msg"),
         ),
+        "patch_file" to mapOf(
+            "old_block" to listOf("old_text", "search", "old", "find"),
+            "new_block" to listOf("new_text", "replace", "new", "replacement"),
+            "patches" to listOf("blocks", "edits", "hunks"),
+            "message" to listOf("commit_message", "msg"),
+        ),
         "github_read_file" to mapOf(
             "path" to listOf("file_path", "filepath", "file"),
         ),

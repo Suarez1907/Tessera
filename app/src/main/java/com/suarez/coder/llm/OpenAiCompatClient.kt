@@ -70,16 +70,23 @@ class OpenAiCompatClient(
      * Sends [req]; 408/429/5xx/529 and dropped connections are retried after 2s → 5s → 10s (or Retry-After).
      * If a multi-key pool is configured, 429/402 rotates to the next healthy key after recording Retry-After cooldown.
      */
-    private suspend fun send(req: Request): Http.Result {
+    private suspend fun send(req: Request, idleTimeoutMs: Long = 60_000L, freshSocket: Boolean = false): Http.Result {
         var attempt = 0
         var rotations = 0
         val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
-        var curReq = req
+        var curReq = if (freshSocket) req.newBuilder().header("Connection", "close").build() else req
+        val client = Http.streamClient(idleTimeoutMs, freshSocket)
         while (true) {
             val res = try {
-                Http.execute(curReq)
+                Http.execute(curReq, client)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                throw com.suarez.coder.agent.StreamIdleTimeoutException(
+                    "openai:$model",
+                    idleTimeoutMs,
+                    "$name isteği ${idleTimeoutMs / 1000L} sn boyunca yanıt vermedi (takıldı / timeout).",
+                )
             } catch (e: java.io.IOException) {
                 if (attempt >= backoffMs.size) throw LlmException("$name bağlantı hatası (${backoffMs.size} yeniden denemeden sonra): ${e.message}")
                 kotlinx.coroutines.delay(backoffMs[attempt++])
@@ -159,44 +166,51 @@ class OpenAiCompatClient(
         }
         if (options.priceSort && openRouter) body.put("provider", JSONObject().put("sort", "price"))
         if (options.serviceTier == "flex" && !name.equals("DeepSeek", true)) body.put("service_tier", "flex")
+        val idleMs = options.stallTimeoutMs ?: 60_000L
         if (options.watchdog != null || options.onProgress != null) {
-            observe(JSONObject(body.toString()), options.watchdog, options.onProgress)?.let { return it }
+            observe(
+                JSONObject(body.toString()),
+                options.watchdog,
+                options.onProgress,
+                idleTimeoutMs = idleMs,
+                freshSocket = options.freshSocket,
+            )?.let { return it }
         }
         val req = Request.Builder()
             .url("$baseUrl/chat/completions")
             .withHeaders()
             .post(body.toString().toRequestBody(Http.JSON))
             .build()
-        var res = send(req)
+        var res = send(req, idleMs, options.freshSocket)
         if (res.code == 400 && body.has("temperature") && errorMessage(res.body).contains("temperature", ignoreCase = true)) {
             // Reasoning models fix their own temperature.
             body.remove("temperature")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && options.maxOutputTokens != null && errorMessage(res.body).contains("max_tokens", ignoreCase = true)) {
             // The model's own output limit is lower than the configured one: let the API use its maximum.
             body.remove("max_tokens")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && body.has("reasoning") && errorMessage(res.body).contains("reasoning", ignoreCase = true)) {
             // Listed as supporting reasoning but this provider rejects it: answer without it.
             body.remove("reasoning")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && body.has("response_format") && errorMessage(res.body).contains("response_format", ignoreCase = true)) {
             body.remove("response_format")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && body.has("top_p") && errorMessage(res.body).contains("top_p", ignoreCase = true)) {
             body.remove("top_p")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && body.has("parallel_tool_calls") && errorMessage(res.body).contains("parallel_tool_calls", ignoreCase = true)) {
             body.remove("parallel_tool_calls")
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code == 400 && com.suarez.coder.cost.FinOpsArbitrageEngine.stripUnsupported(body, errorMessage(res.body))) {
-            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build())
+            res = send(req.newBuilder().post(body.toString().toRequestBody(Http.JSON)).build(), idleMs, options.freshSocket)
         }
         if (res.code !in 200..299) {
             val retried = if (isTransient(res.code)) " (${backoffMs.size} yeniden denemeden sonra; geçici sağlayıcı hatası)" else ""
@@ -229,7 +243,13 @@ class OpenAiCompatClient(
         val stripStreamOptions: Boolean = false,
     ) : Exception(msg)
 
-    private suspend fun observe(body: JSONObject, dog: MidStreamWatchdog?, onProgress: ((StreamProgress) -> Unit)?): LlmResponse? {
+    private suspend fun observe(
+        body: JSONObject,
+        dog: MidStreamWatchdog?,
+        onProgress: ((StreamProgress) -> Unit)?,
+        idleTimeoutMs: Long = 60_000L,
+        freshSocket: Boolean = false,
+    ): LlmResponse? {
         body.put("stream", true)
         body.put("stream_options", JSONObject().put("include_usage", true))
         var attempt = 0
@@ -237,9 +257,10 @@ class OpenAiCompatClient(
         val maxRotations = keyPoolRaw?.let { CredentialPoolManager.parseKeys(it).size }?.coerceAtLeast(1) ?: 1
         while (true) {
             val req = Request.Builder().url("$baseUrl/chat/completions").withHeaders()
+                .apply { if (freshSocket) header("Connection", "close") }
                 .post(body.toString().toRequestBody(Http.JSON)).build()
             try {
-                return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations)
+                return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations, idleTimeoutMs, freshSocket)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: StreamTransientRetry) {
@@ -266,14 +287,24 @@ class OpenAiCompatClient(
         onProgress: ((StreamProgress) -> Unit)?,
         attempt: Int,
         canRotateKey: Boolean,
+        idleTimeoutMs: Long = 60_000L,
+        freshSocket: Boolean = false,
     ): LlmResponse? {
+        val streamClient = Http.streamClient(idleTimeoutMs, freshSocket)
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
-                val call = Http.client.newCall(req)
+                val call = streamClient.newCall(req)
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : okhttp3.Callback {
                     override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
+                        val mapped = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                            com.suarez.coder.agent.StreamIdleTimeoutException(
+                                "openai:$model",
+                                idleTimeoutMs,
+                                "$name akışı ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
+                            )
+                        } else e
+                        if (cont.isActive) cont.resumeWithException(mapped)
                     }
 
                     override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
@@ -412,7 +443,14 @@ class OpenAiCompatClient(
                             } catch (e: WatchdogCut) {
                                 if (cont.isActive) cont.resumeWithException(e)
                             } catch (e: java.io.IOException) {
-                                if (cont.isActive) cont.resumeWithException(e)
+                                val mapped = if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                                    com.suarez.coder.agent.StreamIdleTimeoutException(
+                                        "openai:$model",
+                                        idleTimeoutMs,
+                                        "$name akışı ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
+                                    )
+                                } else e
+                                if (cont.isActive) cont.resumeWithException(mapped)
                             } catch (e: org.json.JSONException) {
                                 if (cont.isActive) cont.resumeWithException(LlmException("$name akışı okunamadı: ${e.message}"))
                             }

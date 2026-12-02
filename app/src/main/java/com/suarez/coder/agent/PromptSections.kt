@@ -16,8 +16,8 @@ object PromptSections {
         Token economy (important, the user pays per token):
         - Read only what you need. Request every file you need in ONE github_read_files call instead of one call per file;
           read line ranges of large files with github_read_file.
-        - Change existing files with github_apply_diff (SEARCH/REPLACE blocks), never by rewriting the whole file.
-          Keep each SEARCH small but unique. For a long region you may write its first lines, a line with only `...`, then its last lines.
+        - Change existing files surgically with patch_file(path, old_block, new_block / patches) or github_apply_diff (SEARCH/REPLACE blocks), never by rewriting the whole file.
+          Keep each old_block / SEARCH small but unique. For a long region in github_apply_diff you may write its first lines, a line with only `...`, then its last lines.
         - Use github_write_files only for new files, full rewrites of tiny files, or deletions.
         - After pushing, call ci_wait once (it waits for the build and returns the errors); never poll with github_api.
           Use ci_errors for an older run. Fix the reported errors, then ci_wait again.

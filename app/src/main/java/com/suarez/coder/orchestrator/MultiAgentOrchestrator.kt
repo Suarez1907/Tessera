@@ -27,7 +27,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
 
 
     private class WorkerResult(val slot: Int, val task: SubTask, val outcome: ArchitectEditor.Outcome,
-                               val local: List<ChatMessage>, val output: String)
+                               val local: List<ChatMessage>, val output: String, val durationMs: Long)
 
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         val recovery = AutoRecoveryPolicy()
@@ -302,6 +302,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                             val local = ArrayList<ChatMessage>()
                             val out = StringBuilder()
                             val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
+                            val workerT0 = System.currentTimeMillis()
                             val o = try {
                                 work(local, serial, snapshot, t, extra, originals, state, out)
                             } catch (e: CancellationException) {
@@ -309,7 +310,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                             } catch (e: Exception) {
                                 ArchitectEditor.Outcome(false, e.message ?: e.javaClass.simpleName)
                             }
-                            WorkerResult(slot, t, o, local, out.toString())
+                            WorkerResult(slot, t, o, local, out.toString(), (System.currentTimeMillis() - workerT0).coerceAtLeast(1L))
                         }
                     }.awaitAll()
                 }
@@ -325,7 +326,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 if (r.outcome.ok && !r.task.error.isNullOrBlank()) {
                     recovery.onResolved("${r.task.id}: ${r.task.error!!.take(120)}", "Aktif ajan, hata geri beslemesiyle kök nedeni düzeltti", "Alt görev tamamlandı; ek işlem gerekmiyor.")
                 }
-                plan = plan.withTask(done.copy(costUsd = r.task.costUsd + cost)).addCost("İşçi #${r.slot + 1}", cost)
+                plan = plan.withTask(done.copy(costUsd = r.task.costUsd + cost, durationMs = r.task.durationMs + r.durationMs)).addCost("İşçi #${r.slot + 1}", cost)
             }
             plan = save(plan.copy(staged = HashMap(state)), ui)
             val failed = plan.tasks.filter { it.status == TaskStatus.FAILED }

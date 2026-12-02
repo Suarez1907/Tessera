@@ -25,7 +25,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
+import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.agent.StopException
+import com.suarez.coder.agent.WatchdogStagnationException
+import com.suarez.coder.notifications.CoderMissionNotification
+import com.suarez.coder.notifications.TaskNotificationOutcome
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
@@ -289,6 +293,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var status by mutableStateOf<String?>(null)
         private set
     var statusSince by mutableStateOf(0L)
+        private set
+    var runStartedAtMs by mutableStateOf(0L)
+        private set
+    var lastMeaningfulProgressMs by mutableStateOf(0L)
+        private set
+    var liveStepCount by mutableStateOf(0)
+        private set
+    var liveToolName by mutableStateOf<String?>(null)
         private set
     var streamingText by mutableStateOf<String?>(null)
         private set
@@ -844,9 +856,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { a.tools.github.headSha(baseRepo, branch) }.getOrNull()?.let { run.base = it to (branch ?: "") }
         }
         val runT0 = System.currentTimeMillis()
+        runStartedAtMs = runT0
+        lastMeaningfulProgressMs = runT0
+        liveStepCount = 1
+        liveToolName = null
         run.job = viewModelScope.launch {
             val work = run.work
             val runStart = work.size
+            val reqTitle = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
+                ?.text?.lineSequence()?.firstOrNull().orEmpty().take(60)
+            var notifyOutcome: TaskNotificationOutcome? = null
+            var notifyDetail = ""
             val agentUi = object : AgentUi {
                 override fun update() { if (sid == currentSessionId) { sync(work); save() } else saveSession(sid, work) }
                 override fun status(text: String?) { if (sid == currentSessionId) ui.status(text) }
@@ -855,19 +875,67 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (sid == currentSessionId) streamingText = text
                     }
                 }
+                override fun step(stepNumber: Int, toolName: String?) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) {
+                            liveStepCount = stepNumber
+                            liveToolName = toolName
+                        }
+                    }
+                }
+                override fun meaningfulProgress(atMs: Long) {
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (sid == currentSessionId) lastMeaningfulProgressMs = atMs
+                    }
+                }
                 override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) =
                     ui.confirm(if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
             }
             try {
                 block(work, agentUi)
+                val hardStoppedNotice = work.drop(runStart)
+                    .filterIsInstance<ChatMessage.Notice>()
+                    .lastOrNull { it.text.contains("HARD_STOP", ignoreCase = true) }
+                val hardStoppedPlan = activePlan?.note?.takeIf { it.contains("HARD_STOP", ignoreCase = true) }
+                if (hardStoppedNotice != null || hardStoppedPlan != null) {
+                    notifyOutcome = TaskNotificationOutcome.HARD_STOP
+                    notifyDetail = hardStoppedPlan
+                        ?: "${hardStoppedNotice?.text.orEmpty()}\n${hardStoppedNotice?.detail.orEmpty()}".trim()
+                } else {
+                    val elapsedTr = DurationFormatter.formatDurationTr((System.currentTimeMillis() - runT0).coerceAtLeast(0L))
+                    val answer = (work.drop(runStart).lastOrNull { it is ChatMessage.Assistant && it.text.isNotBlank() } as? ChatMessage.Assistant)
+                        ?.text.orEmpty().take(280)
+                    notifyOutcome = TaskNotificationOutcome.COMPLETED
+                    notifyDetail = if (answer.isBlank()) "Süre: $elapsedTr" else "Süre: $elapsedTr\n$answer"
+                }
+            } catch (e: WatchdogStagnationException) {
+                if (work.drop(runStart).none { it is ChatMessage.Notice && it.text.contains("Watchdog Seviye 3") }) {
+                    work += ChatMessage.Notice(
+                        "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${e.summary3Lines}",
+                        isError = true,
+                    )
+                }
+                if (sid == currentSessionId) runError = e.summary3Lines.take(300)
+                notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
+                notifyDetail = e.summary3Lines
             } catch (e: CancellationException) {
                 work += ChatMessage.Notice("Durduruldu.")
             } catch (e: StopException) {
-                work += ChatMessage.Notice(e.message ?: "Durduruldu.")
+                val msg = e.message ?: "Durduruldu."
+                work += ChatMessage.Notice(msg)
+                if (msg.contains("HARD_STOP", ignoreCase = true)) {
+                    notifyOutcome = TaskNotificationOutcome.HARD_STOP
+                    notifyDetail = msg
+                }
             } catch (e: Exception) {
-                work += ChatMessage.Notice("Hata: ${e.message ?: e.toString()}", isError = true)
+                val msg = e.message ?: e.toString()
+                work += ChatMessage.Notice("Hata: $msg", isError = true)
                 // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
-                if (sid == currentSessionId) runError = (e.message ?: e.toString()).take(300)
+                if (sid == currentSessionId) runError = msg.take(300)
+                if (msg.contains("HARD_STOP", ignoreCase = true)) {
+                    notifyOutcome = TaskNotificationOutcome.HARD_STOP
+                    notifyDetail = msg
+                }
             } finally {
                 runs.remove(sid)
                 (work.drop(runStart).firstOrNull { it is ChatMessage.User } as? ChatMessage.User ?: work.take(runStart).lastOrNull { it is ChatMessage.User } as? ChatMessage.User)
@@ -877,12 +945,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     pending = null
                     status = null
                     streamingText = null
+                    runStartedAtMs = 0L
+                    lastMeaningfulProgressMs = 0L
+                    liveStepCount = 0
+                    liveToolName = null
                     running = false
                     save(now = true)
                     com.suarez.coder.notifications.CoderMissionService.stop(getApplication())
                 } else {
                     saveSession(sid, work, now = true)
                     notifyBackgroundDone(work)
+                }
+                notifyOutcome?.let { outKind ->
+                    CoderMissionNotification.notifyTaskOutcome(getApplication(), outKind, reqTitle, notifyDetail)
                 }
                 refreshBackground()
                 recordTrace(work, runStart, sid, a, run.base)
@@ -2720,6 +2795,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         save(now = true)
         releaseForegroundAgent()
         running = false; status = null; streamingText = null
+        runStartedAtMs = 0L; lastMeaningfulProgressMs = 0L; liveStepCount = 0; liveToolName = null
         currentSessionId = sessionStore.newId()
         messages.clear()
         refreshBackground()

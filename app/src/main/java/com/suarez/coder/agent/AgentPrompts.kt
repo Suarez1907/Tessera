@@ -40,8 +40,8 @@ internal class AgentPrompts(private val agent: Agent) {
 
     internal val tokenRules: String get() = section(PromptSections.TOKEN)
 
-    internal val terseCode = "Terse mode: no greetings, explanations, summaries or commentary. Make code changes only through " +
-        "github_apply_diff with SEARCH/REPLACE blocks. Final reply: at most 2 short lines (what changed + link)."
+    internal val terseCode = "Terse mode: no greetings, explanations, summaries or commentary. Make code changes surgically with " +
+        "patch_file or github_apply_diff. Final reply: at most 2 short lines (what changed + link)."
 
     internal val notesRule = "Project notes: the repo may keep .coder/NOTES.md (under 60 lines: purpose, structure, key files, conventions, " +
         "build/test commands, pitfalls). If it is missing and you make a substantial change, create it; when a change alters " +

@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.orchestrator.OrchestratorMode
 import com.suarez.coder.orchestrator.OrchestratorPlan
@@ -139,7 +140,8 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                             else -> 0.04f
                         }
                         Column {
-                            Text("${t.id} ${t.title}", style = Mono.tiny, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val idLabel = if (t.durationMs > 0L) "${t.id} · ${DurationFormatter.formatDurationTr(t.durationMs)}" else t.id
+                            Text("$idLabel · ${t.title}", style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Box(Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
                                 Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(MaterialTheme.colorScheme.onSurface))
                             }
@@ -202,7 +204,8 @@ private fun TaskRow(t: SubTask) {
         Icon(icon, null, tint = color, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text((if (t.fix) "onarım · " else "") + "${t.id} · ${t.title}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val idAndDur = if (t.durationMs > 0L) "${t.id} · ${DurationFormatter.formatDurationTr(t.durationMs)}" else t.id
+            Text((if (t.fix) "onarım · " else "") + "$idAndDur · ${t.title}", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(
                 t.ownedFiles.joinToString { it.substringAfterLast('/') },
                 t.dependsOn.takeIf { it.isNotEmpty() }?.let { "← ${it.joinToString()}" },

@@ -58,8 +58,13 @@ class GeminiClient(
 
         /** A client whose read timeout is the stall timeout (time without any received bytes). */
         @Synchronized
-        private fun clientFor(stallMs: Long): OkHttpClient = stallClients.getOrPut(stallMs) {
-            Http.client.newBuilder().readTimeout(stallMs, TimeUnit.MILLISECONDS).callTimeout(0, TimeUnit.MILLISECONDS).build()
+        private fun clientFor(stallMs: Long, freshSocket: Boolean = false): OkHttpClient {
+            if (freshSocket) {
+                return Http.streamClient(stallMs, freshSocket = true)
+            }
+            return stallClients.getOrPut(stallMs) {
+                Http.client.newBuilder().readTimeout(stallMs, TimeUnit.MILLISECONDS).callTimeout(0, TimeUnit.MILLISECONDS).build()
+            }
         }
 
         /** Per-request output cap of non-streaming REST calls on gemini-4-carbon/argon. */
@@ -115,14 +120,15 @@ class GeminiClient(
         body: JSONObject,
         flex: Boolean,
         stallMs: Long?,
+        freshSocket: Boolean,
         onProgress: ((StreamProgress) -> Unit)?,
         watchdog: MidStreamWatchdog?,
     ): Http.Result {
-        val client = if (flex) flexClient else stallMs?.let { clientFor(it) } ?: Http.client
-        if (!flex) return stream(body, client, onProgress, watchdog)
+        val client = if (flex && !freshSocket) flexClient else stallMs?.let { clientFor(it, freshSocket) } ?: clientFor(60_000L, freshSocket)
+        if (!flex) return stream(body, client, freshSocket, onProgress, watchdog)
         var attempt = 0
         while (true) {
-            val res = stream(body, client, onProgress, watchdog)
+            val res = stream(body, client, freshSocket, onProgress, watchdog)
             if (res.code == 400 && Regex("service.?tier|flex", RegexOption.IGNORE_CASE).containsMatchIn(errorMessage(res.body))) {
                 throw FlexUnavailableException("Bu model Flex'i desteklemiyor: ${errorMessage(res.body).take(150)}")
             }
@@ -281,7 +287,7 @@ class GeminiClient(
     }
 
     private suspend fun hop(body: JSONObject, flex: Boolean, o: CallOptions): Http.Result {
-        val run: suspend () -> Http.Result = { generate(body, flex, o.stallTimeoutMs, o.onProgress, o.watchdog) }
+        val run: suspend () -> Http.Result = { generate(body, flex, o.stallTimeoutMs, o.freshSocket, o.onProgress, o.watchdog) }
         return if (o.hopTimeoutMs == null) run() else kotlinx.coroutines.withTimeout(o.hopTimeoutMs) { run() }
     }
 
@@ -289,13 +295,16 @@ class GeminiClient(
     private suspend fun stream(
         body: JSONObject,
         client: OkHttpClient,
+        freshSocket: Boolean,
         onProgress: ((StreamProgress) -> Unit)?,
         watchdog: MidStreamWatchdog?,
     ): Http.Result =
         withContext(Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val req = Request.Builder().url("$base/models/$model:streamGenerateContent?alt=sse")
-                    .header("x-goog-api-key", apiKey).post(body.toString().toRequestBody(Http.JSON)).build()
+                    .header("x-goog-api-key", apiKey)
+                    .apply { if (freshSocket) header("Connection", "close") }
+                    .post(body.toString().toRequestBody(Http.JSON)).build()
                 val call = client.newCall(req)
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {

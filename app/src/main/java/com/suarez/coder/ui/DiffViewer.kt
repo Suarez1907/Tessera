@@ -328,8 +328,14 @@ fun DiffViewer(files: List<DiffFile>, onDismiss: () -> Unit) {
     }
 }
 
-/** Diff files for a tool call (`github_apply_diff`, `replace_lines`, `github_write_files`), or null. */
+/** Diff files for a tool call (`patch_file`, `github_apply_diff`, `replace_lines`, `github_write_files`), or null. */
 fun diffFilesFor(toolName: String, args: org.json.JSONObject): List<DiffFile>? = when (toolName) {
+    "patch_file" -> {
+        val path = args.optString("path").takeIf { it.isNotBlank() } ?: return null
+        com.suarez.coder.tools.PatchFileTool.toSearchReplaceMarkdown(path, args)
+            ?.let { DiffLines.fromSearchReplace(it) }
+            ?.takeIf { it.isNotEmpty() }
+    }
     "github_apply_diff" -> args.optString("diff").takeIf { it.isNotBlank() }?.let { DiffLines.fromSearchReplace(it) }?.takeIf { it.isNotEmpty() }
     "replace_lines" -> {
         val path = args.optString("path").takeIf { it.isNotBlank() }

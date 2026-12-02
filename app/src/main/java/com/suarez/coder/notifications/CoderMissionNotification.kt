@@ -35,11 +35,18 @@ object MissionBus {
     @Volatile var install: (() -> Unit)? = null
 }
 
+enum class TaskNotificationOutcome(val titlePrefix: String) {
+    COMPLETED("Görev tamamlandı"),
+    WATCHDOG_STAGNATION("Watchdog durdurdu (6 dk ilerlemesiz)"),
+    HARD_STOP("Görev HARD_STOP ile durduruldu"),
+}
+
 object CoderMissionNotification {
     const val CHANNEL = "coder_mission"
     const val BRIEFING_CHANNEL = "coder_briefing"
     const val NOTIFICATION_ID = 4201
     const val BRIEFING_NOTIFICATION_ID = 4202
+    const val TASK_OUTCOME_NOTIFICATION_ID = 4420
     const val ACTION_STOP = "com.suarez.coder.mission.STOP"
     const val ACTION_MERGE = "com.suarez.coder.mission.MERGE"
     const val ACTION_REVIEW = "com.suarez.coder.mission.REVIEW"
@@ -50,6 +57,36 @@ object CoderMissionNotification {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Uzun görev", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(BRIEFING_CHANNEL, "Proaktif Brifing", NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    /** Görev tamamlandığında, Watchdog 6 dk durduğunda veya HARD_STOP olduğunda Android bildirimi yollar. */
+    fun notifyTaskOutcome(
+        ctx: Context,
+        outcome: TaskNotificationOutcome,
+        subtitle: String,
+        detail: String,
+    ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val title = if (subtitle.isBlank()) outcome.titlePrefix else "${outcome.titlePrefix}: ${subtitle.take(48)}"
+        val bodyText = detail.ifBlank { title }
+        val notif = NotificationCompat.Builder(ctx, BRIEFING_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(title)
+            .setContentText(bodyText.lines().firstOrNull().orEmpty().take(120))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText.take(600)))
+            .setAutoCancel(true)
+            .setContentIntent(activity(ctx))
+            .build()
+        runCatching { nm.notify(TASK_OUTCOME_NOTIFICATION_ID + outcome.ordinal, notif) }
     }
 
     fun notifyBriefing(ctx: Context, title: String, summary: String) {

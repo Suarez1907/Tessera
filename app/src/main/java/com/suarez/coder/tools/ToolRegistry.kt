@@ -45,6 +45,10 @@ class ToolRegistry(private val settings: Settings) {
     /** VPS-First: ci_wait'in VPS aşamalarını sohbet durum satırına canlı yazar ("Sıcak VPS uyandırılıyor..." vb.). */
     var onVpsPhase: ((String) -> Unit)? = null
 
+    /** Seviye 1 Watchdog kalp atışı: uzun sağlıklı CI/VPS yoklamalarında boşta kalma sayacını sıfırlar. */
+    @Volatile
+    var onToolHeartbeat: (() -> Unit)? = null
+
     data class SubagentTask(val role: String, val goal: String, val paths: List<String> = emptyList())
 
     /** Paralel salt okunur alt-ajan çalıştırıcısı (`Agent` tarafından bağlanır). */
@@ -138,6 +142,18 @@ class ToolRegistry(private val settings: Settings) {
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch (yoksa oluşturulur)"), "message" to str("Commit mesajı"),
             "diff" to str("Bir veya daha çok SEARCH/REPLACE bloğu"), "base_branch" to str("Branch yoksa kaynağı"),
             required = listOf("repo", "branch", "message", "diff")))
+    private val patchFile = ToolSpec("patch_file",
+        "Mevcut dosyada yalnızca değişen satırları cerrahi (Search & Replace) olarak yamalar; tüm dosyayı baştan yazmaktan 4-5x daha hızlıdır ve EOF kesilmesini önler. " +
+            "Tek blok için old_block + new_block, birden çok değişiklik için patches dizisi [{old_block, new_block}] kullan. Yalnızca benzersiz eşleşen bloklarda uygulanır.",
+        obj("path" to str("Dosya yolu"),
+            "old_block" to str("Değiştirilecek mevcut kod bloğu (tekli yama için, birebir ve benzersiz)"),
+            "new_block" to str("Yerine yazılacak yeni kod bloğu (tekli yama için)"),
+            "patches" to JSONObject().put("type", "array").put("description", "Çoklu cerrahi yama blokları")
+                .put("items", obj("old_block" to str("Mevcut kod bloğu"), "new_block" to str("Yeni kod bloğu"),
+                    required = listOf("old_block", "new_block"))),
+            "repo" to str(repoDesc), "branch" to str("Hedef branch (boşsa aktif branch)"),
+            "message" to str("Commit mesajı (boşsa otomatik)"), "base_branch" to str("Branch yoksa kaynağı"),
+            required = listOf("path")))
     private val replaceLines = ToolSpec("replace_lines",
         "Bir dosyanın yalnızca belirli satır aralığını değiştirir (satır numaraları 1 tabanlı, end_line dahil). " +
             "SEARCH/REPLACE bloğu yazmaktan daha ucuzdur; editörün hedefi şaşırması durumunda ilk seçenek budur. " +
@@ -417,7 +433,7 @@ class ToolRegistry(private val settings: Settings) {
         else -> "core"
     }
 
-    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, applyDiff, replaceLines, writeFiles,
+    val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, patchFile, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
         lintSpec, buildApkSpec, discoverTools, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
 
@@ -517,7 +533,7 @@ class ToolRegistry(private val settings: Settings) {
         @Volatile var CI_POLL_MS = 15_000L
 
         /** Tools that change files, run things or change the repository. */
-        val WRITE_TOOLS = setOf("github_write_files", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
+        val WRITE_TOOLS = setOf("github_write_files", "patch_file", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test", "build_apk",
             "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa", "parallel_swarm")
 
@@ -553,7 +569,7 @@ class ToolRegistry(private val settings: Settings) {
     fun needsApproval(call: ToolCall): Boolean = when {
         call.name.startsWith("mcp_") -> mcpRegistry().needsApproval(call.name)
         call.name == "browser_action" -> call.args.optString("action", "open").lowercase() in setOf("click", "type", "eval")
-        call.name == "github_write_files" || call.name == "github_apply_diff" || call.name == "replace_lines" ||
+        call.name == "github_write_files" || call.name == "patch_file" || call.name == "github_apply_diff" || call.name == "replace_lines" ||
             call.name == "github_create_branch" ||
             call.name == "github_create_pull_request" || call.name == "github_merge_pull_request" ||
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
@@ -646,6 +662,15 @@ class ToolRegistry(private val settings: Settings) {
                 ?: throw ToolException("'paths' dosya yolu dizisi olmalı, ör. {\"paths\": [\"app/src/A.kt\", \"build.gradle.kts\"]}"), s("ref"))
             "ci_wait" -> ciWait(repo(), s("ref"), (i("timeout_minutes") ?: 15).coerceIn(1, 30))
             "ci_errors" -> ciErrors(repo(), a.optLong("run_id").takeIf { it > 0 } ?: throw ToolException("'run_id' gerekli"))
+            "patch_file" -> {
+                val repoName = repo()
+                val path = req("path")
+                val targetBranch = s("branch")
+                    ?: settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { null }
+                    ?: github.defaultBranch(repoName)
+                val commitMsg = s("message") ?: "patch: ${path.substringAfterLast('/')}"
+                patchFile(repoName, targetBranch, path, a, commitMsg, s("base_branch"))
+            }
             "github_apply_diff" -> applyDiff(repo(), req("branch"), req("message"), req("diff"), s("base_branch"))
             "replace_lines" -> replaceLines(repo(), req("branch"), req("path"), i("start_line") ?: throw ToolException("'start_line' gerekli"),
                 i("end_line") ?: throw ToolException("'end_line' gerekli"), a.optString("new_lines"), req("message"), s("base_branch"))
@@ -807,7 +832,7 @@ class ToolRegistry(private val settings: Settings) {
             "parallel_swarm" -> runParallelSwarm(repo(), req("branch"), s("base_branch"), s("message") ?: "swarm parallel update", a)
             else -> if (call.name.startsWith("mcp_")) mcpCall(call.name, s("arguments_json")) else throw ToolException("Bilinmeyen araç: ${call.name}")
         }
-        if (call.name in setOf("github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
+        if (call.name in setOf("patch_file", "github_apply_diff", "replace_lines", "github_write_files", "github_merge_pull_request",
                 "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "parallel_swarm") ||
             (call.name == "github_api" && (s("method") ?: "GET").uppercase() != "GET")
         ) onRepoChanged()
@@ -816,6 +841,46 @@ class ToolRegistry(private val settings: Settings) {
             com.suarez.coder.mesh.SmartToolOutputCompressor.compressIfLarge(call.name, result, focus)
         } else result
         return finalResult
+    }
+
+    /** Cerrahi Search & Replace yaması (`patch_file`): tüm kapılardan (`ProofCarryingPatchGate` dahil) geçer. */
+    private suspend fun patchFile(
+        repo: String,
+        branch: String,
+        path: String,
+        args: JSONObject,
+        message: String,
+        base: String?,
+    ): String {
+        val (blocks, parseErr) = PatchFileTool.parseBlocks(args)
+        if (parseErr != null) throw ToolException(parseErr)
+        val original = readForEdit(repo, branch, base, path)
+            ?: throw ToolException("Dosya mevcut değil: $path (yeni dosya için github_write_files kullan).")
+        readGate.block(path, exists = true)?.let { throw ToolException(it) }
+        val patched = PatchFileTool.applyBlocks(original, blocks)
+        if (!patched.ok) {
+            throw ToolException(patched.error ?: "Cerrahi yama uygulanamadı.")
+        }
+        val content = patched.content
+        CodeValidator.validate(path, original, content)?.let { throw ToolException("Yerel kontrol başarısız, hiçbir şey yazılmadı:\n$it") }
+        val osc = oscillation.observe(path, content)
+        if (osc.escalate) {
+            throw ToolException("Salınım eşiği aşıldı ($path: aynı bölge A-B-A). Bu yama uygulanmadı; kök nedeni çöz.")
+        }
+        val staged = listOf(Triple(path, original, content))
+        assertSignatures(staged)
+        assertSecurity(staged)
+        assertVpsDiagnostics(repo, branch, staged)
+        readGate.markRead(path)
+        commitNotes.clear()
+        preCommit?.invoke(repo, branch, staged)
+        beforeWrite?.invoke(repo, branch)
+        val changes = listOf(GitHub.FileChange(path, content, false))
+        val withNotes = attachNotes?.invoke(repo, branch, changes) ?: changes
+        return github.commitFiles(repo, branch, message, withNotes, base).also { r ->
+            afterCommit?.invoke(repo, r, listOf(path), 0)
+            onCommittedDiffs?.invoke(repo, branch, staged)
+        } + "\n$path (${patched.appliedCount} yama) +${patched.linesAdded} −${patched.linesRemoved}" + staleNote(listOf(path)) + notes()
     }
 
     /** Satır aralığı değişimi: okunmamış dosyada engellenir, yerel kontrol bozulursa hiç yazılmaz. */
@@ -1557,6 +1622,7 @@ class ToolRegistry(private val settings: Settings) {
     internal suspend fun vpsFirstCiWait(repo: String, ref: String?): String? {
         val baseHttp = sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp()
         val phaseHttp = com.suarez.coder.execution.SandboxHttp { m, u, t, b, tm ->
+            onToolHeartbeat?.invoke()
             if (u.contains("/v1/jobs")) onVpsPhase?.invoke("Sıcak VPS üzerinde derleniyor...")
             baseHttp.request(m, u, t, b, tm)
         }
@@ -1707,6 +1773,7 @@ class ToolRegistry(private val settings: Settings) {
             var waitedForStart = 0
             var announced = ""
             while (System.currentTimeMillis() < deadline) {
+                onToolHeartbeat?.invoke()
                 runs = github.runsForSha(repo, sha)
                 val names = runs.joinToString(", ") { it.name }
                 if (names.isNotBlank() && names != announced) { announced = names; listener?.started(repo, names) }
