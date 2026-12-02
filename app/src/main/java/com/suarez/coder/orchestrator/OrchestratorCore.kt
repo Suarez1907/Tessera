@@ -289,7 +289,9 @@ class OrchestratorPlanner(private val agent: Agent) {
             is com.suarez.coder.agent.ArchOutcome.Delegated -> { agent.runDelegated(history, ui, outcome.call, outcome.instructions); null }
             is com.suarez.coder.agent.ArchOutcome.Answered -> null
             is com.suarez.coder.agent.ArchOutcome.Unusable -> {
-                history += ChatMessage.Assistant("⚠️ Planlayıcı ${Agent.MAX_ARCHITECT_CALLS} çağrıda kullanılabilir bir görev listesi vermedi; değişiklik yapılmadı.\n\n${outcome.why.take(400)}", model = "coder")
+                // 2 denemede plan çıkmadı: ham JSON şemasını sohbete basmadan tek-ajan moduna düş.
+                history += ChatMessage.Assistant("⚠️ Planlayıcı ${Agent.MAX_ARCHITECT_CALLS} denemede görev listesi veremedi; tek-ajan modunda devam ediyorum.", model = "coder")
+                agent.runDelegated(history, ui, ToolCall("planner-fallback", "delegate_to_executor", JSONObject()), request)
                 null
             }
         }
