@@ -13,6 +13,13 @@ import kotlinx.coroutines.async
  */
 open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
 
+    /** Otonom müdahaleler burada toplanır; görev sonunda tek bir Türkçe rapora dönüşür. */
+    private val recovery = AutoRecoveryLedger()
+
+    private fun emitRecoveryReport(history: MutableList<ChatMessage>) {
+        recovery.report().takeIf { it.isNotBlank() }?.let { history += ChatMessage.Assistant(it, model = "coder") }
+    }
+
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         var plan = save(start.copy(state = PlanState.RUNNING, note = null), ui)
         // Pipelining: the next subtask is edited while the previous one's CI runs; its result is awaited before the
@@ -51,6 +58,18 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
 
             for (attempt in 0..maxRetries) {
                 val extraHandoffs = ArrayList<String>(baseHandoffs)
+                if (attempt >= 1 && !lastError.isNullOrBlank()) {
+                    // Otonom kurtarma: engeli sınıflandır, çözüm yönergesini aktif ajana geri enjekte et.
+                    val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
+                    if (decision.hardStop) {
+                        recovery.record(t.id, attempt, decision)
+                        pausedReason = decision.stopReason ?: "Geri döndürülemez kırmızı çizgi: ${decision.what}"
+                        history += ChatMessage.Notice("⛔ ${t.id} durduruldu", decision.what, isError = true)
+                        ui.update()
+                        break
+                    }
+                    extraHandoffs += decision.guidance
+                }
                 if (attempt == 1 && !lastError.isNullOrBlank()) {
                     history += ChatMessage.Notice("🔄 ${t.id} otomatik yeniden deneniyor (1/$maxRetries — uygulayıcı)", lastError.take(300))
                     ui.update()
@@ -60,6 +79,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                     history += ChatMessage.Notice("🧠 ${t.id} için kilitli Mimara danışılıyor ($attempt/$maxRetries — $archKey)")
                     ui.update()
                     val guidance = consultLockedArchitect(history, ui, plan, t, lastError)
+                    recovery.noteArchitect(t.id)
                     extraHandoffs += "Önceki deneme hatası: ${lastError.take(1_000)}"
                     if (guidance.isNotBlank()) {
                         extraHandoffs += "Kilitli Mimar ($archKey) çözümü:\n${guidance.take(2_000)}"
@@ -100,6 +120,23 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 }
                 if (result.status != TaskStatus.FAILED) break
                 lastError = result.error
+                val decision = AutoRecoveryPolicy.classify(lastError.orEmpty())
+                recovery.record(t.id, attempt + 1, decision)
+                if (decision.hardStop) {
+                    pausedReason = decision.stopReason ?: "Geri döndürülemez kırmızı çizgi: ${decision.what}"
+                    break
+                }
+                if (decision.kind == ObstacleKind.EXTERNAL_INFO_MISSING) {
+                    // Harici bilgi eksik: güvenli placeholder bırak, bu alt görevi atla, sonrakilere geç.
+                    result = result.copy(
+                        status = TaskStatus.SKIPPED,
+                        error = null,
+                        handoff = decision.placeholder ?: decision.guidance,
+                    )
+                    history += ChatMessage.Notice("⏭ ${t.id} atlandı", decision.guidance)
+                    ui.update()
+                    break
+                }
                 if (attempt < maxRetries) {
                     val reason = stopReason(history)
                     if (reason != null) {
@@ -111,11 +148,13 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
             val cost = costSince(history, from)
             plan = save(plan.withTask(result.copy(costUsd = t.costUsd + cost)).addCost("Görev ${t.id}", cost), ui)
             if (result.status == TaskStatus.FAILED) {
+                emitRecoveryReport(history)
                 val note = pausedReason ?: "${t.id} başarısız oldu ($maxRetries otomatik deneme tükendi); Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."
                 return save(plan.copy(state = PlanState.PAUSED, note = note), ui)
             }
         }
         if (!settle()) return plan
+        emitRecoveryReport(history)
         history += ChatMessage.Assistant("✅ Sıralı plan tamamlandı: ${plan.tasks.size} alt görev.\n\n" +
             plan.tasks.joinToString("\n") { "${it.status.icon} ${it.id} ${it.title}" }, model = "coder")
         return save(plan.copy(state = PlanState.DONE, note = null), ui)
