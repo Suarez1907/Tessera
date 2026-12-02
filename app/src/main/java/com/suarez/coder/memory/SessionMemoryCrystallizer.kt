@@ -184,6 +184,34 @@ object MemoryRuntime {
     @Volatile
     private var vpsBridgeRef: MultimodalSemanticMemory.VpsMemoryBridge? = null
 
+    @Volatile
+    private var appContextRef: android.content.Context? = null
+
+    fun registerAppContext(context: android.content.Context?) {
+        val appCtx = context?.applicationContext ?: context
+        if (appCtx != null) appContextRef = appCtx
+    }
+
+    private fun isIsolatedLiteRtProcess(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 28) return false
+        return runCatching {
+            android.app.Application.getProcessName().endsWith(":litert")
+        }.getOrDefault(false)
+    }
+
+    fun createDriver(
+        modelsDir: File,
+        context: android.content.Context? = appContextRef,
+    ): LiteRtEmbeddingEngine.EmbeddingEngineDriver {
+        val appCtx = (context?.applicationContext ?: context) ?: appContextRef
+        val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+        return if (appCtx != null && !isRobolectric && !isIsolatedLiteRtProcess()) {
+            LiteRtIsolatedClient(appCtx, modelsDir)
+        } else {
+            LiteRtEmbeddingEngine(context = appCtx)
+        }
+    }
+
     fun store(context: android.content.Context? = null): HybridMemoryStore {
         instance?.let { return it }
         val dir = context?.let { File(it.filesDir, "memory") }
@@ -204,13 +232,14 @@ object MemoryRuntime {
     }
 
     fun embeddingManager(context: android.content.Context? = null): OnDeviceEmbeddingManager {
+        registerAppContext(context)
         embeddingInstance?.let { return it }
-        val appCtx = context?.applicationContext ?: context
+        val appCtx = (context?.applicationContext ?: context) ?: appContextRef
         val dir = appCtx?.let { OnDeviceEmbeddingManager.defaultDir(it.filesDir) }
             ?: File(System.getProperty("java.io.tmpdir", "."), "embeddinggemma2")
         val created = OnDeviceEmbeddingManager(
             modelsDir = dir,
-            runtime = LiteRtEmbeddingEngine(context = appCtx),
+            runtime = createDriver(dir, appCtx),
             context = appCtx,
         )
         embeddingInstance = created

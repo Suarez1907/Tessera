@@ -545,6 +545,8 @@ class SystemIntegrationAuditTest {
         assertFalse(appBuildGradle.contains("play-services-litert"))
         assertFalse(appBuildGradle.contains("filament", ignoreCase = true))
         assertTrue(manifestXml.contains("libOpenCL.so") && manifestXml.contains("libvndksupport.so"))
+        assertTrue(manifestXml.contains("android:extractNativeLibs=\"true\""))
+        assertTrue(manifestXml.contains("LiteRtIsolatedService") && manifestXml.contains("android:process=\":litert\""))
         assertTrue(proguardRules.contains("com.google.ai.edge.litertlm.**"))
 
         assertTrue(liteRtEngineKt.contains("EmbeddingEngine") && liteRtEngineKt.contains("Backend.NPU"))
@@ -552,7 +554,7 @@ class SystemIntegrationAuditTest {
         assertTrue(embMgrKt.contains("LiteRtEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
         assertTrue(chatVmKt.contains("benchmarkEmbeddings") && cockpitKt.contains("benchmarkEmbeddings"))
         assertTrue(settingsScreenKt.contains("Canlı Test (ms)") && settingsScreenKt.contains("Telefondan Dosya Seç"))
-        assertTrue(settingsScreenKt.contains("Motor Teşhisi:"))
+        assertTrue(settingsScreenKt.contains("Motor Teşhisi:") && settingsScreenKt.contains("CrashGuard Sıfırla"))
         assertTrue(velocityCardKt.contains("Canlı Test / Benchmark (ms)"))
     }
 

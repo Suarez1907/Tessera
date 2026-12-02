@@ -1616,8 +1616,9 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
             }
         }
-        if (embState.lastErrorDiagnostics.isNotBlank()) {
+        if (embState.lastErrorDiagnostics.isNotBlank() || embState.crashBlockedReason.isNotBlank()) {
             val diagIsError = activeAccel == com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25
+            val diagText = embState.lastErrorDiagnostics.ifBlank { embState.crashBlockedReason }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (diagIsError) {
@@ -1633,13 +1634,22 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    Text(
-                        "Motor Teşhisi: ${embState.lastErrorDiagnostics}",
-                        style = Mono.tiny,
-                        color = if (diagIsError) MaterialTheme.colorScheme.error else coder.muted,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            "Motor Teşhisi: $diagText",
+                            style = Mono.tiny,
+                            color = if (diagIsError) MaterialTheme.colorScheme.error else coder.muted,
+                        )
+                    }
+                    if (embState.crashBlockedReason.isNotBlank()) {
+                        OutlinedButton(onClick = { vm.resetEmbeddingCrashGuard() }) {
+                            Text("CrashGuard Sıfırla")
+                        }
+                    }
                 }
             }
         }

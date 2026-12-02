@@ -83,10 +83,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Ortak 256-dim EmbeddingGemma 2 multimodal semantik hafıza (metin + kod + görsel). */
     var multimodalMemory: com.suarez.coder.memory.MultimodalSemanticMemory? =
         filesDir?.let { dir ->
+            val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.memory.MultimodalSemanticMemory(
                 storeFile = com.suarez.coder.memory.MultimodalSemanticMemory.defaultFile(dir),
                 embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir),
+                    modelsDir = embDir,
+                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(embDir),
                 ),
             )
         }
@@ -244,10 +246,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         filesDir?.let { com.suarez.coder.mesh.DeterministicTrajectoryRecorder(java.io.File(it, "trajectories.jsonl")) }
     internal var semanticDecisionCache: com.suarez.coder.mesh.SemanticDecisionCache? =
         filesDir?.let { dir ->
+            val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.mesh.SemanticDecisionCache(
                 storeFile = com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(dir),
                 embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir),
+                    modelsDir = embDir,
+                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(embDir),
                 ),
             )
         }

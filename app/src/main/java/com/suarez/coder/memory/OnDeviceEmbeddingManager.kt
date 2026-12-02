@@ -155,6 +155,7 @@ class OnDeviceEmbeddingManager(
         val benchmarkSummary: String = "",
         val unifiedModel: UnifiedModelState = UnifiedModelState(),
         val lastErrorDiagnostics: String = "",
+        val crashBlockedReason: String = "",
     ) {
         val activeBadgeLabel: String
             get() = LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(activeAccelerator).badgeLabel
@@ -324,7 +325,20 @@ class OnDeviceEmbeddingManager(
         }
         activeAccel = Accelerator.NONE
         lastErrorDiagnostics = ""
+        resetCrashGuardInternal()
         refreshState()
+    }
+
+    fun resetCrashGuard() {
+        resetCrashGuardInternal()
+        lastErrorDiagnostics = ""
+        refreshState()
+    }
+
+    private fun resetCrashGuardInternal() {
+        (runtime as? LiteRtIsolatedClient)?.resetCrashGuard()
+        val ver = context?.let { LiteRtCrashGuard.resolveAppVersionCode(it) } ?: 1L
+        LiteRtCrashGuard(modelsDir, ver).resetBlock()
     }
 
     /**
@@ -451,6 +465,7 @@ class OnDeviceEmbeddingManager(
             }
 
             resetEngineSessionsSafely()
+            resetCrashGuardInternal()
             activeAccel = Accelerator.NONE
             unifiedTransientState = null
             refreshState()
@@ -458,7 +473,7 @@ class OnDeviceEmbeddingManager(
         }
 
     private suspend fun resetEngineSessionsSafely() {
-        val engine = runtime as? LiteRtEmbeddingEngine ?: return
+        val engine = runtime as? LiteRtEmbeddingEngine.EmbeddingEngineDriver ?: return
         try {
             engine.resetSessions()
         } catch (ce: CancellationException) {
@@ -530,7 +545,7 @@ class OnDeviceEmbeddingManager(
         val file = resolveTextModelFile()
         if (clean.isEmpty() || file == null) return@withContext null
         val clipped = clean.take(MAX_CONTEXT_CHARS)
-        if (runtime is LiteRtEmbeddingEngine) {
+        if (runtime is LiteRtEmbeddingEngine.EmbeddingEngineDriver) {
             if (!runtime.isEngineAvailable()) return@withContext null
             if (!hasEnoughMemoryFor(ModuleKind.TEXT_CODE)) {
                 val msg = "Yetersiz RAM (${availableMemoryMbProvider()} MB boş); VPS/BM25 yedeğine geçildi."
@@ -567,7 +582,7 @@ class OnDeviceEmbeddingManager(
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
         val file = resolveVisionModelFile()
         if (imageBytes.isEmpty() || file == null) return@withContext null
-        if (runtime is LiteRtEmbeddingEngine) {
+        if (runtime is LiteRtEmbeddingEngine.EmbeddingEngineDriver) {
             if (!runtime.isEngineAvailable()) return@withContext null
             if (!hasEnoughMemoryFor(ModuleKind.VISION)) {
                 updateModuleError(
@@ -609,7 +624,7 @@ class OnDeviceEmbeddingManager(
             try {
                 val textFile = resolveTextModelFile()
                 val visionFile = resolveVisionModelFile()
-                val res = if (runtime is LiteRtEmbeddingEngine) {
+                val res = if (runtime is LiteRtEmbeddingEngine.EmbeddingEngineDriver) {
                     runtime.benchmark(textFile, visionFile, sampleImageBytes)
                 } else {
                     val t0 = System.nanoTime()
@@ -636,7 +651,7 @@ class OnDeviceEmbeddingManager(
                 lastTextBenchmarkMs = res.textLatencyMs
                 lastVisionBenchmarkMs = res.visionLatencyMs
                 lastErrorDiagnostics = res.errorDiagnostics.ifBlank {
-                    (runtime as? LiteRtEmbeddingEngine)?.lastError.orEmpty()
+                    (runtime as? LiteRtEmbeddingEngine.EmbeddingEngineDriver)?.lastError.orEmpty()
                 }
                 benchmarkSummary = buildString {
                     append(res.activeAccelerator.badgeLabel)
@@ -782,6 +797,7 @@ class OnDeviceEmbeddingManager(
 
         if (result.isSuccess) {
             resetEngineSessionsSafely()
+            resetCrashGuardInternal()
             activeAccel = Accelerator.NONE
             unifiedTransientState = null
             refreshState()
@@ -1009,6 +1025,7 @@ class OnDeviceEmbeddingManager(
             }
         }
 
+        val crashBlocked = (runtime as? LiteRtIsolatedClient)?.blockedReasonFor(activeUnifiedModelFile()).orEmpty()
         return ManagerState(
             textModule = stateFor(ModuleKind.TEXT_CODE, textEnabled),
             visionModule = stateFor(ModuleKind.VISION, visionEnabled),
@@ -1022,7 +1039,8 @@ class OnDeviceEmbeddingManager(
             isBenchmarking = benchmarking,
             benchmarkSummary = benchmarkSummary,
             unifiedModel = unified,
-            lastErrorDiagnostics = lastErrorDiagnostics,
+            lastErrorDiagnostics = lastErrorDiagnostics.ifBlank { crashBlocked },
+            crashBlockedReason = crashBlocked,
         )
     }
 
