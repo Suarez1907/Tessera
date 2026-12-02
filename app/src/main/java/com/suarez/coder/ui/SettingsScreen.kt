@@ -1440,6 +1440,11 @@ private fun ExecutionPage(vm: ChatViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { s.tier0ModelPath = uri.toString(); vm.refreshSettings() }
     }
+    val pickEmbeddingModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            vm.importUnifiedEmbeddingModel(uri)
+        }
+    }
     LaunchedEffect(s.sandboxUrl) {
         if (s.sandboxUrl.isNotBlank()) {
             loadingTelemetry = true
@@ -1546,22 +1551,52 @@ private fun ExecutionPage(vm: ChatViewModel) {
     )
     Group {
         Title(
-            "EmbeddingGemma 2 (NPU Hızlandırmalı Modüler Hafıza)",
-            "Ağırlıklar ASLA APK içine gömülmez; isteğe bağlı olarak filesDir/models/embeddinggemma2/ klasörüne indirilir. İki modül de ortak 256-dim Matryoshka vektör uzayını paylaşır.",
+            "EmbeddingGemma 2 (LiteRT-LM · NPU Hızlandırmalı)",
+            "Ağırlıklar ASLA APK/assets içine gömülmez; tek birleşik .litertlm paketi filesDir/models/embeddinggemma2/ klasörüne indirilir veya telefondan kopyalanır. 256-dim Matryoshka uzayı.",
         )
         val embState by vm.embeddingManager.state.collectAsState()
-        val embBadge = embState.activeBadgeLabel
+        val unified = embState.unifiedModel
+        var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
+        val activeAccel = com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.fromLegacy(
+            embState.activeAccelerator,
+        )
+        val accelColor = when (activeAccel) {
+            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.NPU -> Color(0xFF10B981)
+            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.GPU -> SapphirePalette.SapphireAccent
+            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.CPU -> Color(0xFFF59E0B)
+            com.suarez.coder.memory.LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> coder.muted
+        }
         val embSizeText = if (embState.totalDownloadedBytes > 0L) {
             String.format(java.util.Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
         } else {
             "0 MB (İndirilmedi)"
         }
-        val embBenchText = embState.lastBenchmarkMs?.let { "${it} ms" } ?: "Henüz ölçülmedi"
-        Text(
-            "Aktif Hızlandırıcı: $embBadge (${embState.activeAccelerator.detailLabel}) · Model: $embSizeText · Boyut: ${embState.vectorDim}-dim",
-            style = Mono.tiny,
-            color = coder.muted,
-        )
+        val embBenchText = embState.lastBenchmarkMs?.let { "$it ms" } ?: "Henüz ölçülmedi"
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accelColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, accelColor.copy(alpha = 0.5f)),
+            ) {
+                Text(
+                    "Hızlandırıcı: ${activeAccel.shortLabel} (${activeAccel.badgeLabel})",
+                    style = Mono.tiny,
+                    color = accelColor,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            Text(
+                "$embSizeText · ${embState.vectorDim}-dim",
+                style = Mono.tiny,
+                color = coder.muted,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1569,7 +1604,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
         ) {
             Text(
                 if (embState.benchmarkSummary.isNotBlank()) "Son Test: ${embState.benchmarkSummary}"
-                else "Öncelik: NPU → GPU (OpenCL) → CPU → BM25 Yedek · Süre: $embBenchText",
+                else "Öncelik: NPU → GPU → CPU → BM25/VPS · Süre: $embBenchText",
                 style = Mono.tiny,
                 color = coder.muted,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1578,48 +1613,25 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 onClick = { vm.benchmarkEmbeddings() },
                 enabled = !embState.isBenchmarking,
             ) {
-                Text(if (embState.isBenchmarking) "Test..." else "Canlı Test / Benchmark (ms)")
+                Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
             }
         }
-        EmbeddingGemmaModuleCard(
-            title = "1. Metin + Kod Çekirdeği (270M)",
-            subtitle = "~191 MB RAM · LiteRT · Kod parçaları, PostMortem dersleri, playbook.md ve sohbet hafızası",
-            moduleState = embState.textModule,
-            url = s.embeddingGemmaTextUrl,
-            urlLabel = "Metin+Kod LiteRT (.tflite) AOT URL",
-            onUrlSave = { s.embeddingGemmaTextUrl = it },
-            onToggleEnabled = {
-                vm.setEmbeddingModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE, it)
+        EmbeddingGemmaUnifiedCard(
+            unifiedState = unified,
+            url = modelUrl,
+            onUrlChange = { next ->
+                modelUrl = next
+                s.embeddingGemmaModelUrl = next
             },
-            onDownload = {
-                vm.downloadEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
+            onSelectPreset = { presetUrl ->
+                modelUrl = presetUrl
+                s.embeddingGemmaModelUrl = presetUrl
             },
-            onPause = {
-                vm.pauseEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
-            },
-            onDelete = {
-                vm.deleteEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.TEXT_CODE)
-            },
-        )
-        EmbeddingGemmaModuleCard(
-            title = "2. Vision Modülü (+170M, toplam 440M)",
-            subtitle = "Ortak 256-dim vektör uzayı · Sohbet ekran görüntüleri & VisualQaGate (aç/kapa mevcut metin indeksini bozmaz)",
-            moduleState = embState.visionModule,
-            url = s.embeddingGemmaVisionUrl,
-            urlLabel = "Vision LiteRT (.tflite) AOT URL",
-            onUrlSave = { s.embeddingGemmaVisionUrl = it },
-            onToggleEnabled = {
-                vm.setEmbeddingModuleEnabled(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION, it)
-            },
-            onDownload = {
-                vm.downloadEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
-            },
-            onPause = {
-                vm.pauseEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
-            },
-            onDelete = {
-                vm.deleteEmbeddingModule(com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind.VISION)
-            },
+            onToggleEnabled = { vm.setUnifiedEmbeddingEnabled(it) },
+            onDownload = { vm.downloadUnifiedEmbeddingModel(modelUrl) },
+            onCancel = { vm.cancelUnifiedEmbeddingDownload() },
+            onPickLocalFile = { pickEmbeddingModel.launch(arrayOf("*/*")) },
+            onDelete = { vm.deleteUnifiedEmbeddingModel() },
         )
     }
     Group {
@@ -1648,25 +1660,45 @@ private fun ExecutionPage(vm: ChatViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EmbeddingGemmaModuleCard(
-    title: String,
-    subtitle: String,
-    moduleState: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleState,
+private fun EmbeddingGemmaUnifiedCard(
+    unifiedState: com.suarez.coder.memory.OnDeviceEmbeddingManager.UnifiedModelState,
     url: String,
-    urlLabel: String,
-    onUrlSave: (String) -> Unit,
+    onUrlChange: (String) -> Unit,
+    onSelectPreset: (String) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onDownload: () -> Unit,
-    onPause: () -> Unit,
+    onCancel: () -> Unit,
+    onPickLocalFile: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val statusLabel = when (moduleState.status) {
+    val downloadedMb = unifiedState.downloadedBytes / (1024f * 1024f)
+    val totalMb = unifiedState.totalBytes / (1024f * 1024f)
+    val statusLabel = when (unifiedState.status) {
         com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> "İndirilmedi"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> "İndiriliyor"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "Duraklatıldı"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> "Hazır (${moduleState.downloadedBytes / (1024 * 1024)} MB)"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR -> "Hata: ${moduleState.errorMessage ?: "bilinmeyen"}"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+            if (unifiedState.totalBytes > 0L) {
+                String.format(
+                    java.util.Locale.US,
+                    "%%%d · %.1f MB / %.1f MB",
+                    unifiedState.progressPercent,
+                    downloadedMb,
+                    totalMb,
+                )
+            } else {
+                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB", downloadedMb)
+            }
+        }
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
+            java.util.Locale.US,
+            "Hazır · %s (%.1f MB)",
+            unifiedState.fileName.ifBlank { "model.litertlm" },
+            downloadedMb,
+        )
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
+            "Hata: ${unifiedState.errorMessage ?: "bilinmeyen"}"
     }
     val isDark = LocalIsDark.current
     Surface(
@@ -1674,45 +1706,107 @@ private fun EmbeddingGemmaModuleCard(
         color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = Mono.small, fontWeight = FontWeight.SemiBold)
-                    Text(subtitle, style = Mono.tiny, color = coder.muted)
+                    Text(
+                        "Tek Birleşik EmbeddingGemma 2 (.litertlm)",
+                        style = Mono.small,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "MediaTek Dimensity 9500 MT6993 NPU · Metin + Kod + Vision tek pakette",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
                 }
-                Switch(checked = moduleState.enabled, onCheckedChange = onToggleEnabled)
+                Switch(checked = unifiedState.enabled, onCheckedChange = onToggleEnabled)
             }
             Text(
-                "Durum: $statusLabel · Hızlandırıcı: ${moduleState.activeAccelerator.shortLabel}",
+                "Durum: $statusLabel",
                 style = Mono.tiny,
-                color = coder.muted,
+                color = if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    coder.muted
+                },
             )
-            if (moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
-                androidx.compose.material3.LinearProgressIndicator(
-                    progress = { moduleState.progress },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                if (unifiedState.totalBytes > 0L) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { unifiedState.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-            TextSetting(urlLabel, url, mono = true, placeholder = "https://huggingface.co/litert-community/...") {
-                onUrlSave(it)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.ModelPreset.entries.forEach { preset ->
+                    val selected = url.trim() == preset.defaultUrl
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectPreset(preset.defaultUrl) },
+                        label = { Text(preset.title, style = Mono.tiny) },
+                    )
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (moduleState.status) {
-                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-                        OutlinedButton(onClick = onPause) { Text("Duraklat") }
+            OutlinedTextField(
+                value = url,
+                onValueChange = onUrlChange,
+                label = { Text("Özel LiteRT-LM (.litertlm) Model URL") },
+                placeholder = {
+                    Text(
+                        com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MT6993_URL,
+                        style = Mono.tiny,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                singleLine = true,
+                textStyle = Mono.small,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedBorderColor = coder.border,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                    OutlinedButton(onClick = onCancel) {
+                        Text("İptal")
                     }
-                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
-                        OutlinedButton(onClick = onDownload) { Text("Devam Et") }
+                } else {
+                    OutlinedButton(onClick = onDownload) {
+                        Text(
+                            if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY) {
+                                "Yeniden İndir"
+                            } else {
+                                "İndir"
+                            },
+                        )
                     }
-                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> {
-                        OutlinedButton(onClick = onDownload) { Text("Yeniden İndir") }
-                    }
-                    else -> {
-                        OutlinedButton(onClick = onDownload) { Text("İndir") }
+                    OutlinedButton(onClick = onPickLocalFile) {
+                        Text("Telefondan Dosya Seç")
                     }
                 }
-                if (moduleState.downloadedBytes > 0L || moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY ||
-                    moduleState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED
+                if (unifiedState.downloadedBytes > 0L ||
+                    unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY
                 ) {
                     TextButton(onClick = onDelete) { Text("Sil") }
                 }

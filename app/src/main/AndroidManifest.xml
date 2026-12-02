@@ -26,6 +26,9 @@
         android:theme="@style/Theme.Coder">
         <!-- Lets the startup benchmark (and Android Studio) trace a release build; no effect for users. -->
         <profileable android:shell="true" tools:targetApi="29" />
+        <!-- Optional native GPU/NPU libraries for LiteRT-LM hardware delegation and safe CPU fallback. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
