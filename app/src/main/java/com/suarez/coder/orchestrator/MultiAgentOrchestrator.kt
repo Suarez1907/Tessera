@@ -3,6 +3,7 @@ package com.suarez.coder.orchestrator
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.ArchitectEditor
+import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.llm.ChatMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -29,6 +30,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                                val local: List<ChatMessage>, val output: String)
 
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
+        val recovery = AutoRecoveryPolicy()
         val maxParallel = settings.orchMaxParallel
         val maxRounds = settings.orchMaxReviewRounds
         var plan = start.copy(state = PlanState.RUNNING, note = null)
@@ -46,7 +48,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
         }
 
         while (true) {
-            plan = runWaves(history, ui, plan, maxParallel, originals, state)
+            plan = runWaves(history, ui, plan, maxParallel, originals, state, recovery)
             if (plan.state != PlanState.RUNNING) return plan
 
             val deleted = plan.tasks.flatMap { t -> t.files.filter { it.action == "delete" }.map { it.path } }.toSet()
@@ -154,7 +156,8 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 }
             }
             history += ChatMessage.Assistant("✅ Çoklu ajan planı tamamlandı: ${plan.tasks.size} alt görev, ${plan.reviewRound} düzeltme turu.\n\n" +
-                plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" }, model = "coder")
+                plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" } +
+                (if (recovery.ledger.size > 0) "\n\n" + recovery.report() else ""), model = "coder")
             return save(plan.copy(state = PlanState.DONE, note = null), ui)
         }
     }
@@ -260,6 +263,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
     private suspend fun runWaves(
         history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan, maxParallel: Int,
         originals: MutableMap<String, String?>, state: MutableMap<String, String?>,
+        recovery: AutoRecoveryPolicy = AutoRecoveryPolicy(),
     ): OrchestratorPlan {
         var plan = start
         val serial = SerialUi(ui)
@@ -308,13 +312,41 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 val (_, summary) = editor.changesFor(r.task.files.map { it.path to (it.action == "delete") }, originals, state)
                 val done = if (r.outcome.ok) r.task.copy(status = TaskStatus.DONE, handoff = OrchestratorTools.handoffFor(r.task, summary))
                     else r.task.copy(status = TaskStatus.FAILED, error = r.outcome.text.take(600))
+                if (r.outcome.ok && !r.task.error.isNullOrBlank()) {
+                    recovery.onResolved("${r.task.id}: ${r.task.error!!.take(120)}", "Aktif ajan, hata geri beslemesiyle kök nedeni düzeltti", "Alt görev tamamlandı; ek işlem gerekmiyor.")
+                }
                 plan = plan.withTask(done.copy(costUsd = r.task.costUsd + cost)).addCost("İşçi #${r.slot + 1}", cost)
             }
             plan = save(plan.copy(staged = HashMap(state)), ui)
             val failed = plan.tasks.filter { it.status == TaskStatus.FAILED }
             if (failed.isNotEmpty()) {
-                return save(plan.copy(state = PlanState.PAUSED,
-                    note = "Başarısız: ${failed.joinToString { it.id }}. Devam Et bunları hatalarıyla yeniden dener; diğer değişiklikler bekliyor."), ui)
+                // Otonom kurtarma: engelde durmak yerine hatayı aktif ajana geri besle (işçi 2 tur, sonra Mimar).
+                val decision = recovery.onBlocked(failed.joinToString("\n") { "${it.id}: ${it.error.orEmpty()}" })
+                when (decision.action) {
+                    AutoRecoveryPolicy.Action.FEED_WORKER -> {
+                        history += ChatMessage.Notice("🔁 Otomatik kurtarma turu ${decision.round}", decision.feedback)
+                        plan = save(plan.copy(tasks = plan.tasks.map { t ->
+                            if (t.status == TaskStatus.FAILED) t.copy(status = TaskStatus.PENDING,
+                                error = (t.error.orEmpty() + "\n" + decision.feedback).take(1_500)) else t
+                        }, staged = HashMap(state)), ui)
+                        continue
+                    }
+                    AutoRecoveryPolicy.Action.ESCALATE_ARCHITECT -> {
+                        history += ChatMessage.Notice("🏛 İşçi çözemedi; Mimar'a devredildi", decision.feedback)
+                        val advice = HashMap<String, String>()
+                        for (t in failed) advice[t.id] = consultLockedArchitect(history, ui, plan, t, t.error.orEmpty())
+                        plan = save(plan.copy(tasks = plan.tasks.map { t ->
+                            if (t.status == TaskStatus.FAILED) t.copy(status = TaskStatus.PENDING,
+                                error = (t.error.orEmpty() + "\nMimar talimatı: " + (advice[t.id]?.ifBlank { null } ?: "kök nedeni kendin bul")).take(1_500)) else t
+                        }, staged = HashMap(state)), ui)
+                        continue
+                    }
+                    AutoRecoveryPolicy.Action.STOP_WITH_REPORT -> {
+                        history += ChatMessage.Notice("🧾 Otomatik kurtarma raporu", recovery.report(), isError = true)
+                        return save(plan.copy(state = PlanState.PAUSED,
+                            note = "Başarısız: ${failed.joinToString { it.id }}. Devam Et bunları hatalarıyla yeniden dener; diğer değişiklikler bekliyor."), ui)
+                    }
+                }
             }
         }
     }
