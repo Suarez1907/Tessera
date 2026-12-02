@@ -413,6 +413,11 @@ fun ChatScreen(
                             }
                         }
                         vm.crashBanner?.let { item(key = "crash-banner") { CrashRecoveryBanner { vm.fixLastCrash() } } }
+                        vm.runError?.let { err ->
+                            item(key = "run-error-banner") {
+                                RunErrorBanner(err, onRetry = vm::compressAndRetry, onDismiss = vm::dismissRunError)
+                            }
+                        }
                         if (vm.webhookEvents.isNotEmpty()) {
                             item(key = "webhook-banner") {
                                 WebhookEventsBanner(vm.webhookEvents, onFix = vm::resolveWebhookEvent, onDismiss = vm::dismissWebhookEvents)
@@ -1590,6 +1595,30 @@ private fun stripLeadingEmoji(s: String): String {
         if (isEmoji) i += Character.charCount(cp) else break
     }
     return s.substring(i).trimStart()
+}
+
+@Composable
+private fun RunErrorBanner(error: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = coder.warn.copy(alpha = 0.10f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Çalışma yarıda kaldı", style = MaterialTheme.typography.bodySmall, color = coder.warn, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("Kapat", style = MaterialTheme.typography.labelMedium, color = coder.muted)
+                }
+            }
+            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+            TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
+                Text("Sıkıştır & Tekrar Dene", style = MaterialTheme.typography.labelMedium, color = coder.warn)
+            }
+        }
+    }
 }
 
 @Composable
