@@ -7,6 +7,8 @@ import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.memory.OnnxEmbeddingEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -185,6 +187,7 @@ class HybridCodeRetriever(
         var newlyEmbedded = 0
         val newEntries = ArrayList<Pair<String, StoredFileEntry>>(workList.size)
         for (file in workList) {
+            currentCoroutineContext().ensureActive()
             val symbols = SymbolParse.symbols(file.path, file.content)
                 .map { it.name }
                 .distinct()

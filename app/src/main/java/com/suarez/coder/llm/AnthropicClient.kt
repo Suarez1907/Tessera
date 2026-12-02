@@ -38,6 +38,16 @@ class AnthropicClient(
 ) : LlmClient {
 
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
+    private val endpointRoot: String = cleanBaseUrl.removeSuffix("/v1")
+    private val useBearerAuth: Boolean = isBedrockEndpoint(cleanBaseUrl)
+
+    private fun Request.Builder.withAuth(): Request.Builder = apply {
+        if (useBearerAuth) {
+            header("Authorization", "Bearer $apiKey")
+        } else {
+            header("x-api-key", apiKey)
+        }
+    }
 
     override suspend fun complete(
         system: String,
@@ -47,8 +57,8 @@ class AnthropicClient(
     ): LlmResponse = withContext(Dispatchers.IO) {
         val body = buildRequestBody(system, history, tools, options, stream = true)
         val req = Request.Builder()
-            .url("$cleanBaseUrl/v1/messages")
-            .header("x-api-key", apiKey)
+            .url("$endpointRoot/v1/messages")
+            .withAuth()
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
@@ -65,8 +75,8 @@ class AnthropicClient(
 
     override suspend fun listModels(): List<String> = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("$cleanBaseUrl/v1/models")
-            .header("x-api-key", apiKey)
+            .url("$endpointRoot/v1/models")
+            .withAuth()
             .header("anthropic-version", ANTHROPIC_VERSION)
             .get()
             .build()
@@ -168,6 +178,7 @@ class AnthropicClient(
         val explicit = options.reasoningMaxTokens ?: 0
         val requested = when {
             explicit > 0 -> explicit
+            options.thinkingLevel.equals("xhigh", ignoreCase = true) -> 16384
             options.thinkingLevel.equals("high", ignoreCase = true) -> 8192
             options.thinkingLevel.equals("medium", ignoreCase = true) -> 4096
             options.thinkingLevel.equals("low", ignoreCase = true) -> 1024
@@ -556,12 +567,20 @@ class AnthropicClient(
         private const val MAX_BACKOFF_MS = 30_000L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+        fun isBedrockEndpoint(baseUrl: String): Boolean {
+            val u = baseUrl.lowercase()
+            return u.contains("bedrock-runtime") || u.contains(".amazonaws.com")
+        }
+
         fun supportsThinking(model: String): Boolean {
             val m = model.lowercase()
             return m.contains("claude-3-7") ||
                 m.contains("claude-sonnet-4") ||
                 m.contains("claude-opus-4") ||
-                m.contains("claude-haiku-4")
+                m.contains("claude-haiku-4") ||
+                m.contains("claude-sonnet-5") ||
+                m.contains("claude-opus-5") ||
+                m.contains("claude-haiku-5")
         }
 
         private fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
