@@ -2,6 +2,8 @@ package com.suarez.coder.memory
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.evolution.MapElitesEvolutionArchive
 import com.suarez.coder.mesh.SemanticDecisionCache
 import com.suarez.coder.ui.EvolutionVelocitySnapshot
@@ -329,6 +331,96 @@ class LiteRtEmbeddingEngineTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `crash guard detects stale probe flag and clears block on version bump or reset`() {
+        val dir = Files.createTempDirectory("litert-crash-guard").toFile()
+        val model = File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).apply {
+            writeBytes(byteArrayOf(1, 2, 3, 4))
+        }
+
+        val guardV1 = LiteRtCrashGuard(stateDir = dir, appVersionCode = 445L)
+        assertNull(guardV1.blockedReasonFor(model))
+
+        // Başarılı probe flag'i temizler
+        guardV1.beginProbe(model, "benchmark")
+        assertTrue(guardV1.isProbeInProgress())
+        guardV1.finishProbeSuccess()
+        assertFalse(guardV1.isProbeInProgress())
+        assertNull(guardV1.blockedReasonFor(model))
+
+        // SIGABRT sonrası yarım kalan flag sonraki okumada otomatik crash kaydına dönüşür
+        guardV1.beginProbe(model, "benchmark")
+        assertTrue(guardV1.isProbeInProgress())
+        val recoveredGuard = LiteRtCrashGuard(stateDir = dir, appVersionCode = 445L)
+        val blocked = recoveredGuard.blockedReasonFor(model)
+        assertNotNull(blocked)
+        assertTrue(blocked!!.contains("izole süreç durdu"))
+        assertFalse(recoveredGuard.isProbeInProgress())
+
+        // APK sürümü yükselirse engel otomatik kalkar
+        val guardV2 = LiteRtCrashGuard(stateDir = dir, appVersionCode = 446L)
+        assertNull(guardV2.blockedReasonFor(model))
+
+        // Manuel resetBlock() engeli kaldırır
+        guardV2.recordNativeCrash(model, "test-crash")
+        assertNotNull(guardV2.blockedReasonFor(model))
+        guardV2.resetBlock()
+        assertNull(guardV2.blockedReasonFor(model))
+    }
+
+    @Test
+    fun `isolated client survives SIGABRT disconnect falls back to BM25 and prevents automatic relaunch`() = runBlocking {
+        val appCtx = ApplicationProvider.getApplicationContext<Context>()
+        val dir = Files.createTempDirectory("litert-isolated-sigabrt").toFile()
+        val model = File(dir, OnDeviceEmbeddingManager.DEFAULT_UNIFIED_FILE_NAME).apply {
+            writeBytes(byteArrayOf(9, 8, 7, 6))
+        }
+        val ipcCalls = AtomicInteger(0)
+        val guard = LiteRtCrashGuard(stateDir = dir, appVersionCode = 1L)
+
+        val dyingTransport = object : LiteRtIsolatedClient.IpcTransport {
+            override suspend fun sendRequest(what: Int, payload: Bundle, timeoutMs: Long): Bundle {
+                ipcCalls.incrementAndGet()
+                throw LiteRtIsolatedClient.IsolatedProcessDiedException(
+                    LiteRtCrashGuard.DEFAULT_CRASH_MESSAGE,
+                )
+            }
+            override fun close() {}
+        }
+
+        val client = LiteRtIsolatedClient(
+            context = appCtx,
+            stateDir = dir,
+            crashGuard = guard,
+            ipcTransport = dyingTransport,
+        )
+        val mgr = OnDeviceEmbeddingManager(
+            modelsDir = dir,
+            runtime = client,
+            availableMemoryMbProvider = { 512L },
+            context = appCtx,
+        )
+
+        // 1. İlk Canlı Test sırasında :litert SIGABRT ile ölür -> ana süreç çökmez, BM25 yedeğine düşer
+        val bench1 = mgr.runLiveBenchmark()
+        assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25, bench1.activeAccelerator)
+        assertEquals(1, ipcCalls.get())
+        assertTrue(bench1.note.contains("izole süreç durdu"))
+        assertTrue(mgr.state.value.crashBlockedReason.contains("izole süreç durdu"))
+
+        // 2. Bir sonraki otomatik embedText ve Canlı Test çağrısında :litert tekrar açılmaz!
+        assertNull(mgr.embedText("should skip blocked isolated process"))
+        val bench2 = mgr.runLiveBenchmark()
+        assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25, bench2.activeAccelerator)
+        assertEquals(1, ipcCalls.get())
+
+        // 3. CrashGuard sıfırlandıktan sonra tekrar denenebilir
+        mgr.resetCrashGuard()
+        assertEquals("", mgr.state.value.crashBlockedReason)
+        assertTrue(model.isFile)
+        mgr.close()
     }
 
     private class FakeBackendFactory(

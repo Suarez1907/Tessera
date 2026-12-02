@@ -9,6 +9,7 @@ import com.google.ai.edge.litertlm.EmbeddingEngineConfig
 import com.google.ai.edge.litertlm.EmbeddingOptions
 import com.google.ai.edge.litertlm.InputData
 import com.google.ai.edge.litertlm.ModelInfo
+import com.google.ai.edge.litertlm.ModelType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -42,16 +43,35 @@ class LiteRtEmbeddingEngine(
     private val backendFactory: BackendFactory = GoogleLiteRtLmBackendFactory(),
     @OptIn(ExperimentalCoroutinesApi::class)
     internal val inferenceDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
-) : OnDeviceEmbeddingManager.LiteRtEmbeddingRuntime, AutoCloseable, Closeable {
+) : LiteRtEmbeddingEngine.EmbeddingEngineDriver, AutoCloseable, Closeable {
+
+    interface EmbeddingEngineDriver : OnDeviceEmbeddingManager.LiteRtEmbeddingRuntime, AutoCloseable {
+        val lastError: String?
+        suspend fun embedText(
+            modelFile: File,
+            text: String,
+            targetDim: Int = MATRYOSHKA_DIMS,
+        ): Pair<FloatArray, ActiveAccelerator>?
+        suspend fun embedImage(
+            modelFile: File,
+            imageBytes: ByteArray,
+            targetDim: Int = MATRYOSHKA_DIMS,
+        ): Pair<FloatArray, ActiveAccelerator>?
+        suspend fun benchmark(
+            textModelFile: File?,
+            visionModelFile: File?,
+            sampleImageBytes: ByteArray? = null,
+        ): BenchmarkResult
+        suspend fun resetSessions()
+    }
 
     init {
         context?.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let {
             defaultNativeLibraryDir = it
         }
         context?.cacheDir?.let { cache ->
-            defaultCacheDir = File(cache, "litertlm_cache").apply { mkdirs() }
-                .takeIf { it.isDirectory && it.canWrite() }
-                ?.absolutePath
+            runCatching { cache.mkdirs() }
+            defaultCacheDir = cache.absolutePath
         }
     }
 
@@ -133,7 +153,7 @@ class LiteRtEmbeddingEngine(
         private set
 
     @Volatile
-    var lastError: String? = null
+    override var lastError: String? = null
         private set
 
     override fun isEngineAvailable(): Boolean {
@@ -202,10 +222,10 @@ class LiteRtEmbeddingEngine(
     }
 
     /** NPU → GPU → CPU öncelik sırasıyla doğrudan metin çıkarımı (suspend). */
-    suspend fun embedText(
+    override suspend fun embedText(
         modelFile: File,
         text: String,
-        targetDim: Int = MATRYOSHKA_DIMS,
+        targetDim: Int,
     ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
         if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L) {
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
@@ -226,10 +246,10 @@ class LiteRtEmbeddingEngine(
     }
 
     /** NPU → GPU → CPU öncelik sırasıyla doğrudan görsel çıkarımı (suspend). */
-    suspend fun embedImage(
+    override suspend fun embedImage(
         modelFile: File,
         imageBytes: ByteArray,
-        targetDim: Int = MATRYOSHKA_DIMS,
+        targetDim: Int,
     ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
         if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L || imageBytes.isEmpty()) {
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
@@ -257,7 +277,7 @@ class LiteRtEmbeddingEngine(
     }
 
     /** Eski veya değiştirilmiş model oturumlarını tek-thread üzerinde güvenli kapatır. */
-    suspend fun resetSessions() = withContext(inferenceDispatcher) {
+    override suspend fun resetSessions() = withContext(inferenceDispatcher) {
         sessions.values.toList().forEach { runCatching { it.close() } }
         sessions.clear()
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
@@ -269,10 +289,10 @@ class LiteRtEmbeddingEngine(
      * Model indirilmemiş veya native kütüphane yoksa çökmeden BM25 fallback ölçümünü ve
      * her hızlandırıcı (`NPU`, `GPU`, `CPU`) için yakalanan gerçek hata teşhisini döner.
      */
-    suspend fun benchmark(
+    override suspend fun benchmark(
         textModelFile: File?,
         visionModelFile: File?,
-        sampleImageBytes: ByteArray? = null,
+        sampleImageBytes: ByteArray?,
     ): BenchmarkResult = withContext(inferenceDispatcher) {
         val hwCaps = runCatching { backendFactory.availableHardwareAccelerators(context) }
             .getOrDefault(emptySet())
@@ -525,49 +545,49 @@ class LiteRtEmbeddingEngine(
             }
             val nativeLibDir = resolveNativeLibDir(context)
             val cacheDir = resolveWritableCacheDir(context)
-            val probedVision = probeVisionSupport(modelFile)
-            val includeVision = probedVision ?: true
-            val mainBackend = buildBackend(accelerator, nativeLibDir)
-            val primaryVisionBackend = if (includeVision) buildBackend(accelerator, nativeLibDir) else null
-
-            return try {
-                initializeEngine(
-                    modelPath = modelFile.absolutePath,
-                    accelerator = accelerator,
-                    mainBackend = mainBackend,
-                    visionBackend = primaryVisionBackend,
-                    cacheDir = cacheDir,
-                    supportsVision = includeVision,
+            val modelMeta = inspectModelCompatibility(modelFile)
+            if (modelMeta != null && modelMeta.modelType != ModelType.EMBEDDING) {
+                throw UnsupportedOperationException(
+                    "Bu .litertlm paketi '${modelMeta.modelType}' tipinde (generative LLM / uyumsuz); " +
+                        "litertlm-android:0.18.0 embedding desteklemiyor. VPS EmbeddingGemma 2 veya " +
+                        "embeddinggemma-300M_seq2048_mixed-precision.mediatek.mt6993.tflite (+ CompiledModel) kullanın.",
                 )
-            } catch (primaryErr: Throwable) {
-                // Çoklu modalite paketinde NPU/GPU yalnızca metin grafiğini açabiliyorsa vision'ı CPU'da dene;
-                // aksi halde metin-yalnız başlatmayı dene, o da başarısızsa birincil hatayı fırlat.
-                if (includeVision && accelerator != ActiveAccelerator.CPU) {
-                    runCatching {
-                        initializeEngine(
-                            modelPath = modelFile.absolutePath,
-                            accelerator = accelerator,
-                            mainBackend = buildBackend(accelerator, nativeLibDir),
-                            visionBackend = Backend.CPU(threadCount = DEFAULT_CPU_THREADS),
-                            cacheDir = cacheDir,
-                            supportsVision = true,
-                        )
-                    }.getOrNull()?.let { return it }
-                }
-                if (primaryVisionBackend != null) {
-                    runCatching {
-                        initializeEngine(
-                            modelPath = modelFile.absolutePath,
-                            accelerator = accelerator,
-                            mainBackend = buildBackend(accelerator, nativeLibDir),
-                            visionBackend = null,
-                            cacheDir = cacheDir,
-                            supportsVision = false,
-                        )
-                    }.getOrNull()?.let { return it }
-                }
-                throw primaryErr
             }
+            val includeVision = modelMeta?.supportsVision ?: true
+            val mainBackend = buildBackend(accelerator, nativeLibDir)
+            // visionBackend için NPU yerine önce GPU, sonra CPU, sonra metin-yalnız (null) dene
+            val visionCandidates: List<Pair<Backend?, Boolean>> = if (!includeVision) {
+                listOf(null to false)
+            } else {
+                when (accelerator) {
+                    ActiveAccelerator.NPU, ActiveAccelerator.GPU -> listOf(
+                        Backend.GPU() to true,
+                        Backend.CPU(threadCount = DEFAULT_CPU_THREADS) to true,
+                        null to false,
+                    )
+                    ActiveAccelerator.CPU, ActiveAccelerator.FALLBACK_BM25 -> listOf(
+                        Backend.CPU(threadCount = DEFAULT_CPU_THREADS) to true,
+                        null to false,
+                    )
+                }
+            }
+
+            var firstError: Throwable? = null
+            for ((vBackend, supportsVis) in visionCandidates) {
+                try {
+                    return initializeEngine(
+                        modelPath = modelFile.absolutePath,
+                        accelerator = accelerator,
+                        mainBackend = mainBackend,
+                        visionBackend = vBackend,
+                        cacheDir = cacheDir,
+                        supportsVision = supportsVis,
+                    )
+                } catch (t: Throwable) {
+                    if (firstError == null) firstError = t
+                }
+            }
+            throw (firstError ?: IllegalStateException("EmbeddingEngine başlatılamadı"))
         }
 
         private fun initializeEngine(
@@ -585,25 +605,36 @@ class LiteRtEmbeddingEngine(
                 cacheDir = cacheDir,
             )
             val engine = EmbeddingEngine(config)
+            val closedFlag = AtomicBoolean(false)
             try {
                 engine.initialize()
                 return LiteRtLmEmbeddingSession(
                     accelerator = accelerator,
                     engine = engine,
                     supportsVision = supportsVision,
+                    closedFlag = closedFlag,
                 )
             } catch (t: Throwable) {
-                if (engine.isInitialized()) {
+                // Başarısız olan Engine üzerinde yalnızca gerçekten initialized ise ve tek kez close() çağır.
+                if (engine.isInitialized() && closedFlag.compareAndSet(false, true)) {
                     runCatching { engine.close() }
                 }
                 throw t
             }
         }
 
-        private fun probeVisionSupport(modelFile: File): Boolean? {
+        private data class ModelMeta(
+            val modelType: ModelType,
+            val supportsVision: Boolean,
+        )
+
+        private fun inspectModelCompatibility(modelFile: File): ModelMeta? {
             return runCatching {
                 ModelInfo.from(modelFile.absolutePath).use { info ->
-                    info.inputModalities().vision
+                    ModelMeta(
+                        modelType = info.modelType,
+                        supportsVision = info.inputModalities().vision,
+                    )
                 }
             }.getOrNull()
         }
@@ -615,9 +646,8 @@ class LiteRtEmbeddingEngine(
 
         private fun resolveWritableCacheDir(context: Context?): String? {
             return context?.cacheDir?.let { cache ->
-                File(cache, "litertlm_cache").apply { mkdirs() }
-                    .takeIf { it.isDirectory && it.canWrite() }
-                    ?.absolutePath
+                runCatching { cache.mkdirs() }
+                cache.absolutePath
             } ?: defaultCacheDir
         }
 
@@ -641,12 +671,11 @@ class LiteRtEmbeddingEngine(
         override val accelerator: ActiveAccelerator,
         private val engine: EmbeddingEngine,
         override val supportsVision: Boolean,
+        private val closedFlag: AtomicBoolean = AtomicBoolean(false),
     ) : ModelSession {
 
-        private val sessionClosed = AtomicBoolean(false)
-
         override fun embedText(text: String, targetDim: Int): FloatArray {
-            check(!sessionClosed.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
+            check(!closedFlag.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
             val response = engine.computeEmbedding(
                 listOf(InputData.Text(text)),
                 EmbeddingOptions(normalize = true),
@@ -655,7 +684,7 @@ class LiteRtEmbeddingEngine(
         }
 
         override fun embedImage(imageBytes: ByteArray, targetDim: Int): FloatArray {
-            check(!sessionClosed.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
+            check(!closedFlag.get()) { "LiteRT-LM EmbeddingEngine session is closed" }
             if (!supportsVision) return FloatArray(0)
             val response = engine.computeEmbedding(
                 listOf(InputData.Image(imageBytes)),
@@ -665,7 +694,7 @@ class LiteRtEmbeddingEngine(
         }
 
         override fun close() {
-            if (!sessionClosed.compareAndSet(false, true)) return
+            if (!closedFlag.compareAndSet(false, true)) return
             if (engine.isInitialized()) {
                 runCatching { engine.close() }
             }

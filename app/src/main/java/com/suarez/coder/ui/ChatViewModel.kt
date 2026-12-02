@@ -80,6 +80,9 @@ sealed class DownloadState {
 
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val settings = Settings(app)
+    val embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
+        setUnifiedEnabled(settings.embeddingGemmaEnabled)
+    }
     /** Agent of the chat on screen. A chat that keeps running in the background keeps its own agent. */
     var agent = Agent(settings, app.filesDir)
         private set
@@ -97,9 +100,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val researchSkillLoader = com.suarez.coder.bots.ResearchSkillLoader(File(app.filesDir, "bots/research_skills"))
     val researchReportStore = com.suarez.coder.bots.ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
     val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
-    val embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
-        setUnifiedEnabled(settings.embeddingGemmaEnabled)
-    }
     var botsVersion by mutableStateOf(0)
         private set
 
@@ -1068,6 +1068,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         settings.embeddingGemmaEnabled = enabled
         embeddingManager.setUnifiedEnabled(enabled)
         refreshSettings()
+    }
+
+    fun resetEmbeddingCrashGuard() {
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddingManager.resetCrashGuard()
+            refreshSettings()
+        }
     }
 
     fun downloadEmbeddingModule(kind: com.suarez.coder.memory.OnDeviceEmbeddingManager.ModuleKind) {

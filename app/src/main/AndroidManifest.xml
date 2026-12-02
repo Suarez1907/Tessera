@@ -18,6 +18,7 @@
 
     <application
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Tessera"
@@ -49,6 +50,12 @@
             android:name=".notifications.CoderMissionService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- İzole :litert süreci: native C++ SIGABRT yaşansa bile ana Tessera süreci çökmez. -->
+        <service
+            android:name=".memory.LiteRtIsolatedService"
+            android:exported="false"
+            android:process=":litert" />
 
         <receiver
             android:name=".notifications.CoderMissionReceiver"
