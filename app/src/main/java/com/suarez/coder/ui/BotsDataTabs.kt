@@ -30,7 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,10 +60,14 @@ import com.suarez.coder.bots.ResearchReport
 import com.suarez.coder.bots.ResearchReportStore
 import com.suarez.coder.bots.ResearchSkillLoader
 import com.suarez.coder.bots.ResearcherBotProfile
-import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.components.TesseraDarkSapphireCard
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.SapphirePalette
-import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,53 +79,66 @@ fun ProactiveBriefingCard(
     onApproveEvolutionCandidate: (String) -> Unit = {},
     onRejectEvolutionCandidate: (String) -> Unit = {},
 ) {
-    val isDark = LocalIsDark.current
-    val ink = MaterialTheme.colorScheme.onSurface
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     var inspectingCard by remember { mutableStateOf<ProactiveBriefingEngine.EvolutionEvidenceCard?>(null) }
 
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    TesseraDarkSapphireCard(showMosaicGrid = true) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(16.dp))
-                    Text(briefing.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TesseraDuotoneIcon(
+                        icon = Icons.Outlined.AutoAwesome,
+                        tone = TesseraTone.BOTS,
+                        boxSize = 30.dp,
+                        iconSize = 16.dp,
+                    )
+                    Text(
+                        briefing.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
                 }
                 TextButton(onClick = onTestNotification, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("Bildir", style = Mono.micro)
+                    Text("Bildir", style = Mono.micro, color = Color.White.copy(alpha = 0.88f))
                 }
             }
-            Text(briefing.compactSummary, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = SapphirePalette.SapphireAccent)
-            briefing.highlights.take(4).forEach { line ->
-                Text("• $line", style = Mono.micro, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                briefing.compactSummary,
+                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                color = Color(0xFF93C5FD),
+            )
+            briefing.highlights.take(3).forEach { line ->
+                Text(
+                    "• $line",
+                    style = Mono.micro,
+                    color = Color.White.copy(alpha = 0.80f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (briefing.evolutionCards.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
                 briefing.evolutionCards.forEach { evo ->
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.09f),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(evo.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold, color = ink)
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(evo.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold, color = Color.White)
                             if (evo.selectionVsHeldOutSummary.isNotBlank()) {
                                 Text(
                                     evo.selectionVsHeldOutSummary,
                                     style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                                    color = SapphirePalette.SapphireAccent,
+                                    color = Color(0xFF93C5FD),
                                 )
                             }
                             Text(
                                 "${evo.title} (${evo.branchName}) · Taslak PR (autoMerge=false)",
                                 style = Mono.tiny,
-                                color = dim,
+                                color = Color.White.copy(alpha = 0.74f),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -134,16 +150,18 @@ fun ProactiveBriefingCard(
                             ) {
                                 OutlinedButton(
                                     onClick = { inspectingCard = evo },
+                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.35f)),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("Diff İncele", style = Mono.tiny) }
+                                ) { Text("Diff İncele", style = Mono.tiny, color = Color.White) }
                                 Button(
                                     onClick = { onApproveEvolutionCandidate(evo.candidateId) },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 ) { Text("PR Onayla", style = Mono.tiny) }
                                 OutlinedButton(
                                     onClick = { onRejectEvolutionCandidate(evo.candidateId) },
+                                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.35f)),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("Reddet", style = Mono.tiny) }
+                                ) { Text("Reddet", style = Mono.tiny, color = Color.White) }
                             }
                         }
                     }
@@ -159,11 +177,11 @@ fun ProactiveBriefingCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(card.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
                     if (card.selectionVsHeldOutSummary.isNotBlank()) {
-                        Text(card.selectionVsHeldOutSummary, style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                        Text(card.selectionVsHeldOutSummary, style = Mono.tiny, color = TesseraSpatialPalette.PrimaryBlue)
                     }
-                    Text("Dal: ${card.branchName}", style = Mono.tiny, color = dim)
+                    Text("Dal: ${card.branchName}", style = Mono.tiny, color = coder.muted)
                     Text(card.diffSummary, style = Mono.tiny)
-                    Text("Güvenlik: allowAutoMerge = ${card.allowAutoMerge} (insan onayı zorunlu)", style = Mono.micro, color = dim)
+                    Text("Güvenlik: allowAutoMerge = ${card.allowAutoMerge} (insan onayı zorunlu)", style = Mono.micro, color = coder.muted)
                 }
             },
             confirmButton = {
@@ -232,7 +250,7 @@ fun TransparentTasksAndDotsSection(
                                         color = dim,
                                     )
                                 }
-                                Switch(
+                                TesseraFacetSwitch(
                                     checked = job.enabled,
                                     onCheckedChange = { enabled ->
                                         scope.launch(Dispatchers.IO) {
@@ -241,6 +259,8 @@ fun TransparentTasksAndDotsSection(
                                             withContext(Dispatchers.Main) { onRefresh() }
                                         }
                                     },
+                                    activeColor = TesseraSpatialPalette.BotsFg,
+                                    contentDescription = job.title,
                                 )
                             }
                             Text(job.prompt, style = Mono.tiny, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)

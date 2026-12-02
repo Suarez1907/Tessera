@@ -21,6 +21,7 @@ import androidx.core.view.WindowCompat
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraFonts
 import com.suarez.coder.ui.theme.TesseraMaterialTypography
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTypographyTokens
 
 /** Semantic colours that Material's scheme has no slot for. */
@@ -62,18 +63,18 @@ private val DarkCoder = OledCoder.copy(
 )
 
 private val LightCoder = CoderColors(
-    architect = Color(0xFF2563EB),
+    architect = TesseraSpatialPalette.PrimaryBlue,
     editor = Color(0xFF334155),
-    cost = Color(0xFF0F172A),
-    cacheGood = Color(0xFF059669),
-    cacheMid = Color(0xFFD97706),
-    warn = Color(0xFFE11D48),
-    border = Color(0xFF0F172A).copy(alpha = 0.08f),
-    muted = Color(0xFF0F172A).copy(alpha = TesseraTypographyTokens.SECONDARY_ALPHA),
-    codeBg = Color(0xFFF1F5F9),
-    surfaceRaised = Color(0xFFF1F5F9),
-    accentCyan = Color(0xFF0891B2),
-    pillBg = Color(0xFFEEF2FF),
+    cost = TesseraSpatialPalette.TextPrimary,
+    cacheGood = TesseraSpatialPalette.SuccessEmerald,
+    cacheMid = TesseraSpatialPalette.WarningAmber,
+    warn = TesseraSpatialPalette.AlertCoral,
+    border = TesseraSpatialPalette.CardBorder,
+    muted = TesseraSpatialPalette.TextSecondary,
+    codeBg = Color(0xFFEEF1F7),
+    surfaceRaised = Color(0xFFE9EDF5),
+    accentCyan = TesseraSpatialPalette.AccentAzure,
+    pillBg = TesseraSpatialPalette.ChatBg,
 )
 
 val LocalCoderColors = staticCompositionLocalOf { OledCoder }
@@ -114,26 +115,26 @@ private fun ideDark(oled: Boolean): ColorScheme {
 }
 
 private val ideLight = lightColorScheme(
-    primary = Color(0xFF2563EB), onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0E7FF), onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Color(0xFF0891B2), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0F2FE), onSecondaryContainer = Color(0xFF0C4A6E),
-    tertiary = Color(0xFF059669), onTertiary = Color.White,
-    error = Color(0xFFE11D48), onError = Color.White,
-    background = Color(0xFFF7F8FC), onBackground = Color(0xFF0F172A),
-    surface = Color.White, onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9), onSurfaceVariant = Color(0xFF0F172A).copy(alpha = TesseraTypographyTokens.SECONDARY_ALPHA),
-    surfaceContainerLowest = Color(0xFFF7F8FC), surfaceContainerLow = Color.White,
-    surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFF1F5F9),
-    surfaceContainerHighest = Color(0xFFE2E8F0),
-    outline = Color(0xFF0F172A).copy(alpha = 0.08f), outlineVariant = Color(0xFF0F172A).copy(alpha = 0.06f),
+    primary = TesseraSpatialPalette.PrimaryBlue, onPrimary = Color.White,
+    primaryContainer = TesseraSpatialPalette.ChatBg, onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = TesseraSpatialPalette.AccentAzure, onSecondary = Color.White,
+    secondaryContainer = TesseraSpatialPalette.VpsBg, onSecondaryContainer = Color(0xFF0C4A6E),
+    tertiary = TesseraSpatialPalette.SuccessEmerald, onTertiary = Color.White,
+    error = TesseraSpatialPalette.AlertCoral, onError = Color.White,
+    background = TesseraSpatialPalette.CanvasGrouped, onBackground = TesseraSpatialPalette.TextPrimary,
+    surface = TesseraSpatialPalette.CardSurface, onSurface = TesseraSpatialPalette.TextPrimary,
+    surfaceVariant = TesseraSpatialPalette.RecessedSurface, onSurfaceVariant = TesseraSpatialPalette.TextSecondary,
+    surfaceContainerLowest = TesseraSpatialPalette.CanvasGrouped, surfaceContainerLow = TesseraSpatialPalette.CardSurface,
+    surfaceContainer = TesseraSpatialPalette.CardSurface, surfaceContainerHigh = TesseraSpatialPalette.RecessedSurface,
+    surfaceContainerHighest = Color(0xFFDCE2EE),
+    outline = TesseraSpatialPalette.CardBorder, outlineVariant = Color(0xFF0F172A).copy(alpha = 0.06f),
 )
 
-/** [mode]: "oled" (Tessera Obsidian default), "dark", "light" or "system". */
+/** [mode]: "spatial" (Tessera Spatial Pastel varsayılan), "oled", "dark", "light" veya "system". */
 @Composable
 fun CoderTheme(mode: String, content: @Composable () -> Unit) {
     val dark = when (mode) {
-        "light" -> false
+        "spatial", "light" -> false
         "system" -> isSystemInDarkTheme()
         else -> true
     }

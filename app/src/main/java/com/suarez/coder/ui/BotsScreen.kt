@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
@@ -59,7 +61,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -101,18 +102,23 @@ import com.suarez.coder.bots.WorkerModelPolicy
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraScreenHeader
+import com.suarez.coder.ui.components.TesseraSegmentedControl
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
-import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
-import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
-import com.suarez.coder.ui.shader.touchCaustic
 import com.suarez.coder.ui.shader.conicAura
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -154,6 +160,7 @@ fun BotsScreen(
     var bindingBot by remember { mutableStateOf<BotProfile?>(null) }
     var reassignMission by remember { mutableStateOf<BotMission?>(null) }
     var manualRefresh by remember { mutableStateOf(0) }
+    var primarySegment by remember { mutableStateOf("BOTS") }
     var activeTab by remember { mutableStateOf("ODA") }
 
     val ink = MaterialTheme.colorScheme.onSurface
@@ -241,63 +248,114 @@ fun BotsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(
-                if (isDark) Modifier.obsidianNebula(telemetryState, scrollOffset = scrollOffset, aura = activeAura)
-                else Modifier.background(MaterialTheme.colorScheme.background),
-            ),
+            .tesseraSpatialCanvas(isDark, telemetryState, scrollOffset = scrollOffset, aura = activeAura),
     ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
     ) {
-        // Frameless Editorial Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Botlar", style = MaterialTheme.typography.headlineMedium, color = ink)
-                Text(
-                    "5 Paralel Slot · Otonom Supervisor Kuyruğu",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = dim,
+        TesseraScreenHeader(
+            title = "Botlar",
+            subtitle = "5 Paralel Slot · Otonom Supervisor Kuyruğu",
+            vm = vm,
+            telemetry = telemetryState,
+            leading = {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.SmartToy,
+                    tone = TesseraTone.BOTS,
                 )
-            }
-            FilledTonalButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val fresh = BotProfile(
-                        name = "Yeni Bot",
-                        roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
-                        defaultRepo = vm.settings.defaultRepo,
-                    )
-                    editingBot = fresh to true
-                },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.pressScale(hapticOnPress = false),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Yeni Bot", style = MaterialTheme.typography.labelLarge, color = ink)
-            }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.pressScale(hapticOnPress = false),
-            ) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = dim)
-            }
-        }
+            },
+            trailing = {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val fresh = BotProfile(
+                            name = "Yeni Bot",
+                            roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
+                            defaultRepo = vm.settings.defaultRepo,
+                        )
+                        editingBot = fresh to true
+                    },
+                    modifier = Modifier.pressScale(hapticOnPress = false),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Yeni Bot", tint = TesseraSpatialPalette.BotsFg)
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.pressScale(hapticOnPress = false),
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = dim)
+                }
+            },
+        )
 
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 108.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Transparent Data View Tabs (ChatGPT Dots)
+            item(key = "bots-primary-segmented") {
+                TesseraSegmentedControl(
+                    options = listOf(
+                        "BOTS" to "Paralel Botlar",
+                        "EVO" to "Evrim Adayları",
+                    ),
+                    selectedKey = primarySegment,
+                    onSelect = { primarySegment = it },
+                    accentColor = TesseraSpatialPalette.BotsFg,
+                )
+            }
+
+            if (primarySegment == "EVO") {
+                item(key = "evo-briefing") {
+                    ProactiveBriefingCard(
+                        briefing = briefingCard,
+                        onTestNotification = { vm.triggerBriefingNotificationNow() },
+                        onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
+                        onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
+                    )
+                }
+                if (briefingCard.evolutionCards.isEmpty()) {
+                    item(key = "evo-empty") {
+                        TesseraSurfaceCard {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    TesseraDuotoneIcon(
+                                        icon = Icons.Outlined.AutoAwesome,
+                                        tone = TesseraTone.SETTINGS,
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Evrim Adayları (Pareto & HyperAgent V3)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = ink,
+                                        )
+                                        Text(
+                                            "allowAutoMerge = false · İnsan Onayı Zorunlu",
+                                            style = Mono.micro,
+                                            color = TesseraSpatialPalette.BotsFg,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "Yeni öz-gelişim adayları ve Selection vs Held-Out doğrulama farkları hazır olduğunda burada Diff İncele / PR Onayla kartları olarak görünür.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = dim,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+            // Secondary Data Tabs
             item(key = "data-tabs") {
                 val tabs = listOf(
                     "ODA" to "Oda & Botlar",
@@ -307,22 +365,23 @@ fun BotsScreen(
                 )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     tabs.forEach { (key, label) ->
                         val selected = activeTab == key
                         Surface(
                             onClick = { activeTab = key },
-                            shape = CircleShape,
-                            color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else (if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) TesseraTone.BOTS.containerColor(isDark) else (if (isDark) SapphirePalette.Panel else TesseraSpatialPalette.CardSurface),
+                            border = BorderStroke(0.5.dp, if (selected) TesseraSpatialPalette.BotsFg.copy(alpha = 0.35f) else coder.border),
                             modifier = Modifier.pressScale(hapticOnPress = false),
                         ) {
                             Text(
                                 label,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                                color = if (selected) SapphirePalette.SapphireAccent else dim,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                color = if (selected) TesseraSpatialPalette.BotsFg else dim,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             )
                         }
                     }
@@ -507,6 +566,19 @@ fun BotsScreen(
                     settings = vm.settings,
                     onEdit = { editingBot = bot to false },
                     onLockApi = { bindingBot = bot },
+                    onToggleLock = { checked ->
+                        val cur = bot.endpointBinding
+                        if (cur == null || cur.modelId.isBlank()) {
+                            bindingBot = bot
+                        } else {
+                            ioScope.launch(Dispatchers.IO) {
+                                profileStore.save(
+                                    bot.copy(endpointBinding = cur.copy(locked = checked)).sanitized(),
+                                )
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
+                        }
+                    },
                     onDuplicate = {
                         ioScope.launch(Dispatchers.IO) {
                             profileStore.duplicate(bot.id)
@@ -645,9 +717,10 @@ fun BotsScreen(
                 }
             }
             }
+            } // primarySegment == "BOTS"
         }
     }
-    } // Background ObsidianNebula Box
+    } // Background Spatial Box
 
     // Bot Editor Bottom Sheet
     editingBot?.let { (bot, isNew) ->
@@ -742,6 +815,7 @@ private fun BotProfileCard(
     settings: com.suarez.coder.data.Settings,
     onEdit: () -> Unit,
     onLockApi: () -> Unit,
+    onToggleLock: (Boolean) -> Unit,
     onDuplicate: () -> Unit,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
@@ -752,20 +826,25 @@ private fun BotProfileCard(
     val paidInFreeMode = binding != null && binding.modelId.isNotBlank() && freeGuardActive &&
         !RoleBindingResolver.isFreeEndpoint(settings, binding)
 
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (LocalIsDark.current) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (paidInFreeMode) Color(0xFFFBBF24).copy(alpha = 0.55f) else (if (LocalIsDark.current) SapphirePalette.SpecularRim else rule)),
-        modifier = Modifier.fillMaxWidth(),
+    TesseraSurfaceCard(
+        borderColor = if (paidInFreeMode) TesseraSpatialPalette.WarningAmber.copy(alpha = 0.55f) else null,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.SmartToy,
+                    tone = TesseraTone.BOTS,
+                )
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(bot.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-                        Text(bot.handle, style = Mono.micro, color = SapphirePalette.SapphireAccent)
+                        Text(bot.handle, style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
                         if (bot.readOnly) {
-                            Text("Salt-Okunur", style = Mono.micro, color = Color(0xFF10B981))
+                            Text("Salt-Okunur", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
                         }
                     }
                     Text(
@@ -782,7 +861,13 @@ private fun BotProfileCard(
                         color = dim,
                     )
                 }
-                IconButton(onClick = onDuplicate, modifier = Modifier.size(32.dp)) {
+                TesseraFacetSwitch(
+                    checked = binding?.locked == true,
+                    onCheckedChange = onToggleLock,
+                    activeColor = TesseraSpatialPalette.BotsFg,
+                    contentDescription = "${bot.name} API Kilidi",
+                )
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Kopyala", tint = dim, modifier = Modifier.size(16.dp))
                 }
             }
@@ -924,16 +1009,22 @@ private fun BotEndpointBindingSheet(
         if (bot.readOnly) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF10B981).copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    "🔒 ResearcherBot salt-okunur (readOnly=true) araç yasağı seçilen API'den bağımsız olarak korunur.",
-                    style = Mono.tiny,
-                    color = Color(0xFF10B981),
-                    modifier = Modifier.padding(10.dp),
-                )
+                Row(
+                    Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = TesseraSpatialPalette.SuccessEmerald, modifier = Modifier.size(16.dp))
+                    Text(
+                        "ResearcherBot salt-okunur (readOnly=true) araç yasağı seçilen API'den bağımsız olarak korunur.",
+                        style = Mono.tiny,
+                        color = TesseraSpatialPalette.SuccessEmerald,
+                    )
+                }
             }
         }
 
@@ -957,7 +1048,7 @@ private fun BotEndpointBindingSheet(
                     )
                     Text(
                         if (isPaidChoice) {
-                            "⚠️ Uyarı: Bu bot FREE_ONLY modunda ancak paralı bir API/model seçtiniz. Kilitlerseniz bütçe harcayabilir (global Free-Only açıksa engellenir)."
+                            "Uyarı: Bu bot FREE_ONLY modunda ancak paralı bir API/model seçtiniz. Kilitlerseniz bütçe harcayabilir (global Free-Only açıksa engellenir)."
                         } else {
                             "Ücretsiz Mod aktif: yalnızca OpenRouter :free, NVIDIA NIM ücretsiz katman veya \$0 modeller önerilir."
                         },
@@ -1000,7 +1091,10 @@ private fun BotEndpointBindingSheet(
         }
 
         if (s.keyFor(selectedProvider).isBlank()) {
-            Text("⚠️ ${selectedProvider.label} API anahtarı Ayarlar'da girilmemiş.", style = Mono.tiny, color = coder.warn)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
+                Text("${selectedProvider.label} API anahtarı Ayarlar'da girilmemiş.", style = Mono.tiny, color = coder.warn)
+            }
         }
 
         OutlinedTextField(
@@ -1058,7 +1152,12 @@ private fun BotEndpointBindingSheet(
                 Text("Bu API & Modeli Kilitle", style = MaterialTheme.typography.bodyMedium, color = ink)
                 Text("Kilitliyken yönlendirici veya rol varsayılanı bunu ezemez", style = Mono.tiny, color = dim)
             }
-            Switch(checked = locked, onCheckedChange = { locked = it })
+            TesseraFacetSwitch(
+                checked = locked,
+                onCheckedChange = { locked = it },
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "Bu API & Modeli Kilitle",
+            )
         }
 
         Row(
@@ -1130,19 +1229,14 @@ private fun ParallelSlotsTelemetryStrip(
     } else {
         1f
     }
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("5 Paralel Bot Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     "${activeMissions.count { it.status == BotMissionStatus.RUNNING }}/5 aktif",
                     style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                    color = SapphirePalette.SapphireAccent,
+                    color = TesseraSpatialPalette.BotsFg,
                 )
             }
             Row(
@@ -1161,7 +1255,7 @@ private fun ParallelSlotsTelemetryStrip(
                     val roleBadge = when {
                         slotBot?.readOnly == true || slotBot?.id == ResearcherBotProfile.BOT_ID -> "Araştırma"
                         slotBot?.endpointBinding != null && slotBot.endpointBinding.modelId.isNotBlank() ->
-                            "${slotBot.endpointBinding.provider.label}${if (slotBot.endpointBinding.locked) " 🔒" else ""}"
+                            "${slotBot.endpointBinding.provider.label}${if (slotBot.endpointBinding.locked) " · Kilit" else ""}"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.FREE_ONLY -> "FREE"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.FRONTIER -> "Mimar"
                         slotBot?.workerModelPolicy == WorkerModelPolicy.BALANCED && m != null -> "Qwen 4"

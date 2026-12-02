@@ -36,9 +36,10 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -259,7 +260,12 @@ fun BotEditorSheet(
                 Text("Kilitli Mimara Otomatik Danış", style = MaterialTheme.typography.bodyMedium, color = ink)
                 Text("Tasarım belirsizliği veya üst üste hata eşiğinde", style = Mono.tiny, color = dim)
             }
-            Switch(checked = autoAskArchitect, onCheckedChange = { autoAskArchitect = it })
+            TesseraFacetSwitch(
+                checked = autoAskArchitect,
+                onCheckedChange = { autoAskArchitect = it },
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "Kilitli Mimara Otomatik Danış",
+            )
         }
 
         if (autoAskArchitect) {
@@ -315,7 +321,12 @@ fun BotEditorSheet(
                 Text("Yalnızca Final / Duraklatmada Bildir", style = MaterialTheme.typography.bodyMedium, color = ink)
                 Text("Ara adımlarda sessiz kal", style = Mono.tiny, color = dim)
             }
-            Switch(checked = notifyOnlyFinal, onCheckedChange = { notifyOnlyFinal = it })
+            TesseraFacetSwitch(
+                checked = notifyOnlyFinal,
+                onCheckedChange = { notifyOnlyFinal = it },
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "Yalnızca Final / Duraklatmada Bildir",
+            )
         }
 
         // Persistent Memory Section

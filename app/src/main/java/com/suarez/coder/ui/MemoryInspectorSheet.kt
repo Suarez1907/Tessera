@@ -26,9 +26,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -141,20 +141,15 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                     Text("Hafıza yalnızca ilk kullanıcı turuna eklenir; sistem öneki sabit kalır.",
                         style = MaterialTheme.typography.bodySmall, color = memDim)
                 }
-                Switch(
+                TesseraFacetSwitch(
                     checked = autoInject,
                     onCheckedChange = {
                         autoInject = it
                         settings.autoInjectMemoryOnTurn0 = it
                         version++
                     },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.surface,
-                        checkedTrackColor = memInk,
-                        uncheckedThumbColor = memDim,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surface,
-                        uncheckedBorderColor = memRule,
-                    ),
+                    activeColor = TesseraSpatialPalette.CockpitFg,
+                    contentDescription = "İlk Turda Otomatik Hafıza Enjeksiyonu",
                 )
             }
 

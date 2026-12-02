@@ -18,37 +18,19 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,13 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.suarez.coder.apk.ApkInstaller
 import com.suarez.coder.apk.ApkLinks
@@ -79,12 +56,14 @@ import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.CostDashboard
 import com.suarez.coder.ui.HistoryDrawer
 import com.suarez.coder.ui.LocalIsDark
+import com.suarez.coder.ui.OnDeviceNpuScreen
 import com.suarez.coder.ui.SettingsScreen
-import com.suarez.coder.ui.coder
+import com.suarez.coder.ui.components.TesseraFrostedFloatingDock
 import com.suarez.coder.ui.motion.TesseraMotion
-import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
 import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraSpatialShapes
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -115,6 +94,8 @@ class MainActivity : ComponentActivity() {
                     val isDrawerOpen = drawer.currentValue == DrawerValue.Open || drawer.targetValue == DrawerValue.Open
                     val showDock = !isImeVisible && !isDrawerOpen
 
+                    BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
+
                     // ModalNavigationDrawer wraps the entire Scaffold + floating dock so the dock never leaks underneath.
                     ModalNavigationDrawer(
                         drawerState = drawer,
@@ -140,8 +121,8 @@ class MainActivity : ComponentActivity() {
                         },
                     ) {
                         Scaffold(
-                            containerColor = if (isDarkThemeNow) SapphirePalette.Obsidian else MaterialTheme.colorScheme.background,
-                            contentColor = MaterialTheme.colorScheme.onBackground,
+                            containerColor = if (isDarkThemeNow) SapphirePalette.Obsidian else TesseraSpatialPalette.CanvasGrouped,
+                            contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onBackground,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         ) { innerPadding ->
                             Box(Modifier.fillMaxSize()) {
@@ -156,12 +137,13 @@ class MainActivity : ComponentActivity() {
                                         transitionSpec = { TesseraMotion.tabTransitionSpec },
                                         label = "tesseraRootTab",
                                     ) { tab ->
+                                        // 0=Sohbet, 1=Botlar, 2=Kokpit, 3=NPU, 4=Ayarlar
                                         when (tab) {
                                             0 -> ChatScreen(
                                                 vm = vm,
                                                 onOpenDrawer = { scope.launch { drawer.open() } },
                                                 dockVisible = showDock,
-                                                onOpenSettings = { showSettings = true },
+                                                onOpenSettings = { selectedTab = 4 },
                                             )
                                             1 -> BotsScreen(
                                                 vm = vm,
@@ -169,12 +151,23 @@ class MainActivity : ComponentActivity() {
                                                     vm.openSession(chatId)
                                                     selectedTab = 0
                                                 },
-                                                onOpenSettings = { showSettings = true },
+                                                onOpenSettings = { selectedTab = 4 },
                                             )
-                                            else -> CockpitScreen(
+                                            2 -> CockpitScreen(
                                                 vm = vm,
-                                                onOpenSettings = { showSettings = true },
+                                                onOpenSettings = { selectedTab = 4 },
                                             )
+                                            3 -> OnDeviceNpuScreen(
+                                                vm = vm,
+                                                onOpenSettings = { selectedTab = 4 },
+                                            )
+                                            else -> SettingsScreen(
+                                                vm = vm,
+                                                embeddedInDock = true,
+                                            ) {
+                                                selectedTab = 0
+                                                vm.refreshSettings()
+                                            }
                                         }
                                     }
                                 }
@@ -188,10 +181,15 @@ class MainActivity : ComponentActivity() {
                                         .navigationBarsPadding()
                                         .padding(bottom = 10.dp),
                                 ) {
-                                    TesseraFloatingDock(
+                                    TesseraFrostedFloatingDock(
                                         selectedTab = selectedTab,
                                         isDark = isDarkThemeNow,
                                         onSelect = { selectedTab = it },
+                                        horizontalMargin = 0.dp,
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .clip(TesseraSpatialShapes.DockShape)
+                                            .liquidGlass(blurRadius = 22.dp, enabled = isDarkThemeNow),
                                     )
                                 }
                             }
@@ -239,7 +237,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun isDarkTheme(mode: String): Boolean? = when (mode) {
-        "light" -> false
+        "spatial", "light" -> false
         "system" -> null
         else -> true
     }
@@ -255,96 +253,5 @@ class MainActivity : ComponentActivity() {
             SystemBarStyle.light(transparent, transparent)
         }
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-    }
-}
-
-@Composable
-private fun TesseraFloatingDock(
-    selectedTab: Int,
-    isDark: Boolean,
-    onSelect: (Int) -> Unit,
-) {
-    val haptic = LocalHapticFeedback.current
-    val tabs = listOf(
-        Triple(0, "Sohbet", Icons.Outlined.ChatBubbleOutline),
-        Triple(1, "Botlar", Icons.Outlined.SmartToy),
-        Triple(2, "Kokpit", Icons.Outlined.Hub),
-    )
-    Surface(
-        shape = CircleShape,
-        color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.88f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        shadowElevation = 12.dp,
-        modifier = Modifier
-            .width(236.dp)
-            .clip(CircleShape)
-            .let { if (isDark) it.liquidGlass(blurRadius = 24.dp, refractionPx = 1.1f) else it },
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 5.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEach { (idx, label, icon) ->
-                val selected = selectedTab == idx
-                val tint = if (selected) {
-                    if (isDark) SapphirePalette.TextPrimary else MaterialTheme.colorScheme.primary
-                } else {
-                    coder.muted
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .pressScale(targetScale = 0.94f, hapticOnPress = false)
-                        .let { m ->
-                            if (selected) {
-                                m.clickable {
-                                    // Keep active pill responsive
-                                }
-                            } else {
-                                m.clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(idx)
-                                }
-                            }
-                        },
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) {
-                            if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                        } else {
-                            Color.Transparent
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            Modifier.padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                icon,
-                                contentDescription = label,
-                                tint = if (selected) SapphirePalette.SapphireAccent else tint,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = tint,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

@@ -34,9 +34,9 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -289,12 +289,16 @@ fun ManagerSection(vm: ChatViewModel) {
 @Composable
 private fun ManagerSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = dim)
         }
-        Switch(checked, onChange, colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.surface, checkedTrackColor = ink,
-            uncheckedThumbColor = dim, uncheckedTrackColor = MaterialTheme.colorScheme.surface, uncheckedBorderColor = rule))
+        TesseraFacetSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+            activeColor = TesseraSpatialPalette.PrimaryBlue,
+            contentDescription = title,
+        )
     }
 }
 

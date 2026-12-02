@@ -2640,6 +2640,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         Ledger.aggregate(ledger.readAll() + evo)
     }
 
+    data class DailyFinOpsPoint(
+        val dayLabel: String,
+        val costUsd: Double,
+        val cacheHitRate: Float,
+    )
+
+    suspend fun dailyFinOpsHistory(days: Int = 7): List<DailyFinOpsPoint> = withContext(Dispatchers.IO) {
+        val safeDays = days.coerceIn(1, 30)
+        val entries = ledger.readAll() + evoStore.log().filter { it.costUsd > 0 }.map {
+            LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", settings.evoModel, 0, 0, 0, it.costUsd)
+        }
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val dayLabels = arrayOf("Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt")
+        val buckets = ArrayList<Triple<Long, Long, String>>(safeDays)
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -(safeDays - 1))
+        repeat(safeDays) {
+            val start = cal.timeInMillis
+            val dow = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1
+            val label = dayLabels[dow.coerceIn(0, 6)]
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            val end = cal.timeInMillis
+            buckets += Triple(start, end, label)
+        }
+        buckets.map { (start, end, label) ->
+            val dayEntries = entries.filter { it.at in start until end }
+            val usd = dayEntries.sumOf { it.usd }
+            val calls = dayEntries.filter { it.role != "cache" && it.role != "decision" }
+            val totalInput = calls.sumOf { it.input }
+            val hit = if (totalInput > 0L) (calls.sumOf { it.cached }.toFloat() / totalInput.toFloat()).coerceIn(0f, 1f) else 0f
+            DailyFinOpsPoint(dayLabel = label, costUsd = usd, cacheHitRate = hit)
+        }
+    }
+
     private fun repoNow() = settings.contextRepo.ifBlank { settings.defaultRepo }
 
     /** Loads the logged keys; on first use imports the costs of the existing chats once. */
