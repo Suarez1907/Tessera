@@ -1132,6 +1132,34 @@ class Settings(context: Context) {
         get() = str("embedding_gemma_last_accel", "NONE")
         set(v) = put("embedding_gemma_last_accel", v.trim())
 
+    /** EmbeddingGemma 2 çıktı boyutu: tam kalite 768-dim (varsayılan) veya Matryoshka 256-dim. */
+    var embeddingGemmaTargetDim: Int
+        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(
+            prefs.getInt(
+                "embedding_gemma_target_dim",
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
+            ),
+        )
+        set(v) = prefs.edit().putInt(
+            "embedding_gemma_target_dim",
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(v),
+        ).apply()
+
+    /** İndirilebilir EmbeddingGemma 2 Vision Tower (.onnx) URL'si (APK içine gömülmez). */
+    var embeddingGemmaVisionOnnxUrl: String
+        get() = str(
+            "embedding_gemma_vision_onnx_url",
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL,
+        ).ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL }
+        set(v) = put(
+            "embedding_gemma_vision_onnx_url",
+            v.trim().ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL },
+        )
+
+    var embeddingGemmaVisionTowerEnabled: Boolean
+        get() = bool("embedding_gemma_vision_tower_enabled", true)
+        set(v) = putBool("embedding_gemma_vision_tower_enabled", v)
+
     var mcpServers: String
         get() = str("mcp_servers", "[]")
         set(v) = put("mcp_servers", v)

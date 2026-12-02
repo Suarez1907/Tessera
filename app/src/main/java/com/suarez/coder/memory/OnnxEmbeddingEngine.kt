@@ -75,7 +75,7 @@ class OnnxEmbeddingEngine(
         val totalLatencyMs: Long,
         val textModelBytes: Long,
         val visionModelBytes: Long = 0L,
-        val vectorDim: Int = MATRYOSHKA_DIMS,
+        val vectorDim: Int = DEFAULT_TARGET_DIMS,
         val hardwareCapabilities: Set<ActiveAccelerator> = emptySet(),
         val timestampMs: Long = System.currentTimeMillis(),
         val note: String = "",
@@ -94,6 +94,13 @@ class OnnxEmbeddingEngine(
         val hasMultimodalFeatureInputs: Boolean
             get() = false
         fun embedText(encoded: OnnxTokenizer.EncodedSequence, targetDim: Int, matryoshka: Boolean): FloatArray
+        fun embedWithImageFeatures(
+            imageFeatures: FloatArray,
+            numTokens: Int,
+            featureDim: Int,
+            targetDim: Int,
+            matryoshka: Boolean,
+        ): FloatArray = FloatArray(0)
     }
 
     internal class ManagedInputMap<T : AutoCloseable> : AutoCloseable {
@@ -246,8 +253,9 @@ class OnnxEmbeddingEngine(
     suspend fun embedText(
         modelFile: File,
         text: String,
-        targetDim: Int = MATRYOSHKA_DIMS,
+        targetDim: Int = DEFAULT_TARGET_DIMS,
         role: EmbeddingRole = EmbeddingRole.QUERY,
+        documentTitle: String? = null,
     ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
         if (closed.get() || !modelFile.isFile || modelFile.length() <= 0L) {
             activeAccelerator = ActiveAccelerator.FALLBACK_BM25
@@ -256,7 +264,7 @@ class OnnxEmbeddingEngine(
         }
         val attemptErrors = LinkedHashMap<ActiveAccelerator, String>()
         for (accel in PRIORITY_ORDER) {
-            val vec = runTextInternal(modelFile, accel, text, targetDim, attemptErrors, role)
+            val vec = runTextInternal(modelFile, accel, text, targetDim, attemptErrors, role, documentTitle)
             if (vec != null && vec.isNotEmpty()) {
                 lastError = if (attemptErrors.isEmpty()) null else formatDiagnostics(attemptErrors)
                 return@withContext vec to accel
@@ -264,6 +272,51 @@ class OnnxEmbeddingEngine(
         }
         activeAccelerator = ActiveAccelerator.FALLBACK_BM25
         lastError = formatDiagnostics(attemptErrors).ifBlank { "Tüm ONNX motorları başarısız oldu" }
+        null
+    }
+
+    /** Vision Tower çıktısı (`[numTokens, 512]` yumuşak görsel belirteçleri) metin omurgasından ortak `768-dim` uzaya gömer. */
+    suspend fun embedImageFeaturesThroughBackbone(
+        textModelFile: File,
+        imageFeatures: FloatArray,
+        numTokens: Int,
+        featureDim: Int,
+        targetDim: Int = DEFAULT_TARGET_DIMS,
+    ): Pair<FloatArray, ActiveAccelerator>? = withContext(inferenceDispatcher) {
+        if (closed.get() || !textModelFile.isFile || textModelFile.length() <= 0L || imageFeatures.isEmpty() || numTokens <= 0 || featureDim <= 0) {
+            return@withContext null
+        }
+        val attemptErrors = LinkedHashMap<ActiveAccelerator, String>()
+        for (accel in PRIORITY_ORDER) {
+            val vec = try {
+                val prepared = getOrCreateSession(textModelFile, accel)
+                val raw = prepared.session.embedWithImageFeatures(
+                    imageFeatures = imageFeatures,
+                    numTokens = numTokens,
+                    featureDim = featureDim,
+                    targetDim = targetDim,
+                    matryoshka = true,
+                )
+                if (raw.isEmpty()) {
+                    attemptErrors[accel] = "EmptyImageEmbedding: omurga boş görsel vektör döndürdü"
+                    null
+                } else {
+                    activeAccelerator = accel
+                    raw
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                attemptErrors[accel] = formatThrowable(t)
+                invalidateSessionFor(textModelFile, accel)
+                null
+            }
+            if (vec != null && vec.isNotEmpty()) {
+                lastError = if (attemptErrors.isEmpty()) null else formatDiagnostics(attemptErrors)
+                return@withContext vec to accel
+            }
+        }
+        lastError = formatDiagnostics(attemptErrors).ifBlank { "Multimodal omurga görüntü çıkarımı başarısız oldu" }
         null
     }
 
@@ -283,6 +336,7 @@ class OnnxEmbeddingEngine(
         modelFile: File?,
         queryA: String = DEFAULT_PROBE_QUERY_A,
         queryB: String = DEFAULT_PROBE_QUERY_B,
+        targetDim: Int = DEFAULT_TARGET_DIMS,
     ): BenchmarkResult = withContext(inferenceDispatcher) {
         val hwCaps = runCatching { backendFactory.availableHardwareAccelerators(context) }
             .getOrDefault(emptySet())
@@ -295,6 +349,7 @@ class OnnxEmbeddingEngine(
                 textLatencyMs = null,
                 totalLatencyMs = 1L,
                 textModelBytes = 0L,
+                vectorDim = targetDim,
                 hardwareCapabilities = hwCaps,
                 note = "ONNX modeli (.onnx) seçilmedi/indirilmedi — BM25/VPS yedeği aktif",
             )
@@ -307,9 +362,17 @@ class OnnxEmbeddingEngine(
         var vecB: FloatArray? = null
 
         for (accel in PRIORITY_ORDER) {
-            val a = runTextInternal(modelFile, accel, queryA, MATRYOSHKA_DIMS, attemptErrors, EmbeddingRole.QUERY)
+            val a = runTextInternal(modelFile, accel, queryA, targetDim, attemptErrors, EmbeddingRole.QUERY)
             if (a != null && a.isNotEmpty()) {
-                val b = runTextInternal(modelFile, accel, queryB, MATRYOSHKA_DIMS, attemptErrors, EmbeddingRole.DOCUMENT)
+                val b = runTextInternal(
+                    modelFile = modelFile,
+                    accelerator = accel,
+                    text = queryB,
+                    targetDim = targetDim,
+                    attemptErrors = attemptErrors,
+                    role = EmbeddingRole.DOCUMENT,
+                    documentTitle = if (queryB == DEFAULT_PROBE_QUERY_B) "Http.kt" else null,
+                )
                 if (b != null && b.isNotEmpty()) {
                     vecA = a
                     vecB = b
@@ -351,7 +414,7 @@ class OnnxEmbeddingEngine(
             textLatencyMs = null,
             totalLatencyMs = elapsedMs,
             textModelBytes = modelBytes,
-            vectorDim = MATRYOSHKA_DIMS,
+            vectorDim = targetDim,
             hardwareCapabilities = hwCaps,
             note = "ONNX çıkarımı BM25 yedeğine düştü",
             errorDiagnostics = diagnostics,
@@ -365,6 +428,7 @@ class OnnxEmbeddingEngine(
         targetDim: Int,
         attemptErrors: MutableMap<ActiveAccelerator, String>,
         role: EmbeddingRole = EmbeddingRole.QUERY,
+        documentTitle: String? = null,
     ): FloatArray? {
         return try {
             val tokenizer = resolveTokenizer(modelFile)
@@ -378,7 +442,7 @@ class OnnxEmbeddingEngine(
                 hasMultimodalInputs = prepared.session.hasMultimodalFeatureInputs,
             )
             val preparedText = if (isGemma2) {
-                applyEmbeddingGemma2Prefix(text, role)
+                applyEmbeddingGemma2Prefix(text, role, documentTitle)
             } else {
                 text
             }
@@ -609,6 +673,91 @@ class OnnxEmbeddingEngine(
             }
         }
 
+        override fun embedWithImageFeatures(
+            imageFeatures: FloatArray,
+            numTokens: Int,
+            featureDim: Int,
+            targetDim: Int,
+            matryoshka: Boolean,
+        ): FloatArray {
+            check(!sessionClosed.get()) { "ONNX OrtSession is closed" }
+            if (imageFeatures.isEmpty() || numTokens <= 0 || featureDim <= 0) return FloatArray(0)
+            val needed = numTokens * featureDim
+            val paddedFeatures = if (imageFeatures.size >= needed) {
+                imageFeatures.copyOf(needed)
+            } else {
+                FloatArray(needed).also { dst -> imageFeatures.copyInto(dst) }
+            }
+
+            // EmbeddingGemma 2 görsel sekansı: [BOS, BOI, IMAGE_TOKEN × N, EOI, EOS]
+            val seqLen = numTokens + 4
+            val inputIds = LongArray(seqLen)
+            inputIds[0] = GEMMA2_BOS_TOKEN_ID
+            inputIds[1] = GEMMA2_BOI_TOKEN_ID
+            for (i in 0 until numTokens) inputIds[2 + i] = GEMMA2_IMAGE_TOKEN_ID
+            inputIds[2 + numTokens] = GEMMA2_EOI_TOKEN_ID
+            inputIds[3 + numTokens] = GEMMA2_EOS_TOKEN_ID
+            val attentionMask = LongArray(seqLen) { 1L }
+            val tokenTypeIds = LongArray(seqLen) { 0L }
+            val seqShape = longArrayOf(1L, seqLen.toLong())
+
+            val orderedInputNames = LinkedHashSet<String>(8).apply {
+                addAll(inputInfoMap.keys)
+                addAll(inputNames)
+            }
+
+            return ManagedInputMap<OnnxTensor>().use { inputBag ->
+                for (name in orderedInputNames) {
+                    val info = inputInfoMap[name]?.info as? TensorInfo
+                    val isInt32 = info?.type == OnnxJavaType.INT32
+                    val tensor = when (name) {
+                        "input_ids" -> createLongOrIntTensor(inputIds, seqShape, isInt32)
+                        "attention_mask" -> createLongOrIntTensor(attentionMask, seqShape, isInt32)
+                        "token_type_ids" -> createLongOrIntTensor(tokenTypeIds, seqShape, isInt32)
+                        "position_ids" -> {
+                            val pos = LongArray(seqLen) { it.toLong() }
+                            createLongOrIntTensor(pos, seqShape, isInt32)
+                        }
+                        else -> continue
+                    }
+                    inputBag.put(name, tensor)
+                }
+
+                if ("image_features" in orderedInputNames) {
+                    val info = inputInfoMap["image_features"]?.info as? TensorInfo
+                    val imgShape = if (info?.shape?.size == 3) {
+                        longArrayOf(1L, numTokens.toLong(), featureDim.toLong())
+                    } else {
+                        longArrayOf(numTokens.toLong(), featureDim.toLong())
+                    }
+                    val imgTensor = createFloatOrHalfTensor(paddedFeatures, imgShape, info?.type)
+                    inputBag.put("image_features", imgTensor)
+                }
+
+                for (spec in emptyMultimodalInputs) {
+                    if (spec.name == "image_features") continue
+                    inputBag.put(spec.name, createEmptyMultimodalTensor(spec))
+                }
+
+                session.run(inputBag.map).use { result ->
+                    val tensor = resolvePreferredOutputTensor(result) ?: return@use FloatArray(0)
+                    val info = tensor.info
+                    val outShape = info.shape
+                    val fb = tensor.floatBuffer ?: return@use FloatArray(0)
+                    val rawFloats = FloatArray(fb.remaining())
+                    fb.get(rawFloats)
+
+                    postProcessOutputTensor(
+                        outShape = outShape,
+                        rawFloats = rawFloats,
+                        attentionMask = attentionMask,
+                        targetDim = targetDim,
+                        matryoshka = matryoshka,
+                    )
+                }
+            }
+        }
+
         private fun resolvePreferredOutputTensor(result: OrtSession.Result): OnnxTensor? {
             for (preferredName in PREFERRED_OUTPUT_NAMES) {
                 if (preferredName in outputNames) {
@@ -628,6 +777,22 @@ class OnnxEmbeddingEngine(
                 else ->
                     OnnxTensor.createTensor(env, FloatBuffer.allocate(0), emptyShape)
             }
+        }
+
+        private fun createFloatOrHalfTensor(
+            data: FloatArray,
+            shape: LongArray,
+            type: OnnxJavaType?,
+        ): OnnxTensor = when (type) {
+            OnnxJavaType.FLOAT16 -> {
+                val halfs = ShortArray(data.size) { floatToHalfBits(data[it]) }
+                OnnxTensor.createTensor(env, ShortBuffer.wrap(halfs), shape, OnnxJavaType.FLOAT16)
+            }
+            OnnxJavaType.BFLOAT16 -> {
+                val bfs = ShortArray(data.size) { (java.lang.Float.floatToRawIntBits(data[it]) ushr 16).toShort() }
+                OnnxTensor.createTensor(env, ShortBuffer.wrap(bfs), shape, OnnxJavaType.BFLOAT16)
+            }
+            else -> OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
         }
 
         private fun createLongOrIntTensor(
@@ -651,6 +816,13 @@ class OnnxEmbeddingEngine(
 
     companion object {
         const val MATRYOSHKA_DIMS = 256
+        const val NATIVE_DIMS = 768
+        const val DEFAULT_TARGET_DIMS = NATIVE_DIMS
+        const val GEMMA2_BOS_TOKEN_ID = 2L
+        const val GEMMA2_EOS_TOKEN_ID = 1L
+        const val GEMMA2_BOI_TOKEN_ID = 255999L
+        const val GEMMA2_EOI_TOKEN_ID = 258882L
+        const val GEMMA2_IMAGE_TOKEN_ID = 258880L
         const val DEFAULT_MULTIMODAL_FEATURE_DIM = 512L
         const val DEFAULT_CPU_THREADS = 4
         const val DEFAULT_PROBE_QUERY_A = "5G soket koptu"
@@ -688,6 +860,24 @@ class OnnxEmbeddingEngine(
             ActiveAccelerator.NNAPI,
             ActiveAccelerator.CPU,
         )
+
+        internal fun floatToHalfBits(value: Float): Short {
+            val bits = java.lang.Float.floatToIntBits(value)
+            val sign = (bits ushr 16) and 0x8000
+            var mantissa = bits and 0x007FFFFF
+            val exp = (bits ushr 23) and 0xFF
+            if (exp == 0xFF) {
+                return (sign or 0x7C00 or if (mantissa != 0) 0x0200 else 0).toShort()
+            }
+            val newExp = exp - 127 + 15
+            if (newExp >= 31) return (sign or 0x7C00).toShort()
+            if (newExp <= 0) {
+                if (newExp < -10) return sign.toShort()
+                mantissa = (mantissa or 0x00800000) ushr (1 - newExp)
+                return (sign or ((mantissa + 0x1000) ushr 13)).toShort()
+            }
+            return (sign or (newExp shl 10) or ((mantissa + 0x1000) ushr 13)).toShort()
+        }
 
         internal fun isExtraMultimodalFloatInput(name: String, type: OnnxJavaType?): Boolean {
             if (name in STANDARD_TEXT_INPUT_NAMES) return false
@@ -764,8 +954,8 @@ class OnnxEmbeddingEngine(
                 else -> rawFloats
             }
 
-            val outDim = if (matryoshka || pooled.size >= 768) {
-                minOf(targetDim.coerceAtLeast(1), pooled.size)
+            val outDim = if ((matryoshka || pooled.size >= NATIVE_DIMS) && targetDim in 1 until pooled.size) {
+                targetDim
             } else {
                 pooled.size
             }
@@ -796,12 +986,16 @@ class OnnxEmbeddingEngine(
         fun applyEmbeddingGemma2Prefix(
             text: String,
             role: EmbeddingRole = EmbeddingRole.QUERY,
+            title: String? = null,
         ): String {
             val clean = text.trim()
             if (clean.isEmpty() || hasEmbeddingGemma2Prefix(clean)) return clean
             val prefix = when (role) {
                 EmbeddingRole.QUERY -> GEMMA2_QUERY_PREFIX
-                EmbeddingRole.DOCUMENT -> GEMMA2_DOCUMENT_PREFIX
+                EmbeddingRole.DOCUMENT -> {
+                    val resolvedTitle = title?.trim()?.replace('\n', ' ')?.takeIf { it.isNotBlank() } ?: "none"
+                    "title: $resolvedTitle | text: "
+                }
             }
             return prefix + clean
         }

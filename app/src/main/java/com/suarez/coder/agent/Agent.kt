@@ -255,7 +255,22 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 ),
             )
         }
+    internal var hybridCodeRetriever: com.suarez.coder.context.HybridCodeRetriever? =
+        filesDir?.let { dir ->
+            com.suarez.coder.context.HybridCodeRetriever(
+                indexFile = com.suarez.coder.context.HybridCodeRetriever.defaultFile(dir),
+            )
+        }
+    internal var semanticRouter: com.suarez.coder.decision.OnDeviceSemanticRouter? = null
+    internal var visionEmbedder: com.suarez.coder.memory.OnDeviceVisionEmbedder? = null
+    internal var semanticMemoryHub: com.suarez.coder.memory.SemanticMemoryHub? =
+        filesDir?.let { dir ->
+            com.suarez.coder.memory.SemanticMemoryHub(
+                storeFile = com.suarez.coder.memory.SemanticMemoryHub.defaultFile(dir),
+            )
+        }
     internal var lastCachedDecision: com.suarez.coder.mesh.SemanticDecisionCache.CacheHit? = null
+    private var suppressClarificationForTurn: Boolean = false
     internal val microConsultChannel by lazy {
         com.suarez.coder.mesh.MicroConsultChannel { lockedId, surgicalPrompt ->
             val ref = ModelRef.parse(lockedId) ?: architectRef()
@@ -1371,6 +1386,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runCompletedFiles.clear()
         runFailedDigests.clear()
         lastCachedDecision = null
+        suppressClarificationForTurn = false
         val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
@@ -1458,60 +1474,120 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     null, override.name, false)
                 ui.update()
             } else if (settings.smartRouting && request != null) {
-                // Tier 1: free local rules.
-                val local = LocalRouter.classify(request.text, settings.contextFiles.size,
-                    adaptiveRouting?.invoke()?.localHints.orEmpty().map { it.pattern to it.route })
-                if (local != null) {
-                    route = local.route
-                    history += ChatMessage.RouteInfo("Yerel Kural → ${modeName(local.route)} • $0", "Gerekçe: ${local.reason}",
-                        local.route.name, local.route != Route.COMPLEX_ARCHITECT)
-                } else {
-                    var decisionError: String? = null
-                    if (settings.useDecision1 && decisionProviders().isNotEmpty()) {
-                        val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) }
-                        val d = router.route(request.text, recentContext(history), repo, context.ref, context.hasManualFiles)
-                        if (d.fallbackReason == null) {
-                            history += ChatMessage.UsageRecord(d.decisionModel ?: settings.decisionModel, "decision",
-                                Usage(input = d.inputTokens), actualUsd = d.costUsd)
-                            lastDecisionChain?.skipped?.takeIf { it.isNotEmpty() }?.let { s ->
-                                history += ChatMessage.Notice("↪️ Yedek karar sağlayıcısı kullanıldı", s.joinToString("\n"))
-                            }
-                            route = d.route
-                            lastComplexity = d.complexity
-                            // A vague change request: ask 1-3 cheap questions instead of planning the wrong thing.
-                            if (needsClarification(d, history)) {
-                                history += routeInfo(d)
-                                askClarification(history, ui, request.text, d.clarity!!)
-                                return
-                            }
-                            // Moderate work does not need the most expensive architect or deep thinking (unless ARCHITECT is locked).
-                            val medium = ModelRef.parse(settings.architectModelMedium)
-                            if (!com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.ARCHITECT) &&
-                                d.route == Route.COMPLEX_ARCHITECT && d.complexity != null && d.complexity < mediumThreshold() &&
-                                medium != null && medium.key != (ModelRef.parse(settings.architectModel)?.key)
-                            ) {
-                                architectOverride = medium
-                                architectThinkingOverride = "low"
-                            }
-                            if (d.selected.isNotEmpty() && d.repo != null) {
-                                autoPaths = d.selected.map { it.path }
-                                autoPaths.forEach { tools.readGate.markRead(it) }
-                                auto = context.loadAuto(d.repo, d.ref, autoPaths)
-                            }
-                            history += routeInfo(d)
-                        } else decisionError = d.fallbackReason
+                val previousActiveRoute = history.subList(0, maxOf(requestIndex, 0))
+                    .filterIsInstance<ChatMessage.RouteInfo>()
+                    .lastOrNull()
+                    ?.route
+                    ?.let { runCatching { Route.valueOf(it) }.getOrNull() }
+                val semDecision = runCatching {
+                    semanticRouter?.route(
+                        message = request.text,
+                        hasPreviousActiveTask = recentContext(history) != null,
+                        previousRoute = previousActiveRoute,
+                    )
+                }.getOrNull()
+                if (semDecision?.skipClarification == true) {
+                    suppressClarificationForTurn = true
+                }
+                if (semDecision != null && (semDecision.shortcutAllowed || semDecision.continuePreviousTask)) {
+                    route = semDecision.recommendedRoute
+                    val tag = if (semDecision.continuePreviousTask) {
+                        "Cihaz-İçi NPU (₺0) → Devam Et"
+                    } else {
+                        "Cihaz-İçi NPU (₺0) → ${modeName(semDecision.recommendedRoute)}"
                     }
-                    if (route == null) {
-                        // Tier 2: one-word answer from the cheapest suitable model.
-                        val cheap = cheapRoute(history, request.text, ui)
-                        val why = decisionError?.let { "Decision 1 kullanılamadı: ${it.take(100)}\n" } ?: ""
-                        if (cheap != null) {
-                            route = cheap.first
-                            history += ChatMessage.RouteInfo("${cheap.second.model} → ${modeName(cheap.first)} • ${Pricing.formatUsd(cheap.third)}",
-                                why + "Tek kelimelik sınıflandırma (en fazla 10 çıktı tokenı).", cheap.first.name, cheap.first != Route.COMPLEX_ARCHITECT)
-                        } else {
-                            history += ChatMessage.RouteInfo("Otomatik yönlendirme yapılamadı → manuel seçim: ${manualModeLabel()}",
-                                why.ifBlank { null }, "MANUAL", !settings.architectMode)
+                    history += ChatMessage.RouteInfo(
+                        tag,
+                        "Anlamsal yönlendirme: ${semDecision.reason} (${semDecision.latencyMs}ms)",
+                        semDecision.recommendedRoute.name,
+                        semDecision.recommendedRoute != Route.COMPLEX_ARCHITECT,
+                    )
+                } else {
+                    // Tier 1: free local rules (gri bölge NPU belirsizliğinde kısayolu güvenli bırak).
+                    val npuUncertainGrayZone = semDecision != null && semDecision.inGrayZone && semDecision.topScore > 0.0
+                    val local = if (npuUncertainGrayZone) null else LocalRouter.classify(
+                        request.text,
+                        settings.contextFiles.size,
+                        adaptiveRouting?.invoke()?.localHints.orEmpty().map { it.pattern to it.route },
+                    )
+                    if (local != null) {
+                        route = local.route
+                        history += ChatMessage.RouteInfo(
+                            "Yerel Kural → ${modeName(local.route)} • $0",
+                            "Gerekçe: ${local.reason}",
+                            local.route.name,
+                            local.route != Route.COMPLEX_ARCHITECT,
+                        )
+                    } else {
+                        var decisionError: String? = null
+                        if (settings.useDecision1 && decisionProviders().isNotEmpty()) {
+                            val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) }
+                            val d = router.route(request.text, recentContext(history), repo, context.ref, context.hasManualFiles)
+                            if (d.fallbackReason == null) {
+                                history += ChatMessage.UsageRecord(
+                                    d.decisionModel ?: settings.decisionModel,
+                                    "decision",
+                                    Usage(input = d.inputTokens),
+                                    actualUsd = d.costUsd,
+                                )
+                                lastDecisionChain?.skipped?.takeIf { it.isNotEmpty() }?.let { s ->
+                                    history += ChatMessage.Notice("↪️ Yedek karar sağlayıcısı kullanıldı", s.joinToString("\n"))
+                                }
+                                route = d.route
+                                lastComplexity = d.complexity
+                                // A vague change request: ask 1-3 cheap questions instead of planning the wrong thing.
+                                if (needsClarification(d, history)) {
+                                    history += routeInfo(d)
+                                    askClarification(history, ui, request.text, d.clarity!!)
+                                    return
+                                }
+                                // Moderate work does not need the most expensive architect or deep thinking (unless ARCHITECT is locked).
+                                val medium = ModelRef.parse(settings.architectModelMedium)
+                                if (!com.suarez.coder.llm.RoleBindingResolver.isLocked(settings, com.suarez.coder.data.AgentRole.ARCHITECT) &&
+                                    d.route == Route.COMPLEX_ARCHITECT && d.complexity != null && d.complexity < mediumThreshold() &&
+                                    medium != null && medium.key != (ModelRef.parse(settings.architectModel)?.key)
+                                ) {
+                                    architectOverride = medium
+                                    architectThinkingOverride = "low"
+                                }
+                                if (d.selected.isNotEmpty() && d.repo != null) {
+                                    autoPaths = d.selected.map { it.path }
+                                    autoPaths.forEach { tools.readGate.markRead(it) }
+                                    auto = context.loadAuto(d.repo, d.ref, autoPaths)
+                                }
+                                history += routeInfo(d)
+                            } else decisionError = d.fallbackReason
+                        }
+                        if (route == null) {
+                            if (npuUncertainGrayZone) {
+                                route = Route.COMPLEX_ARCHITECT
+                                history += ChatMessage.RouteInfo(
+                                    "Güvenli Mod → ${modeName(Route.COMPLEX_ARCHITECT)}",
+                                    semDecision?.reason ?: "Anlamsal yönlendirici gri bölge (<0.85) — Kilitli Mimar seçildi.",
+                                    Route.COMPLEX_ARCHITECT.name,
+                                    false,
+                                )
+                            } else {
+                                // Tier 2: one-word answer from the cheapest suitable model.
+                                val cheap = cheapRoute(history, request.text, ui)
+                                val why = decisionError?.let { "Decision 1 kullanılamadı: ${it.take(100)}\n" } ?: ""
+                                if (cheap != null) {
+                                    route = cheap.first
+                                    history += ChatMessage.RouteInfo(
+                                        "${cheap.second.model} → ${modeName(cheap.first)} • ${Pricing.formatUsd(cheap.third)}",
+                                        why + "Tek kelimelik sınıflandırma (en fazla 10 çıktı tokenı).",
+                                        cheap.first.name,
+                                        cheap.first != Route.COMPLEX_ARCHITECT,
+                                    )
+                                } else {
+                                    history += ChatMessage.RouteInfo(
+                                        "Otomatik yönlendirme yapılamadı → manuel seçim: ${manualModeLabel()}",
+                                        why.ifBlank { null },
+                                        "MANUAL",
+                                        !settings.architectMode,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1763,12 +1839,38 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             // A missing tree must not block the task.
         }
         val sources = tools.dependencyGraph.sources().map { com.suarez.coder.context.Turn0ContextPacker.Source(it.key, it.value) }
+        val retriever = hybridCodeRetriever
+        val indexedCodeFiles = sources.map { s ->
+            com.suarez.coder.context.HybridCodeRetriever.CodeFile(s.path, s.text)
+        }
+        if (retriever != null && indexedCodeFiles.isNotEmpty()) {
+            runCatching { retriever.indexFilesIncremental(repo, indexedCodeFiles, pruneMissing = false) }
+        }
         val imageBytesList = if (request.images.isNotEmpty()) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 request.images.mapNotNull { path ->
                     runCatching { java.io.File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
                 }
             }
+        } else emptyList()
+        val visualMatch = if (imageBytesList.isNotEmpty() && visionEmbedder != null && retriever != null) {
+            runCatching {
+                visionEmbedder!!.matchUiFilesForImages(repo, imageBytesList, retriever)
+            }.getOrNull()
+        } else null
+        val hybridCodeMap = if (retriever != null && request.text.isNotBlank()) {
+            runCatching {
+                retriever.retrieveTopCodeMap(
+                    repoKey = repo,
+                    query = request.text,
+                    topK = com.suarez.coder.context.HybridCodeRetriever.DEFAULT_TOP_K,
+                )
+            }.getOrNull()
+        } else null
+        val offlineHubHits = if (semanticMemoryHub != null && request.text.isNotBlank()) {
+            runCatching {
+                semanticMemoryHub!!.searchOffline(request.text, repoKey = repo, topK = 3)
+            }.getOrDefault(emptyList())
         } else emptyList()
         val (memories, crossModalPaths) = if (settings.autoInjectMemoryOnTurn0) {
             memoryStore?.let { store ->
@@ -1784,8 +1886,22 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 )
             } ?: (emptyList<String>() to emptyList<String>())
         } else (emptyList<String>() to emptyList<String>())
-        val effectiveRanked = (crossModalPaths + ranked).distinct()
-        if (sources.isEmpty() && memories.isEmpty()) return false
+        val offlineMemories = offlineHubHits.map { h ->
+            "- [ARŞİV|${h.record.kind.name}] ${h.record.title} — ${h.record.summary.take(150)}"
+        }
+        val combinedMemories = (memories + offlineMemories).distinct()
+            .take(com.suarez.coder.memory.MemoryInjector.MAX_ITEMS)
+        val effectiveRanked = (
+            visualMatch?.matchedFiles?.map { it.path }.orEmpty() +
+                hybridCodeMap?.hits?.map { it.path }.orEmpty() +
+                crossModalPaths +
+                ranked
+            ).distinct()
+        val hybridBlock = hybridCodeMap?.let {
+            com.suarez.coder.context.HybridCodeRetriever.formatStartingMapBlock(it)
+        }.orEmpty()
+        val visualBlock = visualMatch?.hintBlock.orEmpty()
+        if (sources.isEmpty() && combinedMemories.isEmpty() && hybridBlock.isBlank() && visualBlock.isBlank()) return false
         val ruleLines = rules?.lines()?.map { it.removePrefix("-").trim() }?.filter { line ->
             line.isNotBlank() && !line.startsWith("[")
         }.orEmpty()
@@ -1797,19 +1913,25 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 graph = tools.dependencyGraph,
                 ranked = effectiveRanked,
                 rules = ruleLines,
-                memories = memories,
+                memories = combinedMemories,
                 charCap = settings.turn0CharCap,
             ),
         )
-        if (!pack.used) return false
+        val extraHints = listOf(hybridBlock, visualBlock).filter { it.isNotBlank() }.joinToString("\n\n")
+        val finalBlock = when {
+            pack.used && extraHints.isNotBlank() -> "${pack.block.trimEnd()}\n\n$extraHints"
+            pack.used -> pack.block
+            extraHints.isNotBlank() -> "${com.suarez.coder.context.Turn0ContextPacker.HEADER}\n$extraHints"
+            else -> return false
+        }
         val at = (requestIndex + 1 until history.size).lastOrNull { history[it] is ChatMessage.ContextBlock } ?: requestIndex
-        history.add(at + 1, ChatMessage.ContextBlock(pack.block, "TURN-0 BAĞLAM PAKETİ"))
+        history.add(at + 1, ChatMessage.ContextBlock(finalBlock, "TURN-0 BAĞLAM PAKETİ"))
         return true
     }
 
     /** True for a vague change request when the user has not just answered our questions. */
     fun needsClarification(d: RoutingDecision, history: List<ChatMessage>): Boolean {
-        if (!settings.clarifyFirst || isEvolutionSession || d.route == Route.QUESTION_ONLY) return false
+        if (suppressClarificationForTurn || !settings.clarifyFirst || isEvolutionSession || d.route == Route.QUESTION_ONLY) return false
         val clarity = d.clarity ?: return false
         if (clarity >= com.suarez.coder.decision.RouterLogic.CLARITY_MIN) return false
         val lastUser = history.indexOfLast { it is ChatMessage.User }

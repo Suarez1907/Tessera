@@ -141,7 +141,12 @@ fun OnDeviceNpuScreen(
     val s = vm.settings
     val embState by vm.embeddingManager.state.collectAsState()
     val unified = embState.unifiedModel
+    val visionTower = embState.visionTower
+    val intel = remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
+        vm.onDeviceIntelligenceTelemetry()
+    }
     var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
+    var visionUrl by remember(s.embeddingGemmaVisionOnnxUrl) { mutableStateOf(s.embeddingGemmaVisionOnnxUrl) }
     val listState = rememberLazyListState()
 
     val pickEmbeddingModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -352,6 +357,61 @@ fun OnDeviceNpuScreen(
                                 }
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                listOf(
+                                    OnDeviceEmbeddingManager.NATIVE_DIMS to "Tam 768-dim",
+                                    OnDeviceEmbeddingManager.MATRYOSHKA_DIMS to "Hafif 256-dim",
+                                ).forEach { (dimValue, dimLabel) ->
+                                    val selected = embState.targetVectorDim == dimValue
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) TesseraSpatialPalette.AccentAzure else Color.White.copy(alpha = 0.12f),
+                                        border = BorderStroke(
+                                            width = 0.8.dp,
+                                            color = if (selected) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.2f),
+                                        ),
+                                        modifier = Modifier.clickable { vm.setEmbeddingTargetDim(dimValue) },
+                                    ) {
+                                        Text(
+                                            text = dimLabel,
+                                            style = Mono.micro.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                OutlinedButton(
+                                    onClick = { vm.runHybridSearchDiagnostic() },
+                                    enabled = !vm.hybridSearchTesting,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        if (vm.hybridSearchTesting) "Aranıyor..." else "Hibrit Arama Testi",
+                                        style = Mono.micro,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+
+                            Text(
+                                "İndeks: ${intel.indexedFilesCount} dosya / ${intel.indexedChunksCount} parça · Arşiv: ${intel.offlineDecisionCount} karar · ${intel.offlinePrCount} PR · ${intel.offlineRecoveryCount} kurtarma · Vision: ${if (intel.visionTowerReady) "Aktif" else "Pasif"}",
+                                style = Mono.micro,
+                                color = Color.White.copy(alpha = 0.78f),
+                            )
+
+                            if (vm.hybridSearchTestResult.isNotBlank()) {
+                                Text(
+                                    "Hibrit Sonuç: ${vm.hybridSearchTestResult}",
+                                    style = Mono.micro,
+                                    color = Color(0xFFA7F3D0),
+                                )
+                            }
+
                             if (embState.lastErrorDiagnostics.isNotBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -552,6 +612,145 @@ fun OnDeviceNpuScreen(
                                     unified.status == OnDeviceEmbeddingManager.DownloadStatus.READY
                                 ) {
                                     TextButton(onClick = { vm.deleteUnifiedEmbeddingModel() }) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = TesseraSpatialPalette.AlertCoral)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Sil", color = TesseraSpatialPalette.AlertCoral)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. EmbeddingGemma 2 Vision Tower (Görsel → Compose/UI Ortak Uzay)
+                item(key = "npu-vision-tower") {
+                    val vStatusLabel = when (visionTower.status) {
+                        OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED ->
+                            "İndirilmedi (yokken metin-only sürer)"
+                        OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                            val mb = visionTower.downloadedBytes / (1024f * 1024f)
+                            val tot = visionTower.totalBytes / (1024f * 1024f)
+                            if (visionTower.totalBytes > 0L) {
+                                String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", visionTower.progressPercent, mb, tot)
+                            } else {
+                                String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                            }
+                        }
+                        OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
+                        OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
+                            Locale.US,
+                            "Hazır · %s (%.1f MB)",
+                            visionTower.fileName.ifBlank { OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
+                            visionTower.downloadedBytes / (1024f * 1024f),
+                        )
+                        OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
+                            "Hata: ${visionTower.errorMessage ?: "bilinmeyen"}"
+                    }
+
+                    TesseraSurfaceCard {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TesseraDuotoneIcon(
+                                    icon = Icons.Outlined.Speed,
+                                    tone = TesseraTone.COCKPIT,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "EmbeddingGemma 2 Vision Tower",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        vStatusLabel,
+                                        style = Mono.tiny,
+                                        color = if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                                            TesseraSpatialPalette.AlertCoral
+                                        } else {
+                                            coder.muted
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TesseraFacetSwitch(
+                                    checked = visionTower.enabled,
+                                    onCheckedChange = { vm.setVisionTowerEnabled(it) },
+                                    activeColor = TesseraSpatialPalette.CockpitFg,
+                                    contentDescription = "Vision Tower Etkin",
+                                )
+                            }
+
+                            if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                                if (visionTower.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { visionTower.progress },
+                                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
+                                        color = TesseraSpatialPalette.CockpitFg,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
+                                        color = TesseraSpatialPalette.CockpitFg,
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = visionUrl,
+                                onValueChange = {
+                                    visionUrl = it
+                                    s.embeddingGemmaVisionOnnxUrl = it
+                                },
+                                label = { Text("Vision Tower (.onnx) URL") },
+                                singleLine = true,
+                                textStyle = Mono.tiny,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    unfocusedBorderColor = coder.border,
+                                    focusedBorderColor = TesseraSpatialPalette.CockpitFg,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                                    OutlinedButton(onClick = { vm.cancelVisionTowerDownload() }) {
+                                        Text("İptal")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { vm.downloadVisionTower(visionUrl) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = TesseraSpatialPalette.CockpitFg,
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.READY) {
+                                                "Vision Tower Yeniden İndir"
+                                            } else {
+                                                "Vision Tower İndir"
+                                            },
+                                        )
+                                    }
+                                }
+                                if (visionTower.downloadedBytes > 0L ||
+                                    visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.READY
+                                ) {
+                                    TextButton(onClick = { vm.deleteVisionTower() }) {
                                         Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = TesseraSpatialPalette.AlertCoral)
                                         Spacer(Modifier.width(4.dp))
                                         Text("Sil", color = TesseraSpatialPalette.AlertCoral)

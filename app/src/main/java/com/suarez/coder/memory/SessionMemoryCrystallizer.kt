@@ -182,6 +182,18 @@ object MemoryRuntime {
     private var visualRegressionInstance: com.suarez.coder.qa.VisualRegressionMemory? = null
 
     @Volatile
+    private var codeRetrieverInstance: com.suarez.coder.context.HybridCodeRetriever? = null
+
+    @Volatile
+    private var semanticHubInstance: SemanticMemoryHub? = null
+
+    @Volatile
+    private var semanticRouterInstance: com.suarez.coder.decision.OnDeviceSemanticRouter? = null
+
+    @Volatile
+    private var visionEmbedderInstance: OnDeviceVisionEmbedder? = null
+
+    @Volatile
     private var vpsBridgeRef: MultimodalSemanticMemory.VpsMemoryBridge? = null
 
     @Volatile
@@ -224,11 +236,28 @@ object MemoryRuntime {
         val appCtx = (context?.applicationContext ?: context) ?: appContextRef
         val dir = appCtx?.let { OnDeviceEmbeddingManager.defaultDir(it.filesDir) }
             ?: File(System.getProperty("java.io.tmpdir", "."), "embeddinggemma2")
+        val driver = createDriver(appCtx)
         val created = OnDeviceEmbeddingManager(
             modelsDir = dir,
-            runtime = createDriver(appCtx),
+            runtime = driver,
             context = appCtx,
         )
+        val ortVision = OnDeviceVisionEmbedder.OrtVisionBackend(driver, appCtx)
+        val vision = OnDeviceVisionEmbedder(
+            embeddingManager = created,
+            onnxEngine = driver,
+            context = appCtx,
+            backend = ortVision,
+        )
+        visionEmbedderInstance = vision
+        created.attachVisionEmbedder(vision)
+        created.registerVisionResetCallback { ortVision.reset() }
+        created.registerSignatureChangeListener { sig ->
+            runCatching { multimodalInstance?.syncSignature(sig) }
+            runCatching { codeRetrieverInstance?.syncSignature(sig) }
+            runCatching { semanticHubInstance?.syncSignature(sig) }
+            runCatching { semanticRouterInstance?.invalidatePrototypes() }
+        }
         embeddingInstance = created
         return created
     }
@@ -236,6 +265,10 @@ object MemoryRuntime {
     fun installEmbeddingManager(manager: OnDeviceEmbeddingManager): OnDeviceEmbeddingManager {
         embeddingInstance = manager
         multimodalInstance = null
+        codeRetrieverInstance = null
+        semanticHubInstance = null
+        semanticRouterInstance = null
+        visionEmbedderInstance = null
         return manager
     }
 
@@ -249,6 +282,52 @@ object MemoryRuntime {
         )
         multimodalInstance = created
         return created
+    }
+
+    fun codeRetriever(context: android.content.Context? = null): com.suarez.coder.context.HybridCodeRetriever {
+        codeRetrieverInstance?.let { return it }
+        val appCtx = (context?.applicationContext ?: context) ?: appContextRef
+        val file = appCtx?.let { com.suarez.coder.context.HybridCodeRetriever.defaultFile(it.filesDir) }
+        val created = com.suarez.coder.context.HybridCodeRetriever(
+            indexFile = file,
+            embeddingManager = embeddingManager(appCtx),
+        )
+        codeRetrieverInstance = created
+        return created
+    }
+
+    fun semanticMemoryHub(context: android.content.Context? = null): SemanticMemoryHub {
+        semanticHubInstance?.let { return it }
+        val appCtx = (context?.applicationContext ?: context) ?: appContextRef
+        val file = appCtx?.let { SemanticMemoryHub.defaultFile(it.filesDir) }
+        val created = SemanticMemoryHub(
+            storeFile = file,
+            embeddingManager = embeddingManager(appCtx),
+        )
+        semanticHubInstance = created
+        return created
+    }
+
+    fun semanticRouter(context: android.content.Context? = null): com.suarez.coder.decision.OnDeviceSemanticRouter {
+        semanticRouterInstance?.let { return it }
+        val appCtx = (context?.applicationContext ?: context) ?: appContextRef
+        val created = com.suarez.coder.decision.OnDeviceSemanticRouter(
+            embeddingManager = embeddingManager(appCtx),
+        )
+        semanticRouterInstance = created
+        return created
+    }
+
+    fun visionEmbedder(context: android.content.Context? = null): OnDeviceVisionEmbedder {
+        visionEmbedderInstance?.let { return it }
+        val mgr = embeddingManager(context)
+        return visionEmbedderInstance ?: OnDeviceVisionEmbedder(
+            embeddingManager = mgr,
+            context = (context?.applicationContext ?: context) ?: appContextRef,
+        ).also {
+            visionEmbedderInstance = it
+            mgr.attachVisionEmbedder(it)
+        }
     }
 
     fun semanticDecisionCache(context: android.content.Context? = null): com.suarez.coder.mesh.SemanticDecisionCache {

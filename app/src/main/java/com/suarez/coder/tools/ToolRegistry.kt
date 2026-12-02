@@ -687,7 +687,23 @@ class ToolRegistry(private val settings: Settings) {
                 } + staleNote(files.map { it.path }) + notes()
             }
             "github_create_branch" -> github.createBranch(repo(), req("branch"), s("from"))
-            "github_create_pull_request" -> github.createPullRequest(repo(), req("title"), req("head"), s("base"), s("body"))
+            "github_create_pull_request" -> {
+                val rName = repo()
+                val prTitle = req("title")
+                val prHead = req("head")
+                val prBody = s("body")
+                github.createPullRequest(rName, prTitle, prHead, s("base"), prBody).also { out ->
+                    runCatching {
+                        com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub().archivePrSummary(
+                            repoKey = rName,
+                            title = prTitle,
+                            branch = prHead,
+                            summary = (prBody ?: out).take(800),
+                            relatedFiles = emptyList(),
+                        )
+                    }
+                }
+            }
             "github_merge_pull_request" -> {
                 shipGuard.hold(settings.autoShip, settings.visualQa, settings.adversarialCritic)?.let { throw ToolException(it) }
                 if (settings.storeComplianceGate) {

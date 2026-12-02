@@ -1619,7 +1619,12 @@ private fun ExecutionPage(vm: ChatViewModel) {
         )
         val embState by vm.embeddingManager.state.collectAsState()
         val unified = embState.unifiedModel
+        val visionTower = embState.visionTower
+        val intel = remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
+            vm.onDeviceIntelligenceTelemetry()
+        }
         var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
+        var visionUrl by remember(s.embeddingGemmaVisionOnnxUrl) { mutableStateOf(s.embeddingGemmaVisionOnnxUrl) }
         val activeAccel = com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
             embState.activeAccelerator,
         )
@@ -1654,28 +1659,81 @@ private fun ExecutionPage(vm: ChatViewModel) {
                 )
             }
             Text(
-                "$embSizeText · ${embState.vectorDim}-dim",
+                "$embSizeText · ${embState.vectorDim}-dim (Hedef: ${intel.targetDim}-dim)",
                 style = Mono.tiny,
                 color = coder.muted,
             )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            FilterChip(
+                selected = embState.targetVectorDim == com.suarez.coder.memory.OnDeviceEmbeddingManager.NATIVE_DIMS,
+                onClick = { vm.setEmbeddingTargetDim(com.suarez.coder.memory.OnDeviceEmbeddingManager.NATIVE_DIMS) },
+                label = { Text("Tam Kalite 768-dim", style = Mono.tiny) },
+            )
+            FilterChip(
+                selected = embState.targetVectorDim == com.suarez.coder.memory.OnDeviceEmbeddingManager.MATRYOSHKA_DIMS,
+                onClick = { vm.setEmbeddingTargetDim(com.suarez.coder.memory.OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) },
+                label = { Text("Hafif 256-dim", style = Mono.tiny) },
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Model: ${intel.activeModelLabel} · ${embState.vectorDim}-dim",
+                    style = Mono.tiny,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "İndeks: ${intel.indexedFilesCount} dosya / ${intel.indexedChunksCount} parça · Karar Arşivi: ${intel.offlineDecisionCount} karar · ${intel.offlinePrCount} PR · ${intel.offlineRecoveryCount} kurtarma",
+                    style = Mono.tiny,
+                    color = coder.muted,
+                )
+                Text(
+                    "Vision Tower: ${if (intel.visionTowerReady) "Aktif (${intel.visionTowerFileName})" else "Pasif/İndirilmedi"} · Evrim Tekilleştirme: ${intel.deduplicatedProposalsCount} elenen tekrar",
+                    style = Mono.tiny,
+                    color = coder.muted,
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 if (embState.benchmarkSummary.isNotBlank()) "Son Test: ${embState.benchmarkSummary}"
                 else "Öncelik: ONNX NNAPI → CPU (XNNPACK) → BM25/VPS · Süre: $embBenchText",
                 style = Mono.tiny,
                 color = coder.muted,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
-            OutlinedButton(
-                onClick = { vm.benchmarkEmbeddings() },
-                enabled = !embState.isBenchmarking,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
+                OutlinedButton(
+                    onClick = { vm.benchmarkEmbeddings() },
+                    enabled = !embState.isBenchmarking,
+                ) {
+                    Text(if (embState.isBenchmarking) "Test..." else "Canlı Test (ms)")
+                }
+                OutlinedButton(
+                    onClick = { vm.runHybridSearchDiagnostic() },
+                    enabled = !vm.hybridSearchTesting,
+                ) {
+                    Text(if (vm.hybridSearchTesting) "Aranıyor..." else "Hibrit Arama Testi")
+                }
+            }
+            if (vm.hybridSearchTestResult.isNotBlank()) {
+                Text(
+                    vm.hybridSearchTestResult,
+                    style = Mono.tiny,
+                    color = SapphirePalette.SapphireAccent,
+                )
             }
         }
         if (embState.lastErrorDiagnostics.isNotBlank()) {
@@ -1721,6 +1779,18 @@ private fun ExecutionPage(vm: ChatViewModel) {
             onCancel = { vm.cancelUnifiedEmbeddingDownload() },
             onPickLocalFile = { pickEmbeddingModel.launch(arrayOf("*/*")) },
             onDelete = { vm.deleteUnifiedEmbeddingModel() },
+        )
+        EmbeddingGemmaVisionTowerCard(
+            visionState = visionTower,
+            url = visionUrl,
+            onUrlChange = { next ->
+                visionUrl = next
+                s.embeddingGemmaVisionOnnxUrl = next
+            },
+            onToggleEnabled = { vm.setVisionTowerEnabled(it) },
+            onDownload = { vm.downloadVisionTower(visionUrl) },
+            onCancel = { vm.cancelVisionTowerDownload() },
+            onDelete = { vm.deleteVisionTower() },
         )
     }
     Group {
@@ -1904,6 +1974,140 @@ private fun EmbeddingGemmaUnifiedCard(
                 }
                 if (unifiedState.downloadedBytes > 0L ||
                     unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY
+                ) {
+                    TextButton(onClick = onDelete) { Text("Sil") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmbeddingGemmaVisionTowerCard(
+    visionState: com.suarez.coder.memory.OnDeviceEmbeddingManager.VisionTowerState,
+    url: String,
+    onUrlChange: (String) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val downloadedMb = visionState.downloadedBytes / (1024f * 1024f)
+    val totalMb = visionState.totalBytes / (1024f * 1024f)
+    val statusLabel = when (visionState.status) {
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED ->
+            "İndirilmedi (yokken metin-only akış sorunsuz sürer)"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+            val fileTag = visionState.activeFileLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            if (visionState.totalBytes > 0L) {
+                String.format(
+                    java.util.Locale.US,
+                    "%%%d · %.1f MB / %.1f MB%s",
+                    visionState.progressPercent,
+                    downloadedMb,
+                    totalMb,
+                    fileTag,
+                )
+            } else {
+                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
+            }
+        }
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
+            java.util.Locale.US,
+            "Hazır · %s (%.1f MB)",
+            visionState.fileName.ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
+            downloadedMb,
+        )
+        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
+            "Hata: ${visionState.errorMessage ?: "bilinmeyen"}"
+    }
+    val isDark = LocalIsDark.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "EmbeddingGemma 2 Vision Tower (vision_encoder ONNX)",
+                        style = Mono.small,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Görsel → Compose/UI 768-dim ortak uzay · APK içine gömülmez",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
+                TesseraFacetSwitch(
+                    checked = visionState.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    activeColor = TesseraSpatialPalette.NpuFg,
+                    contentDescription = "EmbeddingGemma 2 Vision Tower",
+                )
+            }
+            Text(
+                "Durum: $statusLabel",
+                style = Mono.tiny,
+                color = if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    coder.muted
+                },
+            )
+            if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                if (visionState.totalBytes > 0L) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { visionState.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = url,
+                onValueChange = onUrlChange,
+                label = { Text("Vision Tower (.onnx) URL") },
+                singleLine = true,
+                textStyle = Mono.small,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedBorderColor = coder.border,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
+                    OutlinedButton(onClick = onCancel) { Text("İptal") }
+                } else {
+                    OutlinedButton(onClick = onDownload) {
+                        Text(
+                            if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY) {
+                                "Vision Tower Yeniden İndir"
+                            } else {
+                                "Vision Tower İndir"
+                            },
+                        )
+                    }
+                }
+                if (visionState.downloadedBytes > 0L ||
+                    visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY
                 ) {
                     TextButton(onClick = onDelete) { Text("Sil") }
                 }

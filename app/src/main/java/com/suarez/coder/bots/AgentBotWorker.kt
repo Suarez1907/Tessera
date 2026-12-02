@@ -37,7 +37,8 @@ class AgentBotWorker(
         agent.tools.researchSkillLoader = researchSkillLoader
         agent.tools.researchReportStore = researchReportStore
         val evoBridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
-            com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(java.io.File(context.filesDir, "evolution")),
+            queueFile = com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(java.io.File(context.filesDir, "evolution")),
+            semanticHub = MemoryRuntime.semanticMemoryHub(context),
         )
         agent.tools.researchEvolutionBridge = evoBridge
         agent.context.repoOverride = repo
