@@ -36,9 +36,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -98,8 +99,7 @@ private object Mono2 {
 
 @Composable
 private fun EvoCard(content: @Composable () -> Unit) {
-    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, Mono2.line),
-        modifier = Modifier.fillMaxWidth()) {
+    TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
     }
 }
@@ -109,15 +109,18 @@ private fun CardTitle(text: String) = Text(text, style = MaterialTheme.typograph
 
 @Composable
 private fun MonoSwitch(title: String, subtitle: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) Mono2.strong else Mono2.weak)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Mono2.weak) }
         }
-        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled, colors = SwitchDefaults.colors(
-            checkedThumbColor = MaterialTheme.colorScheme.surface, checkedTrackColor = Mono2.strong,
-            uncheckedThumbColor = Mono2.weak, uncheckedTrackColor = MaterialTheme.colorScheme.surface, uncheckedBorderColor = Mono2.line,
-        ))
+        TesseraFacetSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            activeColor = TesseraSpatialPalette.BotsFg,
+            contentDescription = title,
+        )
     }
 }
 

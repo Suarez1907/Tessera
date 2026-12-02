@@ -486,9 +486,9 @@ class Settings(context: Context) {
             put("prompt_templates", arr.toString())
         }
 
-    /** "oled" (Tessera Obsidian default), "dark", "light" or "system". */
+    /** "spatial" (Tessera Spatial Pastel default), "oled", "dark", "light" or "system". */
     var themeMode: String
-        get() = str("theme_mode", "oled")
+        get() = str("theme_mode", "spatial")
         set(v) = put("theme_mode", v)
 
     /** AGSL Sapphire Studio kalite modu: FULL_120HZ (default), BALANCED_60HZ, POWER_SAVE_0FPS. */

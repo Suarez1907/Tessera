@@ -45,10 +45,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -211,9 +211,12 @@ fun SkillsPage(vm: ChatViewModel) {
                             IconButton(onClick = { editing = s.toMarkdown() to s.name }) { Icon(Icons.Outlined.Edit, "Düzenle", tint = weak) }
                             IconButton(onClick = { deleting = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = weak) }
                         }
-                        Switch(checked = s.enabled, onCheckedChange = { vm.setSkillEnabled(s.name, it) }, colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.surface, checkedTrackColor = strong,
-                            uncheckedThumbColor = weak, uncheckedTrackColor = MaterialTheme.colorScheme.surface, uncheckedBorderColor = line))
+                        TesseraFacetSwitch(
+                            checked = s.enabled,
+                            onCheckedChange = { vm.setSkillEnabled(s.name, it) },
+                            activeColor = TesseraSpatialPalette.NpuFg,
+                            contentDescription = s.name,
+                        )
                     }
                 }
             }

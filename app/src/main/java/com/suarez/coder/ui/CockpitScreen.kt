@@ -1,6 +1,7 @@
 package com.suarez.coder.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,10 +18,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.FilledTonalButton
@@ -40,32 +46,51 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.cost.CostBreakdown
+import com.suarez.coder.cost.FinOpsReport
+import com.suarez.coder.cost.Pricing
 import com.suarez.coder.cost.ProviderBalanceClient
 import com.suarez.coder.execution.HotSandboxBackend
 import com.suarez.coder.llm.CredentialPoolManager
+import com.suarez.coder.ui.components.TesseraCircularProgressRing
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraScreenHeader
+import com.suarez.coder.ui.components.TesseraSegmentedControl
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
-import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
-import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
 import com.suarez.coder.ui.shader.conicAura
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.ui.theme.TesseraTypographyTokens
+import java.util.Locale
 
 /**
- * Tessera Apple TV Hero Kokpit: ferah tipografik metrikler, FlowRow chip/aksiyonlar (sıfır kesilme)
- * ve 0 aktif iş durumunda kesin IDLE (0 FPS) kilidi.
+ * 3. Ekran: Kokpit & FinOps.
+ *
+ * - Üstte 2'li Segmented Control (`Kredi Havuzu` / `Maliyet & CI`)
+ * - Dairesel KV-Cache ve Bütçe halkaları + Canvas 7 günlük maliyet/önbellek alan grafiği
+ * - Canlı VPS & LSP Kokpiti (`TesseraFacetSwitch`), API Bakiyeleri, Harness v5, AGSL ve Öz-Gelişim Hızı
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -75,13 +100,17 @@ fun CockpitScreen(
 ) {
     val isDark = LocalIsDark.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
+    val scrollState = rememberScrollState()
     @Suppress("UNUSED_VARIABLE") val version = vm.settingsVersion
 
+    var activeSegment by remember { mutableStateOf("POOL") }
     var loadingTelemetry by remember { mutableStateOf(false) }
     var actionStatus by remember { mutableStateOf("") }
     var balances by remember { mutableStateOf(vm.providerBalances) }
     var balLoading by remember { mutableStateOf(false) }
+    var costData by remember { mutableStateOf<CostBreakdown?>(null) }
+    var finOps by remember { mutableStateOf<FinOpsReport.Summary?>(null) }
+    var dailyHistory by remember { mutableStateOf<List<ChatViewModel.DailyFinOpsPoint>>(emptyList()) }
 
     val telemetryState = rememberShaderTelemetryState(vm.settings)
     LaunchedEffect(vm.settingsVersion) {
@@ -111,74 +140,79 @@ fun CockpitScreen(
         }
         vm.loadHarnessTelemetry()
         vm.loadEvolutionVelocity()
+        costData = vm.costBreakdown()
+        finOps = vm.finOpsSummary()
+        dailyHistory = vm.dailyFinOpsHistory(7)
     }
 
     val scrollOffset by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex * 0.14f + (listState.firstVisibleItemScrollOffset / 1800f)
-        }
+        derivedStateOf { scrollState.value / 1800f }
     }
 
     Box(
         Modifier
             .fillMaxSize()
-            .then(
-                if (isDark) Modifier.obsidianNebula(telemetryState, scrollOffset = scrollOffset, aura = activeAura)
-                else Modifier.background(MaterialTheme.colorScheme.background),
-            ),
+            .tesseraSpatialCanvas(isDark, telemetryState, scrollOffset = scrollOffset, aura = activeAura),
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            // Frameless Editorial Header
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Kokpit",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+            TesseraScreenHeader(
+                title = "Kokpit",
+                subtitle = "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fps.toInt()} FPS · ${telemetryState.phase}",
+                vm = vm,
+                telemetry = telemetryState,
+                leading = {
+                    TesseraDuotoneIcon(
+                        icon = Icons.Outlined.Hub,
+                        tone = TesseraTone.COCKPIT,
                     )
-                    Text(
-                        "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fps.toInt()} FPS · ${telemetryState.phase}",
-                        style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                        color = coder.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        loadingTelemetry = true
-                        balLoading = true
-                        vm.fetchSandboxTelemetry { loadingTelemetry = false }
-                        vm.fetchProviderBalances(forceRefresh = true) { list -> balances = list; balLoading = false }
-                        vm.loadHarnessTelemetry()
-                        vm.loadEvolutionVelocity()
-                    },
-                    modifier = Modifier.pressScale(hapticOnPress = false),
-                ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Yenile", tint = SapphirePalette.SapphireAccent)
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.pressScale(hapticOnPress = false),
-                ) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = coder.muted)
-                }
-            }
+                },
+                trailing = {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            loadingTelemetry = true
+                            balLoading = true
+                            vm.fetchSandboxTelemetry { loadingTelemetry = false }
+                            vm.fetchProviderBalances(forceRefresh = true) { list -> balances = list; balLoading = false }
+                            vm.loadHarnessTelemetry()
+                            vm.loadEvolutionVelocity()
+                        },
+                        modifier = Modifier.pressScale(hapticOnPress = false),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Yenile", tint = TesseraSpatialPalette.CockpitFg)
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.pressScale(hapticOnPress = false),
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = coder.muted)
+                    }
+                },
+            )
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 108.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(key = "cockpit-vps-lsp") {
+                TesseraSegmentedControl(
+                    options = listOf(
+                        "POOL" to "Kredi Havuzu",
+                        "COST_CI" to "Maliyet & CI",
+                    ),
+                    selectedKey = activeSegment,
+                    onSelect = { activeSegment = it },
+                    accentColor = TesseraSpatialPalette.CockpitFg,
+                )
+
+                FinOpsRingsRow(
+                    vm = vm,
+                    costData = costData,
+                )
+
+                if (activeSegment == "POOL") {
                     SapphireVpsCockpitCard(
                         vm = vm,
                         telemetry = vps,
@@ -201,9 +235,7 @@ fun CockpitScreen(
                             vm.triggerAutofixNow { actionStatus = it }
                         },
                     )
-                }
 
-                item(key = "cockpit-balances") {
                     SapphireBalanceBadgesCard(
                         vm = vm,
                         balances = balances,
@@ -216,103 +248,413 @@ fun CockpitScreen(
                             }
                         },
                     )
-                }
 
-                item(key = "cockpit-harness-mesh") {
-                    val mesh = vm.harnessTelemetry
-                    Surface(
-                        shape = SapphireShapes.CardShape,
-                        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Harness v5 — Atomik Mesh Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            val totalRuns = mesh?.totalRuns ?: 0
-                            val greenPct = mesh?.firstPassGreenPercent ?: 0
-                            val avgUsd = mesh?.avgCostUsd ?: 0.0
-                            val mcSaves = mesh?.microConsultSaves ?: 0
-                            val breakers = mesh?.circuitBreaks ?: 0
-                            Text(
-                                "Toplam Görev: $totalRuns · İlk Seferde Yeşil: %$greenPct · Ort. Maliyet: $${"%.4f".format(avgUsd)}",
-                                style = SapphireType.numericStyle.copy(fontSize = 11.5.sp),
-                                color = SapphirePalette.SapphireAccent,
-                            )
-                            Text(
-                                "MicroConsult Kurtarma: $mcSaves · Maliyet Sigortası: $breakers · Sembol İndeksi: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
-                                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                                color = coder.muted,
-                            )
-                        }
-                    }
-                }
+                    FinOpsSevenDayAreaChartCard(
+                        points = dailyHistory,
+                    )
 
-                item(key = "cockpit-agsl") {
-                    Surface(
-                        shape = SapphireShapes.CardShape,
-                        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("AGSL Sapphire Studio Motoru", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                "Mod: ${telemetryState.qualityMode.label} · Saat: ${if (telemetryState.clockRunning) "Aktif" else "0 FPS Kilitli"} · İndeks: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
-                                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
-                                color = coder.muted,
-                            )
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AgslQualityMode.entries.forEach { mode ->
-                                    val selected = telemetryState.qualityMode == mode
-                                    val accent = if (selected) SapphirePalette.SapphireAccent else coder.muted
-                                    Surface(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            vm.settings.agslQualityMode = mode
-                                            telemetryState.qualityMode = mode
-                                            vm.refreshSettings()
-                                        },
-                                        shape = CircleShape,
-                                        color = if (selected) accent.copy(alpha = 0.16f) else (if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant),
-                                        modifier = Modifier.pressScale(hapticOnPress = false),
-                                    ) {
-                                        Text(
-                                            when (mode) {
-                                                AgslQualityMode.FULL_120HZ -> "Tam 120Hz"
-                                                AgslQualityMode.BALANCED_60HZ -> "Dengeli 60Hz"
-                                                AgslQualityMode.POWER_SAVE_0FPS -> "Pil Tasarrufu 0 FPS"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = accent,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    HarnessMeshTelemetryCard(vm)
 
-                item(key = "cockpit-evolution-velocity") {
+                    AgslEngineControlCard(vm, telemetryState)
+
                     EvolutionVelocityCard(
                         snapshot = vm.evolutionVelocity,
                         onRunBenchmark = { vm.benchmarkEmbeddings() },
                     )
+                } else {
+                    FinOpsSevenDayAreaChartCard(
+                        points = dailyHistory,
+                    )
+
+                    finOps?.let { summary ->
+                        FinOpsSavingsCard(summary)
+                    }
+
+                    costData?.let { d ->
+                        CostBreakdownSummaryCard(d, vm.settings.usdTry)
+                    }
+
+                    HarnessMeshTelemetryCard(vm)
+
+                    SapphireVpsCockpitCard(
+                        vm = vm,
+                        telemetry = vps,
+                        loadingTelemetry = loadingTelemetry,
+                        statusLine = actionStatus,
+                    )
                 }
 
-                item(key = "cockpit-bottom-spacer") {
-                    Spacer(Modifier.navigationBarsPadding().height(12.dp))
+                Spacer(Modifier.navigationBarsPadding().height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FinOpsRingsRow(
+    vm: ChatViewModel,
+    costData: CostBreakdown?,
+) {
+    val isDark = LocalIsDark.current
+    val cacheHitRate = (costData?.cacheHitRate ?: 0.0).toFloat().coerceIn(0f, 1f)
+    val cacheHitPct = (cacheHitRate * 100f).toInt().coerceIn(0, 100)
+    val monthUsd = costData?.monthUsd ?: 0.0
+    val budgetUsd = vm.settings.budgetUsd.coerceAtLeast(0.01)
+    val budgetFrac = (monthUsd / budgetUsd).toFloat().coerceIn(0f, 1f)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        TesseraSurfaceCard(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraCircularProgressRing(
+                    progress = cacheHitRate,
+                    progressColor = TesseraSpatialPalette.SuccessEmerald,
+                    trackColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.BotsBg,
+                    centerLabel = "%$cacheHitPct",
+                    size = 46.dp,
+                    strokeWidth = 4.5.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "KV-Cache İsabeti",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Giriş önbellek oranı",
+                        style = Mono.micro,
+                        color = coder.muted,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        TesseraSurfaceCard(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraCircularProgressRing(
+                    progress = budgetFrac,
+                    progressColor = if (budgetFrac > 0.85f) TesseraSpatialPalette.AlertCoral else TesseraSpatialPalette.CockpitFg,
+                    trackColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CockpitBg,
+                    centerLabel = "%${(budgetFrac * 100).toInt()}",
+                    size = 46.dp,
+                    strokeWidth = 4.5.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Aylık Bütçe",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "${Pricing.formatUsd(monthUsd)} / ${Pricing.formatUsd(budgetUsd)}",
+                        style = Mono.micro,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
     }
 }
 
-/** Apple TV Hero Kokpit Kartı: yumuşak AGSL ışık + canlı VPS gecikmesi + büyük 3 metrik + FlowRow chip/butonlar. */
+/**
+ * Jetpack Compose `Canvas` ile çizilen 7 günlük maliyet ve KV-Cache önbellek alan grafiği.
+ */
+@Composable
+fun FinOpsSevenDayAreaChartCard(
+    points: List<ChatViewModel.DailyFinOpsPoint>,
+    modifier: Modifier = Modifier,
+) {
+    val safePoints = if (points.isNotEmpty()) {
+        points
+    } else {
+        listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz").map {
+            ChatViewModel.DailyFinOpsPoint(it, 0.0, 0f)
+        }
+    }
+    val total7dUsd = safePoints.sumOf { it.costUsd }
+    val avgCachePct = ((safePoints.map { it.cacheHitRate }.average()) * 100.0).toInt().coerceIn(0, 100)
+    val maxUsd = safePoints.maxOfOrNull { it.costUsd }?.takeIf { it > 0.0 } ?: 1.0
+
+    TesseraSurfaceCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Analytics,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "7 Günlük Maliyet & Önbellek",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Toplam ${Pricing.formatUsd(total7dUsd)} · Ort. KV-Cache %$avgCachePct",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
+            }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(116.dp),
+            ) {
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val topPad = 10.dp.toPx()
+                val bottomPad = 10.dp.toPx()
+                val plotH = (h - topPad - bottomPad).coerceAtLeast(1f)
+                val gridColor = Color(0xFF94A3B8).copy(alpha = 0.22f)
+
+                for (g in 0..2) {
+                    val gy = topPad + plotH * (g / 2f)
+                    drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                }
+
+                val count = safePoints.size.coerceAtLeast(2)
+                val stepX = w / (count - 1).toFloat()
+
+                val costPoints = safePoints.mapIndexed { idx, p ->
+                    val norm = (p.costUsd / maxUsd).toFloat().coerceIn(0f, 1f)
+                    Offset(idx * stepX, topPad + plotH * (1f - norm))
+                }
+                val cachePoints = safePoints.mapIndexed { idx, p ->
+                    val norm = p.cacheHitRate.coerceIn(0f, 1f)
+                    Offset(idx * stepX, topPad + plotH * (1f - norm))
+                }
+
+                // Maliyet alan dolgusu + çizgisi
+                val areaPath = Path().apply {
+                    moveTo(costPoints.first().x, h - bottomPad)
+                    costPoints.forEach { pt -> lineTo(pt.x, pt.y) }
+                    lineTo(costPoints.last().x, h - bottomPad)
+                    close()
+                }
+                drawPath(
+                    path = areaPath,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.26f),
+                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.02f),
+                        ),
+                    ),
+                )
+                val costStroke = Path().apply {
+                    moveTo(costPoints.first().x, costPoints.first().y)
+                    for (i in 1 until costPoints.size) {
+                        val prev = costPoints[i - 1]
+                        val cur = costPoints[i]
+                        val midX = (prev.x + cur.x) * 0.5f
+                        cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                    }
+                }
+                drawPath(
+                    path = costStroke,
+                    color = TesseraSpatialPalette.PrimaryBlue,
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+
+                // KV-Cache eğrisi
+                val cacheStroke = Path().apply {
+                    moveTo(cachePoints.first().x, cachePoints.first().y)
+                    for (i in 1 until cachePoints.size) {
+                        val prev = cachePoints[i - 1]
+                        val cur = cachePoints[i]
+                        val midX = (prev.x + cur.x) * 0.5f
+                        cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                    }
+                }
+                drawPath(
+                    path = cacheStroke,
+                    color = TesseraSpatialPalette.SuccessEmerald,
+                    style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+
+                costPoints.forEach { pt ->
+                    drawCircle(color = TesseraSpatialPalette.PrimaryBlue, radius = 3.dp.toPx(), center = pt)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                safePoints.forEach { p ->
+                    Text(
+                        text = p.dayLabel,
+                        style = Mono.micro,
+                        color = coder.muted,
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(TesseraSpatialPalette.PrimaryBlue))
+                    Text("Maliyet ($)", style = Mono.micro, color = coder.muted)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(TesseraSpatialPalette.SuccessEmerald))
+                    Text("KV-Cache (%)", style = Mono.micro, color = coder.muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CostBreakdownSummaryCard(
+    data: CostBreakdown,
+    usdTry: Double,
+) {
+    TesseraSurfaceCard {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Harcama Dağılımı", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    "${Pricing.formatUsd(data.totalUsd)} (${Pricing.formatTry(data.totalUsd * usdTry)})",
+                    style = Mono.small.copy(fontWeight = FontWeight.SemiBold),
+                    color = coder.cost,
+                )
+            }
+            if (data.byRole.isEmpty()) {
+                Text("Henüz kaydedilmiş maliyet yok.", style = Mono.tiny, color = coder.muted)
+            } else {
+                val maxVal = data.byRole.maxOfOrNull { it.second }?.takeIf { it > 0.0 } ?: 1.0
+                data.byRole.take(5).forEach { (role, usd) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(role, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(Pricing.formatUsd(usd), style = Mono.tiny, color = coder.cost)
+                        }
+                        Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(coder.border)) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth((usd / maxVal).toFloat().coerceIn(0.03f, 1f))
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(TesseraSpatialPalette.PrimaryBlue),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HarnessMeshTelemetryCard(vm: ChatViewModel) {
+    val mesh = vm.harnessTelemetry
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Harness v5 — Atomik Mesh Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            val totalRuns = mesh?.totalRuns ?: 0
+            val greenPct = mesh?.firstPassGreenPercent ?: 0
+            val avgUsd = mesh?.avgCostUsd ?: 0.0
+            val mcSaves = mesh?.microConsultSaves ?: 0
+            val breakers = mesh?.circuitBreaks ?: 0
+            Text(
+                "Toplam Görev: $totalRuns · İlk Seferde Yeşil: %$greenPct · Ort. Maliyet: $${"%.4f".format(avgUsd)}",
+                style = SapphireType.numericStyle.copy(fontSize = 11.5.sp),
+                color = TesseraSpatialPalette.PrimaryBlue,
+            )
+            Text(
+                "MicroConsult Kurtarma: $mcSaves · Maliyet Sigortası: $breakers · Sembol İndeksi: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
+                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                color = coder.muted,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AgslEngineControlCard(
+    vm: ChatViewModel,
+    telemetryState: com.suarez.coder.ui.shader.ShaderTelemetryState,
+) {
+    val isDark = LocalIsDark.current
+    val haptic = LocalHapticFeedback.current
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("AGSL Sapphire Studio Motoru", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "Mod: ${telemetryState.qualityMode.label} · Saat: ${if (telemetryState.clockRunning) "Aktif" else "0 FPS Kilitli"} · İndeks: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
+                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                color = coder.muted,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AgslQualityMode.entries.forEach { mode ->
+                    val selected = telemetryState.qualityMode == mode
+                    val accent = if (selected) TesseraSpatialPalette.PrimaryBlue else coder.muted
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            vm.settings.agslQualityMode = mode
+                            telemetryState.qualityMode = mode
+                            vm.refreshSettings()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) TesseraTone.CHAT.containerColor(isDark) else (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface),
+                        modifier = Modifier.pressScale(hapticOnPress = false),
+                    ) {
+                        Text(
+                            when (mode) {
+                                AgslQualityMode.FULL_120HZ -> "Tam 120Hz"
+                                AgslQualityMode.BALANCED_60HZ -> "Dengeli 60Hz"
+                                AgslQualityMode.POWER_SAVE_0FPS -> "Pil Tasarrufu 0 FPS"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Canlı VPS & LSP Kokpiti kartı: 22dp köşeler, pastel duotone ikon, TesseraFacetSwitch, 3 büyük metrik. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SapphireVpsCockpitCard(
@@ -331,82 +673,63 @@ fun SapphireVpsCockpitCard(
     val indexedFiles = vm.agent.tools.dependencyGraph.sources().size
     val pillColor = when {
         loadingTelemetry -> coder.cacheMid
-        ok -> SapphirePalette.EmeraldLive
+        ok -> TesseraSpatialPalette.SuccessEmerald
         else -> coder.muted
     }
+    var sandboxEnabled by remember(vm.settings.executionBackend, vm.settingsVersion) {
+        mutableStateOf(vm.settings.executionBackend == "sandbox")
+    }
 
-    Surface(
-        shape = SapphireShapes.LargeShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
+    TesseraSurfaceCard(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(SapphireShapes.LargeShape)
-            .let { if (isDark) it.liquidGlass(blurRadius = 20.dp, refractionPx = 1.0f) else it }
+            .clip(com.suarez.coder.ui.theme.TesseraSpatialShapes.CardShape)
             .let {
-                // Only run aura animation when jobs are actually active (0 jobs -> 0 FPS IDLE)
                 if (activeJobs > 0 && vm.settings.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
-                    it.conicAura(state = AuraState.BOTS_ACTIVE, cornerRadius = SapphireShapes.LargeCorner, borderWidth = 1.1.dp)
+                    it.conicAura(state = AuraState.BOTS_ACTIVE, cornerRadius = 22.dp, borderWidth = 1.1.dp)
                 } else it
             },
     ) {
         Column(
-            Modifier
-                .then(
-                    if (isDark) {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    SapphirePalette.SapphireAccent.copy(alpha = 0.08f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        )
-                    } else Modifier,
-                )
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.CloudQueue,
+                    tone = TesseraTone.VPS,
+                    boxSize = 34.dp,
+                    iconSize = 18.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Canlı VPS & LSP Kokpiti", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        "Sıcak sandbox LSP daemonları ve repo indeksi",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = coder.muted,
-                        maxLines = 2,
+                        when {
+                            loadingTelemetry -> "Ölçülüyor…"
+                            ok -> "VPS Çevrimiçi · ${telemetry?.elapsedMs ?: 0}ms"
+                            else -> "Sıcak sandbox LSP daemonları"
+                        },
+                        style = Mono.tiny,
+                        color = pillColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.size(8.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = pillColor.copy(alpha = 0.14f),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(pillColor))
-                        Text(
-                            when {
-                                loadingTelemetry -> "Ölçülüyor"
-                                ok -> "VPS Çevrimiçi · ${telemetry?.elapsedMs ?: 0}ms"
-                                else -> "Beklemede"
-                            },
-                            style = SapphireType.numericStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = pillColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                TesseraFacetSwitch(
+                    checked = sandboxEnabled,
+                    onCheckedChange = { enabled ->
+                        sandboxEnabled = enabled
+                        vm.settings.executionBackend = if (enabled) "sandbox" else "github"
+                        vm.refreshSettings()
+                    },
+                    activeColor = TesseraSpatialPalette.VpsFg,
+                    contentDescription = "Sıcak VPS Sandbox",
+                )
             }
 
-            // 3 Large Typographic Hero Metrics (frameless, zero nested boxes)
             val t = telemetry
             Row(
                 Modifier.fillMaxWidth(),
@@ -415,7 +738,7 @@ fun SapphireVpsCockpitCard(
                 HeroMetricColumn(
                     value = "${t?.activeJobs ?: 0}",
                     label = "Aktif İş",
-                    accent = if ((t?.activeJobs ?: 0) > 0) SapphirePalette.SapphireAccent else MaterialTheme.colorScheme.onSurface,
+                    accent = if ((t?.activeJobs ?: 0) > 0) TesseraSpatialPalette.PrimaryBlue else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 HeroMetricColumn(
@@ -434,18 +757,20 @@ fun SapphireVpsCockpitCard(
 
             val lspList = t?.lspActive.orEmpty()
             Text(
-                if (lspList.isEmpty()) "Aktif LSP daemon: henüz yok (lsp_query kullanılınca otomatik başlar)"
+                if (lspList.isEmpty()) "Aktif LSP daemon: henüz yok (lsp_query ile otomatik başlar)"
                 else "Aktif LSP daemonlar: ${lspList.joinToString(", ")}",
                 style = MaterialTheme.typography.bodySmall,
                 color = coder.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
 
             val badges = (t?.features?.takeIf { it.isNotEmpty() }
-                ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files", "fetch_md"))
+                ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 badges.forEach { feat ->
                     val label = when (feat) {
@@ -456,18 +781,17 @@ fun SapphireVpsCockpitCard(
                         "mcp_stdio" -> "MCP"
                         "ssd_files" -> "SSD Dosya"
                         "autofix" -> "Otonom PR"
-                        "fetch_md" -> "fetch_md"
                         else -> feat
                     }
                     Surface(
-                        shape = CircleShape,
-                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        color = TesseraTone.VPS.containerColor(isDark),
                     ) {
                         Text(
                             label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = SapphirePalette.SapphireGlow.let { if (isDark) it else MaterialTheme.colorScheme.primary },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            color = TesseraSpatialPalette.VpsFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -477,7 +801,7 @@ fun SapphireVpsCockpitCard(
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     onMeasureTelemetry?.let { act ->
                         FilledTonalButton(
@@ -485,9 +809,9 @@ fun SapphireVpsCockpitCard(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 act()
                             },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Test & Telemetri", style = MaterialTheme.typography.labelLarge) }
+                        ) { Text("Test & Telemetri", style = MaterialTheme.typography.labelMedium) }
                     }
                     onWarmRepo?.let { act ->
                         FilledTonalButton(
@@ -495,9 +819,9 @@ fun SapphireVpsCockpitCard(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 act()
                             },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Repoyu Isıt", style = MaterialTheme.typography.labelLarge) }
+                        ) { Text("Repoyu Isıt", style = MaterialTheme.typography.labelMedium) }
                     }
                     onTriggerAutofix?.let { act ->
                         FilledTonalButton(
@@ -505,15 +829,15 @@ fun SapphireVpsCockpitCard(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 act()
                             },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Otonom Teşhis", style = MaterialTheme.typography.labelLarge) }
+                        ) { Text("Otonom Teşhis", style = MaterialTheme.typography.labelMedium) }
                     }
                 }
             }
 
             if (statusLine.isNotBlank()) {
-                Text(statusLine, style = MaterialTheme.typography.bodySmall, color = SapphirePalette.SapphireGlow)
+                Text(statusLine, style = MaterialTheme.typography.bodySmall, color = TesseraSpatialPalette.VpsFg)
             }
         }
     }
@@ -553,22 +877,28 @@ fun SapphireBalanceBadgesCard(
     onRefresh: () -> Unit,
 ) {
     val s = vm.settings
-    val isDark = LocalIsDark.current
     val haptic = LocalHapticFeedback.current
     val hasLow = balances.any { it.lowBalance }
 
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (hasLow) Color(0xFFFB7185).copy(alpha = 0.45f) else (if (isDark) SapphirePalette.SpecularRim else coder.border)),
-        modifier = Modifier.fillMaxWidth(),
+    TesseraSurfaceCard(
+        borderColor = if (hasLow) TesseraSpatialPalette.AlertCoral.copy(alpha = 0.45f) else null,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Canlı API Bakiyeleri & Anahtar Havuzu", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti (5 dk önbellek).",
+                        "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti.",
                         style = MaterialTheme.typography.bodySmall,
                         color = coder.muted,
                         maxLines = 2,
@@ -580,13 +910,13 @@ fun SapphireBalanceBadgesCard(
                         onRefresh()
                     },
                     modifier = Modifier.pressScale(hapticOnPress = false),
-                ) { Text(if (balLoading) "…" else "Yenile", style = MaterialTheme.typography.labelLarge, color = SapphirePalette.SapphireAccent) }
+                ) { Text(if (balLoading) "…" else "Yenile", style = MaterialTheme.typography.labelLarge, color = TesseraSpatialPalette.CockpitFg) }
             }
             balances.forEach { b ->
                 val poolCount = CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size
                 val badge = when {
-                    b.lowBalance -> Color(0xFFFB7185)
-                    b.live -> SapphirePalette.EmeraldLive
+                    b.lowBalance -> TesseraSpatialPalette.AlertCoral
+                    b.live -> TesseraSpatialPalette.SuccessEmerald
                     else -> coder.muted
                 }
                 Row(
@@ -605,7 +935,7 @@ fun SapphireBalanceBadgesCard(
                     Text(
                         b.label,
                         style = SapphireType.numericStyle.copy(fontSize = 11.5.sp),
-                        color = if (b.lowBalance) Color(0xFFFB7185) else coder.muted,
+                        color = if (b.lowBalance) TesseraSpatialPalette.AlertCoral else coder.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

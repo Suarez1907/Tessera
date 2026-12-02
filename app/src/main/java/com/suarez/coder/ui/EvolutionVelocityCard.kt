@@ -29,7 +29,7 @@ import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.memory.OnnxEmbeddingEngine
 import com.suarez.coder.mesh.SemanticDecisionCache
 import com.suarez.coder.qa.VisualRegressionMemory
-import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
+import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
@@ -178,12 +178,7 @@ fun EvolutionVelocityCard(
         OnDeviceEmbeddingManager.Accelerator.NONE -> coder.muted
     }
 
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = modifier.fillMaxWidth(),
-    ) {
+    TesseraSurfaceCard(modifier = modifier) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

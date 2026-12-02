@@ -57,6 +57,9 @@ import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.SubTask
 import com.suarez.coder.orchestrator.TaskStatus
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.theme.TesseraTone
 
 /** Live card of the orchestrator plan: subtasks with status icons, per-agent cost and the controls. */
 @Composable
@@ -65,19 +68,20 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
     var expanded by remember(plan.id, plan.state) { mutableStateOf(plan.state != PlanState.DONE) }
     val done = plan.tasks.count { it.status == TaskStatus.DONE }
     val totalCost = plan.totalCost
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, coder.border, RoundedCornerShape(12.dp))
-            .animateContentSize(),
+    TesseraSurfaceCard(
+        modifier = Modifier.animateContentSize(),
     ) {
         if (plan.state == PlanState.DONE && !expanded) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.CheckCircleOutline, null, tint = coder.cacheGood, modifier = Modifier.size(16.dp))
+                TesseraDuotoneIcon(
+                    icon = Icons.Rounded.CheckCircleOutline,
+                    tone = TesseraTone.BOTS,
+                    boxSize = 28.dp,
+                    iconSize = 15.dp,
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "${plan.mode.label} · $done/${plan.tasks.size} görev · ${Pricing.formatUsd(totalCost)}",
@@ -95,10 +99,15 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                 }
             }
         } else {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.AccountTree, null, tint = coder.architect, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+                    TesseraDuotoneIcon(
+                        icon = Icons.Rounded.AccountTree,
+                        tone = TesseraTone.CHAT,
+                        boxSize = 30.dp,
+                        iconSize = 16.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Orkestratör · ${plan.mode.label}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${plan.repo}@${plan.branch} · $done/${plan.tasks.size} · ${plan.state.label}",

@@ -12,6 +12,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -90,7 +91,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -108,8 +108,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -128,6 +131,16 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.media.ImagePrep
+import com.suarez.coder.orchestrator.PlanState
+import com.suarez.coder.orchestrator.TaskStatus
+import com.suarez.coder.ui.components.TesseraCircularProgressRing
+import com.suarez.coder.ui.components.TesseraDarkSapphireCard
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraLiveStatusPill
+import com.suarez.coder.ui.components.TesseraMulticolorBorderCard
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
@@ -138,11 +151,12 @@ import com.suarez.coder.ui.shader.ShaderTelemetryState
 import com.suarez.coder.ui.shader.conicAura
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.shader.streamingTypeReveal
-import com.suarez.coder.ui.shader.touchCaustic
 import com.suarez.coder.ui.theme.SapphireMotion
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraTone
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -155,10 +169,18 @@ private sealed class TraceStep {
     data class Tool(val call: ToolCall, val result: ChatMessage.ToolResult?) : TraceStep()
 }
 
+private data class TurnImpact(
+    val stepCount: Int,
+    val toolCount: Int,
+    val durationLabel: String?,
+    val costUsd: Double,
+    val hasDiff: Boolean,
+)
+
 private sealed class DItem {
     abstract val key: String
 
-    data class Msg(val m: ChatMessage, override val key: String) : DItem()
+    data class Msg(val m: ChatMessage, override val key: String, val impact: TurnImpact? = null) : DItem()
 
     data class TraceCapsule(
         override val key: String,
@@ -276,11 +298,22 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
             }
         }
 
+        var turnImpact: TurnImpact? = null
         if (steps.isNotEmpty()) {
             val usageCost = if (usages.isNotEmpty()) agent.sessionCost(usages) else 0.0
             val costUsd = if (usageCost > 0.0) usageCost else extractCostFromText(steps)
             val durationLabel = extractDurationLabel(steps)
-            val apkText = steps.filterIsInstance<TraceStep.Tool>()
+            val toolSteps = steps.filterIsInstance<TraceStep.Tool>()
+            val hasDiff = toolSteps.any { diffFilesFor(it.call.name, it.call.args) != null } ||
+                steps.filterIsInstance<TraceStep.Notice>().any { !it.detail.isNullOrBlank() && it.detail.contains("@@") }
+            turnImpact = TurnImpact(
+                stepCount = steps.size,
+                toolCount = toolSteps.size,
+                durationLabel = durationLabel,
+                costUsd = costUsd,
+                hasDiff = hasDiff,
+            )
+            val apkText = toolSteps
                 .mapNotNull { it.result?.content }
                 .joinToString("\n")
             out += DItem.TraceCapsule(
@@ -297,7 +330,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
         }
 
         assistantEntries.lastOrNull()?.let { (idx, a) ->
-            out += DItem.Msg(a, "a$idx")
+            out += DItem.Msg(a, "a$idx", impact = turnImpact)
         }
     }
     return out
@@ -379,13 +412,15 @@ fun ChatScreen(
     val openMenu: () -> Unit = onOpenDrawer ?: { scope.launch { fallbackDrawer.open() } }
 
     val screenBody: @Composable () -> Unit = {
+        val canvasModifier = if (isDark) {
+            Modifier.obsidianNebula(telemetry, scrollOffset = scrollOffset, aura = activeAura)
+        } else {
+            Modifier.tesseraSpatialCanvas(isDark = false, telemetry = telemetry, scrollOffset = scrollOffset, aura = activeAura)
+        }
         Box(
             Modifier
                 .fillMaxSize()
-                .then(
-                    if (isDark) Modifier.obsidianNebula(telemetry, scrollOffset = scrollOffset, aura = activeAura)
-                    else Modifier.background(MaterialTheme.colorScheme.background),
-                ),
+                .then(canvasModifier),
         ) {
             Scaffold(
                 containerColor = Color.Transparent,
@@ -404,9 +439,19 @@ fun ChatScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        item(key = "chat-neural-flow") {
+                            AutonomousNeuralFlowCard(
+                                vm = vm,
+                                telemetry = telemetry,
+                                hasCompletedTurn = lastCapsuleKey != null,
+                            )
+                        }
+                        item(key = "chat-bento-widgets") {
+                            ChatBentoOverviewRow(vm = vm)
+                        }
                         if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) {
                             item {
                                 EmptyState(onPickPrompt = { p -> input = p; vm.onInputChanged(p) })
@@ -439,9 +484,16 @@ fun ChatScreen(
                                         val turn = userTurnByMsg[m] ?: 0
                                         UserBubble(m.text, m.images, { vm.rewindToTurn(turn) }, { vm.forkFromTurn(turn) })
                                     }
-                                    is ChatMessage.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    is ChatMessage.Assistant -> TesseraMulticolorBorderCard(
+                                        phaseSec = telemetry.frameTimeSec.toFloat(),
+                                        animate = telemetry.clockRunning && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                    ) {
                                         MarkdownText(m.text)
                                         ApkActions(vm, m.text)
+                                        item.impact?.let { imp ->
+                                            AutonomousImpactReportBlock(imp)
+                                        }
                                     }
                                     is ChatMessage.Notice -> NoticeItem(m.text, m.detail, m.isError)
                                     is ChatMessage.Summary -> NoticeItem("Eski mesajlar özetlendi", m.text, false)
@@ -652,59 +704,319 @@ private fun ChatTopBar(
         1f
     }
 
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        IconButton(
-            onClick = onMenu,
-            modifier = Modifier.size(40.dp).pressScale(hapticOnPress = false),
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(21.dp))
-        }
+            IconButton(
+                onClick = onMenu,
+                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+            ) {
+                Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+            }
 
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .pressScale(targetScale = 0.96f, hapticOnPress = false)
+                        .clickable(onClick = onRepo)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "Tessera · $repo ▾",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .alpha(ledPulse)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = { vm.newChat() },
+                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+            ) {
+                Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+            ) {
+                Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(19.dp))
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
+                style = Mono.micro,
+                color = coder.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
+        }
+    }
+}
+
+@Composable
+private fun AutonomousNeuralFlowCard(
+    vm: ChatViewModel,
+    telemetry: ShaderTelemetryState,
+    hasCompletedTurn: Boolean,
+) {
+    val plan = vm.activePlan
+    val activeStageIdx = when {
+        plan?.state == PlanState.DONE || (!vm.running && hasCompletedTurn && plan == null) -> 3
+        plan?.state == PlanState.RUNNING -> {
+            val done = plan.tasks.count { it.status == TaskStatus.DONE }
+            when {
+                done >= plan.tasks.size && plan.tasks.isNotEmpty() -> 2
+                done > 0 -> 1
+                else -> 0
+            }
+        }
+        vm.running -> if (vm.status?.contains("Gate", ignoreCase = true) == true) 2 else 1
+        else -> 0
+    }
+    val stages = listOf("Plan", "İşçi", "Gate", "PR ✓")
+    val animate = telemetry.clockRunning && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS
+    val dashPhase = if (animate) (telemetry.frameTimeSec.toFloat() * 28f) else 0f
+
+    TesseraDarkSapphireCard(showMosaicGrid = false) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
-                Modifier
-                    .clip(CircleShape)
-                    .pressScale(targetScale = 0.96f, hapticOnPress = false)
-                    .clickable(onClick = onRepo)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Tessera · $repo ▾",
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    "Otonom Sinir Ağı Akışı",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
                 )
-                Box(
-                    Modifier
-                        .size(6.dp)
-                        .alpha(ledPulse)
-                        .clip(CircleShape)
-                        .background(dotColor),
+                Text(
+                    when {
+                        plan != null -> plan.mode.label
+                        vm.running -> "Canlı Yürütme"
+                        hasCompletedTurn -> "Doğrulandı"
+                        else -> "Beklemede"
+                    },
+                    style = Mono.micro,
+                    color = Color.White.copy(alpha = 0.78f),
                 )
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .height(14.dp),
+                ) {
+                    val y = size.height * 0.5f
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.25f),
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), -dashPhase),
+                    )
+                    val activeFrac = ((activeStageIdx).toFloat() / 3f).coerceIn(0f, 1f)
+                    if (activeFrac > 0f) {
+                        drawLine(
+                            color = TesseraSpatialPalette.SuccessEmerald,
+                            start = Offset(0f, y),
+                            end = Offset(size.width * activeFrac, y),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    stages.forEachIndexed { idx, label ->
+                        val reached = idx <= activeStageIdx && (hasCompletedTurn || vm.running || plan != null)
+                        val current = idx == activeStageIdx && (vm.running || plan?.state == PlanState.RUNNING)
+                        val chipColor = when {
+                            current -> TesseraSpatialPalette.AccentAzure
+                            reached -> TesseraSpatialPalette.SuccessEmerald
+                            else -> Color.White.copy(alpha = 0.14f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipColor,
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = if (reached || current) 0.48f else 0.18f)),
+                        ) {
+                            Text(
+                                text = label,
+                                style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBentoOverviewRow(vm: ChatViewModel) {
+    val isDark = LocalIsDark.current
+    val plan = vm.activePlan
+    val totalTasks = plan?.tasks?.size ?: 0
+    val doneTasks = plan?.tasks?.count { it.status == TaskStatus.DONE } ?: 0
+    val dagProgress = if (totalTasks > 0) doneTasks.toFloat() / totalTasks.toFloat() else 0f
+
+    val usageRecords = vm.messages.filterIsInstance<ChatMessage.UsageRecord>()
+    val totalInput = usageRecords.sumOf { it.usage.input }
+    val totalCached = usageRecords.sumOf { it.usage.cached }
+    val cacheHitPct = if (totalInput > 0L) ((totalCached.toFloat() / totalInput.toFloat()) * 100f).toInt().coerceIn(0, 100) else 0
+    val sessionCost = vm.agent.sessionCost(vm.messages)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        TesseraSurfaceCard(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraCircularProgressRing(
+                    progress = dagProgress,
+                    progressColor = TesseraSpatialPalette.PrimaryBlue,
+                    trackColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.ChatBg,
+                    centerLabel = if (totalTasks > 0) "$doneTasks/$totalTasks" else "0/0",
+                    size = 46.dp,
+                    strokeWidth = 4.5.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "DAG İlerleme",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                    Text(
+                        plan?.state?.label ?: "Hazır",
+                        style = Mono.micro,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
-        IconButton(
-            onClick = { vm.newChat() },
-            modifier = Modifier.size(40.dp).pressScale(hapticOnPress = false),
-        ) {
-            Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(21.dp))
+        TesseraSurfaceCard(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 42.dp,
+                    iconSize = 19.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "FinOps KV-Cache",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "%$cacheHitPct · ${Pricing.formatUsd(sessionCost)}",
+                        style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                        color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
-        IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier.size(40.dp).pressScale(hapticOnPress = false),
+    }
+}
+
+@Composable
+private fun AutonomousImpactReportBlock(impact: TurnImpact) {
+    val isDark = LocalIsDark.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.BotsBg.copy(alpha = 0.72f),
+        border = BorderStroke(0.5.dp, TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+            TesseraDuotoneIcon(
+                icon = Icons.Rounded.CheckCircleOutline,
+                tone = TesseraTone.BOTS,
+                boxSize = 26.dp,
+                iconSize = 15.dp,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "Otonom Çözüm ve Etki Raporu",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                val summary = buildList {
+                    add("${impact.stepCount} adım")
+                    if (impact.toolCount > 0) add("${impact.toolCount} araç")
+                    if (impact.hasDiff) add("Diff doğrulandı")
+                    impact.durationLabel?.let { add(it) }
+                    if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
+                }.joinToString(" · ")
+                Text(
+                    summary,
+                    style = Mono.micro,
+                    color = coder.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1059,10 +1371,11 @@ private fun InputRow(
             Icon(Icons.Outlined.Mic, "Sesle yaz", tint = coder.muted, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.width(4.dp))
+        val isDark = LocalIsDark.current
         val actionColors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = SapphirePalette.SapphireAccent,
-            contentColor = SapphirePalette.Obsidian,
-            disabledContainerColor = SapphirePalette.Interactive,
+            containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
+            contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
+            disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
             disabledContentColor = coder.muted,
         )
         if (running) {
@@ -1108,9 +1421,11 @@ private fun SlashSuggestions(input: String, templates: List<Pair<String, String>
     val query = input.removePrefix("/").lowercase()
     val matches = templates.filter { it.first.lowercase().startsWith(query) }
     if (matches.isEmpty()) return
+    val isDark = LocalIsDark.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = SapphirePalette.Interactive,
+        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CardSurface,
+        border = BorderStroke(0.5.dp, coder.border),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
     ) {
         Column(Modifier.padding(vertical = 4.dp)) {
@@ -1335,12 +1650,24 @@ private fun ControlSheet(vm: ChatViewModel, onOpenContext: () -> Unit) {
 
 @Composable
 private fun SheetSwitch(title: String, subtitle: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onChange(!value) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!value) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Switch(value, onChange)
+        TesseraFacetSwitch(
+            checked = value,
+            onCheckedChange = onChange,
+            activeColor = TesseraSpatialPalette.PrimaryBlue,
+            contentDescription = title,
+        )
     }
 }
 
@@ -1501,7 +1828,8 @@ private fun WebhookEventsBanner(events: List<String>, onFix: (String) -> Unit, o
     val latest = events.firstOrNull() ?: return
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = SapphirePalette.Panel,
+        color = if (LocalIsDark.current) SapphirePalette.Panel else TesseraSpatialPalette.CardSurface,
+        border = BorderStroke(0.5.dp, coder.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1628,9 +1956,11 @@ private fun NoticeItem(text: String, detail: String?, isError: Boolean) {
     val diff = rememberDiffFiles(detail)
     var showDiff by remember { mutableStateOf(false) }
     if (showDiff && diff != null) DiffViewer(diff) { showDiff = false }
+    val isDark = LocalIsDark.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isError) coder.warn.copy(alpha = 0.08f) else SapphirePalette.Panel,
+        color = if (isError) coder.warn.copy(alpha = 0.08f) else (if (isDark) SapphirePalette.Panel else TesseraSpatialPalette.CardSurface),
+        border = BorderStroke(0.5.dp, coder.border),
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = TesseraMotion.expandSpring)

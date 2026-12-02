@@ -42,10 +42,11 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -63,7 +64,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -100,16 +100,23 @@ import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.CredentialPoolManager
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.ui.components.TesseraDuotoneIcon
+import com.suarez.coder.ui.components.TesseraFacetSwitch
+import com.suarez.coder.ui.components.TesseraLiveStatusPill
+import com.suarez.coder.ui.components.TesseraScreenHeader
+import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
-import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
-import com.suarez.coder.ui.shader.ObsidianNebulaMesh.obsidianNebula
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraTone
+import com.suarez.coder.ui.theme.roleTone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -117,23 +124,28 @@ private enum class Page(
     val title: String,
     val vectorIcon: androidx.compose.ui.graphics.vector.ImageVector,
     val blurb: String,
+    val tone: TesseraTone,
 ) {
-    HOME("Ayarlar", Icons.Outlined.Tune, ""),
-    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, NVIDIA NIM, modeller ve bağlantı testi"),
-    ROLE_ROUTING("Rol Bazlı API & Model Yönlendirme", Icons.Outlined.Hub, "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri"),
-    ARCHITECT("Mimar & Yönlendirme", Icons.Outlined.Tune, "Düşünme, çıktı sınırları, Decision 1, Flex"),
-    CACHE("Önbellek & Bağlam", Icons.Outlined.Layers, "Context Caching, sıkıştırma, geçmiş"),
-    GITHUB("GitHub & Bütçe", Icons.Outlined.AccountBalanceWallet, "Token, repo, onay, bütçe ve fiyatlar"),
-    TEMPLATES("Komut şablonları", Icons.Outlined.Terminal, "Sohbette / ile açılan hazır istemler"),
-    EVOLUTION("Öz-Gelişim", Icons.Outlined.Memory, "Kümeler, koşullu hafıza, modeller ve self-PR"),
-    SKILLS("Yetenekler (Skills)", Icons.Outlined.Star, "Sistem talimatına ad ve açıklama; tam metin load_skill ile"),
-    MCP("MCP & Dokümantasyon", Icons.Outlined.Hub, "Uzak sunucular, Context7, belge önbelleği"),
-    EXECUTION("Yürütme & Cihaz-İçi Zeka", Icons.Outlined.Memory, "Sandbox, Tier-0, görsel QA ve eleştirmen"),
+    HOME("Ayarlar", Icons.Outlined.Tune, "", TesseraTone.SETTINGS),
+    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, NVIDIA NIM, modeller ve bağlantı testi", TesseraTone.SETTINGS),
+    ROLE_ROUTING("Rol Bazlı API & Model Yönlendirme", Icons.Outlined.Hub, "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri", TesseraTone.CHAT),
+    ARCHITECT("Mimar & Yönlendirme", Icons.Outlined.Tune, "Düşünme, çıktı sınırları, Decision 1, Flex", TesseraTone.COCKPIT),
+    CACHE("Önbellek & Bağlam", Icons.Outlined.Layers, "Context Caching, sıkıştırma, geçmiş", TesseraTone.BOTS),
+    GITHUB("GitHub & Bütçe", Icons.Outlined.AccountBalanceWallet, "Token, repo, onay, bütçe ve fiyatlar", TesseraTone.VPS),
+    TEMPLATES("Komut şablonları", Icons.Outlined.Terminal, "Sohbette / ile açılan hazır istemler", TesseraTone.CHAT),
+    EVOLUTION("Öz-Gelişim", Icons.Outlined.Memory, "Kümeler, koşullu hafıza, modeller ve self-PR", TesseraTone.SETTINGS),
+    SKILLS("Yetenekler (Skills)", Icons.Outlined.Star, "Sistem talimatına ad ve açıklama; tam metin load_skill ile", TesseraTone.NPU),
+    MCP("MCP & Dokümantasyon", Icons.Outlined.Hub, "Uzak sunucular, Context7, belge önbelleği", TesseraTone.BOTS),
+    EXECUTION("Yürütme & Cihaz-İçi Zeka", Icons.Outlined.Memory, "Sandbox, Tier-0, görsel QA ve eleştirmen", TesseraTone.NPU),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(
+    vm: ChatViewModel,
+    embeddedInDock: Boolean = false,
+    onBack: () -> Unit,
+) {
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     val isDark = LocalIsDark.current
     val vScroll = rememberScrollState()
@@ -149,32 +161,52 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .then(
-                if (isDark) Modifier.obsidianNebula(shaderTelemetry, scrollOffset = scrollOffset, aura = AuraState.IDLE)
-                else Modifier.background(MaterialTheme.colorScheme.background),
-            ),
+            .tesseraSpatialCanvas(isDark, shaderTelemetry, scrollOffset = scrollOffset, aura = AuraState.IDLE),
     ) {
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                    title = {
-                        Text(
-                            page.title,
-                            style = if (page == Page.HOME) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = { if (page == Page.HOME) onBack() else page = Page.HOME },
-                            modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri")
-                        }
-                    },
-                )
+                if (page == Page.HOME && embeddedInDock) {
+                    TesseraScreenHeader(
+                        title = "Ayarlar",
+                        subtitle = "API, Roller, AGSL & Cihaz-İçi Zeka",
+                        vm = vm,
+                        telemetry = shaderTelemetry,
+                        leading = {
+                            TesseraDuotoneIcon(
+                                icon = Icons.Outlined.Tune,
+                                tone = TesseraTone.SETTINGS,
+                            )
+                        },
+                        modifier = Modifier.padding(top = 24.dp),
+                    )
+                } else {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                        title = {
+                            Text(
+                                page.title,
+                                style = if (page == Page.HOME) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { if (page == Page.HOME) onBack() else page = Page.HOME },
+                                modifier = Modifier.pressScale(hapticOnPress = false),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri")
+                            }
+                        },
+                        actions = {
+                            TesseraLiveStatusPill(
+                                vm = vm,
+                                telemetry = shaderTelemetry,
+                                modifier = Modifier.padding(end = 10.dp),
+                            )
+                        },
+                    )
+                }
             },
         ) { pad ->
             AnimatedContent(
@@ -189,8 +221,8 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         .fillMaxSize()
                         .imePadding()
                         .verticalScroll(vScroll)
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     when (currentPage) {
                         Page.HOME -> HomePage(vm) { page = it }
@@ -205,7 +237,7 @@ fun SettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                         Page.MCP -> McpPage(vm)
                         Page.EXECUTION -> ExecutionPage(vm)
                     }
-                    Spacer(Modifier.navigationBarsPadding().height(24.dp))
+                    Spacer(Modifier.navigationBarsPadding().height(if (embeddedInDock) 92.dp else 24.dp))
                 }
             }
         }
@@ -231,40 +263,33 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         "GitHub" to s.githubToken.isNotBlank(),
     )
 
-    // Tessera Hero Studio Card (zero nested borders, FlowRow provider dots)
-    Surface(
-        shape = SapphireShapes.LargeShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    TesseraSurfaceCard {
         Column(
-            Modifier
-                .then(
-                    if (isDark) {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    SapphirePalette.SapphireAccent.copy(alpha = 0.08f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        )
-                    } else Modifier,
-                )
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Tessera", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = coder.muted,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    TesseraDuotoneIcon(
+                        icon = Icons.Outlined.Tune,
+                        tone = TesseraTone.SETTINGS,
+                        boxSize = 32.dp,
+                        iconSize = 17.dp,
                     )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("Tessera", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                        )
+                    }
                 }
-                val envColor = if (isVps) coder.cacheGood else coder.muted
+                val envColor = if (isVps) TesseraSpatialPalette.SuccessEmerald else coder.muted
                 Surface(
                     shape = CircleShape,
                     color = envColor.copy(alpha = 0.14f),
@@ -281,19 +306,19 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 status.forEach { (name, ok) ->
-                    val dot = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.45f)
+                    val dot = if (ok) TesseraSpatialPalette.SuccessEmerald else coder.muted.copy(alpha = 0.45f)
                     Surface(
-                        shape = CircleShape,
-                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CanvasGrouped,
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
                             Text(
@@ -311,20 +336,15 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     val haptic = LocalHapticFeedback.current
     var agslQuality by remember(s.agslQualityMode) { mutableStateOf(s.agslQualityMode) }
     ViewSelector(
-        options = listOf("oled" to "OLED", "dark" to "Koyu", "light" to "Açık", "system" to "Sistem"),
+        options = listOf("spatial" to "Spatial", "oled" to "OLED", "dark" to "Koyu", "system" to "Sistem"),
         selected = theme,
     ) { theme = it; s.themeMode = it; vm.refreshSettings() }
 
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    TesseraSurfaceCard {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("AGSL Görsel Motor Kalitesi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                Text(agslQuality.label, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = SapphirePalette.SapphireAccent)
+                Text(agslQuality.label, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = TesseraSpatialPalette.SettingsFg)
             }
             ViewSelector(
                 options = listOf(
@@ -343,51 +363,30 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         }
     }
 
-    val pageColors = mapOf(
-        Page.PROVIDERS to coder.architect,
-        Page.ROLE_ROUTING to SapphirePalette.SapphireAccent,
-        Page.ARCHITECT to coder.accentCyan,
-        Page.CACHE to coder.cacheGood,
-        Page.GITHUB to coder.cacheMid,
-        Page.TEMPLATES to coder.architect,
-        Page.SKILLS to coder.cacheMid,
-        Page.EVOLUTION to coder.accentCyan,
-        Page.MCP to coder.cacheGood,
-        Page.EXECUTION to coder.architect,
-    )
-    val shape = SapphireShapes.CardShape
-    Surface(
-        shape = shape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    TesseraSurfaceCard {
         Column(Modifier.fillMaxWidth()) {
             val pages = listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
             pages.forEachIndexed { i, p ->
-                val tint = pageColors[p] ?: MaterialTheme.colorScheme.primary
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .pressScale(targetScale = 0.985f, hapticOnPress = false)
                         .clickable { open(p) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.13f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(p.vectorIcon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-                    }
+                    TesseraDuotoneIcon(
+                        icon = p.vectorIcon,
+                        tone = p.tone,
+                    )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(p.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
                         Text(p.blurb, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(19.dp))
                 }
-                if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 66.dp))
+                if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 64.dp))
             }
         }
     }
@@ -453,6 +452,9 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
+    var geminiPing by remember { mutableStateOf("") }
+    var deepseekPing by remember { mutableStateOf("") }
+    var openrouterPing by remember { mutableStateOf("") }
     var anthropicPing by remember { mutableStateOf("") }
     var qwenPing by remember { mutableStateOf("") }
     var nimPing by remember { mutableStateOf("") }
@@ -500,35 +502,47 @@ private fun ProvidersPage(vm: ChatViewModel) {
     }
 
     Group {
-        Title("Gemini")
+        ProviderCardHeader("Gemini", s.geminiKey)
         TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
         key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
-        ModelFetch(gModels, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
-            scope.launch {
-                fetchStatus = "Gemini modelleri alınıyor…"
-                fetchStatus = runCatching { gModels = vm.fetchModels(Provider.GEMINI); vm.mergeCatalog(Provider.GEMINI, gModels); "${gModels.size} Gemini modeli" }
-                    .getOrElse { it.message ?: "Hata" }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModelFetch(gModels, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
+                scope.launch {
+                    fetchStatus = "Gemini modelleri alınıyor…"
+                    fetchStatus = runCatching { gModels = vm.fetchModels(Provider.GEMINI); vm.mergeCatalog(Provider.GEMINI, gModels); "${gModels.size} Gemini modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }
+            OutlinedButton(onClick = { scope.launch { geminiPing = "Test ediliyor…"; geminiPing = vm.testProviderConnection(Provider.GEMINI) } }) {
+                Text("Bağlantıyı test et")
             }
         }
+        if (geminiPing.isNotBlank()) Text(geminiPing, style = Mono.tiny, color = coder.muted)
     }
 
     Group {
-        Title("DeepSeek", "OpenAI uyumlu herhangi bir API de kullanılabilir: adresi değiştirin.")
+        ProviderCardHeader("DeepSeek", s.deepseekKey, "OpenAI uyumlu herhangi bir API de kullanılabilir: adresi değiştirin.")
         TextSetting("API anahtarı", s.deepseekKey, secret = true) { s.deepseekKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text("Anahtar al: platform.deepseek.com") }
         key(modelVersion) { TextSetting("Model", s.deepseekModel, mono = true) { s.deepseekModel = it.ifBlank { "deepseek-chat" }; vm.refreshSettings() } }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
-        ModelFetch(dModels, onPick = { s.deepseekModel = it; modelVersion++; vm.refreshSettings() }) {
-            scope.launch {
-                fetchStatus = "DeepSeek modelleri alınıyor…"
-                fetchStatus = runCatching { dModels = vm.fetchModels(Provider.DEEPSEEK); vm.mergeCatalog(Provider.DEEPSEEK, dModels); "${dModels.size} DeepSeek modeli" }
-                    .getOrElse { it.message ?: "Hata" }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModelFetch(dModels, onPick = { s.deepseekModel = it; modelVersion++; vm.refreshSettings() }) {
+                scope.launch {
+                    fetchStatus = "DeepSeek modelleri alınıyor…"
+                    fetchStatus = runCatching { dModels = vm.fetchModels(Provider.DEEPSEEK); vm.mergeCatalog(Provider.DEEPSEEK, dModels); "${dModels.size} DeepSeek modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }
+            OutlinedButton(onClick = { scope.launch { deepseekPing = "Test ediliyor…"; deepseekPing = vm.testProviderConnection(Provider.DEEPSEEK) } }) {
+                Text("Bağlantıyı test et")
             }
         }
+        if (deepseekPing.isNotBlank()) Text(deepseekPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
-        Title("OpenRouter", "Tek anahtarla Claude, GPT, Llama, Qwen ve diğer yüzlerce model. Liste alınınca fiyatlar ve görsel desteği otomatik öğrenilir; " +
+        ProviderCardHeader("OpenRouter", s.openrouterKey, "Tek anahtarla Claude, GPT, Llama, Qwen ve diğer yüzlerce model. Liste alınınca fiyatlar ve görsel desteği otomatik öğrenilir; " +
             "yalnızca araç çağırabilen modeller listelenir. Maliyet OpenRouter'ın bildirdiği gerçek tutardır; düşünme seviyesi destekleyen modellere gönderilir. " +
             "Geçici hatalar (429, 502, 503…) 3 kez yeniden denenir.")
         TextSetting("API anahtarı", s.openrouterKey, secret = true) { s.openrouterKey = it; vm.refreshSettings() }
@@ -538,13 +552,19 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }; vm.refreshSettings()
             }
         }
-        ModelFetch(oModels, onPick = { s.openrouterModel = it; modelVersion++; vm.refreshSettings() }) {
-            scope.launch {
-                fetchStatus = "OpenRouter modelleri alınıyor…"
-                fetchStatus = runCatching { oModels = vm.fetchModels(Provider.OPENROUTER); vm.mergeCatalog(Provider.OPENROUTER, oModels); "${oModels.size} OpenRouter modeli (araç destekli)" }
-                    .getOrElse { it.message ?: "Hata" }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModelFetch(oModels, onPick = { s.openrouterModel = it; modelVersion++; vm.refreshSettings() }) {
+                scope.launch {
+                    fetchStatus = "OpenRouter modelleri alınıyor…"
+                    fetchStatus = runCatching { oModels = vm.fetchModels(Provider.OPENROUTER); vm.mergeCatalog(Provider.OPENROUTER, oModels); "${oModels.size} OpenRouter modeli (araç destekli)" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }
+            OutlinedButton(onClick = { scope.launch { openrouterPing = "Test ediliyor…"; openrouterPing = vm.testProviderConnection(Provider.OPENROUTER) } }) {
+                Text("Bağlantıyı test et")
             }
         }
+        if (openrouterPing.isNotBlank()) Text(openrouterPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
         ProviderCardHeader("Claude (Anthropic)", s.anthropicKey, "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.")
@@ -607,7 +627,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             placeholder = "nvapi-...",
         ) { s.nvidiaNimKey = it; vm.refreshSettings() }
         if (s.nvidiaNimKey.isNotBlank() && !NvidiaNimProvider.hasValidNvapiKey(s.nvidiaNimKey)) {
-            Text("⚠️ NVIDIA NIM anahtarları genellikle 'nvapi-' ile başlar.", style = Mono.tiny, color = coder.warn)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
+                Text("NVIDIA NIM anahtarları genellikle 'nvapi-' ile başlar.", style = Mono.tiny, color = coder.warn)
+            }
         }
         TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text("Anahtar al: build.nvidia.com") }
         key(modelVersion) {
@@ -655,14 +678,20 @@ private fun ProvidersPage(vm: ChatViewModel) {
 }
 
 @Composable
-private fun ProviderCardHeader(title: String, rawKeys: String, info: String) {
+private fun ProviderCardHeader(title: String, rawKeys: String, info: String? = null) {
     val keys = CredentialPoolManager.parseKeys(rawKeys)
     val ok = keys.isNotEmpty()
-    val dotColor = if (ok) coder.cacheGood else coder.muted.copy(alpha = 0.45f)
+    val dotColor = if (ok) TesseraSpatialPalette.SuccessEmerald else coder.muted.copy(alpha = 0.45f)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            TesseraDuotoneIcon(
+                icon = Icons.Outlined.Key,
+                tone = TesseraTone.SETTINGS,
+                boxSize = 28.dp,
+                iconSize = 15.dp,
+            )
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            InfoButton(title, info)
+            if (info != null) InfoButton(title, info)
         }
         Surface(
             shape = CircleShape,
@@ -805,37 +834,44 @@ private fun RoleBindingRowCard(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val tone = roleTone(role)
+            TesseraDuotoneIcon(
+                icon = roleIcon(role),
+                tone = tone,
+            )
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(
                         if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                         contentDescription = null,
-                        tint = if (locked) SapphirePalette.SapphireAccent else coder.muted,
+                        tint = if (locked) tone.fg else coder.muted,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(role.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = (if (locked) SapphirePalette.SapphireAccent else coder.muted).copy(alpha = 0.14f),
+                        color = (if (locked) tone.fg else coder.muted).copy(alpha = 0.14f),
                     ) {
                         Text(
                             if (locked) "Kilitli" else "Esnek",
                             style = Mono.micro,
-                            color = if (locked) SapphirePalette.SapphireAccent else coder.muted,
+                            color = if (locked) tone.fg else coder.muted,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
                 Text(role.description, style = MaterialTheme.typography.bodySmall, color = coder.muted)
             }
-            Switch(
+            TesseraFacetSwitch(
                 checked = locked,
                 onCheckedChange = {
                     locked = it
                     commit(nextLocked = it)
                 },
+                activeColor = tone.fg,
+                contentDescription = "${role.label} Kilidi",
             )
         }
 
@@ -868,7 +904,22 @@ private fun RoleBindingRowCard(
         }
 
         if (!keyConfigured) {
-            Text("⚠️ ${selectedProvider.label} için API anahtarı girilmemiş.", style = Mono.tiny, color = coder.warn)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = coder.warn,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    "${selectedProvider.label} için API anahtarı girilmemiş.",
+                    style = Mono.tiny,
+                    color = coder.warn,
+                )
+            }
         }
 
         // Model input & searchable quick-pick chips
@@ -940,6 +991,15 @@ private fun RoleBindingRowCard(
     }
 }
 
+private fun roleIcon(role: AgentRole): androidx.compose.ui.graphics.vector.ImageVector = when (role) {
+    AgentRole.ARCHITECT -> Icons.Outlined.Hub
+    AgentRole.IMPLEMENTER -> Icons.Outlined.Terminal
+    AgentRole.AGENT -> Icons.Outlined.Memory
+    AgentRole.PLANNER -> Icons.Outlined.Layers
+    AgentRole.VERIFIER -> Icons.Outlined.Tune
+    AgentRole.EVOLUTION -> Icons.Outlined.Star
+}
+
 // ---- 2. Architect & routing ----
 
 @Composable
@@ -954,9 +1014,9 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
             "${r.label}: ${resolved.ref.provider.label}"
         }
         Text(
-            if (lockedSummary.isBlank()) "Kilitli rol yok" else "🔒 $lockedSummary",
+            if (lockedSummary.isBlank()) "Kilitli rol yok" else "Kilitli: $lockedSummary",
             style = Mono.tiny,
-            color = SapphirePalette.SapphireAccent,
+            color = TesseraSpatialPalette.PrimaryBlue,
         )
         OutlinedButton(onClick = { openPage(Page.ROLE_ROUTING) }) {
             Text("Rol Yönlendirme Matrisini Aç")
@@ -1247,13 +1307,7 @@ private fun TemplatesPage(vm: ChatViewModel) {
 
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
-    val isDark = LocalIsDark.current
-    Surface(
-        shape = SapphireShapes.CardShape,
-        color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    TesseraSurfaceCard {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
@@ -1312,7 +1366,11 @@ private fun Segmented(options: List<Pair<String, String>>, selected: String, onS
 @Composable
 private fun SwitchSetting(title: String, subtitle: String, initial: Boolean, info: String? = null, onChange: (Boolean) -> Unit) {
     var value by remember(initial) { mutableStateOf(initial) }
-    Row(Modifier.fillMaxWidth().clickable { value = !value; onChange(value) }, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clickable { value = !value; onChange(value) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.bodyLarge)
@@ -1320,7 +1378,12 @@ private fun SwitchSetting(title: String, subtitle: String, initial: Boolean, inf
             }
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Switch(value, { value = it; onChange(it) })
+        TesseraFacetSwitch(
+            checked = value,
+            onCheckedChange = { value = it; onChange(it) },
+            activeColor = TesseraSpatialPalette.SettingsFg,
+            contentDescription = title,
+        )
     }
 }
 
@@ -1753,7 +1816,12 @@ private fun EmbeddingGemmaUnifiedCard(
                         color = coder.muted,
                     )
                 }
-                Switch(checked = unifiedState.enabled, onCheckedChange = onToggleEnabled)
+                TesseraFacetSwitch(
+                    checked = unifiedState.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    activeColor = TesseraSpatialPalette.NpuFg,
+                    contentDescription = "Cihaz-İçi ONNX Modeli",
+                )
             }
             Text(
                 "Durum: $statusLabel",
