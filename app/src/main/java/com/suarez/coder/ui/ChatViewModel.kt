@@ -462,6 +462,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             override fun pauseRequested() = pauseRequested
             override fun clearPause() { pauseRequested = false }
+            override fun notificationContext(): android.content.Context = getApplication<Application>()
         }
         a.tools.ciListener = object : ToolRegistry.CiListener {
             override fun started(repo: String, label: String) {
@@ -893,11 +894,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 block(work, agentUi)
+                val watchdogNotice = work.drop(runStart)
+                    .filterIsInstance<ChatMessage.Notice>()
+                    .lastOrNull { it.text.contains("Watchdog Seviye 3", ignoreCase = true) }
+                val watchdogPlan = activePlan?.note?.takeIf { it.contains("Watchdog Durdurdu", ignoreCase = true) }
                 val hardStoppedNotice = work.drop(runStart)
                     .filterIsInstance<ChatMessage.Notice>()
                     .lastOrNull { it.text.contains("HARD_STOP", ignoreCase = true) }
                 val hardStoppedPlan = activePlan?.note?.takeIf { it.contains("HARD_STOP", ignoreCase = true) }
-                if (hardStoppedNotice != null || hardStoppedPlan != null) {
+                if (watchdogNotice != null || watchdogPlan != null) {
+                    notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
+                    notifyDetail = watchdogPlan ?: watchdogNotice?.text.orEmpty()
+                } else if (hardStoppedNotice != null || hardStoppedPlan != null) {
                     notifyOutcome = TaskNotificationOutcome.HARD_STOP
                     notifyDetail = hardStoppedPlan
                         ?: "${hardStoppedNotice?.text.orEmpty()}\n${hardStoppedNotice?.detail.orEmpty()}".trim()

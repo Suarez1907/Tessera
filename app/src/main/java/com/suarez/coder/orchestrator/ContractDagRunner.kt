@@ -1,21 +1,70 @@
 package com.suarez.coder.orchestrator
 
+import android.content.Context
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.AgentUi
+import com.suarez.coder.agent.ArchitectEditor
+import com.suarez.coder.agent.ExecutionWatchdog
+import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.harness.PreFlightValidator
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.notifications.CoderMissionNotification
+import com.suarez.coder.notifications.TaskNotificationOutcome
+import com.suarez.coder.repair.AutoRecoveryLedger
+import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.tools.GitHub
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Runs a contract DAG on the real editor ladder. The architect id captured at the start is never replaced.
  * Nodes write into one staged tree. A single commit is pushed only after preflight and the signature gate pass.
  * A conflict or a repeated failure drops the staged tree and finishes the plan in sequential mode.
+ *
+ * Also wires [ExecutionWatchdog], [AutoRecoveryPolicy], and [CoderMissionNotification] into the DAG subtask loop:
+ * 3 min without meaningful progress hands off surgically to the Locked Architect; 6 min without progress or an
+ * [AutoRecoveryPolicy] `HARD_STOP` halts the run safely and dispatches an Android notification.
  */
-class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
+open class ContractDagRunner(
+    agent: Agent,
+    hooks: OrchestratorHooks,
+    private val watchdogFactory: (taskId: String, ui: AgentUi) -> ExecutionWatchdog = { _, ui ->
+        ExecutionWatchdog(onProgressUpdated = { ts -> ui.meaningfulProgress(ts) })
+    },
+    private val watchdogPollIntervalMs: Long = 5_000L,
+    private val notificationContext: Context? = null,
+    private val notifyOutcome: ((TaskNotificationOutcome, String, String) -> Unit)? = null,
+) : OrchestratorBase(agent, hooks) {
+
+    private data class DagFatalStop(
+        val nodeId: String,
+        val outcome: TaskNotificationOutcome,
+        val reason: String,
+    )
+
+    private sealed class FailureStep {
+        data class Fatal(val fail: NodeResult.Fail) : FailureStep()
+        data class ArchitectRetry(val guidance: String) : FailureStep()
+        object NormalRetryOrStop : FailureStep()
+    }
+
+    private class WatchdogHandoffCancelException(
+        val verdict: ExecutionWatchdog.Verdict.HandoffToLockedArchitect,
+    ) : CancellationException("Watchdog Level 2 handoff: ${verdict.reason}")
+
+    private class WatchdogStagnationCancelException(
+        val verdict: ExecutionWatchdog.Verdict.HardStopStagnation,
+    ) : CancellationException("Watchdog Level 3 stagnation: ${verdict.rootCause3Lines}")
+
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         val architectId = com.suarez.coder.llm.RoleBindingResolver.resolve(
             settings,
@@ -38,6 +87,8 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         val nodeCosts: MutableMap<String, Double> = Collections.synchronizedMap(HashMap())
         val nodeDurations: MutableMap<String, Long> = Collections.synchronizedMap(HashMap())
         val completedEdits: MutableMap<String, List<FileEdit>> = Collections.synchronizedMap(LinkedHashMap())
+        val recoveryLedger = AutoRecoveryLedger()
+        val fatalStop = AtomicReference<DagFatalStop?>(null)
         val initiallyDone = start.tasks
             .filter { it.status == TaskStatus.DONE || it.status == TaskStatus.SKIPPED }
             .map { it.id }
@@ -59,7 +110,18 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             }, initiallyDone = initiallyDone, worker = { node, locked ->
                 val nodeT0 = System.currentTimeMillis()
                 val res = try {
-                    editNode(serial, plan, node, locked, architectId, nodeLocals, nodeCosts, mergeArbitrator)
+                    editNode(
+                        ui = serial,
+                        plan = plan,
+                        node = node,
+                        locked = locked,
+                        architectId = architectId,
+                        nodeLocals = nodeLocals,
+                        nodeCosts = nodeCosts,
+                        mergeArbitrator = mergeArbitrator,
+                        recoveryLedger = recoveryLedger,
+                        fatalStop = fatalStop,
+                    )
                 } finally {
                     val elapsed = (System.currentTimeMillis() - nodeT0).coerceAtLeast(1L)
                     synchronized(nodeDurations) { nodeDurations[node.id] = (nodeDurations[node.id] ?: 0L) + elapsed }
@@ -87,51 +149,80 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             }
         }
         if (!run.committed) {
+            val stop = fatalStop.get()
             // Tamamlanan düğümleri koru: bağımlılıkları sağlanmış biten düğümlerin yamalarını dalda tut ve DONE olarak bırak.
             val preservedDone = LinkedHashSet(initiallyDone)
-            val candidateIds = completedEdits.keys.toList()
-            val candidatePrefix = LinkedHashSet<String>()
-            var grew = true
-            while (grew) {
-                grew = false
-                for (id in candidateIds) {
-                    if (id in candidatePrefix || id in preservedDone) continue
-                    val deps = plan.task(id)?.dependsOn.orEmpty()
-                    if (deps.all { it in preservedDone || it in candidatePrefix }) {
-                        candidatePrefix += id
-                        grew = true
+            if (stop == null || stop.outcome == TaskNotificationOutcome.WATCHDOG_STAGNATION) {
+                val candidateIds = completedEdits.keys.toList()
+                val candidatePrefix = LinkedHashSet<String>()
+                var grew = true
+                while (grew) {
+                    grew = false
+                    for (id in candidateIds) {
+                        if (id in candidatePrefix || id in preservedDone) continue
+                        val deps = plan.task(id)?.dependsOn.orEmpty()
+                        if (deps.all { it in preservedDone || it in candidatePrefix }) {
+                            candidatePrefix += id
+                            grew = true
+                        }
+                    }
+                }
+                if (candidatePrefix.isNotEmpty()) {
+                    val prefixEdits = candidatePrefix.flatMap { completedEdits[it].orEmpty() }
+                    if (prefixEdits.isEmpty()) {
+                        preservedDone += candidatePrefix
+                    } else {
+                        val committedPartial = try {
+                            val staged = prefixEdits.map { Triple(it.path, it.before, it.after) }
+                            val changes = prefixEdits.map { GitHub.FileChange(it.path, it.after, it.after == null) }
+                            agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
+                            agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
+                            val res = agent.tools.github.commitFiles(
+                                plan.repo,
+                                plan.branch,
+                                "${plan.commitMessage} (tamamlanan DAG düğümleri: ${candidatePrefix.joinToString(",")})",
+                                changes,
+                                plan.base,
+                            )
+                            agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, prefixEdits.count { it.after != null && it.before == null })
+                            agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
+                            agent.tools.onRepoChanged()
+                            history += ChatMessage.Notice("Tamamlanan DAG düğümleri korundu (${candidatePrefix.joinToString()})", res)
+                            true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (committedPartial) preservedDone += candidatePrefix
                     }
                 }
             }
-            if (candidatePrefix.isNotEmpty()) {
-                val prefixEdits = candidatePrefix.flatMap { completedEdits[it].orEmpty() }
-                if (prefixEdits.isEmpty()) {
-                    preservedDone += candidatePrefix
-                } else {
-                    val committedPartial = try {
-                        val staged = prefixEdits.map { Triple(it.path, it.before, it.after) }
-                        val changes = prefixEdits.map { GitHub.FileChange(it.path, it.after, it.after == null) }
-                        agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
-                        agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
-                        val res = agent.tools.github.commitFiles(
-                            plan.repo,
-                            plan.branch,
-                            "${plan.commitMessage} (tamamlanan DAG düğümleri: ${candidatePrefix.joinToString(",")})",
-                            changes,
-                            plan.base,
-                        )
-                        agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, prefixEdits.count { it.after != null && it.before == null })
-                        agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
-                        agent.tools.onRepoChanged()
-                        history += ChatMessage.Notice("Tamamlanan DAG düğümleri korundu (${candidatePrefix.joinToString()})", res)
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        false
+
+            if (stop != null) {
+                emitRecoveryReport(history, recoveryLedger, plan.repo)
+                val stoppedTasks = plan.tasks.map { t ->
+                    when {
+                        t.status == TaskStatus.DONE || t.status == TaskStatus.SKIPPED -> t
+                        t.id in preservedDone -> {
+                            val editsForTask = completedEdits[t.id].orEmpty()
+                            val summary = if (editsForTask.isEmpty()) "tamamlandı" else editsForTask.joinToString(", ") { it.path }
+                            t.copy(status = TaskStatus.DONE, error = null, handoff = t.handoff ?: OrchestratorTools.handoffFor(t, summary))
+                        }
+                        t.id == stop.nodeId -> t.copy(status = TaskStatus.FAILED, error = stop.reason.take(1_500))
+                        else -> t.copy(status = TaskStatus.PENDING)
                     }
-                    if (committedPartial) preservedDone += candidatePrefix
                 }
+                val pausedPlan = save(
+                    plan.copy(
+                        tasks = stoppedTasks,
+                        state = PlanState.PAUSED,
+                        note = stop.reason,
+                    ),
+                    ui,
+                )
+                emitNotification(stop.outcome, "${plan.repo} · ${stop.nodeId}", stop.reason)
+                return pausedPlan
             }
 
             history += ChatMessage.Notice(
@@ -197,6 +288,7 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             val (failed, report) = waitCi(plan)
             history += ChatMessage.Notice(if (failed) "CI başarısız" else "CI yeşil", report, isError = failed)
         }
+        emitRecoveryReport(history, recoveryLedger, plan.repo)
         plan = save(plan.copy(
             tasks = plan.tasks.map { if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.DONE) },
             state = PlanState.DONE,
@@ -216,6 +308,8 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         nodeLocals: MutableMap<String, MutableList<ChatMessage>>,
         nodeCosts: MutableMap<String, Double>,
         mergeArbitrator: com.suarez.coder.mesh.ParallelMergeArbitrator,
+        recoveryLedger: AutoRecoveryLedger,
+        fatalStop: AtomicReference<DagFatalStop?>,
     ): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
@@ -229,6 +323,7 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
         var lastError = ""
         val failedHypotheses = ArrayList<String>()
         val nodeMsgs = nodeLocals.getOrPut(node.id) { Collections.synchronizedList(ArrayList()) }
+        val watchdog = watchdogFactory(node.id, ui)
         val wtId = if (agent.tools.vpsSelected()) {
             "dag-" + node.id.replace(Regex("[^A-Za-z0-9_.-]"), "-").take(20)
         } else null
@@ -236,98 +331,452 @@ class ContractDagRunner(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBa
             runCatching { agent.tools.hotBackend().createWorktree(plan.repo, plan.base ?: plan.branch, wtId) }
         }
         try {
-        for (attempt in 0..maxRetries) {
-            val local = ArrayList<ChatMessage>()
-            val originals = HashMap<String, String?>()
-            val state = HashMap<String, String?>()
-            val handoffs = ArrayList<String>()
-            val basePacket = com.suarez.coder.mesh.HandoffPacket(
-                taskId = node.id,
-                goalSummary = "${task.title}: ${task.description}".take(240),
-                targetFiles = task.ownedFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 120) },
-                failedHypotheses = failedHypotheses.toList(),
-                rootCauseDigest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError),
-                acceptanceChecks = task.acceptance.filter { it.isNotBlank() },
-            )
-            val bundledPacket = runCatching {
-                agent.callGraphBundler.bundle(basePacket, focusSymbols = task.ownedFiles.map { it.substringAfterLast('/').substringBefore('.') })
-            }.getOrDefault(basePacket)
-            handoffs += bundledPacket.toCompactPrompt()
-            if (attempt == 1 && lastError.isNotBlank()) {
-                handoffs += "Kök-neden özeti (doğrudan düzelt ve tekrar uygula): ${com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError)}"
-            } else if (attempt >= 2 && lastError.isNotBlank()) {
-                val consult = runCatching {
-                    agent.microConsultChannel.requestSurgicalGuidance(architectId, bundledPacket, emptyMap())
-                }.getOrNull()
-                val guidance = consult?.guidance?.ifBlank { consultLockedArchitect(local, ui, plan, task, lastError) }
-                    ?: consultLockedArchitect(local, ui, plan, task, lastError)
-                if (guidance.isNotBlank()) {
-                    handoffs += "Kilitli Mimar ($architectId) MicroConsult çözümü:\n${guidance.take(1_600)}"
-                }
-            }
-            val edited = try {
-                work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = e.message ?: "alt görev hatası"
-                failedHypotheses += msg.take(120)
-                nodeMsgs.addAll(local)
-                val c = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
-                synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + c }
-                if (msg.contains("çakış", true)) return NodeResult.Fail(msg, conflict = true)
-                lastError = msg
-                if (attempt < maxRetries && stopReason(local) == null) continue
-                return NodeResult.Fail(msg.take(300))
-            }
-            nodeMsgs.addAll(local)
-            val attemptCost = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
-            synchronized(nodeCosts) { nodeCosts[node.id] = (nodeCosts[node.id] ?: 0.0) + attemptCost }
-            if (!edited.ok) {
-                lastError = edited.text.take(600)
-                failedHypotheses += lastError.take(120)
-                if (attempt < maxRetries && stopReason(local) == null) continue
-                return NodeResult.Fail(lastError.take(300))
-            }
-            val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
-            val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
-            val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
-            val stagedTriples = edits.map { Triple(it.path, it.before, it.after) }
-            runCatching { agent.guards.refreshBranchSymbols(plan.repo, plan.base ?: plan.branch, stagedTriples) }
-            val atomicTx = com.suarez.coder.mesh.AtomicPatchTransaction(
-                checkpoints = agent.speculativeStack,
-                symbolGuard = agent.tools.symbolContractGuard,
-            ).execute(stagedTriples)
-            if (preflightErrors.isEmpty() && atomicTx.committed) {
-                val diag = if (wtId != null) {
-                    runCatching {
-                        agent.tools.checkDiagnosticsOnVps(
-                            plan.repo,
-                            plan.base ?: plan.branch,
-                            edits.map { Triple(it.path, it.before, it.after) },
-                            worktreeId = wtId,
+            var attempt = 0
+            var architectRecoveryGranted = false
+            var watchdogArchitectGuidance: String? = null
+            val maxTotalAttempts = maxRetries + 2
+
+            while ((attempt <= maxRetries || architectRecoveryGranted) && attempt < maxTotalAttempts) {
+                architectRecoveryGranted = false
+                when (val preVerdict = watchdog.evaluate()) {
+                    is ExecutionWatchdog.Verdict.HardStopStagnation -> {
+                        return hardStopWatchdog(node.id, preVerdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
+                    }
+                    is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
+                        val archLocal = ArrayList<ChatMessage>()
+                        val guidance = handleLevel2Handoff(
+                            local = archLocal,
+                            ui = ui,
+                            plan = plan,
+                            task = task,
+                            architectId = architectId,
+                            verdict = preVerdict,
+                            lastError = lastError,
+                            recoveryLedger = recoveryLedger,
                         )
-                    }.getOrNull()
-                } else null
-                if (diag == null || diag.ok || diag.summary.isBlank()) {
-                    return NodeResult.Ok(edits)
+                        nodeMsgs.addAll(archLocal)
+                        recordLocalCost(node.id, archLocal, nodeCosts)
+                        watchdogArchitectGuidance = guidance
+                    }
+                    ExecutionWatchdog.Verdict.Healthy -> Unit
                 }
-                lastError = "VPS worktree doğrulaması (${diag.tool}): ${diag.summary.take(500)}"
-            } else {
-                lastError = if (!atomicTx.committed) {
-                    "Atomik Yama (${atomicTx.stage}): ${atomicTx.rootCauseDigest}"
-                } else preflightErrors.joinToString("; ").take(600)
+
+                val local = ArrayList<ChatMessage>()
+                val originals = HashMap<String, String?>()
+                val state = HashMap<String, String?>()
+                val handoffs = ArrayList<String>()
+                val basePacket = com.suarez.coder.mesh.HandoffPacket(
+                    taskId = node.id,
+                    goalSummary = "${task.title}: ${task.description}".take(240),
+                    targetFiles = task.ownedFiles.map { com.suarez.coder.mesh.TargetRange(it, 1, 120) },
+                    failedHypotheses = failedHypotheses.toList(),
+                    rootCauseDigest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError),
+                    acceptanceChecks = task.acceptance.filter { it.isNotBlank() },
+                )
+                val bundledPacket = runCatching {
+                    agent.callGraphBundler.bundle(basePacket, focusSymbols = task.ownedFiles.map { it.substringAfterLast('/').substringBefore('.') })
+                }.getOrDefault(basePacket)
+                handoffs += bundledPacket.toCompactPrompt()
+                if (lastError.isNotBlank()) {
+                    val decision = AutoRecoveryPolicy.classifyDecision(lastError)
+                    if (decision.hardStop) {
+                        recoveryLedger.record(node.id, attempt, decision)
+                        return hardStopRedLine(node.id, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop)
+                    }
+                    handoffs += decision.guidance
+                }
+                if (!watchdogArchitectGuidance.isNullOrBlank()) {
+                    handoffs += "Kilitli Mimar ($architectId) Watchdog Seviye 2 cerrahi kurtarma talimatı:\n${watchdogArchitectGuidance.take(1_600)}"
+                    watchdogArchitectGuidance = null
+                } else if (attempt == 1 && lastError.isNotBlank()) {
+                    handoffs += "Kök-neden özeti (doğrudan düzelt ve tekrar uygula): ${com.suarez.coder.mesh.FailureRootCauseExtractor.extract(lastError)}"
+                } else if (attempt >= 2 && lastError.isNotBlank()) {
+                    val consult = runCatching {
+                        agent.microConsultChannel.requestSurgicalGuidance(architectId, bundledPacket, emptyMap())
+                    }.getOrNull()
+                    val guidance = consult?.guidance?.ifBlank { consultLockedArchitect(local, ui, plan, task, lastError) }
+                        ?: consultLockedArchitect(local, ui, plan, task, lastError)
+                    recoveryLedger.noteArchitect(node.id)
+                    if (guidance.isNotBlank()) {
+                        handoffs += "Kilitli Mimar ($architectId) MicroConsult çözümü:\n${guidance.take(1_600)}"
+                    }
+                }
+                val edited = try {
+                    runWorkWithWatchdog(watchdog) {
+                        work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
+                    }
+                } catch (e: CancellationException) {
+                    val stagnate = unwrapCause<WatchdogStagnationCancelException>(e)
+                    if (stagnate != null) {
+                        nodeMsgs.addAll(local)
+                        recordLocalCost(node.id, local, nodeCosts)
+                        return hardStopWatchdog(node.id, stagnate.verdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
+                    }
+                    val stagnateEx = unwrapCause<WatchdogStagnationException>(e)
+                    if (stagnateEx != null) {
+                        nodeMsgs.addAll(local)
+                        recordLocalCost(node.id, local, nodeCosts)
+                        return hardStopWatchdog(node.id, stagnateEx.summary3Lines, nodeMsgs, ui, fatalStop)
+                    }
+                    val handoffCancel = unwrapCause<WatchdogHandoffCancelException>(e)
+                    if (handoffCancel != null) {
+                        nodeMsgs.addAll(local)
+                        recordLocalCost(node.id, local, nodeCosts)
+                        watchdog.recordFailure(handoffCancel.verdict.reason)
+                        val archLocal = ArrayList<ChatMessage>()
+                        val guidance = handleLevel2Handoff(
+                            local = archLocal,
+                            ui = ui,
+                            plan = plan,
+                            task = task,
+                            architectId = architectId,
+                            verdict = handoffCancel.verdict,
+                            lastError = lastError.ifBlank { handoffCancel.verdict.reason },
+                            recoveryLedger = recoveryLedger,
+                        )
+                        nodeMsgs.addAll(archLocal)
+                        recordLocalCost(node.id, archLocal, nodeCosts)
+                        watchdogArchitectGuidance = guidance
+                        architectRecoveryGranted = true
+                        attempt++
+                        continue
+                    }
+                    throw e
+                } catch (e: WatchdogStagnationException) {
+                    nodeMsgs.addAll(local)
+                    recordLocalCost(node.id, local, nodeCosts)
+                    return hardStopWatchdog(node.id, e.summary3Lines, nodeMsgs, ui, fatalStop)
+                } catch (e: Exception) {
+                    val msg = e.message ?: "alt görev hatası"
+                    failedHypotheses += msg.take(120)
+                    nodeMsgs.addAll(local)
+                    recordLocalCost(node.id, local, nodeCosts)
+                    if (msg.contains("çakış", true)) return NodeResult.Fail(msg, conflict = true)
+                    lastError = msg
+                    when (
+                        val step = handleAttemptFailure(
+                            nodeId = node.id,
+                            attempt = attempt,
+                            lastError = lastError,
+                            watchdog = watchdog,
+                            recoveryLedger = recoveryLedger,
+                            nodeMsgs = nodeMsgs,
+                            nodeCosts = nodeCosts,
+                            ui = ui,
+                            plan = plan,
+                            task = task,
+                            architectId = architectId,
+                            fatalStop = fatalStop,
+                        )
+                    ) {
+                        is FailureStep.Fatal -> return step.fail
+                        is FailureStep.ArchitectRetry -> {
+                            watchdogArchitectGuidance = step.guidance
+                            architectRecoveryGranted = true
+                            attempt++
+                            continue
+                        }
+                        FailureStep.NormalRetryOrStop -> {
+                            if (attempt < maxRetries && stopReason(local) == null) {
+                                attempt++
+                                continue
+                            }
+                            return NodeResult.Fail(msg.take(300))
+                        }
+                    }
+                }
+                nodeMsgs.addAll(local)
+                recordLocalCost(node.id, local, nodeCosts)
+                if (!edited.ok) {
+                    lastError = edited.text.take(600)
+                    failedHypotheses += lastError.take(120)
+                    when (
+                        val step = handleAttemptFailure(
+                            nodeId = node.id,
+                            attempt = attempt,
+                            lastError = lastError,
+                            watchdog = watchdog,
+                            recoveryLedger = recoveryLedger,
+                            nodeMsgs = nodeMsgs,
+                            nodeCosts = nodeCosts,
+                            ui = ui,
+                            plan = plan,
+                            task = task,
+                            architectId = architectId,
+                            fatalStop = fatalStop,
+                        )
+                    ) {
+                        is FailureStep.Fatal -> return step.fail
+                        is FailureStep.ArchitectRetry -> {
+                            watchdogArchitectGuidance = step.guidance
+                            architectRecoveryGranted = true
+                            attempt++
+                            continue
+                        }
+                        FailureStep.NormalRetryOrStop -> {
+                            if (attempt < maxRetries && stopReason(local) == null) {
+                                attempt++
+                                continue
+                            }
+                            return NodeResult.Fail(lastError.take(300))
+                        }
+                    }
+                }
+                val (changes, _) = editor.changesFor(task.files.map { it.path to (it.action == "delete") }, originals, state)
+                val edits = changes.map { FileEdit(it.path, originals[it.path], it.content) }
+                if (edits.isNotEmpty()) {
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, edits.first().path)
+                    if (agent.activeWatchdog !== watchdog) {
+                        agent.activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, edits.first().path)
+                    }
+                }
+                val preflightErrors = edits.flatMap { e -> PreFlightValidator.check(e.path, e.before, e.after).map { "${e.path}: ${it.detail}" } }
+                val stagedTriples = edits.map { Triple(it.path, it.before, it.after) }
+                runCatching { agent.guards.refreshBranchSymbols(plan.repo, plan.base ?: plan.branch, stagedTriples) }
+                val atomicTx = com.suarez.coder.mesh.AtomicPatchTransaction(
+                    checkpoints = agent.speculativeStack,
+                    symbolGuard = agent.tools.symbolContractGuard,
+                ).execute(stagedTriples)
+                if (preflightErrors.isEmpty() && atomicTx.committed) {
+                    val diag = if (wtId != null) {
+                        runCatching {
+                            agent.tools.checkDiagnosticsOnVps(
+                                plan.repo,
+                                plan.base ?: plan.branch,
+                                edits.map { Triple(it.path, it.before, it.after) },
+                                worktreeId = wtId,
+                            )
+                        }.getOrNull()
+                    } else null
+                    if (diag == null || diag.ok || diag.summary.isBlank()) {
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "DAG ${node.id} doğrulandı")
+                        if (agent.activeWatchdog !== watchdog) {
+                            agent.activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "DAG ${node.id} doğrulandı")
+                        }
+                        return NodeResult.Ok(edits)
+                    }
+                    lastError = "VPS worktree doğrulaması (${diag.tool}): ${diag.summary.take(500)}"
+                } else {
+                    lastError = if (!atomicTx.committed) {
+                        "Atomik Yama (${atomicTx.stage}): ${atomicTx.rootCauseDigest}"
+                    } else preflightErrors.joinToString("; ").take(600)
+                }
+                failedHypotheses += lastError.take(120)
+                when (
+                    val step = handleAttemptFailure(
+                        nodeId = node.id,
+                        attempt = attempt,
+                        lastError = lastError,
+                        watchdog = watchdog,
+                        recoveryLedger = recoveryLedger,
+                        nodeMsgs = nodeMsgs,
+                        nodeCosts = nodeCosts,
+                        ui = ui,
+                        plan = plan,
+                        task = task,
+                        architectId = architectId,
+                        fatalStop = fatalStop,
+                    )
+                ) {
+                    is FailureStep.Fatal -> return step.fail
+                    is FailureStep.ArchitectRetry -> {
+                        watchdogArchitectGuidance = step.guidance
+                        architectRecoveryGranted = true
+                        attempt++
+                        continue
+                    }
+                    FailureStep.NormalRetryOrStop -> {
+                        if (attempt < maxRetries && stopReason(local) == null) {
+                            attempt++
+                            continue
+                        }
+                        return NodeResult.Fail(lastError.take(300))
+                    }
+                }
             }
-            failedHypotheses += lastError.take(120)
-            if (attempt < maxRetries && stopReason(local) == null) continue
-            return NodeResult.Fail(lastError.take(300))
-        }
-        return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
+            return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
         } finally {
             mergeArbitrator.releaseOwner(node.id)
             if (wtId != null) {
                 withContext(NonCancellable) { runCatching { agent.tools.hotBackend().removeWorktree(wtId) } }
             }
         }
+    }
+
+    private suspend fun handleAttemptFailure(
+        nodeId: String,
+        attempt: Int,
+        lastError: String,
+        watchdog: ExecutionWatchdog,
+        recoveryLedger: AutoRecoveryLedger,
+        nodeMsgs: MutableList<ChatMessage>,
+        nodeCosts: MutableMap<String, Double>,
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        task: SubTask,
+        architectId: String,
+        fatalStop: AtomicReference<DagFatalStop?>,
+    ): FailureStep {
+        watchdog.recordFailure(lastError)
+        if (agent.activeWatchdog !== watchdog) agent.activeWatchdog?.recordFailure(lastError)
+        val decision = AutoRecoveryPolicy.classifyDecision(lastError)
+        recoveryLedger.record(nodeId, attempt + 1, decision)
+        if (decision.hardStop) {
+            return FailureStep.Fatal(
+                hardStopRedLine(nodeId, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop),
+            )
+        }
+        return when (val wv = watchdog.evaluate()) {
+            is ExecutionWatchdog.Verdict.HardStopStagnation ->
+                FailureStep.Fatal(hardStopWatchdog(nodeId, wv.rootCause3Lines, nodeMsgs, ui, fatalStop))
+            is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
+                val archLocal = ArrayList<ChatMessage>()
+                val guidance = handleLevel2Handoff(
+                    local = archLocal,
+                    ui = ui,
+                    plan = plan,
+                    task = task,
+                    architectId = architectId,
+                    verdict = wv,
+                    lastError = lastError,
+                    recoveryLedger = recoveryLedger,
+                )
+                nodeMsgs.addAll(archLocal)
+                recordLocalCost(nodeId, archLocal, nodeCosts)
+                FailureStep.ArchitectRetry(guidance)
+            }
+            ExecutionWatchdog.Verdict.Healthy -> FailureStep.NormalRetryOrStop
+        }
+    }
+
+    private suspend fun runWorkWithWatchdog(
+        watchdog: ExecutionWatchdog,
+        block: suspend () -> ArchitectEditor.Outcome,
+    ): ArchitectEditor.Outcome {
+        val pollMs = watchdogPollIntervalMs.coerceAtLeast(10L)
+        return coroutineScope {
+            var workerJob: Job? = null
+            val monitor = launch(start = CoroutineStart.UNDISPATCHED) {
+                while (true) {
+                    delay(pollMs)
+                    when (val verdict = watchdog.evaluate()) {
+                        is ExecutionWatchdog.Verdict.HardStopStagnation -> {
+                            workerJob?.cancel(WatchdogStagnationCancelException(verdict))
+                            break
+                        }
+                        is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
+                            workerJob?.cancel(WatchdogHandoffCancelException(verdict))
+                            break
+                        }
+                        ExecutionWatchdog.Verdict.Healthy -> Unit
+                    }
+                }
+            }
+            try {
+                async { block() }.also { workerJob = it }.await()
+            } finally {
+                monitor.cancel()
+            }
+        }
+    }
+
+    private suspend fun handleLevel2Handoff(
+        local: MutableList<ChatMessage>,
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        task: SubTask,
+        architectId: String,
+        verdict: ExecutionWatchdog.Verdict.HandoffToLockedArchitect,
+        lastError: String,
+        recoveryLedger: AutoRecoveryLedger,
+    ): String {
+        local += ChatMessage.Notice(
+            "🛡️ Watchdog Seviye 2 (3 dk ilerlemesiz — ${task.id}): Kilitli Mimara ($architectId) cerrahi kurtarma devri",
+            verdict.reason,
+        )
+        ui.update()
+        val errorSummary = buildString {
+            append(verdict.reason)
+            if (lastError.isNotBlank()) append('\n').append(lastError)
+        }
+        val guidance = consultLockedArchitect(local, ui, plan, task, errorSummary).ifBlank { verdict.reason }
+        recoveryLedger.noteArchitect(task.id)
+        return guidance
+    }
+
+    private fun hardStopWatchdog(
+        nodeId: String,
+        summary3Lines: String,
+        nodeMsgs: MutableList<ChatMessage>,
+        ui: AgentUi,
+        fatalStop: AtomicReference<DagFatalStop?>,
+    ): NodeResult.Fail {
+        nodeMsgs += ChatMessage.Notice(
+            "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma — $nodeId)\n$summary3Lines",
+            isError = true,
+        )
+        ui.update()
+        fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.WATCHDOG_STAGNATION, summary3Lines))
+        return NodeResult.Fail(summary3Lines, fatal = true)
+    }
+
+    private fun hardStopRedLine(
+        nodeId: String,
+        stopReason: String,
+        what: String,
+        nodeMsgs: MutableList<ChatMessage>,
+        ui: AgentUi,
+        fatalStop: AtomicReference<DagFatalStop?>,
+    ): NodeResult.Fail {
+        nodeMsgs += ChatMessage.Notice("🛑 $nodeId HARD_STOP ile durduruldu", what, isError = true)
+        ui.update()
+        fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.HARD_STOP, stopReason))
+        return NodeResult.Fail(stopReason, fatal = true)
+    }
+
+    private fun recordLocalCost(nodeId: String, local: List<ChatMessage>, nodeCosts: MutableMap<String, Double>) {
+        val c = local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
+        if (c > 0.0) {
+            synchronized(nodeCosts) { nodeCosts[nodeId] = (nodeCosts[nodeId] ?: 0.0) + c }
+        }
+    }
+
+    private fun emitNotification(outcome: TaskNotificationOutcome, subtitle: String, detail: String) {
+        val custom = notifyOutcome
+        if (custom != null) {
+            custom(outcome, subtitle, detail)
+            return
+        }
+        val ctx = notificationContext ?: hooks.notificationContext()
+        if (ctx != null) {
+            CoderMissionNotification.notifyTaskOutcome(ctx, outcome, subtitle, detail)
+        } else {
+            hooks.notifyOutcome(outcome, subtitle, detail)
+        }
+    }
+
+    private suspend fun emitRecoveryReport(
+        history: MutableList<ChatMessage>,
+        ledger: AutoRecoveryLedger,
+        repoKey: String,
+    ) {
+        val text = ledger.orchestratorReport().takeIf { it.isNotBlank() } ?: return
+        history += ChatMessage.Assistant(text, model = "coder")
+        runCatching {
+            com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub().archiveAutoRecoveryReport(
+                repoKey = repoKey,
+                report = text,
+            )
+        }
+    }
+
+    private inline fun <reified T : Throwable> unwrapCause(t: Throwable?): T? {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth++ < 12) {
+            if (cur is T) return cur
+            cur = cur.cause
+        }
+        return null
     }
 }

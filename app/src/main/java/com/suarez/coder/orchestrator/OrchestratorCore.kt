@@ -19,6 +19,12 @@ interface OrchestratorHooks {
     fun save(plan: OrchestratorPlan)
     fun pauseRequested(): Boolean
     fun clearPause()
+    fun notificationContext(): android.content.Context? = null
+    fun notifyOutcome(
+        outcome: com.suarez.coder.notifications.TaskNotificationOutcome,
+        subtitle: String,
+        detail: String,
+    ) {}
 }
 
 /** Parallel workers must not show two confirm dialogs at once: they queue here. */
@@ -197,7 +203,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     /** Consults the locked architect model (never changing architectModel) for a concise fix when a subtask fails twice. */
-    protected suspend fun consultLockedArchitect(
+    protected open suspend fun consultLockedArchitect(
         history: MutableList<ChatMessage>,
         ui: AgentUi,
         plan: OrchestratorPlan,

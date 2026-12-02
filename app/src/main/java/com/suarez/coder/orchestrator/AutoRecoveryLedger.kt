@@ -1,10 +1,13 @@
 package com.suarez.coder.orchestrator
 
 /**
- * Görev boyunca yapılan otonom müdahaleleri toplar ve sonunda tek bir Türkçe
- * "Otonom Çözüm ve Etki Raporu" üretir (Ne oldu, Nasıl düzelttim, Sana etkisi ne).
+ * Geriye dönük uyumluluk yönlendirmesi: gerçek uygulama tek ortak kaynak olan
+ * [com.suarez.coder.repair.AutoRecoveryLedger] sınıfındadır.
  */
+@Deprecated("Ortak kaynak com.suarez.coder.repair.AutoRecoveryLedger kullanın.")
 class AutoRecoveryLedger {
+
+    private val delegate = com.suarez.coder.repair.AutoRecoveryLedger()
 
     data class Entry(
         val taskId: String,
@@ -14,51 +17,40 @@ class AutoRecoveryLedger {
         val architectConsulted: Boolean = false,
     )
 
-    private val items = mutableListOf<Entry>()
+    private fun toLegacy(e: com.suarez.coder.repair.AutoRecoveryLedger.Entry): Entry? {
+        val dec = e.decision ?: return null
+        return Entry(
+            taskId = e.taskId.orEmpty(),
+            attempt = e.attempt,
+            decision = dec,
+            architectConsulted = e.architectConsulted,
+        )
+    }
 
     @Synchronized
-    fun entries(): List<Entry> = items.toList()
+    fun entries(): List<Entry> = delegate.entries().mapNotNull(::toLegacy)
 
     @Synchronized
-    fun size(): Int = items.size
+    fun size(): Int = delegate.size()
 
     @Synchronized
-    fun isEmpty(): Boolean = items.isEmpty()
+    fun isEmpty(): Boolean = delegate.isEmpty()
 
     @Synchronized
-    fun hardStops(): List<Entry> = items.filter { it.decision.hardStop }
+    fun hardStops(): List<Entry> = delegate.hardStops().mapNotNull(::toLegacy)
 
     @Synchronized
     fun record(taskId: String, attempt: Int, decision: RecoveryDecision): Entry {
-        val entry = Entry(taskId, attempt, decision)
-        items += entry
-        return entry
+        val stored = delegate.record(taskId, attempt, decision)
+        return toLegacy(stored) ?: Entry(taskId, attempt, decision)
     }
 
-    /** İşçi iki denemede çözemedi: Kilitli Mimar devreye girdi, son kaydı işaretle. */
     @Synchronized
     fun noteArchitect(taskId: String) {
-        val idx = items.indexOfLast { it.taskId == taskId }
-        if (idx >= 0) items[idx] = items[idx].copy(architectConsulted = true)
+        delegate.noteArchitect(taskId)
     }
 
     /** Müdahale yoksa boş metin döner (rapor basılmaz). */
     @Synchronized
-    fun report(): String {
-        val all = items.toList()
-        if (all.isEmpty()) return ""
-        return buildString {
-            appendLine("🧾 Otonom Çözüm ve Etki Raporu")
-            all.forEachIndexed { i, e ->
-                appendLine()
-                appendLine(
-                    "${i + 1}) ${e.taskId} · deneme ${e.attempt} — ${e.decision.kind.label}" +
-                        (if (e.architectConsulted) " (3. denemede Kilitli Mimar devreye girdi)" else ""),
-                )
-                appendLine("Ne oldu → ${e.decision.what}")
-                appendLine("Nasıl düzelttim → ${e.decision.guidance}")
-                appendLine("Sana etkisi ne → ${e.decision.impact}")
-            }
-        }.trim()
-    }
+    fun report(): String = delegate.orchestratorReport()
 }
