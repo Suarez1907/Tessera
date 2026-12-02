@@ -539,6 +539,8 @@ class SystemIntegrationAuditTest {
         val embMgrKt = File(root, "memory/OnDeviceEmbeddingManager.kt").readText()
 
         assertTrue(appBuildGradle.contains("com.google.ai.edge.litertlm:litertlm-android:0.18.0"))
+        assertTrue(appBuildGradle.contains("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0"))
+        assertTrue(appBuildGradle.contains("useLegacyPackaging = true"))
         assertFalse(appBuildGradle.contains("org.tensorflow:tensorflow-lite"))
         assertFalse(appBuildGradle.contains("play-services-litert"))
         assertFalse(appBuildGradle.contains("filament", ignoreCase = true))
@@ -550,6 +552,7 @@ class SystemIntegrationAuditTest {
         assertTrue(embMgrKt.contains("LiteRtEmbeddingEngine") && !embMgrKt.contains("org.tensorflow.lite.Interpreter"))
         assertTrue(chatVmKt.contains("benchmarkEmbeddings") && cockpitKt.contains("benchmarkEmbeddings"))
         assertTrue(settingsScreenKt.contains("Canlı Test (ms)") && settingsScreenKt.contains("Telefondan Dosya Seç"))
+        assertTrue(settingsScreenKt.contains("Motor Teşhisi:"))
         assertTrue(velocityCardKt.contains("Canlı Test / Benchmark (ms)"))
     }
 

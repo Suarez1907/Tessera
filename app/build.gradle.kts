@@ -73,6 +73,11 @@ android {
         }
     }
     packaging {
+        jniLibs {
+            // Ensure libLiteRtDispatch_MediaTek.so / libLiteRtCompilerPlugin_MediaTek.so / liblitertlm_jni.so
+            // are extracted into context.applicationInfo.nativeLibraryDir so Backend.NPU(nativeLibraryDir) finds them.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -97,6 +102,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+    // MediaTek Dimensity NeuroPilot NPU dispatch & compiler plugin (.so + uses-native-library manifest entries).
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.0")
 
     testImplementation("org.yaml:snakeyaml:2.2")
     testImplementation("junit:junit:4.13.2")

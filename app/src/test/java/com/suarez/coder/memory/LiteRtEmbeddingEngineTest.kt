@@ -82,7 +82,7 @@ class LiteRtEmbeddingEngineTest {
         engineGpu.close()
         assertEquals(1, factoryGpu.sessionsClosed.get())
 
-        // 3. Tümü başarısız -> çökmeden null ve FALLBACK_BM25
+        // 3. Tümü başarısız -> çökmeden null, FALLBACK_BM25 ve her motorun gerçek hatasını koru
         val factoryAllFail = FakeBackendFactory(
             failingAccelerators = setOf(
                 LiteRtEmbeddingEngine.ActiveAccelerator.NPU,
@@ -96,7 +96,21 @@ class LiteRtEmbeddingEngineTest {
         assertNull(failed)
         assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25, engineBm25.activeAccelerator)
         assertEquals("BM25 Yedek", engineBm25.activeAccelerator.badgeLabel)
-        engineBm25.close()
+        val diag = engineBm25.lastError.orEmpty()
+        assertTrue("Expected NPU diagnostic in '$diag'", diag.contains("NPU: IllegalStateException: Simulated NPU unavailable"))
+        assertTrue("Expected GPU diagnostic in '$diag'", diag.contains("GPU: IllegalStateException: Simulated GPU unavailable"))
+        assertTrue("Expected CPU diagnostic in '$diag'", diag.contains("CPU: IllegalStateException: Simulated CPU unavailable"))
+
+        val mgr = OnDeviceEmbeddingManager(
+            modelsDir = dir,
+            runtime = engineBm25,
+            availableMemoryMbProvider = { 512L },
+        )
+        val bench = mgr.runLiveBenchmark()
+        assertEquals(LiteRtEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25, bench.activeAccelerator)
+        assertTrue(bench.errorDiagnostics.contains("NPU:") && bench.errorDiagnostics.contains("GPU:") && bench.errorDiagnostics.contains("CPU:"))
+        assertEquals(bench.errorDiagnostics, mgr.state.value.lastErrorDiagnostics)
+        mgr.close()
     }
 
     @Test
