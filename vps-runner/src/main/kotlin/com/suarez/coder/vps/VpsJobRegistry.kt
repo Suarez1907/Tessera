@@ -1,0 +1,141 @@
+package com.suarez.coder.vps
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Bellek içi iş kaydı: SSE olay günlüğü (artan `id`), `Last-Event-ID` tekrar oynatma,
+ * `pause` / `resume` / `cancel` durumu ve terminal olay guaranteesi.
+ * Olaylar diske yazılmaz; token'lar hiçbir olay gövdesine konmaz.
+ */
+class VpsJobRegistry {
+
+    data class StoredEvent(val id: Long, val type: String, val data: String, val terminal: Boolean)
+
+    class Job(val id: String, val spec: VpsJobSpec) {
+        val monitor = Object()
+        val events = ArrayList<StoredEvent>()
+        private var nextId = 1L
+
+        @Volatile
+        var status: String = "queued"
+
+        @Volatile
+        var terminal: Boolean = false
+
+        val paused = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
+
+        @Volatile
+        var coroutine: kotlinx.coroutines.Job? = null
+
+        /** Olayı günlüğe ekler ve bekleyen SSE istemcilerini uyandırır. Terminal sonrası olay kabul edilmez. */
+        fun emit(type: String, payload: JSONObject = JSONObject(), isTerminal: Boolean = false): StoredEvent? {
+            synchronized(monitor) {
+                if (terminal) return null
+                val body = JSONObject(payload.toString())
+                if (!body.has("type")) body.put("type", type)
+                if (!body.has("status")) body.put("status", status)
+                if (isTerminal) body.put("terminal", true)
+                val evt = StoredEvent(nextId++, type, body.toString(), isTerminal)
+                events += evt
+                if (isTerminal) terminal = true
+                monitor.notifyAll()
+                return evt
+            }
+        }
+
+        fun eventsAfter(lastId: Long): List<StoredEvent> = synchronized(monitor) {
+            events.filter { it.id > lastId }
+        }
+    }
+
+    val jobs = ConcurrentHashMap<String, Job>()
+
+    fun create(spec: VpsJobSpec, jobId: String): Job {
+        val job = Job(jobId, spec)
+        jobs[jobId] = job
+        return job
+    }
+
+    fun activeJobCount(): Int = jobs.values.count { !it.terminal }
+
+    /** Terminal olayı bir kez yazar; `completed` / `error` / `cancelled` akışı kapatır. */
+    fun finish(job: Job, type: String, payload: JSONObject = JSONObject()) {
+        synchronized(job.monitor) {
+            if (job.terminal) return
+            job.status = when (type) {
+                "completed", "done" -> "completed"
+                "cancelled", "canceled" -> "cancelled"
+                else -> "error"
+            }
+            job.emit(type, payload, isTerminal = true)
+        }
+    }
+
+    data class ControlOutcome(val ok: Boolean, val status: String, val message: String = "")
+
+    fun control(job: Job, action: String): ControlOutcome {
+        return when (action.trim().lowercase()) {
+            "pause" -> {
+                if (job.terminal) ControlOutcome(false, job.status, "İş zaten sonlandı.")
+                else {
+                    job.paused.set(true)
+                    job.status = "paused"
+                    job.emit("paused", JSONObject().put("message", "İş duraklatıldı."))
+                    ControlOutcome(true, "paused")
+                }
+            }
+            "resume" -> {
+                if (job.terminal) ControlOutcome(false, job.status, "İş zaten sonlandı.")
+                else {
+                    job.paused.set(false)
+                    job.status = "running"
+                    job.emit("resumed", JSONObject().put("message", "İş sürdürülüyor."))
+                    ControlOutcome(true, "running")
+                }
+            }
+            "cancel" -> {
+                if (job.terminal) ControlOutcome(true, job.status, "İş zaten sonlandı.")
+                else {
+                    job.cancelled.set(true)
+                    job.paused.set(false)
+                    job.coroutine?.cancel(CancellationException("Kullanıcı iptali"))
+                    finish(job, "cancelled", JSONObject().put("message", "İş kullanıcı tarafından iptal edildi."))
+                    ControlOutcome(true, "cancelled")
+                }
+            }
+            else -> ControlOutcome(false, job.status, "Bilinmeyen komut: $action")
+        }
+    }
+}
+
+/** Motorun iş boyunca kullandığı bağlam: olay yayını, iptal/pause kontrol noktası. */
+class VpsJobContext(
+    private val job: VpsJobRegistry.Job,
+    private val registry: VpsJobRegistry,
+) {
+    val jobId: String get() = job.id
+    val spec: VpsJobSpec get() = job.spec
+    val isCancelled: Boolean get() = job.cancelled.get()
+
+    fun emit(type: String, payload: JSONObject = JSONObject()) {
+        job.emit(type, payload)
+    }
+
+    fun complete(type: String, payload: JSONObject = JSONObject()) {
+        registry.finish(job, type, payload)
+    }
+
+    /** Her tur başında çağrılır: iptalde fırlatır, pause'da bekler. */
+    suspend fun checkpoint() {
+        while (true) {
+            if (job.cancelled.get()) throw CancellationException("İş iptal edildi ($jobId)")
+            if (!job.paused.get()) return
+            delay(50L)
+        }
+    }
+}
