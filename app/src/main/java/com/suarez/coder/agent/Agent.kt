@@ -581,16 +581,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     fun plannerRef(): ModelRef {
         modelOverride?.let { return enforceFree(it) }
-        val explicit = settings.roleBindingFor(com.suarez.coder.data.AgentRole.PLANNER)
-        if (explicit != null) {
-            val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
-                settings = settings,
-                role = com.suarez.coder.data.AgentRole.PLANNER,
-                candidateOverride = roleOverrides["planner"],
-            )
-            return enforceFree(resolved.ref)
-        }
-        return architectRef()
+        val resolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
+            settings = settings,
+            role = com.suarez.coder.data.AgentRole.PLANNER,
+            candidateOverride = roleOverrides["planner"],
+        )
+        return enforceFree(resolved.ref)
     }
 
     fun verifierRef(fallback: ModelRef? = null): ModelRef {
@@ -614,6 +610,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.ANTHROPIC -> "anthropic"
         Provider.QWEN -> "qwen"
         Provider.NVIDIA_NIM -> "nvidia_nim"
+        Provider.AWS_BEDROCK -> "aws_bedrock"
+        Provider.AZURE_AI -> "azure_ai"
     }
 
     /** Monochrome meta line, only while the provider cache is still warm. */
@@ -645,6 +643,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         Provider.ANTHROPIC -> true
         Provider.QWEN -> ref.model.contains("vl", ignoreCase = true)
         Provider.NVIDIA_NIM -> ref.model.contains("vision", ignoreCase = true) || ref.model.contains("-vl", ignoreCase = true)
+        Provider.AWS_BEDROCK -> com.suarez.coder.llm.RoleBindingResolver.isBedrockClaudeModel(ref.model) ||
+            ref.model.contains("nova", ignoreCase = true) || ref.model.contains("vision", ignoreCase = true)
+        Provider.AZURE_AI -> ref.model.contains("gpt-4", ignoreCase = true) ||
+            ref.model.contains("gpt-5", ignoreCase = true) ||
+            ref.model.contains("claude", ignoreCase = true) ||
+            ref.model.contains("vision", ignoreCase = true)
     }
 
     // ---- Cost ----
@@ -2699,14 +2703,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             ) {
                 ChatMessage.ToolResult(call.id, call.name, "Kullanıcı bu işlemi reddetti. Ne yapmak istediğini kullanıcıya sor.", true) to true
             } else {
-                // Onay adımından SONRA 60 sn ağ/stream kesicisini devreye al (kullanıcı onayı beklerken tetiklenmez).
+                // Onay adımından SONRA ağ/stream kesicisini devreye al (ağır dosya yazma ve Gradle araçları 180 sn; diğerleri 60 sn).
                 val dog = activeWatchdog ?: ExecutionWatchdog()
+                val toolIdleMs = ExecutionWatchdog.idleTimeoutForTool(call.name, call.args.toString())
                 val rawOut = dog.runWithIdleBreaker(
                     operationName = "Araç:${call.name}",
-                    idleTimeoutMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS,
+                    idleTimeoutMs = toolIdleMs,
                     maxRetries = ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
                     onRetry = { _, _ ->
-                        ui.status("${call.name}: 60 sn yanıtsız · temiz soketle yeniden deneniyor")
+                        ui.status("${call.name}: ${toolIdleMs / 1000L} sn yanıtsız · temiz soketle yeniden deneniyor")
                     },
                 ) { _, _, heartbeat ->
                     tools.onToolHeartbeat = heartbeat

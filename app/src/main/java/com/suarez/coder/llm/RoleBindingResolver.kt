@@ -31,6 +31,40 @@ object RoleBindingResolver {
         val freeOnlyWarning: String? = null,
     )
 
+    const val BEDROCK_MANTLE_DEFAULT_URL = "https://bedrock-mantle.us-east-1.api.aws/v1"
+    const val AZURE_AI_DEFAULT_URL = "https://<kaynak>.services.ai.azure.com/openai/v1"
+    const val DEFAULT_PLANNER_MODEL = "gemini-4-neon"
+
+    private val BEDROCK_REGION_REGEX = Regex("""bedrock-(?:mantle|runtime)\.([a-z]{2}-[a-z0-9-]+-\d+)\.""", RegexOption.IGNORE_CASE)
+
+    fun isBedrockClaudeModel(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.contains("claude") ||
+            m.startsWith("anthropic.") ||
+            m.startsWith("us.anthropic.") ||
+            m.startsWith("eu.anthropic.") ||
+            m.startsWith("ap.anthropic.") ||
+            m.startsWith("global.anthropic.")
+    }
+
+    fun extractBedrockRegion(baseUrl: String, fallbackRegion: String = "us-east-1"): String {
+        val matched = BEDROCK_REGION_REGEX.find(baseUrl)?.groupValues?.getOrNull(1)
+        return matched?.takeIf { it.isNotBlank() } ?: fallbackRegion.trim().ifBlank { "us-east-1" }
+    }
+
+    /**
+     * AWS Bedrock üzerinde Claude modelleri için `bedrock-runtime.{region}.amazonaws.com/anthropic`
+     * uç noktasını (Anthropic Messages API + `Authorization: Bearer`) üretir.
+     */
+    fun bedrockAnthropicBaseUrl(baseUrl: String, fallbackRegion: String = "us-east-1"): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        if (AnthropicClient.isBedrockEndpoint(clean)) {
+            return clean
+        }
+        val region = extractBedrockRegion(clean, fallbackRegion)
+        return "https://bedrock-runtime.$region.amazonaws.com/anthropic"
+    }
+
     fun defaultBaseUrl(provider: Provider): String = when (provider) {
         Provider.GEMINI -> "https://generativelanguage.googleapis.com"
         Provider.DEEPSEEK -> "https://api.deepseek.com"
@@ -38,6 +72,8 @@ object RoleBindingResolver {
         Provider.ANTHROPIC -> "https://api.anthropic.com"
         Provider.QWEN -> "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
         Provider.NVIDIA_NIM -> NvidiaNimProvider.DEFAULT_BASE_URL
+        Provider.AWS_BEDROCK -> BEDROCK_MANTLE_DEFAULT_URL
+        Provider.AZURE_AI -> AZURE_AI_DEFAULT_URL
     }
 
     fun isFreeEndpoint(settings: Settings?, binding: RoleEndpointBinding): Boolean =
@@ -65,7 +101,14 @@ object RoleBindingResolver {
         AgentRole.ARCHITECT -> ModelRef.parse(settings.architectModel) ?: ModelRef(settings.provider, settings.currentModel)
         AgentRole.IMPLEMENTER -> ModelRef.parse(settings.editorModel) ?: ModelRef(settings.provider, settings.currentModel)
         AgentRole.AGENT -> ModelRef(settings.provider, settings.currentModel)
-        AgentRole.PLANNER -> ModelRef.parse(settings.architectModel) ?: ModelRef(settings.provider, settings.currentModel)
+        AgentRole.PLANNER -> if (settings.geminiKey.isNotBlank() ||
+            settings.architectModel.isBlank() ||
+            settings.architectModel.startsWith("gemini/", ignoreCase = true)
+        ) {
+            ModelRef(Provider.GEMINI, DEFAULT_PLANNER_MODEL)
+        } else {
+            ModelRef.parse(settings.architectModel) ?: ModelRef(Provider.GEMINI, DEFAULT_PLANNER_MODEL)
+        }
         AgentRole.VERIFIER -> ModelRef.parse(settings.escalationModel)
             ?: ModelRef.parse(settings.editorModel)
             ?: ModelRef(settings.provider, settings.currentModel)
@@ -305,6 +348,38 @@ object RoleBindingResolver {
                 settings = settings,
                 modelId = ref.model,
                 explicitKey = key,
+            )
+            Provider.AWS_BEDROCK -> {
+                if (isBedrockClaudeModel(ref.model)) {
+                    AnthropicClient(
+                        apiKey = key,
+                        model = ref.model,
+                        baseUrl = bedrockAnthropicBaseUrl(settings.awsBedrockBaseUrl, settings.awsBedrockRegion),
+                    )
+                } else {
+                    OpenAiCompatClient(
+                        name = "AWS Bedrock",
+                        baseUrl = settings.awsBedrockBaseUrl.ifBlank { BEDROCK_MANTLE_DEFAULT_URL },
+                        apiKey = key,
+                        model = ref.model,
+                        vision = ref.model.contains("nova", ignoreCase = true) || ref.model.contains("vision", ignoreCase = true) || ref.model.contains("-vl", ignoreCase = true),
+                        reasoning = preset?.let { it.thinkingMode != ThinkingMode.NONE } ?: false,
+                        json = preset?.supportsStrictJson ?: true,
+                        provider = Provider.AWS_BEDROCK,
+                        keyPoolRaw = rawPool,
+                    )
+                }
+            }
+            Provider.AZURE_AI -> OpenAiCompatClient(
+                name = "Azure AI",
+                baseUrl = settings.azureAiBaseUrl.ifBlank { AZURE_AI_DEFAULT_URL },
+                apiKey = key,
+                model = ref.model,
+                vision = ref.model.contains("gpt-4", ignoreCase = true) || ref.model.contains("gpt-5", ignoreCase = true) || ref.model.contains("claude", ignoreCase = true) || ref.model.contains("vision", ignoreCase = true),
+                reasoning = preset?.let { it.thinkingMode != ThinkingMode.NONE } ?: false,
+                json = preset?.supportsStrictJson ?: true,
+                provider = Provider.AZURE_AI,
+                keyPoolRaw = rawPool,
             )
         }
     }

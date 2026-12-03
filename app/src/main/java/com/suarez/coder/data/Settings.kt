@@ -12,6 +12,8 @@ enum class Provider(val label: String) {
     ANTHROPIC("Claude"),
     QWEN("Qwen"),
     NVIDIA_NIM("NVIDIA NIM"),
+    AWS_BEDROCK("AWS Bedrock"),
+    AZURE_AI("Azure AI"),
 }
 
 /** Stores API keys and preferences, encrypted on the device. */
@@ -102,6 +104,42 @@ class Settings(context: Context) {
         get() = prefs.getLong("nvidia_nim_catalog_at", 0L)
         set(v) = prefs.edit().putLong("nvidia_nim_catalog_at", v).apply()
 
+    var awsBedrockKey: String
+        get() = str("aws_bedrock_key")
+        set(v) = put("aws_bedrock_key", v.trim())
+
+    var awsBedrockModel: String
+        get() = str("aws_bedrock_model", "anthropic.claude-sonnet-4-6")
+        set(v) = put("aws_bedrock_model", v.trim())
+
+    var awsBedrockRegion: String
+        get() = str("aws_bedrock_region", "us-east-1")
+        set(v) = put("aws_bedrock_region", v.trim().ifBlank { "us-east-1" })
+
+    var awsBedrockBaseUrl: String
+        get() = str("aws_bedrock_base", "https://bedrock-mantle.us-east-1.api.aws/v1")
+        set(v) = put("aws_bedrock_base", v.trim().trimEnd('/').ifBlank { "https://bedrock-mantle.us-east-1.api.aws/v1" })
+
+    var awsBedrockCatalog: List<String>
+        get() = str("aws_bedrock_catalog").lines().filter { it.isNotBlank() }
+        set(v) = put("aws_bedrock_catalog", v.distinct().joinToString("\n"))
+
+    var azureAiKey: String
+        get() = str("azure_ai_key")
+        set(v) = put("azure_ai_key", v.trim())
+
+    var azureAiModel: String
+        get() = str("azure_ai_model", "gpt-5.4")
+        set(v) = put("azure_ai_model", v.trim())
+
+    var azureAiBaseUrl: String
+        get() = str("azure_ai_base", "https://<kaynak>.services.ai.azure.com/openai/v1")
+        set(v) = put("azure_ai_base", v.trim().trimEnd('/').ifBlank { "https://<kaynak>.services.ai.azure.com/openai/v1" })
+
+    var azureAiCatalog: List<String>
+        get() = str("azure_ai_catalog").lines().filter { it.isNotBlank() }
+        set(v) = put("azure_ai_catalog", v.distinct().joinToString("\n"))
+
     fun keyFor(p: Provider): String = when (p) {
         Provider.GEMINI -> geminiKey
         Provider.DEEPSEEK -> deepseekKey
@@ -109,6 +147,8 @@ class Settings(context: Context) {
         Provider.ANTHROPIC -> anthropicKey
         Provider.QWEN -> qwenKey
         Provider.NVIDIA_NIM -> nvidiaNimKey
+        Provider.AWS_BEDROCK -> awsBedrockKey
+        Provider.AZURE_AI -> azureAiKey
     }
 
     fun modelFor(p: Provider): String = when (p) {
@@ -118,6 +158,8 @@ class Settings(context: Context) {
         Provider.ANTHROPIC -> anthropicModel
         Provider.QWEN -> qwenModel
         Provider.NVIDIA_NIM -> nvidiaNimModel
+        Provider.AWS_BEDROCK -> awsBedrockModel
+        Provider.AZURE_AI -> azureAiModel
     }
 
     fun setModelFor(p: Provider, model: String) = when (p) {
@@ -127,6 +169,8 @@ class Settings(context: Context) {
         Provider.ANTHROPIC -> anthropicModel = model
         Provider.QWEN -> qwenModel = model
         Provider.NVIDIA_NIM -> nvidiaNimModel = model
+        Provider.AWS_BEDROCK -> awsBedrockModel = model
+        Provider.AZURE_AI -> azureAiModel = model
     }
 
     fun baseUrlFor(p: Provider): String = when (p) {
@@ -136,6 +180,8 @@ class Settings(context: Context) {
         Provider.ANTHROPIC -> anthropicBaseUrl
         Provider.QWEN -> qwenBaseUrl
         Provider.NVIDIA_NIM -> nvidiaNimBaseUrl
+        Provider.AWS_BEDROCK -> awsBedrockBaseUrl
+        Provider.AZURE_AI -> azureAiBaseUrl
     }
 
     // ---- Per-role independent API + Model + Lock Matrix ----

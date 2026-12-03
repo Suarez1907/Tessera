@@ -566,10 +566,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun modelOptions(): List<ModelRef> {
         val keys = LinkedHashSet<String>()
         keys += settings.modelCatalog
-        keys += listOf("gemini/gemini-2.5-pro", "gemini/gemini-2.5-flash", "gemini/gemini-2.5-flash-lite",
+        keys += listOf("gemini/gemini-4-neon", "gemini/gemini-2.5-pro", "gemini/gemini-2.5-flash", "gemini/gemini-2.5-flash-lite",
             "deepseek/deepseek-chat", "deepseek/deepseek-reasoner")
         if (settings.openrouterKey.isNotBlank()) keys += "openrouter/" + settings.openrouterModel
         if (settings.anthropicKey.isNotBlank()) keys += listOf(
+            "anthropic/claude-sonnet-4-6",
+            "anthropic/claude-opus-4-6",
             "anthropic/claude-sonnet-4-5-20250929",
             "anthropic/claude-opus-4-5-20251101",
             "anthropic/claude-haiku-4-5-20251001",
@@ -584,6 +586,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 .distinct()
                 .map { "nvidia_nim/$it" }
         }
+        if (settings.awsBedrockKey.isNotBlank() || settings.awsBedrockCatalog.isNotEmpty()) {
+            keys += (settings.awsBedrockCatalog + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
+                .distinct()
+                .map { "aws_bedrock/$it" }
+        }
+        if (settings.azureAiKey.isNotBlank() || settings.azureAiCatalog.isNotEmpty()) {
+            keys += (settings.azureAiCatalog + com.suarez.coder.llm.ModelPresetRegistry.AZURE_AI_CURATED_MODELS)
+                .distinct()
+                .map { "azure_ai/$it" }
+        }
         settings.roleRoutingMatrix.bindings.values.forEach { b ->
             b.toModelRef()?.let { keys += it.key }
         }
@@ -593,6 +605,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             agent.singleRef(Provider.ANTHROPIC).key,
             agent.singleRef(Provider.QWEN).key,
             agent.singleRef(Provider.NVIDIA_NIM).key,
+            agent.singleRef(Provider.AWS_BEDROCK).key,
+            agent.singleRef(Provider.AZURE_AI).key,
             settings.architectModel,
             settings.editorModel,
         )
@@ -606,8 +620,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             Provider.ANTHROPIC -> listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001")
             Provider.QWEN -> listOf("qwen3-coder-plus", "qwen3-coder-flash", "qwen3-max")
             Provider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
-            Provider.GEMINI -> listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+            Provider.GEMINI -> listOf("gemini-4-neon", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
             Provider.OPENROUTER -> listOf(settings.openrouterModel)
+            Provider.AWS_BEDROCK -> settings.awsBedrockCatalog + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS
+            Provider.AZURE_AI -> settings.azureAiCatalog + com.suarez.coder.llm.ModelPresetRegistry.AZURE_AI_CURATED_MODELS
         }
         return (listOf(settings.modelFor(provider)) + fromOptions + extra)
             .map { it.trim() }
@@ -686,8 +702,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         if (running) {
-            if (text.isNotBlank()) steerRun(text)
-            return
+            val hasLiveRun = runs[currentSessionId]?.job?.isActive == true
+            val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
+            if (hasLiveRun || hasLiveVps) {
+                if (text.isNotBlank()) steerRun(text)
+                return
+            }
+            // Aktif job kalmadıysa takılı kalan running kilidini temizle ve yeni mesajı normal gönder.
+            releaseSessionLock(currentSessionId, agent)
         }
         if (text.isBlank() && attachments.isEmpty() && docs.none { it.text != null }) return
         if (docs.any { it.busy != null }) { docStatus = "Belge hâlâ okunuyor; bitince gönder."; return }
@@ -1301,11 +1323,57 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit) {
+    internal fun hasActiveRunForTest(sid: String = currentSessionId): Boolean =
+        runs[sid]?.job?.isActive == true || vpsJobStreams[sid]?.isActive == true
+
+    internal fun releaseSessionLock(
+        sid: String,
+        agentToReset: Agent? = null,
+        watchdogReason: String? = null,
+        cancelActiveJob: Boolean = false,
+    ) {
+        agentToReset?.activeWatchdog = null
+        if (sid == currentSessionId) agent.activeWatchdog = null
+        val removedRun = runs.remove(sid)
+        if (cancelActiveJob) {
+            removedRun?.job?.cancel()
+            vpsJobStreams.remove(sid)?.cancel()
+        } else {
+            val vpsJob = vpsJobStreams[sid]
+            if (vpsJob != null && !vpsJob.isActive) vpsJobStreams.remove(sid, vpsJob)
+        }
+        if (sid == currentSessionId) {
+            pending?.answer?.let { if (!it.isCompleted) it.complete(false) }
+            pending = null
+            status = null
+            streamingText = null
+            runStartedAtMs = 0L
+            lastMeaningfulProgressMs = 0L
+            liveStepCount = 0
+            liveToolName = null
+            activeVpsJobId = null
+            activeVpsJobPaused = false
+            pauseRequested = false
+            running = false
+            activePlan?.takeIf { it.state == PlanState.RUNNING }?.let { plan ->
+                val paused = plan.copy(
+                    state = PlanState.PAUSED,
+                    note = watchdogReason?.take(260) ?: plan.note,
+                )
+                activePlan = paused
+                runCatching { planStore.save(sid, paused) }
+            }
+        }
+    }
+
+    internal fun launchRunForTest(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? =
+        launchRun(block)
+
+    private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
         if (runs.size >= MAX_RUNS) {
             messages += ChatMessage.Notice("Aynı anda en fazla $MAX_RUNS görev çalışabilir; arka plandakilerden biri bitince tekrar gönder.", isError = true)
             save()
-            return
+            return null
         }
         running = true
         runError = null
@@ -1332,7 +1400,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         lastMeaningfulProgressMs = runT0
         liveStepCount = 1
         liveToolName = null
-        run.job = viewModelScope.launch {
+        val launched = viewModelScope.launch {
             val work = run.work
             val runStart = work.size
             val reqTitle = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
@@ -1395,6 +1463,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 if (sid == currentSessionId) runError = e.summary3Lines.take(300)
+                // Watchdog durdurması sonrası sohbet kilidini ve aktif job referanslarını hemen temizle.
+                releaseSessionLock(sid, a, watchdogReason = e.summary3Lines, cancelActiveJob = true)
                 notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
                 notifyDetail = e.summary3Lines
             } catch (e: CancellationException) {
@@ -1416,32 +1486,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     notifyDetail = msg
                 }
             } finally {
-                runs.remove(sid)
-                (work.drop(runStart).firstOrNull { it is ChatMessage.User } as? ChatMessage.User ?: work.take(runStart).lastOrNull { it is ChatMessage.User } as? ChatMessage.User)
-                    ?.let { u -> a.onSpan?.invoke(com.suarez.coder.agent.Span(com.suarez.coder.agent.Span.RUN, u.text.lineSequence().first().take(60), runT0, System.currentTimeMillis())) }
+                val stagnationNote = if (notifyOutcome == TaskNotificationOutcome.WATCHDOG_STAGNATION) notifyDetail else null
+                releaseSessionLock(sid, a, watchdogReason = stagnationNote, cancelActiveJob = false)
+                runCatching {
+                    (work.drop(runStart).firstOrNull { it is ChatMessage.User } as? ChatMessage.User ?: work.take(runStart).lastOrNull { it is ChatMessage.User } as? ChatMessage.User)
+                        ?.let { u -> a.onSpan?.invoke(com.suarez.coder.agent.Span(com.suarez.coder.agent.Span.RUN, u.text.lineSequence().first().take(60), runT0, System.currentTimeMillis())) }
+                }
                 if (sid == currentSessionId) {
-                    sync(work)
-                    pending = null
-                    status = null
-                    streamingText = null
-                    runStartedAtMs = 0L
-                    lastMeaningfulProgressMs = 0L
-                    liveStepCount = 0
-                    liveToolName = null
-                    running = false
-                    save(now = true)
-                    com.suarez.coder.notifications.CoderMissionService.stop(getApplication())
+                    runCatching { sync(work) }
+                    runCatching { save(now = true) }
+                    runCatching { com.suarez.coder.notifications.CoderMissionService.stop(getApplication()) }
                 } else {
-                    saveSession(sid, work, now = true)
-                    notifyBackgroundDone(work)
+                    runCatching { saveSession(sid, work, now = true) }
+                    runCatching { notifyBackgroundDone(work) }
                 }
                 notifyOutcome?.let { outKind ->
-                    CoderMissionNotification.notifyTaskOutcome(getApplication(), outKind, reqTitle, notifyDetail)
+                    runCatching { CoderMissionNotification.notifyTaskOutcome(getApplication(), outKind, reqTitle, notifyDetail) }
                 }
-                refreshBackground()
-                recordTrace(work, runStart, sid, a, run.base)
+                runCatching { refreshBackground() }
+                runCatching { recordTrace(work, runStart, sid, a, run.base) }
             }
         }
+        run.job = launched
+        return launched
     }
 
     private fun notifyBackgroundDone(work: List<ChatMessage>) {
@@ -3438,6 +3505,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     m.startsWith("anthropic/") || m.startsWith("claude") -> com.suarez.coder.data.Provider.ANTHROPIC
                     m.startsWith("qwen/") || m.startsWith("qwen") -> com.suarez.coder.data.Provider.QWEN
                     m.startsWith("nvidia_nim/") || (settings.nvidiaNimKey.isNotBlank() && (m.startsWith("nvidia/") || m.startsWith("meta/") || m.startsWith("deepseek-ai/"))) -> com.suarez.coder.data.Provider.NVIDIA_NIM
+                    m.startsWith("aws_bedrock/") || m.startsWith("bedrock/") -> com.suarez.coder.data.Provider.AWS_BEDROCK
+                    m.startsWith("azure_ai/") || m.startsWith("azure/") -> com.suarez.coder.data.Provider.AZURE_AI
                     else -> com.suarez.coder.data.Provider.OPENROUTER
                 }
             }
@@ -3761,6 +3830,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (provider == Provider.NVIDIA_NIM) {
             return com.suarez.coder.llm.NvidiaNimProvider.fetchModels(settings, forceRefresh = true)
         }
+        if (provider == Provider.AWS_BEDROCK) {
+            val mantleClient = OpenAiCompatClient(
+                name = "AWS Bedrock",
+                baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL },
+                apiKey = com.suarez.coder.llm.CredentialPoolManager.pickKey(Provider.AWS_BEDROCK, settings.awsBedrockKey),
+                model = settings.awsBedrockModel,
+                provider = Provider.AWS_BEDROCK,
+                keyPoolRaw = settings.awsBedrockKey,
+            )
+            val live = runCatching { mantleClient.listModels() }.getOrElse {
+                runCatching { agent.client(agent.singleRef(Provider.AWS_BEDROCK)).listModels() }.getOrDefault(emptyList())
+            }
+            return (live + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
+                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        }
         val client = agent.client(agent.singleRef(provider))
         if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()
         // OpenRouter lists hundreds of models with prices: keep those that can call tools and remember their prices.
@@ -3774,6 +3858,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val prefix = p.name.lowercase() + "/"
         settings.modelCatalog = settings.modelCatalog.filter { !it.startsWith(prefix) } + models.map { prefix + it }
         settings.catalogAt = System.currentTimeMillis()
+        when (p) {
+            Provider.AWS_BEDROCK -> settings.awsBedrockCatalog = models
+            Provider.AZURE_AI -> settings.azureAiCatalog = models
+            else -> Unit
+        }
         // The user's choices are never replaced by a list refresh; only empty roles get a sensible default.
         if (p == Provider.GEMINI && models.isNotEmpty()) {
             if (settings.architectModel.isBlank()) {
@@ -3819,7 +3908,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (settings.keyFor(r.provider).isNotBlank()) r else null
         }
         val nimRef = if (settings.nvidiaNimKey.isNotBlank()) listOf(agent.singleRef(Provider.NVIDIA_NIM)) else emptyList()
-        val refs = (listOf(agent.singleRef(), agent.architectRef(), agent.editorRef()) + roleRefs + nimRef).distinctBy { it.key }
+        val bedrockRef = if (settings.awsBedrockKey.isNotBlank()) listOf(agent.singleRef(Provider.AWS_BEDROCK)) else emptyList()
+        val azureRef = if (settings.azureAiKey.isNotBlank()) listOf(agent.singleRef(Provider.AZURE_AI)) else emptyList()
+        val refs = (listOf(agent.singleRef(), agent.architectRef(), agent.editorRef()) + roleRefs + nimRef + bedrockRef + azureRef).distinctBy { it.key }
         return refs.map { agent.ping(it) }.joinToString("\n")
     }
 

@@ -87,9 +87,39 @@ class ExecutionWatchdog(
 ) {
     companion object {
         const val STREAM_IDLE_TIMEOUT_MS = 60_000L
+        const val HEAVY_TOOL_IDLE_TIMEOUT_MS = 180_000L
         const val MAX_CLEAN_SOCKET_RETRIES = 1
         const val PROGRESS_ARCHITECT_HANDOFF_MS = 180_000L
         const val STAGNATION_HARD_STOP_MS = 360_000L
+
+        private val HEAVY_IDLE_TOOLS = setOf(
+            "github_write_files",
+            "patch_file",
+            "github_apply_diff",
+            "replace_lines",
+            "build_apk",
+            "lint",
+            "ci_wait",
+            "mutation_test",
+            "run_cloud_tool",
+            "run_gradle",
+            "gradle_build",
+            "gradle_test",
+        )
+
+        /**
+         * LLM akışı 60 sn ([STREAM_IDLE_TIMEOUT_MS]) kalırken; `github_write_files`, `patch_file`
+         * ve Gradle derleme/test araçları için 180 sn ([HEAVY_TOOL_IDLE_TIMEOUT_MS]) idle timeout döndürür.
+         */
+        fun idleTimeoutForTool(toolName: String, argsText: String? = null): Long {
+            val clean = toolName.trim().lowercase()
+            if (clean in HEAVY_IDLE_TOOLS) return HEAVY_TOOL_IDLE_TIMEOUT_MS
+            if (clean.contains("gradle") || clean.startsWith("build_")) return HEAVY_TOOL_IDLE_TIMEOUT_MS
+            if (!argsText.isNullOrBlank() && argsText.contains("gradle", ignoreCase = true)) {
+                return HEAVY_TOOL_IDLE_TIMEOUT_MS
+            }
+            return STREAM_IDLE_TIMEOUT_MS
+        }
     }
 
     enum class ProgressKind {
