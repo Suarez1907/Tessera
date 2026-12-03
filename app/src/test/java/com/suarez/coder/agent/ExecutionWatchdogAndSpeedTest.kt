@@ -171,7 +171,11 @@ class ExecutionWatchdogAndSpeedTest {
         fakeClock.addAndGet(180_000L) // 3 dk
         assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.HandoffToLockedArchitect)
 
+        // Mimar devri +180 sn nefes payı tanıdı: 6. dakikada henüz kesilmez.
         fakeClock.addAndGet(180_000L) // 6 dk toplam ilerlemesiz
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+
+        fakeClock.addAndGet(180_000L) // 9 dk = 6 dk + tek seferlik 3 dk nefes payı
         val stop = dog.evaluate()
         assertTrue(stop is ExecutionWatchdog.Verdict.HardStopStagnation)
         stop as ExecutionWatchdog.Verdict.HardStopStagnation
@@ -180,6 +184,45 @@ class ExecutionWatchdogAndSpeedTest {
         assertTrue(lines[0].contains("Watchdog Durdurdu"))
         assertTrue(lines[1].contains("Kök neden"))
         assertTrue(lines[2].contains("app/src/Main.kt"))
+    }
+
+    @Test
+    fun watchdog_architectHandoff_grantsOneTime180sGrace_beforeHardStop() {
+        // 1. Mimar devri OLMADAN Seviye 3 tam 6 dk'da keser (nefes payı yalnızca devirle kazanılır).
+        val noHandoffClock = AtomicLong(0L)
+        val noHandoff = ExecutionWatchdog(
+            architectHandoffMs = Long.MAX_VALUE / 4,
+            clock = { noHandoffClock.get() },
+        )
+        noHandoffClock.addAndGet(359_000L)
+        assertTrue(noHandoff.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+        noHandoffClock.addAndGet(1_000L) // 6 dk
+        assertTrue(noHandoff.evaluate() is ExecutionWatchdog.Verdict.HardStopStagnation)
+        assertFalse(noHandoff.architectGraceApplied)
+
+        // 2. Mimar devri sonrası tek seferlik +180 sn: 6. dk Sağlıklı, 9. dk Kesin Durdurma.
+        val fakeClock = AtomicLong(500_000L)
+        val dog = ExecutionWatchdog(clock = { fakeClock.get() })
+        assertEquals(180_000L, ExecutionWatchdog.ARCHITECT_HANDOFF_GRACE_MS)
+
+        fakeClock.addAndGet(180_000L) // 3 dk: Seviye 2 devir
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.HandoffToLockedArchitect)
+        assertTrue(dog.architectGraceApplied)
+
+        fakeClock.addAndGet(179_000L) // 5 dk 59 sn
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+        fakeClock.addAndGet(1_000L) // 6 dk: nefes payı sayesinde hâlâ Sağlıklı
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+        fakeClock.addAndGet(179_000L) // 8 dk 59 sn
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+        fakeClock.addAndGet(1_000L) // 9 dk: 6 dk + 3 dk nefes payı doldu
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.HardStopStagnation)
+
+        // 3. Nefes payı TEK SEFERLİK: ilk gerçek ilerlemede tüketilir; yeni 6 dk ilerlemesizlikte tekrar keser.
+        dog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, "app/src/Architect.kt")
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.Healthy)
+        fakeClock.addAndGet(360_000L)
+        assertTrue(dog.evaluate() is ExecutionWatchdog.Verdict.HardStopStagnation)
     }
 
     @Test

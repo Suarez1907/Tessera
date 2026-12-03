@@ -418,8 +418,10 @@ internal class CommitGuards(private val agent: Agent) {
         val v = SelfReview.parse(reply.text) ?: return
         if (v.ok || v.problems.isEmpty()) return
         history += ChatMessage.Notice("Öz-denetim commit'i durdurdu (${v.problems.size} sorun)", v.problems.joinToString("\n"))
+        val truncationHint = SelfReview.truncationRecoveryHint(v.problems)
         throw com.suarez.coder.tools.ToolException("Öz-denetim (commit YAPILMADI) şu sorunları buldu:\n- " + v.problems.joinToString("\n- ") +
-            "\nDosyayı gerekirse yeniden oku, düzelt ve tekrar gönder. Bu bir yanlış alarmsa aynı değişikliği bir kez daha gönder; ikinci kez denetlenmez.")
+            "\nDosyayı gerekirse yeniden oku, düzelt ve tekrar gönder. Bu bir yanlış alarmsa aynı değişikliği bir kez daha gönder; ikinci kez denetlenmez." +
+            (truncationHint?.let { "\n$it" } ?: ""))
     }
 
     /**
