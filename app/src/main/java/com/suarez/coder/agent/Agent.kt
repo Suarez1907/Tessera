@@ -59,8 +59,6 @@ interface AgentUi {
     fun meaningfulProgress(atMs: Long) {}
 }
 
-open class StopException(message: String) : Exception(message)
-
 /** How a bounded architect turn ended. */
 sealed class ArchOutcome {
     /** The plan tool was called with a usable plan (its ToolResult is added by the caller). */

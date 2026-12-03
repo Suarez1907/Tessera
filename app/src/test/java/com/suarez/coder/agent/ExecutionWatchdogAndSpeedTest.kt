@@ -421,19 +421,31 @@ class ExecutionWatchdogAndSpeedTest {
             FakeCall(3, true, 20L),
         )
         val completionOrder = java.util.Collections.synchronizedList(ArrayList<Int>())
-        val t0 = System.currentTimeMillis()
+        // Eşzamanlılık duvar-saati yerine deterministik gözlemlenir: aynı anda uçan çağrı sayısı.
+        // runBlocking olay döngüsünde tüm async'ler ilk delay tamamlanmadan başlar; seri bir
+        // implementasyonda tepe değer 1 kalır. CI'daki yavaş/paylaşımlı koşucularda 350ms gibi
+        // dar bir duvar-saati bütçesi zamanlama gecikmesi yüzünden yanıltıcı biçimde patlıyordu.
+        val inFlight = AtomicInteger(0)
+        val peakInFlight = AtomicInteger(0)
         val ordered = ParallelToolExecutor.executeOrdered(
             calls = readOnlyCalls,
             isParallelSafe = { it.readOnly },
         ) { c ->
+            val now = inFlight.incrementAndGet()
+            peakInFlight.updateAndGet { maxOf(it, now) }
             delay(c.delayMs)
+            inFlight.decrementAndGet()
             completionOrder += c.idx
             c.idx
         }
-        val elapsed = System.currentTimeMillis() - t0
         // Orijinal çağrı sırası korunmalı, bitiş sırası farklı olsa bile
         assertEquals(listOf(0, 1, 2, 3), ordered)
-        assertTrue("Expected concurrent run (< 320ms vs 400ms sequential), got ${elapsed}ms", elapsed < 350L)
+        assertEquals(
+            "All read-only calls must overlap concurrently (peak in-flight), got ${peakInFlight.get()}",
+            readOnlyCalls.size,
+            peakInFlight.get(),
+        )
+        assertEquals(0, inFlight.get())
 
         // Karışık turda: [R0, R1, W2, R3, R4] -> W2, R0/R1 bittikten sonra çalışır ve tüm sıra korunur
         val log = java.util.Collections.synchronizedList(ArrayList<String>())

@@ -23,7 +23,7 @@ import java.util.UUID
 class SemanticMemoryHub(
     private val storeFile: File?,
     private val embeddingManager: OnDeviceEmbeddingManager? = null,
-    private val embedderOverride: (suspend (text: String, role: OnnxEmbeddingEngine.EmbeddingRole, title: String?) -> FloatArray?)? = null,
+    private val embedderOverride: (suspend (text: String, role: EmbeddingRole, title: String?) -> FloatArray?)? = null,
     private val signatureOverride: (() -> OnDeviceEmbeddingManager.IndexSignature)? = null,
 ) {
 
@@ -183,7 +183,7 @@ class SemanticMemoryHub(
         val cleanTitle = title.trim()
         val cleanSummary = summary.trim()
         val combined = "$cleanTitle\n$cleanSummary"
-        val vec = candidateVector ?: embedTextInternal(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, cleanTitle)
+        val vec = candidateVector ?: embedTextInternal(combined, EmbeddingRole.DOCUMENT, cleanTitle)
 
         var maxCos = 0.0
         var bestMatch: ArchiveRecord? = null
@@ -267,7 +267,7 @@ class SemanticMemoryHub(
     ): Pair<Boolean, DedupVerdict> = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim().take(140)
         val cleanSummary = summary.trim().take(800)
-        val vec = embedTextInternal("$cleanTitle\n$cleanSummary", OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, cleanTitle)
+        val vec = embedTextInternal("$cleanTitle\n$cleanSummary", EmbeddingRole.DOCUMENT, cleanTitle)
         val verdict = checkDuplicateProposal(
             repoKey = repoKey,
             title = cleanTitle,
@@ -318,7 +318,7 @@ class SemanticMemoryHub(
         var dropped = 0
         for (card in cards) {
             val text = "${card.title}\n${card.diffSummary}\n${card.summaryLine}"
-            val vec = embedTextInternal(text, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, card.title)
+            val vec = embedTextInternal(text, EmbeddingRole.DOCUMENT, card.title)
             var isDup = false
             for (i in kept.indices) {
                 val prevCard = kept[i]
@@ -417,7 +417,7 @@ class SemanticMemoryHub(
         val cleanTitle = title.trim().take(140)
         val cleanSummary = summary.trim().take(1_200)
         val combined = "$cleanTitle\n$cleanSummary\n${relatedFiles.joinToString(" ")}"
-        val vec = embedTextInternal(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, cleanTitle)
+        val vec = embedTextInternal(combined, EmbeddingRole.DOCUMENT, cleanTitle)
         val sig = currentSignature()
         val item = ArchiveRecord(
             id = id,
@@ -458,7 +458,7 @@ class SemanticMemoryHub(
         if (scope.isEmpty()) return@withContext emptyList()
 
         val queryVec = if (query.isNotBlank()) {
-            embedTextInternal(query, OnnxEmbeddingEngine.EmbeddingRole.QUERY, null)
+            embedTextInternal(query, EmbeddingRole.QUERY, null)
         } else null
 
         val cosById = LinkedHashMap<String, Double>()
@@ -526,7 +526,7 @@ class SemanticMemoryHub(
 
     private suspend fun embedTextInternal(
         text: String,
-        role: OnnxEmbeddingEngine.EmbeddingRole,
+        role: EmbeddingRole,
         title: String?,
     ): FloatArray? {
         val overrideFn = embedderOverride

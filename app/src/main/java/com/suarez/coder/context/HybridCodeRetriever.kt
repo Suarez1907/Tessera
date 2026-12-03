@@ -31,7 +31,7 @@ import kotlin.math.max
 class HybridCodeRetriever(
     private val indexFile: File?,
     private val embeddingManager: OnDeviceEmbeddingManager? = null,
-    private val embedderOverride: (suspend (text: String, role: OnnxEmbeddingEngine.EmbeddingRole, title: String?) -> FloatArray?)? = null,
+    private val embedderOverride: (suspend (text: String, role: com.suarez.coder.memory.EmbeddingRole, title: String?) -> FloatArray?)? = null,
     private val signatureOverride: (() -> OnDeviceEmbeddingManager.IndexSignature)? = null,
 ) {
 
@@ -197,7 +197,7 @@ class HybridCodeRetriever(
             val builtChunks = ArrayList<IndexedChunk>(rawChunks.size)
             for ((start, end, body) in rawChunks) {
                 val clipped = body.take(MAX_CHUNK_CHARS)
-                val vec = embedTextInternal(clipped, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, file.path)
+                val vec = embedTextInternal(clipped, com.suarez.coder.memory.EmbeddingRole.DOCUMENT, file.path)
                 builtChunks += IndexedChunk(
                     startLine = start,
                     endLine = end,
@@ -288,7 +288,7 @@ class HybridCodeRetriever(
 
         var backendUsed = "BM25"
         val queryVec = if (query.isNotBlank()) {
-            embedTextInternal(query, OnnxEmbeddingEngine.EmbeddingRole.QUERY, null)?.also {
+            embedTextInternal(query, com.suarez.coder.memory.EmbeddingRole.QUERY, null)?.also {
                 val accel = embeddingManager?.state?.value?.activeAccelerator?.shortLabel ?: "NPU"
                 backendUsed = "BM25 + $accel (${it.size}-dim RRF)"
             }
@@ -435,7 +435,7 @@ class HybridCodeRetriever(
 
     private suspend fun embedTextInternal(
         text: String,
-        role: OnnxEmbeddingEngine.EmbeddingRole,
+        role: com.suarez.coder.memory.EmbeddingRole,
         title: String?,
     ): FloatArray? {
         val overrideFn = embedderOverride

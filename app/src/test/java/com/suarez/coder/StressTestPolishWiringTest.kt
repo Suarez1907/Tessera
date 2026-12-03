@@ -37,7 +37,8 @@ class StressTestPolishWiringTest {
     @Test
     fun `watchdog architect grace and truncation recovery hint are wired`() {
         val src = File(repoRoot(), "app/src/main/java/com/suarez/coder")
-        val watchdogKt = File(src, "agent/ExecutionWatchdog.kt").readText()
+        // ExecutionWatchdog core modülüne taşındı (refactor/extract-jvm-core); kablolama denetimi yeni yolu izler.
+        val watchdogKt = File(repoRoot(), "core/src/main/java/com/suarez/coder/agent/ExecutionWatchdog.kt").readText()
         val guardsKt = File(src, "agent/CommitGuards.kt").readText()
         val smartsKt = File(src, "agent/Smarts.kt").readText()
 

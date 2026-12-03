@@ -18,5 +18,8 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Coder"
 include(":app")
+// Saf Kotlin/JVM çekirdek (Wheel v2, L1/L2 MMU, FailureChord, AutoRecovery, Watchdog, Http retry):
+// hem :app hem de ileride :vps-runner aynı bytecode'u kullanır. Android SDK gerektirmez.
+include(":core")
 // Startup measurement on an emulator (GitHub Actions: coder-perf.yml); only its "benchmark" variant is built.
 include(":macrobenchmark")

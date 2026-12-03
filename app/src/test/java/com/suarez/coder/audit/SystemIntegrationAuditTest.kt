@@ -390,13 +390,15 @@ class SystemIntegrationAuditTest {
         val root = java.io.File(System.getProperty("user.dir") ?: ".").let {
             if (it.name == "app") java.io.File(it, "src/main/java/com/suarez/coder") else java.io.File(it, "app/src/main/java/com/suarez/coder")
         }
+        // Aşama 1: saf JVM çekirdek sınıfları :core modülüne taşındı (paket adları birebir aynı).
+        val coreSrc = java.io.File(repoRoot(), "core/src/main/java/com/suarez/coder")
         val mainActivity = java.io.File(root, "MainActivity.kt").readText()
         assertTrue(mainActivity.contains("WindowInsets(0, 0, 0, 0)"))
         assertTrue(mainActivity.contains("consumeWindowInsets(WindowInsets.navigationBars)"))
 
         val agentKt = java.io.File(root, "agent/Agent.kt").readText()
         val commitGuardsKt = java.io.File(root, "agent/CommitGuards.kt").readText()
-        val ladderKt = java.io.File(root, "repair/SelfHealingLadder.kt").readText()
+        val ladderKt = java.io.File(coreSrc, "repair/SelfHealingLadder.kt").readText()
         val toolRegistryKt = java.io.File(root, "tools/ToolRegistry.kt").readText()
         val backendKt = java.io.File(root, "execution/ExecutionBackend.kt").readText()
         val dagRunnerKt = java.io.File(root, "orchestrator/ContractDagRunner.kt").readText()
@@ -445,7 +447,7 @@ class SystemIntegrationAuditTest {
         val visualQaKt = File(root, "qa/VisualQaGate.kt").readText()
         val briefingKt = File(root, "bots/ProactiveBriefingEngine.kt").readText()
         val agentBotWorkerKt2 = File(root, "bots/AgentBotWorker.kt").readText()
-        val preflightKt = File(root, "harness/PreFlightValidator.kt").readText()
+        val preflightKt = File(coreSrc, "harness/PreFlightValidator.kt").readText()
         val selfPrOrchKt = File(root, "evolution/SelfPrOrchestrator.kt").readText()
 
         assertTrue(settingsScreenKt.contains("EmbeddingGemma 2") && settingsScreenKt.contains("OnDeviceEmbeddingManager"))
@@ -466,7 +468,7 @@ class SystemIntegrationAuditTest {
 
         // Compounding Self-Evolution v2 zero-orphan live wiring
         val confidenceRouterKt = File(root, "mesh/ConfidenceGatedRouter.kt").readText()
-        val handoffKt = File(root, "mesh/TypedHandoffProtocol.kt").readText()
+        val handoffKt = File(coreSrc, "mesh/TypedHandoffProtocol.kt").readText()
         val multimodalKt = File(root, "memory/MultimodalSemanticMemory.kt").readText()
         val goldenSuiteKt = File(root, "evolution/GoldenEvalSuite.kt").readText()
         val velocityCardKt = File(root, "ui/EvolutionVelocityCard.kt").readText()
@@ -506,8 +508,8 @@ class SystemIntegrationAuditTest {
         val settingsKt = File(root, "data/Settings.kt").readText()
         val nvidiaNimKt = File(root, "llm/NvidiaNimProvider.kt").readText()
         val openAiCompatKt = File(root, "llm/OpenAiCompatClient.kt").readText()
-        val presetRegKt = File(root, "llm/ModelPresetRegistry.kt").readText()
-        val roleMatrixKt = File(root, "data/RoleRoutingMatrix.kt").readText()
+        val presetRegKt = File(coreSrc, "llm/ModelPresetRegistry.kt").readText()
+        val roleMatrixKt = File(coreSrc, "data/RoleRoutingMatrix.kt").readText()
         val roleResolverKt = File(root, "llm/RoleBindingResolver.kt").readText()
         val architectEditorKt = File(root, "agent/ArchitectEditor.kt").readText()
         val dagRunnerKt2 = File(root, "orchestrator/ContractDagRunner.kt").readText()

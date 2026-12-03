@@ -2,8 +2,8 @@ package com.suarez.coder.wheel
 
 import com.suarez.coder.memory.Bm25Scorer
 import com.suarez.coder.memory.HybridTokenizer
-import com.suarez.coder.memory.OnDeviceEmbeddingManager
-import com.suarez.coder.memory.OnnxEmbeddingEngine
+import com.suarez.coder.memory.CoreEmbeddingBackend
+import com.suarez.coder.memory.EmbeddingRole
 import com.suarez.coder.mesh.FailureRootCauseExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -31,9 +31,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * 5. **Otomatik Kısa Devre (Short-Circuit Bypass):** Takılan düğümü sessizce atlayıp bir alt vitese düşer.
  */
 class SemanticWheelBus(
-    private val embeddingManager: OnDeviceEmbeddingManager? = null,
-    private val embedderOverride: (suspend (text: String, role: OnnxEmbeddingEngine.EmbeddingRole, title: String?) -> FloatArray?)? = null,
-    private val targetDim: Int = OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
+    private val embeddingManager: CoreEmbeddingBackend? = null,
+    private val embedderOverride: (suspend (text: String, role: EmbeddingRole, title: String?) -> FloatArray?)? = null,
+    private val targetDim: Int = CoreEmbeddingBackend.DEFAULT_TARGET_DIMS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     @Volatile var memoryMmu: NpuVirtualMemoryMmu? = null,
 ) {
@@ -331,7 +331,7 @@ class SemanticWheelBus(
         }
         val vec = embedTextInternal(
             text = textToEmbed,
-            role = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            role = EmbeddingRole.DOCUMENT,
             title = cleanTitle,
         )
         val entry = HubEntry(
@@ -379,7 +379,7 @@ class SemanticWheelBus(
 
         val cleanQuery = query.trim()
         val qVec = if (cleanQuery.isNotBlank()) {
-            embedTextInternal(cleanQuery, OnnxEmbeddingEngine.EmbeddingRole.QUERY, null)
+            embedTextInternal(cleanQuery, EmbeddingRole.QUERY, null)
         } else null
 
         val cosById = HashMap<String, Double>()
@@ -387,7 +387,7 @@ class SemanticWheelBus(
             for (e in snapshot) {
                 val ev = e.vector ?: continue
                 if (ev.size != qVec.size) continue
-                val cos = OnDeviceEmbeddingManager.cosine(qVec, ev)
+                val cos = CoreEmbeddingBackend.cosine(qVec, ev)
                 if (cos > 0.0) cosById[e.id] = cos
             }
         }
@@ -905,7 +905,7 @@ class SemanticWheelBus(
 
     private suspend fun embedTextInternal(
         text: String,
-        role: OnnxEmbeddingEngine.EmbeddingRole,
+        role: EmbeddingRole,
         title: String?,
     ): FloatArray? {
         val clean = text.trim()
@@ -915,9 +915,9 @@ class SemanticWheelBus(
         }
         val mgr = embeddingManager ?: return null
         return runCatching {
-            val res = mgr.embedText(clean, role = role, documentTitle = title) ?: return@runCatching null
+            val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
             if (res.vector.size >= targetDim && targetDim > 0) {
-                OnDeviceEmbeddingManager.normalizeMatryoshka(res.vector, targetDim)
+                CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
             } else {
                 res.vector
             }

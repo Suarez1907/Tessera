@@ -390,7 +390,7 @@ class SemanticWheelBusV2Test {
         assertEquals("AgentPrompts static prefix must be byte-identical", staticPrefix, AgentPrompts(agent).header())
 
         // Build two independent Dual-Hub instances populated in reverse insertion order & different timestamps
-        val embedder: suspend (String, OnnxEmbeddingEngine.EmbeddingRole, String?) -> FloatArray? = { text, _, _ ->
+        val embedder: suspend (String, com.suarez.coder.memory.EmbeddingRole, String?) -> FloatArray? = { text, _, _ ->
             when {
                 text.contains("Http") -> unitVec(768, 1 to 1.0f)
                 text.contains("Ledger") -> unitVec(768, 2 to 1.0f)

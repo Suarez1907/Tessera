@@ -41,7 +41,7 @@ class GeminiClient(
     companion object {
         const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         /** Google's official pass-through for a functionCall whose thought signature never came from Gemini. */
-        internal const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+        const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
         const val THINKING_MIN_OUTPUT_TOKENS = 8_192
         const val MAX_OUTPUT_TOKENS_CEILING = 65_536
         const val TRUNCATED_RETRY_MIN_TOKENS = 16_384
@@ -119,7 +119,7 @@ class GeminiClient(
                 normalized.startsWith("gemini-4-carbon.")
         }
 
-        internal fun normalizeGemini4ThinkingLevel(model: String, rawLevel: String): String {
+        fun normalizeGemini4ThinkingLevel(model: String, rawLevel: String): String {
             var effective = when (rawLevel.trim().lowercase()) {
                 "", "minimal", "none", "off" -> "low"
                 "extra", "extra_high", "extra-high", "max" -> "xhigh"
@@ -131,7 +131,7 @@ class GeminiClient(
             return effective
         }
 
-        internal fun sanitizeGemini4GenerationConfig(model: String, gen: JSONObject) {
+        fun sanitizeGemini4GenerationConfig(model: String, gen: JSONObject) {
             if (!isGemini4(model)) return
             gen.remove("temperature")
             gen.remove("thinkingBudget")
@@ -233,7 +233,7 @@ class GeminiClient(
     }
 
     /** Clamps `maxOutputTokens` to Gemini 4's 65536 ceiling and enforces >=8192 for thinking-capable models. */
-    internal fun effectiveMaxOutputTokens(requested: Int?): Int? {
+    fun effectiveMaxOutputTokens(requested: Int?): Int? {
         if (requested == null) return null
         val clamped = requested.coerceAtMost(MAX_OUTPUT_TOKENS_CEILING)
         return if (ModelPresetRegistry.supportsThinking(model)) {
@@ -244,7 +244,7 @@ class GeminiClient(
     }
 
     /** Visible for tests. */
-    internal fun requestBodyForTest(
+    fun requestBodyForTest(
         system: String,
         history: List<ChatMessage>,
         tools: List<ToolSpec> = emptyList(),
@@ -487,7 +487,7 @@ class GeminiClient(
     }
 
     /** Visible for tests. */
-    internal fun contentsForTest(history: List<ChatMessage>) = buildContents(history)
+    fun contentsForTest(history: List<ChatMessage>) = buildContents(history)
 
     private fun buildContents(history: List<ChatMessage>): JSONArray {
         val contents = JSONArray()

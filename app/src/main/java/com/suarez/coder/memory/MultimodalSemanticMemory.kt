@@ -214,7 +214,7 @@ class MultimodalSemanticMemory(
         val vec = consolidatedItem.vector ?: runCatching {
             embeddingManager?.embedText(
                 "${consolidatedItem.title}\n${consolidatedItem.summary}",
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                EmbeddingRole.DOCUMENT,
             )?.vector
         }.getOrNull()
         val savedItem = consolidatedItem.copy(vector = vec, superseded = false, supersededById = null)
@@ -250,7 +250,7 @@ class MultimodalSemanticMemory(
         val combined = "$title\n$summary\n${relatedFiles.joinToString(" ")}"
         val docTitle = relatedFiles.firstOrNull() ?: title
         val localVec = runCatching {
-            embeddingManager?.embedText(combined, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
+            embeddingManager?.embedText(combined, EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
         }.getOrNull()
         val item = VectorItem(
             id = id.ifBlank { "vec-${System.nanoTime()}" },
@@ -304,7 +304,7 @@ class MultimodalSemanticMemory(
         val textVec = if (imageVec == null) {
             val docTitle = relatedFiles.firstOrNull() ?: title
             runCatching {
-                embeddingManager?.embedText("$title\n$summary", OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
+                embeddingManager?.embedText("$title\n$summary", EmbeddingRole.DOCUMENT, documentTitle = docTitle)?.vector
             }.getOrNull()
         } else null
         val dimTag = "${imageVec?.size ?: textVec?.size ?: embeddingManager?.targetDimension() ?: OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS}d"
@@ -391,7 +391,7 @@ class MultimodalSemanticMemory(
         }
         if (queryText.isNotBlank()) {
             val emb = runCatching {
-                embeddingManager?.embedText(queryText, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+                embeddingManager?.embedText(queryText, EmbeddingRole.QUERY)
             }.getOrNull()
             if (emb != null) {
                 queryVectors += emb.vector

@@ -93,7 +93,7 @@ class MemoryConsolidator(
                 val emb = runCatching {
                     embeddingManager.embedText(
                         item.searchableText(),
-                        OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                        EmbeddingRole.DOCUMENT,
                     )?.vector
                 }.getOrNull()
                 if (emb != null) {

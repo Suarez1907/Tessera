@@ -64,7 +64,7 @@ object Http {
     const val MAX_JITTER_MS: Long = 200L
 
     /** Computes bounded positive jitter for a retry backoff delay. */
-    internal fun computeJitterMs(
+    fun computeJitterMs(
         baseMs: Long,
         maxJitterMs: Long = MAX_JITTER_MS,
         sample: Double = Random.nextDouble(),
@@ -75,7 +75,7 @@ object Http {
     }
 
     /** Returns true if [e] or its cause chain represents a transient 5G DNS or socket failure. */
-    internal fun isTransientNetworkFailure(e: IOException): Boolean {
+    fun isTransientNetworkFailure(e: IOException): Boolean {
         var cur: Throwable? = e
         var depth = 0
         while (cur != null && depth++ < 8) {
@@ -99,7 +99,7 @@ object Http {
     suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
         executeWithRetry(request, client)
 
-    internal suspend fun executeWithRetry(
+    suspend fun executeWithRetry(
         request: Request,
         client: OkHttpClient = this.client,
         backoffsMs: List<Long> = RETRY_BACKOFF_MS,

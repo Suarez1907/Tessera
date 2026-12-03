@@ -592,42 +592,42 @@ class OnnxEmbeddingEngineTest {
             "task: search result | query: 5G soket koptu",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "5G soket koptu",
-                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+                EmbeddingRole.QUERY,
             ),
         )
         assertEquals(
             "title: none | text: Http.kt pingInterval",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "Http.kt pingInterval",
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                EmbeddingRole.DOCUMENT,
             ),
         )
         assertEquals(
             "task: search result | query: mevcut",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "task: search result | query: mevcut",
-                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+                EmbeddingRole.QUERY,
             ),
         )
         assertEquals(
             "title: none | text: mevcut dokuman",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "title: none | text: mevcut dokuman",
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                EmbeddingRole.DOCUMENT,
             ),
         )
         assertEquals(
             "task: code retrieval | query: fn foo()",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "task: code retrieval | query: fn foo()",
-                OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+                EmbeddingRole.QUERY,
             ),
         )
         assertEquals(
             "title: Http.kt | text: pingInterval = 30s",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "title: Http.kt | text: pingInterval = 30s",
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                EmbeddingRole.DOCUMENT,
             ),
         )
 
@@ -700,12 +700,12 @@ class OnnxEmbeddingEngineTest {
             }
 
             val engine = OnnxEmbeddingEngine(backendFactory = fakeFactory)
-            engine.embedText(gemmaModel, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.QUERY)
-            engine.embedText(gemmaModel, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)
+            engine.embedText(gemmaModel, "ping", role = EmbeddingRole.QUERY)
+            engine.embedText(gemmaModel, "ping", role = EmbeddingRole.DOCUMENT)
             engine.embedText(
                 gemmaModel,
                 "task: search result | query: ping",
-                role = OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+                role = EmbeddingRole.QUERY,
             )
             engine.benchmark(gemmaModel, queryA = "ping", queryB = "ping")
 
@@ -751,7 +751,7 @@ class OnnxEmbeddingEngineTest {
                         }
                     },
                 )
-                miniLmEngine.embedText(miniLmFile, "ping", role = OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+                miniLmEngine.embedText(miniLmFile, "ping", role = EmbeddingRole.QUERY)
                 assertArrayEquals(miniLmTok.encode("ping").inputIds, miniLmCaptured.single().inputIds)
                 miniLmEngine.closeAsync()
             } finally {
