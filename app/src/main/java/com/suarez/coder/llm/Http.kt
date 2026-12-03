@@ -1,7 +1,9 @@
 package com.suarez.coder.llm
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -12,12 +14,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.random.Random
 
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -54,15 +59,42 @@ object Http {
     data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
                       val etag: String? = null, val mcpSessionId: String? = null)
 
-    /** 5G DNS / soket dalgalanmalarında artan bekleme süreleri (maks. 2 yeniden deneme: 2 sn, 4 sn). */
-    val RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 4_000L)
+    /** 5G DNS / soket dalgalanmalarında artan bekleme süreleri (maks. 3 yeniden deneme: 500ms, 1500ms, 3000ms + jitter). */
+    val RETRY_BACKOFF_MS: List<Long> = listOf(500L, 1_500L, 3_000L)
+    const val MAX_JITTER_MS: Long = 200L
 
-    internal fun isTransientNetworkFailure(e: IOException): Boolean =
-        e is SocketException || e is UnknownHostException || e is SocketTimeoutException
+    /** Computes bounded positive jitter for a retry backoff delay. */
+    internal fun computeJitterMs(
+        baseMs: Long,
+        maxJitterMs: Long = MAX_JITTER_MS,
+        sample: Double = Random.nextDouble(),
+    ): Long {
+        if (baseMs <= 0L || maxJitterMs <= 0L) return 0L
+        val cap = minOf(maxJitterMs, (baseMs / 4L).coerceAtLeast(1L))
+        return (sample.coerceIn(0.0, 1.0) * cap).toLong()
+    }
+
+    /** Returns true if [e] or its cause chain represents a transient 5G DNS or socket failure. */
+    internal fun isTransientNetworkFailure(e: IOException): Boolean {
+        var cur: Throwable? = e
+        var depth = 0
+        while (cur != null && depth++ < 8) {
+            if (cur is UnknownHostException ||
+                cur is SocketTimeoutException ||
+                cur is ConnectException ||
+                cur is SocketException
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
 
     /**
-     * Executes a request; retries up to 2 times (2s, 4s backoff) on transient SocketException,
-     * UnknownHostException (5G DNS drop) or SocketTimeoutException; cancelling cancels the call.
+     * Executes a request; retries up to 3 times (500ms -> 1500ms -> 3000ms + jitter) on transient
+     * UnknownHostException, SocketTimeoutException, ConnectException, or SocketException;
+     * never swallows coroutine cancellation.
      */
     suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
         executeWithRetry(request, client)
@@ -71,18 +103,25 @@ object Http {
         request: Request,
         client: OkHttpClient = this.client,
         backoffsMs: List<Long> = RETRY_BACKOFF_MS,
+        jitterMs: (Long) -> Long = { base -> computeJitterMs(base) },
         sleep: suspend (Long) -> Unit = { delay(it) },
     ): Result {
         var lastErr: IOException? = null
         val maxAttempts = backoffsMs.size + 1
         for (attempt in 0 until maxAttempts) {
+            coroutineContext.ensureActive()
             try {
                 return executeOnce(request, client)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: IOException) {
+                coroutineContext.ensureActive()
                 if (!isTransientNetworkFailure(e)) throw e
                 lastErr = e
                 if (attempt < backoffsMs.size) {
-                    sleep(backoffsMs[attempt])
+                    val baseMs = backoffsMs[attempt].coerceAtLeast(0L)
+                    val waitMs = baseMs + jitterMs(baseMs).coerceAtLeast(0L)
+                    sleep(waitMs)
                 } else {
                     throw e
                 }

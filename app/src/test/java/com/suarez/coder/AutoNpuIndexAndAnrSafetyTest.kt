@@ -227,12 +227,13 @@ class AutoNpuIndexAndAnrSafetyTest {
             engine.closeAsync()
         }
 
-        // SessionSaver flushOnTeardown / flushBlocking persists without runBlocking
+        // SessionSaver flushOnTeardown / flushBlocking and writePending execute disk I/O off main thread without runBlocking
         val chatsDir = tmp.newFolder("anr-chats")
         val store = SessionStore(chatsDir)
         val ledgerFile = File(tmp.root, "anr_ledger.jsonl")
         val ledger = Ledger(ledgerFile)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val costComputedOffMain = java.util.concurrent.atomic.AtomicBoolean(true)
         try {
             val saver = SessionSaver(
                 scope = scope,
@@ -241,7 +242,12 @@ class AutoNpuIndexAndAnrSafetyTest {
                 ledgerFile = ledgerFile,
                 loggedKeys = HashSet(),
                 entryFor = { id, repo, r -> LedgerEntry(r.at, id, repo, r.role, r.model, r.usage.input, r.usage.cached, r.usage.output, 0.01) },
-                sessionCost = { 0.01 },
+                sessionCost = {
+                    if (Looper.getMainLooper().thread === Thread.currentThread()) {
+                        costComputedOffMain.set(false)
+                    }
+                    0.01
+                },
                 repoNow = { "Suarez1907/coder" },
                 onSessions = {},
                 debounceMs = 60_000L,
@@ -251,6 +257,12 @@ class AutoNpuIndexAndAnrSafetyTest {
             flushJob.join()
             assertEquals(2, store.load("s-anr").size)
             assertEquals(1, ledger.readAll().size)
+
+            // Calling writePending() directly from Robolectric main thread must still offload disk I/O to Dispatchers.IO
+            saver.save("s-main-write", listOf(ChatMessage.User("main caller"), ChatMessage.UsageRecord("m", "agent", Usage(3, 1), at = 43L)))
+            saver.writePending(refreshList = false)
+            assertTrue("SessionSaver.writePending must perform cost/disk work off the main thread", costComputedOffMain.get())
+            assertEquals(2, store.load("s-main-write").size)
         } finally {
             scope.cancel()
         }

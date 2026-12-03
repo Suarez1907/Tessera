@@ -1243,6 +1243,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val prefix = stable?.let { listOf(ChatMessage.User(it), ChatMessage.Assistant(STABLE_ACK)) } ?: emptyList()
         val full = prefix + messages
         val roleEffort = com.suarez.coder.llm.RoleBindingResolver.resolveByRoleString(settings, role, botProfile).effortOverride
+        val wheelDispatch = kotlin.coroutines.coroutineContext[com.suarez.coder.orchestrator.OrchestratorBase.WheelWorkDispatchContext]
         val effortDecision = wheelController.resolveTurnEffort(
             com.suarez.coder.wheel.WheelGearAndThinkingController.TurnEffortContext(
                 modelId = ref.model,
@@ -1258,7 +1259,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 wheelNode = wheelBus.stats().activeNode,
                 activeRing = wheelController.currentRing,
                 isPlanOrAuditTurn = wheelPlanOrAuditTurn || role in setOf("architect", "planner", "reviewer", "critic"),
-                isOuterParallelWorker = wheelOuterParallelWorker,
+                isOuterParallelWorker = wheelOuterParallelWorker || (wheelDispatch?.isParallelOuterWorker == true),
             ),
             recordTelemetry = true,
         )
@@ -1394,7 +1395,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             var hopNo = 1
             // Seviye 1 (60 sn Ağ/Stream Kesici): 60 sn boyunca yeni token/bayt gelmezse iptal + 1 kez temiz soketle yeniden dene.
             val idleMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS
-            val dog = activeWatchdog ?: ExecutionWatchdog()
+            val dog = wheelDispatch?.workerWatchdog ?: activeWatchdog ?: ExecutionWatchdog()
             return try {
                 dog.runWithIdleBreaker(
                     operationName = "${ref.model} ($role)",
@@ -2995,7 +2996,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 ChatMessage.ToolResult(call.id, call.name, "Kullanıcı bu işlemi reddetti. Ne yapmak istediğini kullanıcıya sor.", true) to true
             } else {
                 // Onay adımından SONRA ağ/stream kesicisini devreye al (ağır dosya yazma ve Gradle araçları 180 sn; diğerleri 60 sn).
-                val dog = activeWatchdog ?: ExecutionWatchdog()
+                val dog = kotlin.coroutines.coroutineContext[com.suarez.coder.orchestrator.OrchestratorBase.WheelWorkDispatchContext]?.workerWatchdog
+                    ?: activeWatchdog
+                    ?: ExecutionWatchdog()
                 val toolIdleMs = ExecutionWatchdog.idleTimeoutForTool(call.name, call.args.toString())
                 val rawOut = dog.runWithIdleBreaker(
                     operationName = "Araç:${call.name}",

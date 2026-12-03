@@ -33,6 +33,8 @@ class SerialUi(private val ui: AgentUi) : AgentUi {
     override fun update() = ui.update()
     override fun status(text: String?) = ui.status(text)
     override fun streamText(text: String?) = ui.streamText(text)
+    override fun step(stepNumber: Int, toolName: String?) = ui.step(stepNumber, toolName)
+    override fun meaningfulProgress(atMs: Long) = ui.meaningfulProgress(atMs)
     override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean =
         lock.withLock { ui.confirm(title, body, okText, cancelText) }
 }
@@ -175,9 +177,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         protected set
 
     /** Coroutine-local Wheel v2 dispatch metadata so subclasses overriding [work] are always invoked directly. */
-    protected class WheelWorkDispatchContext(
+    class WheelWorkDispatchContext(
         val sharedSnapshot: com.suarez.coder.wheel.SemanticWheelBus.WheelContextSnapshot? = null,
         val isParallelOuterWorker: Boolean = false,
+        val workerWatchdog: com.suarez.coder.agent.ExecutionWatchdog? = null,
     ) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
         companion object Key : kotlin.coroutines.CoroutineContext.Key<WheelWorkDispatchContext>
     }

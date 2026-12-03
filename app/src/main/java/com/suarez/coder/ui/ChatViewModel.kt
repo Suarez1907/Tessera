@@ -278,6 +278,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val apkDownloader = ApkDownloader({ settings.githubToken }, File(app.cacheDir, "apk"), Http.client)
     var running by mutableStateOf(false)
         private set
+    val isRunning: Boolean get() = running
     var pending by mutableStateOf<PendingConfirm?>(null)
         private set
     /** Görünür hata kartı: çalışma istisnası asla sessizce yutulmaz; "Sıkıştır & Tekrar Dene" sunar. */
@@ -505,7 +506,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             override fun save(plan: OrchestratorPlan) {
                 val session = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
                 viewModelScope.launch(Dispatchers.IO) { planStore.save(session, plan) }
-                viewModelScope.launch(Dispatchers.Main.immediate) { if (session == currentSessionId) activePlan = plan }
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (session == currentSessionId) {
+                        val live = hasActiveRunForTest(session)
+                        activePlan = if (!live && plan.state == PlanState.RUNNING) {
+                            plan.copy(state = PlanState.PAUSED)
+                        } else {
+                            plan
+                        }
+                    }
+                }
             }
             override fun pauseRequested() = pauseRequested
             override fun clearPause() { pauseRequested = false }
@@ -1474,10 +1484,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (watchdogNotice != null || watchdogPlan != null) {
                     notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
                     notifyDetail = watchdogPlan ?: watchdogNotice?.text.orEmpty()
+                    if (sid == currentSessionId && runError == null) runError = notifyDetail.take(300)
                 } else if (hardStoppedNotice != null || hardStoppedPlan != null) {
                     notifyOutcome = TaskNotificationOutcome.HARD_STOP
                     notifyDetail = hardStoppedPlan
                         ?: "${hardStoppedNotice?.text.orEmpty()}\n${hardStoppedNotice?.detail.orEmpty()}".trim()
+                    if (sid == currentSessionId && runError == null) runError = notifyDetail.take(300)
                 } else {
                     val elapsedTr = DurationFormatter.formatDurationTr((System.currentTimeMillis() - runT0).coerceAtLeast(0L))
                     val answer = (work.drop(runStart).lastOrNull { it is ChatMessage.Assistant && it.text.isNotBlank() } as? ChatMessage.Assistant)
@@ -1510,6 +1522,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val msg = e.message ?: e.toString()
                 work += ChatMessage.Notice("Hata: $msg", isError = true)
                 // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
+                if (sid == currentSessionId) runError = msg.take(300)
+                if (msg.contains("HARD_STOP", ignoreCase = true)) {
+                    notifyOutcome = TaskNotificationOutcome.HARD_STOP
+                    notifyDetail = msg
+                }
+            } catch (t: Throwable) {
+                val msg = t.message ?: t.toString()
+                work += ChatMessage.Notice("Hata: $msg", isError = true)
                 if (sid == currentSessionId) runError = msg.take(300)
                 if (msg.contains("HARD_STOP", ignoreCase = true)) {
                     notifyOutcome = TaskNotificationOutcome.HARD_STOP
@@ -3328,9 +3348,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** "Planı Başlat" / "Devam Et". */
     fun startPlan() {
         val p = activePlan ?: return
-        if (running || p.state.finished || p.state == PlanState.RUNNING) return
+        if ((running || p.state == PlanState.RUNNING) && !hasActiveRunForTest(currentSessionId)) {
+            releaseSessionLock(currentSessionId, agent)
+        }
+        val currentPlan = activePlan ?: p
+        if (running || currentPlan.state.finished || currentPlan.state == PlanState.RUNNING) return
         pauseRequested = false
-        launchRun { work, agentUi -> agent.executePlan(work, agentUi, p) }
+        launchRun { work, agentUi -> agent.executePlan(work, agentUi, currentPlan) }
     }
 
     /** "Duraklat": finishes the current subtask, then stops cleanly. */

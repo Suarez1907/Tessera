@@ -477,14 +477,17 @@ class ArchitectEditor(private val agent: Agent) {
             // Risky groups (or Best-of-N Tournament mode) get several candidate edits on the first attempt.
             val baseCand = if (attempt == 0) agent.foresight.candidates(repo, group.map { it.path }, group.count { originals[it.path] == null }) else 1
             val nCand = if (attempt == 0 && agent.settings.tournamentEnabled) maxOf(baseCand, 3) else baseCand
-            val prevOuter = agent.wheelOuterParallelWorker
-            val reply = try {
-                agent.wheelOuterParallelWorker = isOuterParallelWorker
+            val dispatch = kotlin.coroutines.coroutineContext[com.suarez.coder.orchestrator.OrchestratorBase.WheelWorkDispatchContext]
+            val reply = kotlinx.coroutines.withContext(
+                com.suarez.coder.orchestrator.OrchestratorBase.WheelWorkDispatchContext(
+                    sharedSnapshot = dispatch?.sharedSnapshot,
+                    isParallelOuterWorker = isOuterParallelWorker || (dispatch?.isParallelOuterWorker == true),
+                    workerWatchdog = dispatch?.workerWatchdog,
+                ),
+            ) {
                 if (nCand > 1) bestCandidate(history, ui, convo, step, nCand, thinking, paths, pending, originals, state, repo, sharedPrefixSnapshot)
                 else agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui,
                     useCache = sharedPrefixSnapshot != null, maxOut = agent.settings.maxOutEditor, thinking = thinking, stable = sharedPrefixSnapshot)
-            } finally {
-                agent.wheelOuterParallelWorker = prevOuter
             }
             convo += reply
             outputs.append(reply.text).append("\n\n")

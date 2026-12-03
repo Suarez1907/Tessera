@@ -57,6 +57,9 @@ open class ContractDagRunner(
         object NormalRetryOrStop : FailureStep()
     }
 
+    private val runningLock = java.util.concurrent.atomic.AtomicBoolean(false)
+    val isRunning: Boolean get() = runningLock.get()
+
     private class WatchdogHandoffCancelException(
         val verdict: ExecutionWatchdog.Verdict.HandoffToLockedArchitect,
     ) : CancellationException("Watchdog Level 2 handoff: ${verdict.reason}")
@@ -65,7 +68,59 @@ open class ContractDagRunner(
         val verdict: ExecutionWatchdog.Verdict.HardStopStagnation,
     ) : CancellationException("Watchdog Level 3 stagnation: ${verdict.rootCause3Lines}")
 
+    private class WatchdogSiblingAbortException(
+        val stop: DagFatalStop,
+    ) : CancellationException("DAG fatal stop on ${stop.nodeId}")
+
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
+        runningLock.set(true)
+        val ownsAgentWatchdog = agent.activeWatchdog == null
+        if (ownsAgentWatchdog) {
+            agent.activeWatchdog = ExecutionWatchdog(onProgressUpdated = { ts -> ui.meaningfulProgress(ts) })
+        }
+        var delegatedToSequential = false
+        try {
+            return runGuarded(history, ui, start) { delegatedToSequential = true }
+        } catch (t: Throwable) {
+            val last = current ?: start
+            if (!delegatedToSequential && last.state == PlanState.RUNNING) {
+                val pausedTasks = last.tasks.map { task ->
+                    if (task.status == TaskStatus.RUNNING) task.copy(status = TaskStatus.PENDING) else task
+                }
+                val note = when (t) {
+                    is WatchdogStagnationException -> t.summary3Lines
+                    is CancellationException -> "Durduruldu."
+                    else -> "Durduruldu: ${(t.message ?: t.javaClass.simpleName).take(200)}"
+                }
+                runCatching {
+                    save(last.copy(tasks = pausedTasks, state = PlanState.PAUSED, note = note), ui)
+                }
+            }
+            throw t
+        } finally {
+            withContext(NonCancellable) {
+                runningLock.set(false)
+                agent.budgetDeferred = false
+                agent.wheelOuterParallelWorker = false
+                agent.wheelPlanOrAuditTurn = false
+                agent.tools.onToolHeartbeat = null
+                if (ownsAgentWatchdog) agent.activeWatchdog = null
+                runCatching { ui.status(null); ui.streamText(null) }
+                runCatching {
+                    (notificationContext ?: hooks.notificationContext())?.let {
+                        com.suarez.coder.notifications.CoderMissionService.stop(it)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runGuarded(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        start: OrchestratorPlan,
+        onSequentialFallback: () -> Unit,
+    ): OrchestratorPlan {
         val architectId = com.suarez.coder.llm.RoleBindingResolver.resolve(
             settings,
             com.suarez.coder.data.AgentRole.ARCHITECT,
@@ -97,6 +152,7 @@ open class ContractDagRunner(
         if (contract.conflict || contract.architectModelId != architectId) {
             history += ChatMessage.Notice("Kontratlı DAG sıralı moda düştü (dosya çakışması veya döngü). Mimar değişmedi: $architectId")
             ui.update()
+            onSequentialFallback()
             return SequentialOrchestrator(agent, hooks).run(history, ui, start)
         }
         val serial = SerialUi(ui)
@@ -267,6 +323,7 @@ open class ContractDagRunner(
                 tasks = fallbackTasks,
                 note = "Sıralı tamamlanma (tamamlanan düğümler korundu). Mimar kilitli: $architectId",
             ), ui)
+            onSequentialFallback()
             return SequentialOrchestrator(agent, hooks).run(history, ui, reset)
         }
         val edits = run.staged.edits()
@@ -297,6 +354,7 @@ open class ContractDagRunner(
             } catch (e: Exception) {
                 history += ChatMessage.Notice("Atomik commit başarısız, sıralı moda geçildi: ${e.message?.take(200)}")
                 ui.update()
+                onSequentialFallback()
                 return SequentialOrchestrator(agent, hooks).run(history, ui, plan.copy(tasks = plan.tasks.map {
                     if (it.status == TaskStatus.DONE || it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.PENDING)
                 }))
@@ -331,6 +389,7 @@ open class ContractDagRunner(
         isParallelOuterWorker: Boolean = false,
     ): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
+        fatalStop.get()?.let { return NodeResult.Fail(it.reason, fatal = true) }
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
         val acquiredLocks = task.ownedFiles.map { path -> path to mergeArbitrator.acquire(node.id, path) }
         val conflictOwner = acquiredLocks.firstOrNull { !it.second }?.first
@@ -357,6 +416,7 @@ open class ContractDagRunner(
             val maxTotalAttempts = maxRetries + 2
 
             while ((attempt <= maxRetries || architectRecoveryGranted) && attempt < maxTotalAttempts) {
+                fatalStop.get()?.let { return@withFileLocks NodeResult.Fail(it.reason, fatal = true) }
                 architectRecoveryGranted = false
                 when (val preVerdict = watchdog.evaluate()) {
                     is ExecutionWatchdog.Verdict.HardStopStagnation -> {
@@ -421,13 +481,28 @@ open class ContractDagRunner(
                         handoffs += "Kilitli Mimar ($architectId) MicroConsult çözümü:\n${guidance.take(1_600)}"
                     }
                 }
+                val workerSnap = if (isParallelOuterWorker) {
+                    agent.wheelBus.consumeBroadcastSnapshot("dag-worker-${node.id}")
+                } else null
                 val edited = try {
-                    runWorkWithWatchdog(watchdog) {
-                        withContext(WheelWorkDispatchContext(isParallelOuterWorker = isParallelOuterWorker)) {
+                    runWorkWithWatchdog(watchdog, fatalStop) {
+                        withContext(
+                            WheelWorkDispatchContext(
+                                sharedSnapshot = workerSnap,
+                                isParallelOuterWorker = isParallelOuterWorker,
+                                workerWatchdog = watchdog,
+                            ),
+                        ) {
                             work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
                         }
                     }
                 } catch (e: CancellationException) {
+                    val siblingAbort = unwrapCause<WatchdogSiblingAbortException>(e)
+                    if (siblingAbort != null) {
+                        nodeMsgs.addAll(local)
+                        recordLocalCost(node.id, local, nodeCosts)
+                        return@withFileLocks NodeResult.Fail(siblingAbort.stop.reason, fatal = true)
+                    }
                     val stagnate = unwrapCause<WatchdogStagnationCancelException>(e)
                     if (stagnate != null) {
                         nodeMsgs.addAll(local)
@@ -691,6 +766,7 @@ open class ContractDagRunner(
 
     private suspend fun runWorkWithWatchdog(
         watchdog: ExecutionWatchdog,
+        fatalStop: AtomicReference<DagFatalStop?>,
         block: suspend () -> ArchitectEditor.Outcome,
     ): ArchitectEditor.Outcome {
         val pollMs = watchdogPollIntervalMs.coerceAtLeast(10L)
@@ -699,6 +775,11 @@ open class ContractDagRunner(
             val monitor = launch(start = CoroutineStart.UNDISPATCHED) {
                 while (true) {
                     delay(pollMs)
+                    val stop = fatalStop.get()
+                    if (stop != null) {
+                        workerJob?.cancel(WatchdogSiblingAbortException(stop))
+                        break
+                    }
                     when (val verdict = watchdog.evaluate()) {
                         is ExecutionWatchdog.Verdict.HardStopStagnation -> {
                             workerJob?.cancel(WatchdogStagnationCancelException(verdict))

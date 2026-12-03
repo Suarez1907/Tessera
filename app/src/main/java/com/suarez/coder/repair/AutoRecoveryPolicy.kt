@@ -118,6 +118,10 @@ class AutoRecoveryPolicy(
         /** Engel çıktısını kural değiştirmeden sınıflandırır. */
         fun classify(message: String): Kind = kindOf(classifyDecision(message), message)
 
+        /** Orkestratör çağrıları için açık [RedLineCheck] destekli karar sınıflandırması. */
+        fun classify(signal: String, redLines: RedLineCheck): RecoveryDecision =
+            classifyDecision(signal, redLines)
+
         internal fun kindOf(decision: RecoveryDecision, rawMessage: String): Kind {
             val m = rawMessage.lowercase()
             return when (decision.kind) {

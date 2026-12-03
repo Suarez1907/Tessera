@@ -25,6 +25,7 @@ import java.nio.LongBuffer
 import java.nio.ShortBuffer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -245,7 +246,7 @@ class OnnxEmbeddingEngine(
     }
 
     /** Ana iş parçacığını asla bloklamadan tek-iş-parçacıklı ONNX motorunda metin çıkarımı yapar. */
-    suspend fun runTextEmbeddingAsync(
+    override suspend fun runTextEmbeddingAsync(
         modelFile: File,
         accelerator: OnDeviceEmbeddingManager.Accelerator,
         text: String,
@@ -558,7 +559,19 @@ class OnnxEmbeddingEngine(
                 future.completeExceptionally(t)
             }
         }
-        return runCatching { future.get(30L, TimeUnit.SECONDS) }.getOrNull()
+        return try {
+            future.get(30L, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            future.cancel(true)
+            null
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            lastError = "ONNX çıkarımı zaman aşımına uğradı (30 sn)."
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun close() {
