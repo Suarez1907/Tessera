@@ -383,10 +383,13 @@ class WheelGearAndThinkingController {
             }
         }
 
-        var effective = rawRequested.ifBlank { "low" }
+        var effective = when (rawRequested.ifBlank { "low" }) {
+            "extra", "extra_high", "extra-high", "max" -> "xhigh"
+            else -> rawRequested.ifBlank { "low" }
+        }
         var clampedMinimal = false
         var clampedCarbon = false
-        if (isG4 && effective == "minimal") {
+        if (isG4 && effective in setOf("minimal", "none", "off")) {
             effective = "low"
             clampedMinimal = true
         }

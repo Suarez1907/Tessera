@@ -176,7 +176,9 @@ class OpenAiCompatClient(
             .put("model", model)
             .put("messages", buildMessages(system, history))
         effectiveMaxTokens(options.maxOutputTokens, options)?.let { body.put("max_tokens", it) }
-        options.temperature?.let { body.put("temperature", it) }
+        if (!GeminiClient.isGemini4(model)) {
+            options.temperature?.let { body.put("temperature", it) }
+        }
         options.topP?.let { body.put("top_p", it) }
         if (openRouter) body.put("usage", JSONObject().put("include", true))
         if (json && options.jsonMode && tools.isEmpty()) body.put("response_format", JSONObject().put("type", "json_object"))

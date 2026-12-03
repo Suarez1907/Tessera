@@ -1,5 +1,7 @@
 package com.suarez.coder
 
+import com.suarez.coder.orchestrator.RecoveryVerdict
+import com.suarez.coder.orchestrator.RedLineCheck
 import com.suarez.coder.repair.AutoRecoveryLedger
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import org.junit.Assert.assertEquals
@@ -59,5 +61,24 @@ class AutoRecoveryPolicyTest {
         assertTrue(r.contains("Ne oldu: Sahte anahtar engeli"))
         assertTrue(r.contains("Nasıl düzelttim: anahtar temizlendi"))
         assertTrue(r.contains("Sana etkisi ne: Commit gonderildi"))
+    }
+
+    @Test
+    fun unifiedRepairSourceHandlesOrchestratorDecisionsHardStopsAndArchitectNote() {
+        val red = AutoRecoveryPolicy.classify("allowAutoMerge=true", RedLineCheck.from("allowAutoMerge=true"))
+        assertEquals(RecoveryVerdict.HARD_STOP, red.verdict)
+
+        val net = AutoRecoveryPolicy.classifyDecision("UnknownHostException: api.github.com")
+        assertEquals(RecoveryVerdict.RECOVERABLE, net.verdict)
+
+        val ledger = AutoRecoveryLedger()
+        assertEquals("", ledger.orchestratorReport())
+        ledger.record("t1", 1, net)
+        ledger.record("t2", 2, red)
+        ledger.noteArchitect("t1")
+
+        assertEquals(1, ledger.hardStops().size)
+        assertEquals("t2", ledger.hardStops().single().taskId)
+        assertTrue(ledger.orchestratorReport().contains("3. denemede Kilitli Mimar devreye girdi"))
     }
 }

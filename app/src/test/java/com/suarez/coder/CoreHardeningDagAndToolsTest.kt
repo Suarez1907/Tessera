@@ -23,14 +23,25 @@ import com.suarez.coder.orchestrator.OrchestratorMode
 import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.RecoveryVerdict
+import com.suarez.coder.orchestrator.RedLineCheck
+import com.suarez.coder.orchestrator.SerialUi
 import com.suarez.coder.orchestrator.SubTask
 import com.suarez.coder.orchestrator.TaskFile
 import com.suarez.coder.orchestrator.TaskStatus
+import com.suarez.coder.repair.AutoRecoveryLedger
+import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.tools.GitHub
 import com.suarez.coder.tools.ToolException
 import com.suarez.coder.tools.ToolRegistry
+import com.suarez.coder.ui.ChatViewModel
 import com.suarez.coder.ui.npuPresetSizeLabel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +56,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.io.File
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -454,8 +467,19 @@ class CoreHardeningDagAndToolsTest {
     }
 
     @Test
-    @Suppress("DEPRECATION")
-    fun autoRecoveryDeduplication_orchestratorShimsDelegateToRepairSingleSource() {
+    fun autoRecoveryDeduplication_singleRepairSourceCoversAllOrchestratorAndRepairCalls() {
+        val appDir = File(System.getProperty("user.dir") ?: ".").let {
+            if (it.name == "app") it else File(it, "app")
+        }
+        assertFalse(
+            "Duplicate orchestrator/AutoRecoveryPolicy.kt must be removed",
+            File(appDir, "src/main/java/com/suarez/coder/orchestrator/AutoRecoveryPolicy.kt").exists(),
+        )
+        assertFalse(
+            "Duplicate orchestrator/AutoRecoveryLedger.kt must be removed",
+            File(appDir, "src/main/java/com/suarez/coder/orchestrator/AutoRecoveryLedger.kt").exists(),
+        )
+
         val signals = listOf(
             "SecretScanner: AIzaPlaceholder00000000000",
             "UnknownHostException: api.github.com",
@@ -464,25 +488,263 @@ class CoreHardeningDagAndToolsTest {
             "allowAutoMerge=true",
         )
         for (sig in signals) {
-            val canonical = com.suarez.coder.repair.AutoRecoveryPolicy.classifyDecision(sig)
-            val shim = com.suarez.coder.orchestrator.AutoRecoveryPolicy.classify(sig)
-            assertEquals(canonical, shim)
+            val dec = AutoRecoveryPolicy.classifyDecision(sig)
+            val overloaded = AutoRecoveryPolicy.classify(sig, RedLineCheck.from(sig))
+            assertEquals(dec, overloaded)
         }
         assertEquals(
             RecoveryVerdict.HARD_STOP,
-            com.suarez.coder.orchestrator.AutoRecoveryPolicy.classify("allowAutoMerge=true").verdict,
+            AutoRecoveryPolicy.classify("allowAutoMerge=true", RedLineCheck.from("allowAutoMerge=true")).verdict,
         )
 
-        val legacyLedger = com.suarez.coder.orchestrator.AutoRecoveryLedger()
-        assertTrue(legacyLedger.isEmpty())
-        assertEquals("", legacyLedger.report())
+        val ledger = AutoRecoveryLedger()
+        assertTrue(ledger.isEmpty())
+        assertEquals("", ledger.orchestratorReport())
 
-        val decision = com.suarez.coder.repair.AutoRecoveryPolicy.classifyDecision("UnknownHostException: api.github.com")
-        legacyLedger.record("t1", 1, decision)
-        legacyLedger.noteArchitect("t1")
-        assertEquals(1, legacyLedger.size())
-        assertTrue(legacyLedger.entries().single().architectConsulted)
-        assertTrue(legacyLedger.report().contains("3. denemede Kilitli Mimar devreye girdi"))
+        val decision = AutoRecoveryPolicy.classifyDecision("UnknownHostException: api.github.com")
+        ledger.record("t1", 1, decision)
+        ledger.noteArchitect("t1")
+        assertEquals(1, ledger.size())
+        assertTrue(ledger.entries().single().architectConsulted)
+        assertTrue(ledger.orchestratorReport().contains("3. denemede Kilitli Mimar devreye girdi"))
+    }
+
+    @Test
+    fun contractDagRunner_parallelWheelV2AndExceptionCleanup_clearsRunningLockAndWatchdog() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val settings = Settings(ctx).apply {
+            githubToken = "gh-tok"
+            deepseekKey = "ds-key"
+            provider = Provider.DEEPSEEK
+            architectModel = "deepseek/deepseek-v4-pro"
+            editorModel = "deepseek/deepseek-chat"
+            defaultRepo = "Suarez1907/coder"
+            orchMaxParallel = 2
+            autoRetryFailedSubtask = false
+        }
+        val agent = Agent(settings, tmp.newFolder("dag-parallel-cleanup"))
+        val savedPlans = ArrayList<OrchestratorPlan>()
+        val hooks = object : OrchestratorHooks {
+            override fun save(plan: OrchestratorPlan) { savedPlans += plan }
+            override fun pauseRequested() = false
+            override fun clearPause() {}
+        }
+        val progressTimestamps = ArrayList<Long>()
+        val stepsRecorded = ArrayList<Pair<Int, String?>>()
+        val baseUi = object : AgentUi {
+            override fun update() {}
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+            override fun step(stepNumber: Int, toolName: String?) { stepsRecorded += stepNumber to toolName }
+            override fun meaningfulProgress(atMs: Long) { progressTimestamps += atMs }
+        }
+        val serialUi = SerialUi(baseUi)
+        serialUi.step(3, "patch_file")
+        serialUi.meaningfulProgress(99_999L)
+        assertEquals(listOf(3 to "patch_file"), stepsRecorded)
+        assertEquals(listOf(99_999L), progressTimestamps)
+
+        var sawRunningInsideWorker = false
+        var sawWatchdogInsideWorker = false
+        val t0 = System.currentTimeMillis()
+        val runner = object : ContractDagRunner(
+            agent = agent,
+            hooks = hooks,
+            watchdogPollIntervalMs = 15L,
+        ) {
+            override suspend fun work(
+                local: MutableList<ChatMessage>,
+                ui: AgentUi,
+                plan: OrchestratorPlan,
+                t: SubTask,
+                handoffs: List<String>,
+                originals: MutableMap<String, String?>,
+                state: MutableMap<String, String?>,
+                outputs: StringBuilder,
+            ): ArchitectEditor.Outcome {
+                sawRunningInsideWorker = isRunning
+                sawWatchdogInsideWorker = agent.activeWatchdog != null
+                if (t.id == "t1") {
+                    return ArchitectEditor.Outcome(false, "allowAutoMerge=true zorlandı")
+                }
+                delay(2_000L)
+                return ArchitectEditor.Outcome(true, "ok")
+            }
+        }
+
+        val plan = OrchestratorPlan(
+            mode = OrchestratorMode.CONTRACT_DAG,
+            request = "Parallel cleanup test",
+            repo = "Suarez1907/coder",
+            branch = "fix/test",
+            base = "ccr-cb1cf617-73w6ci",
+            commitMessage = "test",
+            tasks = listOf(
+                SubTask(
+                    id = "t1",
+                    title = "Birinci iş",
+                    description = "d1",
+                    files = listOf(TaskFile("A.kt", "modify", "x")),
+                    acceptance = listOf("fun a()", "test a"),
+                ),
+                SubTask(
+                    id = "t2",
+                    title = "İkinci iş",
+                    description = "d2",
+                    files = listOf(TaskFile("B.kt", "modify", "y")),
+                    acceptance = listOf("fun b()", "test b"),
+                ),
+            ),
+            state = PlanState.RUNNING,
+        )
+
+        val result = runner.run(mutableListOf(), baseUi, plan)
+        val elapsedMs = System.currentTimeMillis() - t0
+
+        assertEquals(PlanState.PAUSED, result.state)
+        assertTrue("Sibling worker t2 should abort promptly on HARD_STOP (< 1500ms), got ${elapsedMs}ms", elapsedMs < 1_500L)
+        assertTrue(sawRunningInsideWorker)
+        assertTrue(sawWatchdogInsideWorker)
+        assertFalse("runner.isRunning must always clear after HARD_STOP", runner.isRunning)
+        assertNull("agent.activeWatchdog must be cleared in finally", agent.activeWatchdog)
+        assertFalse(agent.budgetDeferred)
+        assertFalse(agent.wheelOuterParallelWorker)
+        assertEquals(PlanState.PAUSED, savedPlans.lastOrNull()?.state)
+
+        // Case B: Mid-flight coroutine cancellation must also clear runner.isRunning, activeWatchdog, and mark plan PAUSED
+        val savedPlans2 = java.util.Collections.synchronizedList(ArrayList<OrchestratorPlan>())
+        val hooks2 = object : OrchestratorHooks {
+            override fun save(plan: OrchestratorPlan) { savedPlans2 += plan }
+            override fun pauseRequested() = false
+            override fun clearPause() {}
+        }
+        val workerStarted = CompletableDeferred<Unit>()
+        val runner2 = object : ContractDagRunner(
+            agent = agent,
+            hooks = hooks2,
+            watchdogPollIntervalMs = 15L,
+        ) {
+            override suspend fun work(
+                local: MutableList<ChatMessage>,
+                ui: AgentUi,
+                plan: OrchestratorPlan,
+                t: SubTask,
+                handoffs: List<String>,
+                originals: MutableMap<String, String?>,
+                state: MutableMap<String, String?>,
+                outputs: StringBuilder,
+            ): ArchitectEditor.Outcome {
+                workerStarted.complete(Unit)
+                delay(10_000L)
+                return ArchitectEditor.Outcome(true, "unreachable")
+            }
+        }
+        val job = launch(Dispatchers.Default) {
+            runner2.run(mutableListOf(), baseUi, plan)
+        }
+        workerStarted.await()
+        assertTrue(runner2.isRunning)
+        job.cancelAndJoin()
+
+        assertFalse("runner2.isRunning must clear after cancellation", runner2.isRunning)
+        assertNull("agent.activeWatchdog must be cleared after cancellation", agent.activeWatchdog)
+        assertFalse(agent.budgetDeferred)
+        assertFalse(agent.wheelOuterParallelWorker)
+        assertEquals(PlanState.PAUSED, savedPlans2.lastOrNull()?.state)
+    }
+
+    @Test
+    fun chatViewModel_contractDagRunnerWatchdogStop_clearsIsRunningAndAllowsNextRun() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = ChatViewModel(app)
+        val hooks = object : OrchestratorHooks {
+            override fun save(plan: OrchestratorPlan) = Unit
+            override fun pauseRequested() = false
+            override fun clearPause() {}
+            override fun notificationContext() = app
+        }
+        val fakeClock = AtomicLong(5_000_000L)
+        lateinit var dagRunner: ContractDagRunner
+
+        val job = vm.launchRunForTest { work, agentUi ->
+            val agent = Agent(vm.settings, tmp.newFolder("vm-dag-watchdog"))
+            dagRunner = object : ContractDagRunner(
+                agent = agent,
+                hooks = hooks,
+                watchdogFactory = { _, wui ->
+                    ExecutionWatchdog(
+                        clock = { fakeClock.get() },
+                        onProgressUpdated = { ts -> wui.meaningfulProgress(ts) },
+                    )
+                },
+                watchdogPollIntervalMs = 15L,
+                notificationContext = app,
+            ) {
+                override suspend fun work(
+                    local: MutableList<ChatMessage>,
+                    ui: AgentUi,
+                    plan: OrchestratorPlan,
+                    t: SubTask,
+                    handoffs: List<String>,
+                    originals: MutableMap<String, String?>,
+                    state: MutableMap<String, String?>,
+                    outputs: StringBuilder,
+                ): ArchitectEditor.Outcome {
+                    fakeClock.addAndGet(365_000L) // >6 dk -> Watchdog Seviye 3 durdurma
+                    delay(100L)
+                    return ArchitectEditor.Outcome(false, "stagnant")
+                }
+            }
+            val plan = OrchestratorPlan(
+                mode = OrchestratorMode.CONTRACT_DAG,
+                request = "Watchdog VM lock test",
+                repo = "Suarez1907/coder",
+                branch = "fix/test",
+                base = "ccr-cb1cf617-73w6ci",
+                commitMessage = "test",
+                tasks = listOf(
+                    SubTask(
+                        id = "t1",
+                        title = "Takılan düğüm",
+                        description = "d",
+                        files = listOf(TaskFile("C.kt", "modify", "x")),
+                        acceptance = listOf("fun c()", "test c"),
+                    ),
+                ),
+                state = PlanState.RUNNING,
+            )
+            val stoppedPlan = withContext(Dispatchers.Default) {
+                dagRunner.run(work, agentUi, plan)
+            }
+            hooks.save(stoppedPlan)
+        }
+        assertNotNull(job)
+        var ticks = 0
+        while (job?.isCompleted != true && ticks++ < 120) {
+            Shadows.shadowOf(app.mainLooper).idleFor(Duration.ofMillis(25))
+            Shadows.shadowOf(app.mainLooper).idle()
+            delay(15)
+        }
+        Shadows.shadowOf(app.mainLooper).idle()
+
+        assertTrue("Expected DAG job to finish", job?.isCompleted == true)
+        assertFalse("ContractDagRunner.isRunning must be false", dagRunner.isRunning)
+        assertFalse("ChatViewModel.isRunning must be false after DAG Watchdog stop", vm.isRunning)
+        assertFalse("ChatViewModel.running must be false after DAG Watchdog stop", vm.running)
+        assertFalse(vm.hasActiveRunForTest())
+        assertTrue(vm.runError.orEmpty().contains("Watchdog"))
+
+        // Follow-up run in the same session must succeed cleanly
+        var secondExecuted = false
+        val nextJob = vm.launchRunForTest { _, _ -> secondExecuted = true }
+        var ticks2 = 0
+        while (nextJob?.isCompleted != true && ticks2++ < 80) {
+            Shadows.shadowOf(app.mainLooper).idleFor(Duration.ofMillis(15))
+            Shadows.shadowOf(app.mainLooper).idle()
+            delay(10)
+        }
+        Shadows.shadowOf(app.mainLooper).idle()
+        assertTrue(secondExecuted)
+        assertFalse(vm.isRunning)
     }
 
     @Test

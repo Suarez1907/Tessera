@@ -57,13 +57,13 @@ object OpenRouterCatalog {
         }
     }.getOrDefault(emptyMap())
 
-    /** Maps the app's thinking levels to OpenRouter's reasoning.effort (minimal → low, xhigh → high). */
+    /** Maps the app's thinking levels to OpenRouter's reasoning.effort (minimal → low, xhigh/extra → high). */
     fun effortFor(level: String?, minimal: Boolean): String? = when {
         minimal -> "low"
         level.isNullOrBlank() -> null
         else -> when (level.trim().lowercase()) {
             "minimal" -> "low"
-            "xhigh" -> "high"
+            "xhigh", "extra", "extra_high", "extra-high" -> "high"
             "low", "medium", "high" -> level.trim().lowercase()
             else -> null
         }

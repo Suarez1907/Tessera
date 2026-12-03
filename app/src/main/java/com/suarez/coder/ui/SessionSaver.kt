@@ -33,7 +33,7 @@ class SessionSaver(
     private val onSessions: suspend (List<SessionMeta>) -> Unit,
     private val debounceMs: Long = 1_200L,
 ) {
-    private class Pending(val messages: List<ChatMessage>, val repo: String, val cost: Double)
+    private class Pending(val messages: List<ChatMessage>, val repo: String)
     private val pending = LinkedHashMap<String, Pending>()
     private var job: Job? = null
     private val lock = Mutex()
@@ -42,7 +42,8 @@ class SessionSaver(
 
     fun save(sid: String, work: List<ChatMessage>, now: Boolean = false) {
         val snapshot = work.toList()
-        synchronized(pending) { pending[sid] = Pending(snapshot, repoNow(), sessionCost(snapshot)) }
+        val repo = repoNow()
+        synchronized(pending) { pending[sid] = Pending(snapshot, repo) }
         if (now) { job?.cancel(); job = scope.launch(Dispatchers.IO) { writePending() }; return }
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
@@ -53,19 +54,25 @@ class SessionSaver(
 
     /** Writes the latest snapshot of every chat with unsaved changes, and their new cost records to the ledger. */
     suspend fun writePending(refreshList: Boolean = true) = lock.withLock {
-        val batch = synchronized(pending) { LinkedHashMap(pending).also { pending.clear() } }
-        if (batch.isEmpty()) return@withLock
-        // The queue worker appends to the ledger too: pick up its keys so nothing is counted twice.
-        if (ledgerFile.length() != ledgerLen) runCatching { synchronized(loggedKeys) { loggedKeys.addAll(ledger.keys()) } }
-        for ((id, p) in batch) {
-            runCatching { store.save(id, p.messages, p.repo, p.cost) }
-            val fresh = p.messages.filterIsInstance<ChatMessage.UsageRecord>().filter { r ->
-                synchronized(loggedKeys) { loggedKeys.add(Ledger.key(id, r.at, r.role, r.model)) }
+        val sessionsList = withContext(Dispatchers.IO) {
+            val batch = synchronized(pending) { LinkedHashMap(pending).also { pending.clear() } }
+            if (batch.isEmpty()) return@withContext null
+            // The queue worker appends to the ledger too: pick up its keys so nothing is counted twice.
+            if (ledgerFile.length() != ledgerLen) runCatching { synchronized(loggedKeys) { loggedKeys.addAll(ledger.keys()) } }
+            for ((id, p) in batch) {
+                val cost = sessionCost(p.messages)
+                runCatching { store.save(id, p.messages, p.repo, cost) }
+                val fresh = p.messages.filterIsInstance<ChatMessage.UsageRecord>().filter { r ->
+                    synchronized(loggedKeys) { loggedKeys.add(Ledger.key(id, r.at, r.role, r.model)) }
+                }
+                runCatching { ledger.append(fresh.map { entryFor(id, p.repo, it) }) }
             }
-            runCatching { ledger.append(fresh.map { entryFor(id, p.repo, it) }) }
+            ledgerLen = ledgerFile.length()
+            if (refreshList) store.list() else null
         }
-        ledgerLen = ledgerFile.length()
-        if (refreshList) onSessions(store.list())
+        if (refreshList && sessionsList != null) {
+            onSessions(sessionsList)
+        }
     }
 
     fun flush() { scope.launch(Dispatchers.IO) { writePending() } }

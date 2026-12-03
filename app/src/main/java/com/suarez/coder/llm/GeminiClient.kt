@@ -98,14 +98,54 @@ class GeminiClient(
 
         fun isLegacyThinking(model: String) = Regex("gemini-(1|2)\\.").containsMatchIn(model.lowercase())
 
+        private fun normalizeModelId(model: String): String =
+            model.lowercase().trim()
+                .removePrefix("models/")
+                .substringAfterLast('/')
+                .substringBefore(':')
+                .trim()
+
         fun isGemini4(model: String): Boolean {
-            val normalized = model.lowercase().trim().removePrefix("models/").substringAfterLast('/')
-            return normalized.startsWith("gemini-4-")
+            val normalized = normalizeModelId(model)
+            return normalized == "gemini-4" ||
+                normalized.startsWith("gemini-4-") ||
+                normalized.startsWith("gemini-4.")
         }
 
         fun isGemini4Carbon(model: String): Boolean {
-            val normalized = model.lowercase().trim().removePrefix("models/").substringAfterLast('/')
-            return normalized.startsWith("gemini-4-carbon")
+            val normalized = normalizeModelId(model)
+            return normalized == "gemini-4-carbon" ||
+                normalized.startsWith("gemini-4-carbon-") ||
+                normalized.startsWith("gemini-4-carbon.")
+        }
+
+        internal fun normalizeGemini4ThinkingLevel(model: String, rawLevel: String): String {
+            var effective = when (rawLevel.trim().lowercase()) {
+                "", "minimal", "none", "off" -> "low"
+                "extra", "extra_high", "extra-high", "max" -> "xhigh"
+                else -> rawLevel.trim().lowercase()
+            }
+            if (isGemini4Carbon(model) && effective == "xhigh") {
+                effective = "high"
+            }
+            return effective
+        }
+
+        internal fun sanitizeGemini4GenerationConfig(model: String, gen: JSONObject) {
+            if (!isGemini4(model)) return
+            gen.remove("temperature")
+            gen.remove("thinkingBudget")
+            gen.remove("thinking_budget")
+            val tc = gen.optJSONObject("thinkingConfig")
+            if (tc != null) {
+                tc.remove("thinkingBudget")
+                tc.remove("thinking_budget")
+                val raw = tc.optString("thinkingLevel", "").ifBlank { tc.optString("thinking_level", "") }
+                if (raw.isNotBlank()) {
+                    tc.remove("thinking_level")
+                    tc.put("thinkingLevel", normalizeGemini4ThinkingLevel(model, raw))
+                }
+            }
         }
     }
 
@@ -152,22 +192,22 @@ class GeminiClient(
     fun thinkingConfig(level: String?, minimal: Boolean = false): JSONObject? {
         if (model in noThinkingConfig) return null
         val m = model.lowercase()
+        if (isGemini4(m)) {
+            if (minimal) return JSONObject().put("thinkingLevel", "low")
+            if (level.isNullOrBlank()) return null
+            return JSONObject().put("thinkingLevel", normalizeGemini4ThinkingLevel(m, level))
+        }
         if (minimal) {
             return when {
                 m.startsWith("gemini-2.5-flash") -> JSONObject().put("thinkingBudget", 0)
                 m.startsWith("gemini-2.5-pro") -> JSONObject().put("thinkingBudget", 128)
-                !isGemini4(m) && com.suarez.coder.cost.Pricing.canNearlyDisableThinking(m) -> JSONObject().put("thinkingLevel", "minimal")
+                com.suarez.coder.cost.Pricing.canNearlyDisableThinking(m) -> JSONObject().put("thinkingLevel", "minimal")
                 else -> JSONObject().put("thinkingLevel", "low")
             }
         }
         if (level.isNullOrBlank()) return null
         if (!isLegacyThinking(m)) {
-            var effectiveLevel = level.trim().lowercase()
-            if (isGemini4(m)) {
-                if (effectiveLevel == "minimal") effectiveLevel = "low"
-                if (isGemini4Carbon(m) && effectiveLevel == "xhigh") effectiveLevel = "high"
-            }
-            return JSONObject().put("thinkingLevel", effectiveLevel)
+            return JSONObject().put("thinkingLevel", level.trim().lowercase())
         }
         if (!m.contains("2.5")) return null // older models do not think
         val budget = when (level) {
@@ -231,6 +271,9 @@ class GeminiClient(
             options.temperature?.let { gen.put("temperature", it) }
         }
         options.topP?.let { gen.put("topP", it) }
+        if (isGemini4(model)) {
+            sanitizeGemini4GenerationConfig(model, gen)
+        }
         if (gen.length() > 0) body.put("generationConfig", gen)
         options.serviceTier?.let { body.put("serviceTier", it) }
         return body

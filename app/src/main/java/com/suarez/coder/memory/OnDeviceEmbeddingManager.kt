@@ -228,6 +228,14 @@ class OnDeviceEmbeddingManager(
         fun isEngineAvailable(): Boolean
         fun runTextEmbedding(modelFile: File, accelerator: Accelerator, text: String, targetDim: Int): FloatArray?
         fun runImageEmbedding(modelFile: File, accelerator: Accelerator, imageBytes: ByteArray, targetDim: Int): FloatArray?
+        suspend fun runTextEmbeddingAsync(
+            modelFile: File,
+            accelerator: Accelerator,
+            text: String,
+            targetDim: Int,
+        ): FloatArray? = withContext(Dispatchers.IO) {
+            runTextEmbedding(modelFile, accelerator, text, targetDim)
+        }
     }
 
     private data class DownloadAsset(
@@ -783,7 +791,7 @@ class OnDeviceEmbeddingManager(
             return@withContext EmbeddingResult(res.first, accel, res.first.size)
         }
         embedWithAcceleratorFallback(ModuleKind.TEXT_CODE, file) { accel, model ->
-            runtime.runTextEmbedding(model, accel, clipped, desiredDim)
+            runtime.runTextEmbeddingAsync(model, accel, clipped, desiredDim)
         }
     }
 
@@ -892,10 +900,10 @@ class OnDeviceEmbeddingManager(
         }
     }
 
-    private fun embedWithAcceleratorFallback(
+    private suspend fun embedWithAcceleratorFallback(
         kind: ModuleKind,
         file: File,
-        invoke: (Accelerator, File) -> FloatArray?,
+        invoke: suspend (Accelerator, File) -> FloatArray?,
     ): EmbeddingResult? {
         if (!runtime.isEngineAvailable()) return null
         if (!hasEnoughMemoryFor(kind)) {
@@ -905,11 +913,14 @@ class OnDeviceEmbeddingManager(
         if (!file.isFile || file.length() == 0L) return null
 
         for (accel in ACCELERATOR_PRIORITY) {
-            val res = runCatching {
+            val res = try {
                 invoke(accel, file)
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 if (err is OutOfMemoryError) System.gc()
-            }.getOrNull()
+                null
+            }
 
             if (res != null && res.isNotEmpty()) {
                 val outDim = if (res.size >= NATIVE_DIMS && targetVectorDim in 1 until res.size) {
