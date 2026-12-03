@@ -1366,16 +1366,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    internal fun launchRunForTest(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
+    internal fun launchRunForTest(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? =
         launchRun(block)
-        return runs[currentSessionId]?.job
-    }
 
-    private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit) {
+    private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
         if (runs.size >= MAX_RUNS) {
             messages += ChatMessage.Notice("Aynı anda en fazla $MAX_RUNS görev çalışabilir; arka plandakilerden biri bitince tekrar gönder.", isError = true)
             save()
-            return
+            return null
         }
         running = true
         runError = null
@@ -1402,7 +1400,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         lastMeaningfulProgressMs = runT0
         liveStepCount = 1
         liveToolName = null
-        run.job = viewModelScope.launch {
+        val launched = viewModelScope.launch {
             val work = run.work
             val runStart = work.size
             val reqTitle = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
@@ -1509,6 +1507,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { recordTrace(work, runStart, sid, a, run.base) }
             }
         }
+        run.job = launched
+        return launched
     }
 
     private fun notifyBackgroundDone(work: List<ChatMessage>) {

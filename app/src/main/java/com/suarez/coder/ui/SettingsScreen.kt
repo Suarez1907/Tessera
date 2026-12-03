@@ -222,7 +222,7 @@ fun SettingsScreen(
                 }
             },
         ) { pad ->
-            val opaquePageBg = if (isDark) SapphirePalette.Bg else TesseraSpatialPalette.CanvasLight
+            val opaquePageBg = if (isDark) SapphirePalette.Obsidian else TesseraSpatialPalette.CanvasGrouped
             val dockBottomSpace = if (embeddedInDock) 96.dp else 24.dp
             AnimatedContent(
                 targetState = page,
