@@ -197,6 +197,20 @@ object SelfReview {
         return Verdict(o.optBoolean("ok", problems.isEmpty()) || problems.isEmpty(), problems.take(3))
     }
 
+    /**
+     * Hibrit `github_write_files` kesik dosya kurtarma yönlendirmesi: öz-denetim `EOF - file is truncated` /
+     * `truncated mid-` gibi kesik çıktı yakaladığında modele açık talimat döndürür; aksi halde null.
+     */
+    fun truncationRecoveryHint(problems: List<String>): String? {
+        val truncated = problems.any { p ->
+            val l = p.lowercase()
+            l.contains("truncated") || l.contains("eof") || l.contains("kesik") || l.contains("kesilmiş")
+        }
+        if (!truncated) return null
+        return "Kesik dosya kurtarma talimatı: Birden fazla büyük dosyayı tek github_write_files çağrısında BİRLEŞTİRME. " +
+            "Dosyaları tek tek, ayrı github_write_files çağrılarıyla yaz; mevcut dosyalardaki düzeltmeleri patch_file ile cerrahi olarak uygula."
+    }
+
     /** Compact view of a change for the reviewer: changed hunks with a few lines of context. */
     fun view(changes: List<Triple<String, String?, String?>>, maxChars: Int = 24_000): String = buildString {
         for ((path, before, after) in changes) {

@@ -76,6 +76,8 @@ class WatchdogStagnationException(
  *   geçilen test veya farklı bir aşama yoksa Kilitli Mimar'a (`architectModel`) cerrahi kurtarma devri önerir.
  * - Seviye 3 (6 dk İlerlemesiz Kesin Durdurma): Sağlıklı uzun görevlerde ASLA toplam süre tavanı uygulamaz;
  *   ancak Mimar devri dahil üst üste 6 dk gerçek ilerleme yoksa temiz işi koruyup 3 satırlık kök nedenle durdurur.
+ *   Seviye 2 Mimar devri tetiklendiğinde Seviye 3'e tek seferlik +180 sn ([ARCHITECT_HANDOFF_GRACE_MS]) nefes payı
+ *   eklenir; böylece Kilitli Mimar ilk uzun `github_write_files` / öz-denetim turunu tamamlayabilir.
  */
 class ExecutionWatchdog(
     val streamIdleTimeoutMs: Long = STREAM_IDLE_TIMEOUT_MS,
@@ -91,6 +93,9 @@ class ExecutionWatchdog(
         const val MAX_CLEAN_SOCKET_RETRIES = 1
         const val PROGRESS_ARCHITECT_HANDOFF_MS = 180_000L
         const val STAGNATION_HARD_STOP_MS = 360_000L
+
+        /** Seviye 2 Mimar devri sonrası Seviye 3 kesin durdurma için tek seferlik nefes payı (+3 dk). */
+        const val ARCHITECT_HANDOFF_GRACE_MS = 180_000L
 
         private val HEAVY_IDLE_TOOLS = setOf(
             "github_write_files",
@@ -158,6 +163,11 @@ class ExecutionWatchdog(
     var architectHandoffTriggered: Boolean = false
         private set
 
+    /** Mimar devriyle birlikte tek seferlik uygulanan +180 sn Seviye 3 nefes payı; ilk gerçek ilerlemede tüketilir. */
+    @Volatile
+    var architectGraceApplied: Boolean = false
+        private set
+
     @Volatile
     var streamRetryCount: Int = 0
         private set
@@ -177,6 +187,8 @@ class ExecutionWatchdog(
         }
         val now = clock()
         lastMeaningfulProgressMs = now
+        // Mimar nefes payı tek seferliktir: ilk gerçek ilerlemede tüketilir, sonraki durgunlukta normal 6 dk geçerli.
+        architectGraceApplied = false
         if (clean.isNotBlank()) lastProgressDetail = clean
         onProgressUpdated?.invoke(now)
         return true
@@ -194,11 +206,14 @@ class ExecutionWatchdog(
     /** Toplam çalışma süresinden bağımsız olarak Seviye 2 / Seviye 3 kararını verir. */
     fun evaluate(): Verdict {
         val stagnantMs = idleSinceLastProgressMs()
-        if (stagnantMs >= hardStopStagnationMs) {
+        // Mimar devri yapıldıysa Seviye 3'e tek seferlik +180 sn nefes payı eklenir.
+        val effectiveHardStopMs = hardStopStagnationMs + if (architectGraceApplied) ARCHITECT_HANDOFF_GRACE_MS else 0L
+        if (stagnantMs >= effectiveHardStopMs) {
             return Verdict.HardStopStagnation(stagnantMs, buildThreeLineRootCause(stagnantMs))
         }
         if (stagnantMs >= architectHandoffMs && !architectHandoffTriggered) {
             architectHandoffTriggered = true
+            architectGraceApplied = true
             return Verdict.HandoffToLockedArchitect(
                 stagnantMs = stagnantMs,
                 reason = "Son ${DurationFormatter.formatDurationTr(stagnantMs)} içinde yeni dosya değişikliği, test geçişi veya yeni aşama ilerlemesi yok.",

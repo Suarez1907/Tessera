@@ -1287,6 +1287,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             onReconnect = { attempt, lastId, _ ->
                 agentUi.status("VPS yeniden bağlanılıyor (#$attempt · ${lastId ?: "-"})")
             },
+            onReconnected = { _ ->
+                currentStatus = ""
+                agentUi.status("VPS'e yeniden bağlandı · çalışıyor")
+            },
         )
     }
 
