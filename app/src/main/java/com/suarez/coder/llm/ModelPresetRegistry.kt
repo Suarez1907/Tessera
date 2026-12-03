@@ -1325,13 +1325,48 @@ object ModelPresetRegistry {
         map
     }
 
-    /** Normalizes provider prefixes (`openrouter/`, `nvidia_nim/`, `nim/`, `models/`, `:free`, `:thinking` tags) for lookup. */
+    val BEDROCK_CURATED_MODELS: List<String> = listOf(
+        "anthropic.claude-sonnet-4-6",
+        "anthropic.claude-opus-4-6",
+        "anthropic.claude-haiku-4-5",
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "us.anthropic.claude-opus-4-5-20251101-v1:0",
+        "deepseek.r1-v1:0",
+        "qwen.qwen3-coder-480b-a35b-v1:0",
+        "meta.llama3-3-70b-instruct-v1:0",
+        "mistral.mistral-large-2407-v1:0",
+        "openai.gpt-oss-120b-1:0",
+        "amazon.nova-pro-v1:0",
+    )
+
+    val AZURE_AI_CURATED_MODELS: List<String> = listOf(
+        "gpt-5.4",
+        "gpt-5.4-pro",
+        "gpt-5.3-codex",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "o3",
+        "o4-mini",
+        "DeepSeek-R1",
+        "DeepSeek-V3-0324",
+        "Llama-3.3-70B-Instruct",
+        "grok-3",
+        "Mistral-Large-2411",
+    )
+
+    /** Normalizes provider prefixes (`openrouter/`, `nvidia_nim/`, `aws_bedrock/`, `azure_ai/`, `models/`, `:free`, `:thinking` tags) for lookup. */
     fun normalize(modelId: String): String =
         modelId.trim().lowercase()
             .removePrefix("openrouter/")
             .removePrefix("nvidia_nim/")
             .removePrefix("nvidia-nim/")
             .removePrefix("nim/")
+            .removePrefix("aws_bedrock/")
+            .removePrefix("aws-bedrock/")
+            .removePrefix("bedrock/")
+            .removePrefix("azure_ai/")
+            .removePrefix("azure-ai/")
+            .removePrefix("azure/")
             .removePrefix("models/")
             .removePrefix("~")
             .substringBefore(':')
@@ -1342,6 +1377,28 @@ object ModelPresetRegistry {
         normalize(modelId)
             .replace("meta/llama-", "meta-llama/llama-")
             .replace("deepseek-ai/", "deepseek/")
+
+    /** AWS Bedrock ve Azure AI model kimliklerini (`us.anthropic.claude-...`, `deepseek.r1-v1:0`, `azure_ai/gpt-5.4`) normalleştirir. */
+    fun normalizeCloudId(modelId: String): String {
+        var id = normalizeNvidiaNimId(modelId)
+        for (regionPrefix in listOf("us.", "eu.", "ap.", "global.")) {
+            if (id.startsWith(regionPrefix)) {
+                id = id.removePrefix(regionPrefix)
+                break
+            }
+        }
+        id = id
+            .replace(Regex("^anthropic\\."), "anthropic/")
+            .replace(Regex("^deepseek\\."), "deepseek/")
+            .replace(Regex("^qwen\\."), "qwen/")
+            .replace(Regex("^meta\\.llama3-3-"), "meta-llama/llama-3.3-")
+            .replace(Regex("^meta\\."), "meta-llama/")
+            .replace(Regex("^mistral\\."), "mistralai/")
+            .replace(Regex("^openai\\."), "openai/")
+            .replace(Regex("-v\\d+$"), "")
+        if (id == "deepseek/r1") id = "deepseek/deepseek-reasoner"
+        return id
+    }
 
     /** Bilinmeyen bir NVIDIA NIM modeli için güvenli varsayılan 22-parametreli önayar üretir. */
     fun defaultNvidiaNimPreset(modelId: String): ModelPreset {
@@ -1364,14 +1421,19 @@ object ModelPresetRegistry {
     fun resolve(modelId: String, overridesJson: String? = null): ModelPreset {
         val norm = normalize(modelId)
         val nimNorm = normalizeNvidiaNimId(modelId)
-        val bare = norm.substringAfterLast('/')
+        val cloudNorm = normalizeCloudId(modelId)
+        val bare = cloudNorm.substringAfterLast('/')
         val base = byExact[norm]
             ?: byExact[nimNorm]
+            ?: byExact[cloudNorm]
             ?: byExact[bare]
             ?: PRESETS.flatMap { p -> (listOf(p.id) + p.aliases).map { normalize(it) to p } }
-                .filter { (k, _) -> norm.startsWith(k) || nimNorm.startsWith(k) || bare.startsWith(k.substringAfterLast('/')) }
+                .filter { (k, _) ->
+                    norm.startsWith(k) || nimNorm.startsWith(k) || cloudNorm.startsWith(k) ||
+                        bare.startsWith(k.substringAfterLast('/'))
+                }
                 .maxByOrNull { it.first.length }?.second
-            ?: synthesizeFallback(nimNorm)
+            ?: synthesizeFallback(cloudNorm)
 
         if (overridesJson.isNullOrBlank()) return base
         val root = runCatching { JSONObject(overridesJson) }.getOrNull() ?: return base

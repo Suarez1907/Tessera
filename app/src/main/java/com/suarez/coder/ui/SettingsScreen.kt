@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,11 +23,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +51,12 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +65,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -68,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -92,12 +103,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.CredentialPoolManager
+import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
@@ -127,7 +140,7 @@ private enum class Page(
     val tone: TesseraTone,
 ) {
     HOME("Ayarlar", Icons.Outlined.Tune, "", TesseraTone.SETTINGS),
-    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, NVIDIA NIM, modeller ve bağlantı testi", TesseraTone.SETTINGS),
+    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, Bedrock, Azure AI, NVIDIA NIM ve bağlantı testi", TesseraTone.SETTINGS),
     ROLE_ROUTING("Rol Bazlı API & Model Yönlendirme", Icons.Outlined.Hub, "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri", TesseraTone.CHAT),
     ARCHITECT("Mimar & Yönlendirme", Icons.Outlined.Tune, "Düşünme, çıktı sınırları, Decision 1, Flex", TesseraTone.COCKPIT),
     CACHE("Önbellek & Bağlam", Icons.Outlined.Layers, "Context Caching, sıkıştırma, geçmiş", TesseraTone.BOTS),
@@ -209,35 +222,55 @@ fun SettingsScreen(
                 }
             },
         ) { pad ->
+            val opaquePageBg = if (isDark) SapphirePalette.Bg else TesseraSpatialPalette.CanvasLight
+            val dockBottomSpace = if (embeddedInDock) 96.dp else 24.dp
             AnimatedContent(
                 targetState = page,
                 transitionSpec = { TesseraMotion.tabTransitionSpec },
                 label = "settingsPageTransition",
             ) { currentPage ->
-                Column(
+                Box(
                     Modifier
-                        .padding(pad)
-                        .consumeWindowInsets(pad)
                         .fillMaxSize()
-                        .imePadding()
-                        .verticalScroll(vScroll)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .background(opaquePageBg),
                 ) {
-                    when (currentPage) {
-                        Page.HOME -> HomePage(vm) { page = it }
-                        Page.PROVIDERS -> ProvidersPage(vm)
-                        Page.ROLE_ROUTING -> RoleRoutingPage(vm)
-                        Page.ARCHITECT -> ArchitectPage(vm) { page = it }
-                        Page.CACHE -> CachePage(vm)
-                        Page.GITHUB -> GitHubPage(vm)
-                        Page.TEMPLATES -> TemplatesPage(vm)
-                        Page.EVOLUTION -> EvolutionPage(vm)
-                        Page.SKILLS -> SkillsPage(vm)
-                        Page.MCP -> McpPage(vm)
-                        Page.EXECUTION -> ExecutionPage(vm)
+                    if (currentPage == Page.ROLE_ROUTING) {
+                        RoleRoutingPage(
+                            vm = vm,
+                            modifier = Modifier
+                                .padding(pad)
+                                .consumeWindowInsets(pad)
+                                .fillMaxSize()
+                                .imePadding(),
+                            bottomDockSpace = dockBottomSpace,
+                        )
+                    } else {
+                        Column(
+                            Modifier
+                                .padding(pad)
+                                .consumeWindowInsets(pad)
+                                .fillMaxSize()
+                                .imePadding()
+                                .verticalScroll(vScroll)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            when (currentPage) {
+                                Page.HOME -> HomePage(vm) { page = it }
+                                Page.PROVIDERS -> ProvidersPage(vm)
+                                Page.ROLE_ROUTING -> Unit
+                                Page.ARCHITECT -> ArchitectPage(vm) { page = it }
+                                Page.CACHE -> CachePage(vm)
+                                Page.GITHUB -> GitHubPage(vm)
+                                Page.TEMPLATES -> TemplatesPage(vm)
+                                Page.EVOLUTION -> EvolutionPage(vm)
+                                Page.SKILLS -> SkillsPage(vm)
+                                Page.MCP -> McpPage(vm)
+                                Page.EXECUTION -> ExecutionPage(vm)
+                            }
+                            Spacer(Modifier.navigationBarsPadding().height(dockBottomSpace))
+                        }
                     }
-                    Spacer(Modifier.navigationBarsPadding().height(if (embeddedInDock) 92.dp else 24.dp))
                 }
             }
         }
@@ -260,6 +293,8 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
         "Claude" to s.anthropicKey.isNotBlank(),
         "Qwen" to s.qwenKey.isNotBlank(),
         "NVIDIA" to s.nvidiaNimKey.isNotBlank(),
+        "Bedrock" to s.awsBedrockKey.isNotBlank(),
+        "Azure" to s.azureAiKey.isNotBlank(),
         "GitHub" to s.githubToken.isNotBlank(),
     )
 
@@ -437,18 +472,23 @@ private fun ViewSelector(options: List<Pair<String, String>>, selected: String, 
 
 // ---- 1. Providers & API ----
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProvidersPage(vm: ChatViewModel) {
     val s = vm.settings
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     var provider by remember(s.provider) { mutableStateOf(s.provider) }
-    var gModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var dModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var oModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var aModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var qModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var nModels by remember(s.nvidiaNimCatalog) { mutableStateOf(s.nvidiaNimCatalog) }
+    var fetchedModels by remember {
+        mutableStateOf(
+            mapOf(
+                Provider.NVIDIA_NIM to s.nvidiaNimCatalog,
+                Provider.AWS_BEDROCK to s.awsBedrockCatalog,
+                Provider.AZURE_AI to s.azureAiCatalog,
+            ),
+        )
+    }
+    var pickerProvider by remember { mutableStateOf<Provider?>(null) }
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
@@ -458,12 +498,58 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var anthropicPing by remember { mutableStateOf("") }
     var qwenPing by remember { mutableStateOf("") }
     var nimPing by remember { mutableStateOf("") }
+    var bedrockPing by remember { mutableStateOf("") }
+    var azurePing by remember { mutableStateOf("") }
     var balances by remember { mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList()) }
     var balLoading by remember { mutableStateOf(false) }
+
+    fun modelsForSheet(p: Provider): List<String> =
+        (fetchedModels[p].orEmpty() + vm.modelOptionsFor(p))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    fun applyPickedModel(p: Provider, picked: String) {
+        s.setModelFor(p, picked)
+        modelVersion++
+        vm.refreshSettings()
+    }
+
+    suspend fun refreshProviderModels(p: Provider): List<String> {
+        val list = vm.fetchModels(p)
+        vm.mergeCatalog(p, list)
+        fetchedModels = fetchedModels + (p to list)
+        return list
+    }
 
     LaunchedEffect(Unit) {
         balLoading = true
         vm.fetchProviderBalances(forceRefresh = false) { balances = it; balLoading = false }
+    }
+
+    pickerProvider?.let { activeProvider ->
+        ModelPickerBottomSheet(
+            provider = activeProvider,
+            models = modelsForSheet(activeProvider),
+            selectedModel = s.modelFor(activeProvider),
+            vm = vm,
+            onSelect = { picked ->
+                applyPickedModel(activeProvider, picked)
+                pickerProvider = null
+            },
+            onRefresh = {
+                fetchStatus = "${activeProvider.label} modelleri alınıyor…"
+                runCatching {
+                    val live = refreshProviderModels(activeProvider)
+                    fetchStatus = "${live.size} ${activeProvider.label} modeli"
+                    live
+                }.getOrElse { err ->
+                    fetchStatus = err.message ?: "Hata"
+                    modelsForSheet(activeProvider)
+                }
+            },
+            onDismiss = { pickerProvider = null },
+        )
     }
 
     SapphireBalanceBadgesCard(
@@ -506,14 +592,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it; vm.refreshSettings() }
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
         key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelFetch(gModels, onPick = { s.geminiModel = it; modelVersion++; vm.refreshSettings() }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.GEMINI }) { Text("Model seç") }
+            OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Gemini modelleri alınıyor…"
-                    fetchStatus = runCatching { gModels = vm.fetchModels(Provider.GEMINI); vm.mergeCatalog(Provider.GEMINI, gModels); "${gModels.size} Gemini modeli" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.GEMINI).size} Gemini modeli" }
                         .getOrElse { it.message ?: "Hata" }
                 }
-            }
+            }) { Text("Modelleri getir") }
             OutlinedButton(onClick = { scope.launch { geminiPing = "Test ediliyor…"; geminiPing = vm.testProviderConnection(Provider.GEMINI) } }) {
                 Text("Bağlantıyı test et")
             }
@@ -527,14 +614,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text("Anahtar al: platform.deepseek.com") }
         key(modelVersion) { TextSetting("Model", s.deepseekModel, mono = true) { s.deepseekModel = it.ifBlank { "deepseek-chat" }; vm.refreshSettings() } }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelFetch(dModels, onPick = { s.deepseekModel = it; modelVersion++; vm.refreshSettings() }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.DEEPSEEK }) { Text("Model seç") }
+            OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "DeepSeek modelleri alınıyor…"
-                    fetchStatus = runCatching { dModels = vm.fetchModels(Provider.DEEPSEEK); vm.mergeCatalog(Provider.DEEPSEEK, dModels); "${dModels.size} DeepSeek modeli" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.DEEPSEEK).size} DeepSeek modeli" }
                         .getOrElse { it.message ?: "Hata" }
                 }
-            }
+            }) { Text("Modelleri getir") }
             OutlinedButton(onClick = { scope.launch { deepseekPing = "Test ediliyor…"; deepseekPing = vm.testProviderConnection(Provider.DEEPSEEK) } }) {
                 Text("Bağlantıyı test et")
             }
@@ -552,14 +640,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }; vm.refreshSettings()
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelFetch(oModels, onPick = { s.openrouterModel = it; modelVersion++; vm.refreshSettings() }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.OPENROUTER }) { Text("Model seç") }
+            OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "OpenRouter modelleri alınıyor…"
-                    fetchStatus = runCatching { oModels = vm.fetchModels(Provider.OPENROUTER); vm.mergeCatalog(Provider.OPENROUTER, oModels); "${oModels.size} OpenRouter modeli (araç destekli)" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.OPENROUTER).size} OpenRouter modeli (araç destekli)" }
                         .getOrElse { it.message ?: "Hata" }
                 }
-            }
+            }) { Text("Modelleri getir") }
             OutlinedButton(onClick = { scope.launch { openrouterPing = "Test ediliyor…"; openrouterPing = vm.testProviderConnection(Provider.OPENROUTER) } }) {
                 Text("Bağlantıyı test et")
             }
@@ -576,14 +665,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelFetch(aModels, onPick = { s.anthropicModel = it; modelVersion++; vm.refreshSettings() }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.ANTHROPIC }) { Text("Model seç") }
+            OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Claude modelleri alınıyor…"
-                    fetchStatus = runCatching { aModels = vm.fetchModels(Provider.ANTHROPIC); vm.mergeCatalog(Provider.ANTHROPIC, aModels); "${aModels.size} Claude modeli" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.ANTHROPIC).size} Claude modeli" }
                         .getOrElse { it.message ?: "Hata" }
                 }
-            }
+            }) { Text("Modelleri getir") }
             OutlinedButton(onClick = { scope.launch { anthropicPing = "Test ediliyor…"; anthropicPing = vm.testProviderConnection(Provider.ANTHROPIC) } }) {
                 Text("Bağlantıyı test et")
             }
@@ -600,14 +690,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         TextSetting("API adresi", s.qwenBaseUrl, mono = true) { s.qwenBaseUrl = it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelFetch(qModels, onPick = { s.qwenModel = it; modelVersion++; vm.refreshSettings() }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.QWEN }) { Text("Model seç") }
+            OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Qwen modelleri alınıyor…"
-                    fetchStatus = runCatching { qModels = vm.fetchModels(Provider.QWEN); vm.mergeCatalog(Provider.QWEN, qModels); "${qModels.size} Qwen modeli" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.QWEN).size} Qwen modeli" }
                         .getOrElse { it.message ?: "Hata" }
                 }
-            }
+            }) { Text("Modelleri getir") }
             OutlinedButton(onClick = { scope.launch { qwenPing = "Test ediliyor…"; qwenPing = vm.testProviderConnection(Provider.QWEN) } }) {
                 Text("Bağlantıyı test et")
             }
@@ -641,15 +732,13 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextSetting("API adresi", s.nvidiaNimBaseUrl, mono = true, placeholder = NvidiaNimProvider.DEFAULT_BASE_URL) {
             s.nvidiaNimBaseUrl = it.ifBlank { NvidiaNimProvider.DEFAULT_BASE_URL }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.NVIDIA_NIM }) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "NVIDIA NIM modelleri alınıyor…"
-                    fetchStatus = runCatching {
-                        nModels = vm.fetchModels(Provider.NVIDIA_NIM)
-                        vm.mergeCatalog(Provider.NVIDIA_NIM, nModels)
-                        "${nModels.size} NVIDIA NIM modeli"
-                    }.getOrElse { it.message ?: "Hata" }
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.NVIDIA_NIM).size} NVIDIA NIM modeli" }
+                        .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
             OutlinedButton(onClick = {
@@ -659,14 +748,83 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 }
             }) { Text("Bağlantıyı test et") }
         }
-        if (nModels.isNotEmpty()) {
-            ModelSearchList(nModels) {
-                s.nvidiaNimModel = it
-                modelVersion++
-                vm.refreshSettings()
+        if (nimPing.isNotBlank()) Text(nimPing, style = Mono.tiny, color = coder.muted)
+    }
+    Group {
+        ProviderCardHeader(
+            "AWS Bedrock",
+            s.awsBedrockKey,
+            "OpenAI uyumlu Bedrock Mantle (${RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL}) + Claude modelleri için otomatik bedrock-runtime.{region}.amazonaws.com/anthropic (Authorization: Bearer) yönlendirmesi.",
+        )
+        TextSetting("Bedrock API anahtarı (Bearer token)", s.awsBedrockKey, secret = true) { s.awsBedrockKey = it; vm.refreshSettings() }
+        TextSetting("Bölge (Region)", s.awsBedrockRegion, mono = true, placeholder = "us-east-1") {
+            s.awsBedrockRegion = it.ifBlank { "us-east-1" }; vm.refreshSettings()
+        }
+        key(modelVersion) {
+            TextSetting("Model", s.awsBedrockModel, mono = true, placeholder = "anthropic.claude-sonnet-4-6") {
+                s.awsBedrockModel = it.ifBlank { "anthropic.claude-sonnet-4-6" }; vm.refreshSettings()
             }
         }
-        if (nimPing.isNotBlank()) Text(nimPing, style = Mono.tiny, color = coder.muted)
+        TextSetting("Mantle / API adresi", s.awsBedrockBaseUrl, mono = true, placeholder = RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL) {
+            s.awsBedrockBaseUrl = it.ifBlank { RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }; vm.refreshSettings()
+        }
+        if (RoleBindingResolver.isBedrockClaudeModel(s.awsBedrockModel)) {
+            Text(
+                "Claude uç noktası: ${RoleBindingResolver.bedrockAnthropicBaseUrl(s.awsBedrockBaseUrl, s.awsBedrockRegion)} (Authorization: Bearer)",
+                style = Mono.tiny,
+                color = TesseraSpatialPalette.PrimaryBlue,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.AWS_BEDROCK }) { Text("Model seç") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    fetchStatus = "AWS Bedrock modelleri alınıyor…"
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.AWS_BEDROCK).size} AWS Bedrock modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }) { Text("Modelleri getir") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    bedrockPing = "Test ediliyor…"
+                    bedrockPing = vm.testProviderConnection(Provider.AWS_BEDROCK)
+                }
+            }) { Text("Bağlantıyı test et") }
+        }
+        if (bedrockPing.isNotBlank()) Text(bedrockPing, style = Mono.tiny, color = coder.muted)
+    }
+    Group {
+        ProviderCardHeader(
+            "Azure AI Foundry",
+            s.azureAiKey,
+            "Azure AI Foundry / Azure OpenAI (${RoleBindingResolver.AZURE_AI_DEFAULT_URL}). İsteklerde hem api-key hem Authorization: Bearer başlıklarını birlikte gönderir.",
+        )
+        TextSetting("Azure API anahtarı", s.azureAiKey, secret = true) { s.azureAiKey = it; vm.refreshSettings() }
+        key(modelVersion) {
+            TextSetting("Model / Deployment", s.azureAiModel, mono = true, placeholder = "gpt-5.4") {
+                s.azureAiModel = it.ifBlank { "gpt-5.4" }; vm.refreshSettings()
+            }
+        }
+        TextSetting("Azure API adresi", s.azureAiBaseUrl, mono = true, placeholder = RoleBindingResolver.AZURE_AI_DEFAULT_URL) {
+            s.azureAiBaseUrl = it.ifBlank { RoleBindingResolver.AZURE_AI_DEFAULT_URL }; vm.refreshSettings()
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickerProvider = Provider.AZURE_AI }) { Text("Model seç") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    fetchStatus = "Azure AI modelleri alınıyor…"
+                    fetchStatus = runCatching { "${refreshProviderModels(Provider.AZURE_AI).size} Azure AI modeli" }
+                        .getOrElse { it.message ?: "Hata" }
+                }
+            }) { Text("Modelleri getir") }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    azurePing = "Test ediliyor…"
+                    azurePing = vm.testProviderConnection(Provider.AZURE_AI)
+                }
+            }) { Text("Bağlantıyı test et") }
+        }
+        if (azurePing.isNotBlank()) Text(azurePing, style = Mono.tiny, color = coder.muted)
     }
     if (fetchStatus.isNotBlank()) Text(fetchStatus, style = Mono.tiny, color = coder.muted)
 
@@ -718,86 +876,346 @@ private fun ProviderCardHeader(title: String, rawKeys: String, info: String? = n
     }
 }
 
-@Composable
-private fun ModelSearchList(models: List<String>, onPick: (String) -> Unit) {
-    var q by remember(models) { mutableStateOf("") }
-    if (models.size > 5) {
-        OutlinedTextField(
-            value = q,
-            onValueChange = { q = it },
-            singleLine = true,
-            placeholder = { Text("Model ara (ör. nemotron, qwen, llama)") },
-            textStyle = Mono.small,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-    val shown = models.filter { q.isBlank() || it.contains(q.trim(), ignoreCase = true) }.take(40)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        shown.forEach { m -> AssistChip(onClick = { onPick(m) }, label = { Text(m, style = Mono.tiny) }) }
-    }
+private enum class ModelPickerFilter(val label: String) {
+    ALL("Tümü"),
+    THINKING("Düşünme"),
+    FREE("Ücretsiz"),
+    CODE("Kod"),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelFetch(models: List<String>, onPick: (String) -> Unit, onFetch: () -> Unit) {
-    OutlinedButton(onClick = onFetch) { Text("Modelleri getir") }
-    if (models.isNotEmpty()) {
-        ModelSearchList(models, onPick)
+private fun ModelPickerBottomSheet(
+    provider: Provider,
+    models: List<String>,
+    selectedModel: String,
+    vm: ChatViewModel,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onRefresh: (suspend () -> List<String>)? = null,
+) {
+    val isDark = LocalIsDark.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember(provider) { mutableStateOf("") }
+    var filter by remember(provider) { mutableStateOf(ModelPickerFilter.ALL) }
+    var liveModels by remember(provider, models) { mutableStateOf(models) }
+    var refreshing by remember(provider) { mutableStateOf(false) }
+
+    val filtered = remember(liveModels, query, filter, provider, vm.settingsVersion) {
+        val q = query.trim()
+        liveModels.filter { m ->
+            val matchesQuery = q.isBlank() || m.contains(q, ignoreCase = true)
+            val matchesFilter = when (filter) {
+                ModelPickerFilter.ALL -> true
+                ModelPickerFilter.THINKING -> ModelPresetRegistry.supportsThinking(m)
+                ModelPickerFilter.FREE -> RoleBindingResolver.isFreeEndpoint(vm.settings, provider, m)
+                ModelPickerFilter.CODE -> {
+                    val low = m.lowercase()
+                    low.contains("coder") || low.contains("codex") || low.contains("devstral") ||
+                        low.contains("sonnet") || low.contains("opus") || low.contains("neon") ||
+                        low.contains("pro") || low.contains("gpt-5") || low.contains("deepseek")
+                }
+            }
+            matchesQuery && matchesFilter
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${provider.label} · Model Seç",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "${filtered.size} / ${liveModels.size} model",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
+                if (onRefresh != null) {
+                    TextButton(
+                        enabled = !refreshing,
+                        onClick = {
+                            scope.launch {
+                                refreshing = true
+                                val next = runCatching { onRefresh() }.getOrDefault(liveModels)
+                                if (next.isNotEmpty()) {
+                                    liveModels = (next + liveModels).distinct()
+                                }
+                                refreshing = false
+                            }
+                        },
+                    ) {
+                        Text(if (refreshing) "Yenileniyor…" else "Canlı Yenile", style = Mono.tiny)
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Temizle", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else null,
+                placeholder = { Text("Model ara (ör. claude, gemini-4-neon, gpt-5.4, deepseek)") },
+                textStyle = Mono.small,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ModelPickerFilter.entries.forEach { f ->
+                    FilterChip(
+                        selected = filter == f,
+                        onClick = { filter = f },
+                        label = { Text(f.label, style = Mono.tiny) },
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 400.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val customId = query.trim()
+                if (customId.isNotBlank() && liveModels.none { it.equals(customId, ignoreCase = true) }) {
+                    item(key = "custom_model_$customId") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(customId) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Özel model kullan: $customId",
+                                    style = Mono.small,
+                                    color = TesseraSpatialPalette.PrimaryBlue,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TesseraSpatialPalette.PrimaryBlue)
+                            }
+                        }
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    item(key = "empty_models") {
+                        Text(
+                            "Filtreye uyan model bulunamadı.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                            modifier = Modifier.padding(vertical = 18.dp),
+                        )
+                    }
+                } else {
+                    items(filtered, key = { "${provider.name}:$it" }) { candidate ->
+                        val isSelected = candidate == selectedModel
+                        val preset = remember(candidate) { ModelPresetRegistry.resolve(candidate) }
+                        val supportsThinking = remember(candidate) { ModelPresetRegistry.supportsThinking(candidate) }
+                        val isFree = remember(candidate, provider, vm.settingsVersion) {
+                            RoleBindingResolver.isFreeEndpoint(vm.settings, provider, candidate)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.14f)
+                            } else if (isDark) {
+                                SapphirePalette.Interactive
+                            } else {
+                                TesseraSpatialPalette.CanvasGrouped
+                            },
+                            border = if (isSelected) {
+                                BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.6f))
+                            } else {
+                                BorderStroke(0.5.dp, coder.border)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(candidate) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        candidate,
+                                        style = Mono.small.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "${preset.displayName} · ${preset.contextWindow / 1000}K",
+                                            style = Mono.micro,
+                                            color = coder.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (supportsThinking) {
+                                            Text("Düşünme", style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                                        }
+                                        if (isFree) {
+                                            Text("Ücretsiz", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
+                                        }
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = "Seçili",
+                                        tint = TesseraSpatialPalette.PrimaryBlue,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 // ---- 1b. Rol Bazlı API & Model Yönlendirme ----
 
 @Composable
-private fun RoleRoutingPage(vm: ChatViewModel) {
+private fun RoleRoutingPage(
+    vm: ChatViewModel,
+    modifier: Modifier = Modifier,
+    bottomDockSpace: Dp = 96.dp,
+) {
     val s = vm.settings
     val matrix = remember(s.roleRoutingMatrixJson, vm.settingsVersion) { s.roleRoutingMatrix }
+    var expandedRoleNames by rememberSaveable { mutableStateOf(listOf(AgentRole.ARCHITECT.name)) }
+    val allExpanded = expandedRoleNames.size >= AgentRole.entries.size
 
-    Group {
-        Title(
-            "Rol Bazlı API & Model Yönlendirme",
-            "Her rol kendi API anahtarı, Base URL'si ve istemcisi üzerinden eşzamanlı konuşabilir (ör. Mimar Gemini, Uygulayıcı Qwen, Ajan NVIDIA NIM). Kilitli (locked = true) roller ConfidenceGatedRouter, SelfManager, SelfHealingLadder, EvolutionEngine ve CrossModelDiffVerifier tarafından ASLA ezilemez.",
-        )
-        Text(
-            "Aynı görev içinde roller bağımsız uç noktalara yönlendirilir. Kilit anahtarı açıkken otomatik yönlendiriciler o rolün sağlayıcısını veya modelini değiştiremez.",
-            style = MaterialTheme.typography.bodySmall,
-            color = coder.muted,
-        )
-    }
-
-    AgentRole.entries.forEach { role ->
-        val resolved = remember(role, matrix, vm.settingsVersion) {
-            RoleBindingResolver.resolve(s, role)
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomDockSpace),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "role_routing_intro") {
+            Group {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Rol Bazlı API & Model Yönlendirme",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            expandedRoleNames = if (allExpanded) emptyList() else AgentRole.entries.map { it.name }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(if (allExpanded) "Tümünü Daralt" else "Tümünü Aç", style = Mono.micro)
+                    }
+                }
+                Text(
+                    "Her rol kendi API anahtarı, Base URL'si ve istemcisi üzerinden eşzamanlı konuşabilir (ör. Mimar Gemini, Planlayıcı gemini-4-neon, Uygulayıcı AWS Bedrock / Azure AI / Qwen). Kilitli (locked = true) roller otomatik yönlendiriciler tarafından ASLA ezilemez.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = coder.muted,
+                )
+            }
         }
-        val explicitBinding = remember(role, matrix) {
-            matrix.bindingFor(role) ?: RoleEndpointBinding(
-                provider = resolved.ref.provider,
-                modelId = resolved.ref.model,
-                effortOverride = resolved.effortOverride,
-                locked = resolved.locked,
+
+        items(AgentRole.entries, key = { it.name }) { role ->
+            val resolved = remember(role, matrix, vm.settingsVersion) {
+                RoleBindingResolver.resolve(s, role)
+            }
+            val explicitBinding = remember(role, matrix, vm.settingsVersion) {
+                matrix.bindingFor(role) ?: RoleEndpointBinding(
+                    provider = resolved.ref.provider,
+                    modelId = resolved.ref.model,
+                    effortOverride = resolved.effortOverride,
+                    locked = resolved.locked,
+                )
+            }
+            val isExpanded = role.name in expandedRoleNames
+            RoleBindingAccordionCard(
+                role = role,
+                initial = explicitBinding,
+                hasExplicit = matrix.bindingFor(role) != null,
+                expanded = isExpanded,
+                onToggleExpand = {
+                    expandedRoleNames = if (isExpanded) {
+                        expandedRoleNames - role.name
+                    } else {
+                        expandedRoleNames + role.name
+                    }
+                },
+                vm = vm,
+                onUpdate = { updated ->
+                    s.setRoleBinding(role, updated)
+                    vm.refreshSettings()
+                },
+                onReset = {
+                    s.setRoleBinding(role, null)
+                    vm.refreshSettings()
+                },
             )
         }
-        RoleBindingRowCard(
-            role = role,
-            initial = explicitBinding,
-            hasExplicit = matrix.bindingFor(role) != null,
-            vm = vm,
-            onUpdate = { updated ->
-                s.setRoleBinding(role, updated)
-                vm.refreshSettings()
-            },
-            onReset = {
-                s.setRoleBinding(role, null)
-                vm.refreshSettings()
-            },
-        )
+
+        item(key = "role_routing_nav_spacer") {
+            Spacer(Modifier.navigationBarsPadding())
+        }
     }
 }
 
 @Composable
-private fun RoleBindingRowCard(
+private fun RoleBindingAccordionCard(
     role: AgentRole,
     initial: RoleEndpointBinding,
     hasExplicit: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     vm: ChatViewModel,
     onUpdate: (RoleEndpointBinding) -> Unit,
     onReset: () -> Unit,
@@ -807,7 +1225,7 @@ private fun RoleBindingRowCard(
     var modelId by remember(role, initial.provider, initial.modelId, initial.locked) { mutableStateOf(initial.modelId) }
     var effort by remember(role, initial.effortOverride) { mutableStateOf(initial.effortOverride ?: "auto") }
     var locked by remember(role, initial.locked) { mutableStateOf(initial.locked) }
-    var modelQuery by remember(role, selectedProvider) { mutableStateOf("") }
+    var showModelPicker by remember(role) { mutableStateOf(false) }
 
     val availableModels = remember(selectedProvider, vm.settingsVersion) {
         vm.modelOptionsFor(selectedProvider)
@@ -830,9 +1248,31 @@ private fun RoleBindingRowCard(
         )
     }
 
+    if (showModelPicker) {
+        ModelPickerBottomSheet(
+            provider = selectedProvider,
+            models = availableModels,
+            selectedModel = modelId.ifBlank { s.modelFor(selectedProvider) },
+            vm = vm,
+            onSelect = { picked ->
+                modelId = picked
+                commit(nextModel = picked)
+                showModelPicker = false
+            },
+            onRefresh = {
+                val live = vm.fetchModels(selectedProvider)
+                vm.mergeCatalog(selectedProvider, live)
+                live
+            },
+            onDismiss = { showModelPicker = false },
+        )
+    }
+
     Group {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -841,13 +1281,13 @@ private fun RoleBindingRowCard(
                 icon = roleIcon(role),
                 tone = tone,
             )
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(
                         if (locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
                         contentDescription = null,
                         tint = if (locked) tone.fg else coder.muted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(role.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Surface(
@@ -862,7 +1302,13 @@ private fun RoleBindingRowCard(
                         )
                     }
                 }
-                Text(role.description, style = MaterialTheme.typography.bodySmall, color = coder.muted)
+                Text(
+                    "${selectedProvider.label} · ${modelId.ifBlank { s.modelFor(selectedProvider) }}",
+                    style = Mono.tiny,
+                    color = if (keyConfigured) coder.muted else coder.warn,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             TesseraFacetSwitch(
                 checked = locked,
@@ -873,118 +1319,114 @@ private fun RoleBindingRowCard(
                 activeColor = tone.fg,
                 contentDescription = "${role.label} Kilidi",
             )
-        }
-
-        // Provider picker
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Provider.entries.forEach { p ->
-                val hasKey = s.keyFor(p).isNotBlank()
-                FilterChip(
-                    selected = selectedProvider == p,
-                    onClick = {
-                        selectedProvider = p
-                        val defaultForProvider = s.modelFor(p)
-                        modelId = defaultForProvider
-                        commit(nextProvider = p, nextModel = defaultForProvider)
-                    },
-                    leadingIcon = {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (hasKey) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
-                        )
-                    },
-                    label = { Text(p.label, style = Mono.tiny) },
-                )
-            }
-        }
-
-        if (!keyConfigured) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.WarningAmber,
-                    contentDescription = null,
-                    tint = coder.warn,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    "${selectedProvider.label} için API anahtarı girilmemiş.",
-                    style = Mono.tiny,
-                    color = coder.warn,
-                )
-            }
-        }
-
-        // Model input & searchable quick-pick chips
-        TextSetting(
-            label = "Model (${selectedProvider.label})",
-            initial = modelId,
-            mono = true,
-            placeholder = s.modelFor(selectedProvider),
-        ) { savedModel ->
-            modelId = savedModel
-            commit(nextModel = savedModel)
-        }
-
-        if (availableModels.size > 6) {
-            OutlinedTextField(
-                value = modelQuery,
-                onValueChange = { modelQuery = it },
-                singleLine = true,
-                placeholder = { Text("Katalogda model ara…") },
-                textStyle = Mono.tiny,
-                modifier = Modifier.fillMaxWidth(),
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Daralt" else "Genişlet",
+                tint = coder.muted,
+                modifier = Modifier.size(20.dp),
             )
         }
-        val filteredModels = availableModels.filter { modelQuery.isBlank() || it.contains(modelQuery.trim(), ignoreCase = true) }.take(20)
-        if (filteredModels.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                filteredModels.forEach { candidate ->
-                    FilterChip(
-                        selected = modelId == candidate,
-                        onClick = {
-                            modelId = candidate
-                            commit(nextModel = candidate)
-                        },
-                        label = { Text(candidate, style = Mono.micro) },
-                    )
-                }
-            }
-        }
 
-        // Effort override & reset
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Efor:", style = Mono.tiny, color = coder.muted)
-            listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (valKey, label) ->
-                FilterChip(
-                    selected = effort == valKey,
-                    onClick = {
-                        effort = valKey
-                        commit(nextEffort = valKey)
-                    },
-                    label = { Text(label, style = Mono.micro) },
-                )
-            }
-            if (hasExplicit) {
-                TextButton(
-                    onClick = onReset,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HorizontalDivider(color = coder.border, thickness = 0.5.dp)
+                Text(role.description, style = MaterialTheme.typography.bodySmall, color = coder.muted)
+
+                // Provider picker (all providers including AWS Bedrock & Azure AI)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Varsayılana Sıfırla", style = Mono.micro, color = coder.muted)
+                    Provider.entries.forEach { p ->
+                        val hasKey = s.keyFor(p).isNotBlank()
+                        FilterChip(
+                            selected = selectedProvider == p,
+                            onClick = {
+                                selectedProvider = p
+                                val defaultForProvider = s.modelFor(p)
+                                modelId = defaultForProvider
+                                commit(nextProvider = p, nextModel = defaultForProvider)
+                            },
+                            leadingIcon = {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasKey) coder.cacheGood else coder.muted.copy(alpha = 0.45f)),
+                                )
+                            },
+                            label = { Text(p.label, style = Mono.tiny) },
+                        )
+                    }
+                }
+
+                if (!keyConfigured) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = coder.warn,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            "${selectedProvider.label} için API anahtarı girilmemiş.",
+                            style = Mono.tiny,
+                            color = coder.warn,
+                        )
+                    }
+                }
+
+                // Model input + ModelPickerBottomSheet trigger
+                key(selectedProvider, modelId) {
+                    TextSetting(
+                        label = "Model (${selectedProvider.label})",
+                        initial = modelId,
+                        mono = true,
+                        placeholder = s.modelFor(selectedProvider),
+                    ) { savedModel ->
+                        modelId = savedModel
+                        commit(nextModel = savedModel)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = { showModelPicker = true }) {
+                        Text("Katalogdan Model Seç (${availableModels.size})")
+                    }
+                    if (hasExplicit) {
+                        TextButton(
+                            onClick = onReset,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Varsayılana Sıfırla", style = Mono.micro, color = coder.muted)
+                        }
+                    }
+                }
+
+                // Effort override
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Efor:", style = Mono.tiny, color = coder.muted)
+                    listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (valKey, label) ->
+                        FilterChip(
+                            selected = effort == valKey,
+                            onClick = {
+                                effort = valKey
+                                commit(nextEffort = valKey)
+                            },
+                            label = { Text(label, style = Mono.micro) },
+                        )
+                    }
                 }
             }
         }
