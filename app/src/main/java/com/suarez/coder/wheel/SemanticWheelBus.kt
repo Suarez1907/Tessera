@@ -4,34 +4,112 @@ import com.suarez.coder.memory.Bm25Scorer
 import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.OnDeviceEmbeddingManager
 import com.suarez.coder.memory.OnnxEmbeddingEngine
+import com.suarez.coder.mesh.FailureRootCauseExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 3-Vitesli Tekerlek Topolojisi (`SemanticWheelBus`):
+ * 3-Vitesli Eşmerkezli Çift Halka + Hiperçark Tekerlek Topolojisi (`SemanticWheelBus` v2):
  *
  * 1. **Çember Kablosu (Ring — En Yakın Komşu):** Düğümler arası devirde tam sohbet geçmişi yerine
  *    en fazla ~1.5k token'lık (`<= 6_000` krk) sıcak paket ([WheelHandoffPacket]) taşır.
  * 2. **Merkez NPU Kablosu (Spoke — ₺0 Uzak Bellek):** Her düğüm çıktısını (`intent`, `plan`, `patch`,
  *    `error`, `audit`) cihaz-içi NPU kara tahtasına `768-dim` vektörle (ve her zaman açık BM25 yedeğiyle)
- *    yazar; uzak düğümler (ör. `VERIFIER ↔ ROUTER/PLANNER`) [recallFromHub] ile ~800 token'lık gerçek
- *    niyet/kriter bağlamını ara düğümleri yormadan çeker.
- * 3. **Ters Geri-Akış (Backpressure):** `VERIFIER` eksik bulduğunda oturumu durdurmaz; saat yönünün
- *    tersine `VERIFIER → WORKER` kablosundan yalnızca ~1.5k token'lık **Cerrahi Hata Kapsülü**
- *    ([SurgicalErrorCapsule]) gönderip KV-Cache'i bozmadan onarım turu başlatır.
- * 4. **Otomatik Kısa Devre (Short-Circuit Bypass):** Herhangi bir düğüm (ör. `PLANNER`) 1 turda
- *    takılırsa veya zaman aşımına uğrarsa merkez NPU o düğümü sessizce atlayıp bir alt vitese düşerek
- *    tekerleği kesintisiz sürdürür.
+ *    yazar; uzak düğümler [recallFromHub] ile ~800 token'lık gerçek niyet/kriter bağlamını çeker.
+ * 3. **Ters Geri-Akış & Hata Kirişi (Backpressure & Chordal Failure Back-Edge):**
+ *    - `LOCAL_DEFECT` (syntax, import, tek dosya tip/test hatası): Çember kenarından `VERIFIER → WORKER`.
+ *    - `ARCHITECTURAL_DEFECT` (sözleşme uyumsuzluğu, çoklu dosya tasarım çakışması, ardışık 2 başarısız
+ *      yerel düzeltme): `ROUTER`'ı atlayarak doğrudan `VERIFIER ⇢ PLANNER` [FailureChordPacket] yollar ve
+ *      kök nedeni aynı anda NPU `L2` belleğine indeksler.
+ * 4. **Hiperçark Paylaşımlı Önek Yayını (Hyper-Wheel Immutable Prefix Broadcast):**
+ *    Dış halka işçileri ve Kör Denetçi başlatılmadan önce dondurulmuş, bayt-seviyesinde deterministik
+ *    [WheelContextSnapshot] üretilerek aynı `prefixSha256` tüm paralel katılımcılara yayınlanır.
+ * 5. **Otomatik Kısa Devre (Short-Circuit Bypass):** Takılan düğümü sessizce atlayıp bir alt vitese düşer.
  */
 class SemanticWheelBus(
     private val embeddingManager: OnDeviceEmbeddingManager? = null,
     private val embedderOverride: (suspend (text: String, role: OnnxEmbeddingEngine.EmbeddingRole, title: String?) -> FloatArray?)? = null,
     private val targetDim: Int = OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    @Volatile var memoryMmu: NpuVirtualMemoryMmu? = null,
 ) {
+
+    enum class VerifierDefectClass {
+        LOCAL_DEFECT,
+        ARCHITECTURAL_DEFECT,
+    }
+
+    /** `VERIFIER ⇢ PLANNER` doğrudan Hata Kirişi paketi (`ROUTER` atlanır). */
+    data class FailureChordPacket(
+        val fromNode: WheelNode = WheelNode.VERIFIER,
+        val toNode: WheelNode = WheelNode.PLANNER,
+        val bypassedRouter: Boolean = true,
+        val defectClass: VerifierDefectClass = VerifierDefectClass.ARCHITECTURAL_DEFECT,
+        val brokenContract: String,
+        val diffSummary: String,
+        val fullErrorOrStacktrace: String,
+        val affectedFiles: List<String>,
+        val consecutiveLocalFailures: Int = 0,
+        val rootCauseDigest: String = "",
+        val l2HubEntryId: String? = null,
+        val l2MemoryPageId: Int? = null,
+        val createdAtMs: Long = System.currentTimeMillis(),
+    ) {
+        fun renderCompact(maxChars: Int = MAX_CHORD_PACKET_CHARS): String = buildString {
+            appendLine("[HATA KİRİŞİ ${fromNode.name} ⇢ ${toNode.name} | ${defectClass.name} | YÖNLENDİRİCİ ATLANDI]")
+            appendLine("Başarısız Sözleşme: ${brokenContract.trim().take(400)}")
+            if (affectedFiles.isNotEmpty()) {
+                appendLine("Etkilenen Dosyalar: ${affectedFiles.distinct().take(16).joinToString(", ")}")
+            }
+            if (consecutiveLocalFailures > 0) {
+                appendLine("Ardışık Yerel Düzeltme Başarısızlığı: $consecutiveLocalFailures")
+            }
+            if (rootCauseDigest.isNotBlank()) {
+                appendLine("Kök Neden Özeti:")
+                appendLine(rootCauseDigest.trim().take(1_200))
+            }
+            if (diffSummary.isNotBlank()) {
+                appendLine("Özet Diff:")
+                appendLine(diffSummary.trim().take(1_800))
+            }
+            if (fullErrorOrStacktrace.isNotBlank()) {
+                appendLine("Tam Hata / Stacktrace:")
+                appendLine(fullErrorOrStacktrace.trim().take(2_800))
+            }
+        }.trim().take(maxChars)
+    }
+
+    sealed class VerifierFailureResolution {
+        data class LocalBackEdge(
+            val defectClass: VerifierDefectClass = VerifierDefectClass.LOCAL_DEFECT,
+            val targetNode: WheelNode = WheelNode.WORKER,
+            val capsule: SurgicalErrorCapsule,
+        ) : VerifierFailureResolution()
+
+        data class ArchitecturalChord(
+            val defectClass: VerifierDefectClass = VerifierDefectClass.ARCHITECTURAL_DEFECT,
+            val targetNode: WheelNode = WheelNode.PLANNER,
+            val bypassedRouter: Boolean = true,
+            val packet: FailureChordPacket,
+        ) : VerifierFailureResolution()
+    }
+
+    /** Hiperçark dondurulmuş, bayt-kararlı önek anlık görüntüsü (KV-Cache uyumlu). */
+    data class WheelContextSnapshot(
+        val roundId: Int,
+        val staticAgentPrefix: String,
+        val deterministicL1ContractSummary: String,
+        val deterministicTopKL2Hits: List<String>,
+        val renderedSharedPrefix: String,
+        val prefixSha256: String,
+    ) {
+        val estimatedTokens: Int
+            get() = (renderedSharedPrefix.length + 3) / 4
+    }
 
     enum class HubArtifactKind(val tag: String) {
         INTENT("intent"),
@@ -184,11 +262,21 @@ class SemanticWheelBus(
         val ringHandoffCount: Int,
         val backpressureCount: Int,
         val shortCircuitBypassCount: Int,
+        val failureChordCount: Int = 0,
+        val activePrefixHash: String = "",
+        val snapshotBroadcastCount: Int = 0,
+        val snapshotDeliveryCount: Int = 0,
+        val snapshotReuseCount: Int = 0,
+        val prefixCacheReuseRate: Double = 0.0,
     )
 
     private val lock = Any()
     private val hubEntries = ArrayList<HubEntry>()
     private val ringLog = ArrayList<WheelHandoffPacket>()
+    private val chordLog = ArrayList<FailureChordPacket>()
+    private var currentBroadcastSnapshot: WheelContextSnapshot? = null
+    private val currentSnapshotRecipients = LinkedHashSet<String>()
+    private val currentRecipientHashes = LinkedHashMap<String, String>()
 
     @Volatile
     var activeNode: WheelNode = WheelNode.ROUTER
@@ -198,6 +286,12 @@ class SemanticWheelBus(
     private val ringHandoffCounter = AtomicInteger(0)
     private val backpressureCounter = AtomicInteger(0)
     private val bypassCounter = AtomicInteger(0)
+    private val failureChordCounter = AtomicInteger(0)
+    private val consecutiveLocalFailureCounter = AtomicInteger(0)
+    private val snapshotRoundSeq = AtomicInteger(0)
+    private val snapshotBroadcastCounter = AtomicInteger(0)
+    private val snapshotDeliveryCounter = AtomicInteger(0)
+    private val snapshotReuseCounter = AtomicInteger(0)
 
     /** Çember kablosu: yalnızca en yakın komşuya ~1.5k token'lık sıcak paket teslim eder. */
     fun sendRingHandoff(packet: WheelHandoffPacket): WheelHandoffPacket {
@@ -495,7 +589,282 @@ class SemanticWheelBus(
         return nextGear
     }
 
+    /**
+     * Kör Denetçi (`VERIFIER`) başarısızlığını iki sınıfa ayırır:
+     * - [VerifierDefectClass.LOCAL_DEFECT]: syntax, import, tek dosya tip/test hatası.
+     * - [VerifierDefectClass.ARCHITECTURAL_DEFECT]: sözleşme uyumsuzluğu, çoklu dosya tasarım çakışması
+     *   veya ardışık 2+ başarısız yerel düzeltme turu.
+     */
+    fun classifyVerifierDefect(
+        findings: List<String>,
+        affectedFiles: List<String>,
+        brokenContract: String = "",
+        fullErrorOrStacktrace: String = "",
+        consecutiveLocalFailures: Int = 0,
+    ): VerifierDefectClass {
+        if (consecutiveLocalFailures >= CONSECUTIVE_LOCAL_FAILURE_ESCALATION) {
+            return VerifierDefectClass.ARCHITECTURAL_DEFECT
+        }
+        if (brokenContract.isNotBlank()) {
+            return VerifierDefectClass.ARCHITECTURAL_DEFECT
+        }
+        val combined = (findings + listOf(fullErrorOrStacktrace)).joinToString("\n")
+        if (CONTRACT_DEFECT_REGEX.containsMatchIn(combined)) {
+            return VerifierDefectClass.ARCHITECTURAL_DEFECT
+        }
+        val distinctFiles = affectedFiles.map { NpuVirtualMemoryMmu.normalizeLedgerPath(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (distinctFiles.size >= 2 && MULTI_FILE_DESIGN_REGEX.containsMatchIn(combined)) {
+            return VerifierDefectClass.ARCHITECTURAL_DEFECT
+        }
+        return VerifierDefectClass.LOCAL_DEFECT
+    }
+
+    /**
+     * Geri Dönüş Hata Kirişi (Chordal Failure Back-Edge):
+     * - `LOCAL_DEFECT` → Çember kenarından `VERIFIER → WORKER` [SurgicalErrorCapsule].
+     * - `ARCHITECTURAL_DEFECT` → `ROUTER`'ı atlayarak **doğrudan `VERIFIER ⇢ PLANNER`**
+     *   yapılandırılmış [FailureChordPacket] yollar ve aynı anda kök nedeni NPU `L2` belleğine indeksler.
+     */
+    suspend fun routeVerifierFailure(
+        findings: List<String>,
+        affectedFiles: List<String>,
+        diffSummary: String = "",
+        fullErrorOrStacktrace: String = "",
+        brokenContract: String = "",
+        consecutiveLocalFailures: Int? = null,
+        round: Int = 1,
+        queryForIntent: String = "",
+    ): VerifierFailureResolution {
+        val cleanFindings = findings.map { it.trim() }.filter { it.isNotBlank() }.take(12)
+        val cleanFiles = affectedFiles.map { NpuVirtualMemoryMmu.normalizeLedgerPath(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(24)
+        val effectiveStreak = consecutiveLocalFailures ?: consecutiveLocalFailureCounter.get()
+        val defectClass = classifyVerifierDefect(
+            findings = cleanFindings,
+            affectedFiles = cleanFiles,
+            brokenContract = brokenContract,
+            fullErrorOrStacktrace = fullErrorOrStacktrace,
+            consecutiveLocalFailures = effectiveStreak,
+        )
+
+        if (defectClass == VerifierDefectClass.LOCAL_DEFECT) {
+            consecutiveLocalFailureCounter.incrementAndGet()
+            val capsule = emitBackpressure(
+                findings = cleanFindings,
+                affectedFiles = cleanFiles,
+                buildOrTestEvidence = fullErrorOrStacktrace,
+                round = round,
+                queryForIntent = queryForIntent,
+            )
+            return VerifierFailureResolution.LocalBackEdge(
+                defectClass = VerifierDefectClass.LOCAL_DEFECT,
+                targetNode = WheelNode.WORKER,
+                capsule = capsule,
+            )
+        }
+
+        consecutiveLocalFailureCounter.set(0)
+        val diagnosticSource = fullErrorOrStacktrace.ifBlank { cleanFindings.joinToString("\n") }
+        val digest = FailureRootCauseExtractor.extract(diagnosticSource)
+        val contractText = brokenContract.trim()
+            .ifBlank { cleanFindings.firstOrNull().orEmpty().ifBlank { "Mimari / sözleşme uyumsuzluğu" } }
+            .take(400)
+        val cleanDiff = diffSummary.trim().take(2_400)
+        val cleanTrace = fullErrorOrStacktrace.trim().take(4_000)
+
+        val l2Body = buildString {
+            appendLine("[ARCHITECTURAL_DEFECT]")
+            appendLine("Başarısız Sözleşme: $contractText")
+            if (cleanFiles.isNotEmpty()) appendLine("Dosyalar: ${cleanFiles.joinToString(", ")}")
+            appendLine(digest)
+            if (cleanDiff.isNotBlank()) appendLine("Diff Özeti:\n${cleanDiff.take(1_200)}")
+            if (cleanTrace.isNotBlank()) appendLine("Stacktrace:\n${cleanTrace.take(2_000)}")
+        }.trim()
+
+        val hubEntry = publishToHub(
+            node = WheelNode.VERIFIER,
+            kind = HubArtifactKind.ERROR,
+            title = "FailureChord: ${contractText.take(96)}",
+            content = l2Body,
+            files = cleanFiles,
+        )
+        val l2Page = memoryMmu?.indexArchitecturalFailureToL2(
+            sourceLabel = cleanFiles.firstOrNull() ?: "FailureChord",
+            rootCauseContent = l2Body,
+            affectedFiles = cleanFiles,
+            turnIndex = round,
+        )
+
+        val packet = FailureChordPacket(
+            fromNode = WheelNode.VERIFIER,
+            toNode = WheelNode.PLANNER,
+            bypassedRouter = true,
+            defectClass = VerifierDefectClass.ARCHITECTURAL_DEFECT,
+            brokenContract = contractText,
+            diffSummary = cleanDiff,
+            fullErrorOrStacktrace = cleanTrace,
+            affectedFiles = cleanFiles,
+            consecutiveLocalFailures = effectiveStreak,
+            rootCauseDigest = digest,
+            l2HubEntryId = hubEntry.id,
+            l2MemoryPageId = l2Page?.pageId,
+            createdAtMs = clockMs(),
+        )
+        synchronized(lock) {
+            chordLog += packet
+            if (chordLog.size > MAX_RING_LOG) chordLog.removeAt(0)
+            activeNode = WheelNode.PLANNER
+        }
+        failureChordCounter.incrementAndGet()
+        return VerifierFailureResolution.ArchitecturalChord(
+            defectClass = VerifierDefectClass.ARCHITECTURAL_DEFECT,
+            targetNode = WheelNode.PLANNER,
+            bypassedRouter = true,
+            packet = packet,
+        )
+    }
+
+    fun markVerifierPassed() {
+        consecutiveLocalFailureCounter.set(0)
+    }
+
+    fun latestFailureChord(): FailureChordPacket? = synchronized(lock) { chordLog.lastOrNull() }
+
+    fun chordHistory(): List<FailureChordPacket> = synchronized(lock) { chordLog.toList() }
+
+    /**
+     * Hiperçark Paylaşımlı Önek Yayını (`WheelContextSnapshot`):
+     * Dış halkadaki paralel işçiler ve Kör Denetçi başlatılmadan önce dondurulmuş, bayt seviyesinde
+     * deterministik bir önek (sabit `AgentPrompts` öneki + deterministik sıralı `L1` sözleşme özeti +
+     * sabit sıralı Top-K NPU `L2` isabetleri) üretir.
+     */
+    suspend fun broadcastContextSnapshot(
+        staticAgentPrefix: String,
+        mmu: NpuVirtualMemoryMmu? = memoryMmu,
+        query: String = "",
+        topK: Int = DEFAULT_RECALL_TOP_K,
+        explicitRoundId: Int? = null,
+    ): WheelContextSnapshot {
+        val cleanStatic = staticAgentPrefix.replace("\r\n", "\n").trimEnd()
+        val effectiveMmu = mmu ?: memoryMmu
+        val l1Summary = effectiveMmu?.ledger
+            ?.renderDeterministicContractSummary(includeActiveLocks = false)
+            .orEmpty()
+            .replace("\r\n", "\n")
+            .trim()
+
+        val candidates = ArrayList<Pair<Long, String>>()
+        val hubTotal = synchronized(lock) { hubEntries.size }
+        if (hubTotal > 0 && topK > 0) {
+            val hubRes = recallFromHub(
+                query = query,
+                topK = hubTotal,
+                allowedKinds = setOf(
+                    HubArtifactKind.INTENT,
+                    HubArtifactKind.PLAN,
+                    HubArtifactKind.ERROR,
+                    HubArtifactKind.AUDIT,
+                ),
+                maxChars = MAX_SPOKE_RECALL_CHARS * 4,
+            )
+            for (hit in hubRes.hits) {
+                val e = hit.entry
+                val filesTag = if (e.files.isEmpty()) "" else " [${e.files.map { NpuVirtualMemoryMmu.normalizeLedgerPath(it) }.sorted().take(4).joinToString(",")}]"
+                val cleanBody = e.content.replace("\r\n", "\n").replace('\n', ' ').trim().take(360)
+                val line = "[${e.node.name}|${e.kind.tag}$filesTag] ${e.title}: $cleanBody"
+                val quantized = if ("zaman" in hit.signals && hit.signals.size == 1) 0L else (hit.score * 1_000_000.0).toLong()
+                candidates += quantized to line
+            }
+        }
+        if (effectiveMmu != null && topK > 0) {
+            val pageCount = effectiveMmu.stats().totalPages
+            if (pageCount > 0) {
+                val pageHits = effectiveMmu.searchMemoryPages(query = query, topK = pageCount)
+                for (hit in pageHits) {
+                    val cleanSnippet = hit.snippet.replace("\r\n", "\n").replace('\n', ' ').trim().take(240)
+                    val line = "[L2-SAYFA|${hit.page.sourceLabel}|${hit.page.lineCount} satır] $cleanSnippet"
+                    val quantized = if ("zaman" in hit.signals && hit.signals.size == 1) 0L else (hit.score * 1_000_000.0).toLong()
+                    candidates += quantized to line
+                }
+            }
+        }
+
+        val sortedL2Lines = candidates
+            .distinctBy { it.second }
+            .sortedWith(compareByDescending<Pair<Long, String>> { it.first }.thenBy { it.second })
+            .take(topK.coerceAtLeast(0))
+            .map { it.second }
+
+        val rendered = buildString {
+            if (cleanStatic.isNotEmpty()) {
+                append(cleanStatic)
+                append("\n\n")
+            }
+            append("[HYPER-WHEEL SHARED CONTEXT SNAPSHOT v2]\n")
+            if (l1Summary.isNotEmpty()) {
+                append(l1Summary).append('\n')
+            }
+            append("[L2 NPU SABİT SIRALI ANLAMSAL HATIRLAMA]\n")
+            if (sortedL2Lines.isEmpty()) {
+                append("(boş)")
+            } else {
+                sortedL2Lines.forEachIndexed { idx, line ->
+                    if (idx > 0) append('\n')
+                    append(idx + 1).append(". ").append(line)
+                }
+            }
+        }
+
+        val sha = sha256Hex(rendered)
+        val roundId = explicitRoundId ?: snapshotRoundSeq.incrementAndGet()
+        val snapshot = WheelContextSnapshot(
+            roundId = roundId,
+            staticAgentPrefix = cleanStatic,
+            deterministicL1ContractSummary = l1Summary,
+            deterministicTopKL2Hits = sortedL2Lines,
+            renderedSharedPrefix = rendered,
+            prefixSha256 = sha,
+        )
+        synchronized(lock) {
+            currentBroadcastSnapshot = snapshot
+            currentSnapshotRecipients.clear()
+            currentRecipientHashes.clear()
+        }
+        snapshotBroadcastCounter.incrementAndGet()
+        return snapshot
+    }
+
+    /** Aynı turdaki paralel işçilere ve Kör Denetçi'ye dondurulmuş özdeş öneki teslim eder. */
+    fun consumeBroadcastSnapshot(recipientId: String): WheelContextSnapshot? {
+        val cleanRecipient = recipientId.trim().ifBlank { "worker" }
+        synchronized(lock) {
+            val snap = currentBroadcastSnapshot ?: return null
+            snapshotDeliveryCounter.incrementAndGet()
+            if (currentSnapshotRecipients.isNotEmpty()) {
+                snapshotReuseCounter.incrementAndGet()
+            }
+            currentSnapshotRecipients += cleanRecipient
+            currentRecipientHashes[cleanRecipient] = snap.prefixSha256
+            return snap
+        }
+    }
+
+    fun currentContextSnapshot(): WheelContextSnapshot? = synchronized(lock) { currentBroadcastSnapshot }
+
+    fun recipientPrefixHashesForCurrentRound(): Map<String, String> = synchronized(lock) {
+        LinkedHashMap(currentRecipientHashes)
+    }
+
     fun stats(): BusStats = synchronized(lock) {
+        val broadcasts = snapshotBroadcastCounter.get()
+        val deliveries = snapshotDeliveryCounter.get()
+        val reuses = snapshotReuseCounter.get()
+        val reuseDenom = (deliveries - broadcasts).coerceAtLeast(0)
+        val reuseRate = if (reuseDenom > 0) (reuses.toDouble() / reuseDenom.toDouble()).coerceIn(0.0, 1.0) else 0.0
         BusStats(
             activeNode = activeNode,
             hubEntriesCount = hubEntries.size,
@@ -503,6 +872,12 @@ class SemanticWheelBus(
             ringHandoffCount = ringHandoffCounter.get(),
             backpressureCount = backpressureCounter.get(),
             shortCircuitBypassCount = bypassCounter.get(),
+            failureChordCount = failureChordCounter.get(),
+            activePrefixHash = currentBroadcastSnapshot?.prefixSha256.orEmpty(),
+            snapshotBroadcastCount = broadcasts,
+            snapshotDeliveryCount = deliveries,
+            snapshotReuseCount = reuses,
+            prefixCacheReuseRate = reuseRate,
         )
     }
 
@@ -510,12 +885,22 @@ class SemanticWheelBus(
         synchronized(lock) {
             hubEntries.clear()
             ringLog.clear()
+            chordLog.clear()
+            currentBroadcastSnapshot = null
+            currentSnapshotRecipients.clear()
+            currentRecipientHashes.clear()
             activeNode = WheelNode.ROUTER
         }
         hubRecallCounter.set(0)
         ringHandoffCounter.set(0)
         backpressureCounter.set(0)
         bypassCounter.set(0)
+        failureChordCounter.set(0)
+        consecutiveLocalFailureCounter.set(0)
+        snapshotRoundSeq.set(0)
+        snapshotBroadcastCounter.set(0)
+        snapshotDeliveryCounter.set(0)
+        snapshotReuseCounter.set(0)
     }
 
     private suspend fun embedTextInternal(
@@ -542,6 +927,7 @@ class SemanticWheelBus(
     companion object {
         const val MAX_RING_PACKET_TOKENS = 1_500
         const val MAX_RING_PACKET_CHARS = 6_000
+        const val MAX_CHORD_PACKET_CHARS = 6_000
         const val MAX_SPOKE_RECALL_TOKENS = 800
         const val MAX_SPOKE_RECALL_CHARS = 3_200
         const val MAX_HUB_ENTRIES = 128
@@ -550,5 +936,20 @@ class SemanticWheelBus(
         const val DEFAULT_RECALL_TOP_K = 3
         const val RRF_K = 60
         const val DEFAULT_PLANNER_BYPASS_TIMEOUT_MS = 120_000L
+        const val CONSECUTIVE_LOCAL_FAILURE_ESCALATION = 2
+
+        private val CONTRACT_DEFECT_REGEX = Regex(
+            """SymbolContractGuard|imza/sembol ihlali|sözleşme|contract\s+mismatch|signature\s+mismatch|overrides\s+nothing|does\s+not\s+implement|ProofCarryingPatchGate|Değişmez\s+Kapısı|kırmızı\s+çizgi|allowAutoMerge|architectModel""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val MULTI_FILE_DESIGN_REGEX = Regex(
+            """tasarım|design|mimari|architect|arayüz|interface|uyumsuz|mismatch|incompatib|çakış|conflict|bağımlılık|dependency|protocol|schema|şema|cross[- ]?file|çoklu\s+dosya""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun sha256Hex(text: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
     }
 }

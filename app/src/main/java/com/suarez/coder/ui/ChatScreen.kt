@@ -932,6 +932,13 @@ private fun AutonomousNeuralFlowCard(
                 WheelTelemetryPill(wt.activeGear.shortLabel)
                 WheelTelemetryPill("L2 Sayfa: ${wt.l2PagedCount}")
                 WheelTelemetryPill("LOW:${wt.effortLowCount} MED:${wt.effortMediumCount} HIGH:${wt.highCombinedCount}")
+                WheelTelemetryPill("${wt.activeRing.shortLabel} · İşçi:${wt.parallelWorkerCount}")
+                if (wt.failureChordCount > 0) {
+                    WheelTelemetryPill("FailureChord: ${wt.failureChordCount}")
+                }
+                if (wt.activePrefixHash.isNotBlank()) {
+                    WheelTelemetryPill("Önek #${wt.activePrefixHash.take(6)} · %${wt.prefixCacheReusePercent}")
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.util.Collections
 
 /**
@@ -82,7 +83,32 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
             val action = OrchestratorTools.afterReview(r, plan.reviewRound, maxRounds)
             if (action != ReviewAction.COMMIT) {
                 if (action == ReviewAction.FIX) {
-                    val tickets = OrchestratorTools.ticketsFor(r, plan.reviewRound + 1, plan)
+                    val resolution = lastFailureResolution
+                    if (resolution is com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord) {
+                        history += ChatMessage.Notice(
+                            "🎯 Hata Kirişi (VERIFIER ⇢ PLANNER): Mimari kusur doğrudan Planlayıcı'ya iletildi",
+                            resolution.packet.renderCompact(1_200),
+                            isError = true,
+                        )
+                        ui.update()
+                        val replanned = OrchestratorPlanner(agent).replanFromFailureChord(history, ui, plan, resolution.packet)
+                        if (replanned != null) {
+                            plan = save(replanned.copy(staged = HashMap(state)), ui)
+                            continue
+                        }
+                        val tickets = OrchestratorTools.ticketsFor(
+                            r,
+                            plan.reviewRound + 1,
+                            plan,
+                            surgicalCapsule = resolution.packet.renderCompact(1_400),
+                        )
+                        plan = save(plan.copy(tasks = plan.tasks + tickets, reviewRound = plan.reviewRound + 1, staged = HashMap(state)), ui)
+                        continue
+                    }
+                    val capsuleText = (resolution as? com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution.LocalBackEdge)
+                        ?.capsule
+                        ?.renderCompact(1_400)
+                    val tickets = OrchestratorTools.ticketsFor(r, plan.reviewRound + 1, plan, surgicalCapsule = capsuleText)
                     plan = save(plan.copy(tasks = plan.tasks + tickets, reviewRound = plan.reviewRound + 1, staged = HashMap(state)), ui)
                     continue
                 }
@@ -288,31 +314,73 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
             stopReason(history)?.let { return save(plan.copy(state = PlanState.PAUSED, note = it, staged = HashMap(state)), ui) }
             for (t in wave) plan = plan.withTask(t.copy(status = TaskStatus.RUNNING, error = null))
             plan = save(plan, ui)
-            history += ChatMessage.Notice("👷 " + (if (wave.size > 1) "${wave.size} işçi paralel: " else "İşçi: ") +
+            val ringPlan = agent.wheelController.planConcentricExecution(
+                subtaskFileGroups = wave.map { it.ownedFiles },
+                requestedMaxParallel = maxParallel.coerceIn(1, 3),
+            )
+            val useOuterParallel = ringPlan.useParallelOuterRing && wave.size >= 2
+            val waveSnap = if (useOuterParallel) {
+                runCatching {
+                    agent.wheelBus.broadcastContextSnapshot(
+                        staticAgentPrefix = agent.staticWheelPromptPrefix(),
+                        mmu = agent.memoryMmu,
+                        query = plan.request,
+                    )
+                }.getOrNull()
+            } else null
+            agent.notifyWheelTelemetry()
+            history += ChatMessage.Notice("👷 " + (if (wave.size > 1) "${wave.size} işçi paralel (${ringPlan.ring.shortLabel}): " else "İşçi (${ringPlan.effectiveGear.shortLabel}): ") +
                 wave.mapIndexed { i, t -> "#${i + 1} ${t.id} ${t.title}" }.joinToString(" · "))
             ui.update()
             val handoffs = plan.tasks.filter { it.status == TaskStatus.DONE }.mapNotNull { it.handoff }
             val snapshot = plan
             val results = try {
                 agent.budgetDeferred = true
-                coroutineScope {
-                    wave.mapIndexed { slot, t ->
-                        async {
-                            // Isolated: a fresh history per worker, so nothing of the main chat is sent.
-                            val local = ArrayList<ChatMessage>()
-                            val out = StringBuilder()
-                            val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
-                            val workerT0 = System.currentTimeMillis()
-                            val o = try {
+                if (!useOuterParallel && wave.size == 1) {
+                    val t = wave[0]
+                    val local = ArrayList<ChatMessage>()
+                    val out = StringBuilder()
+                    val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
+                    val workerT0 = System.currentTimeMillis()
+                    val o = try {
+                        agent.memoryMmu.ledger.withFileLocks("worker-${t.id}", t.ownedFiles) {
+                            withContext(WheelWorkDispatchContext(sharedSnapshot = null, isParallelOuterWorker = false)) {
                                 work(local, serial, snapshot, t, extra, originals, state, out)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                ArchitectEditor.Outcome(false, e.message ?: e.javaClass.simpleName)
                             }
-                            WorkerResult(slot, t, o, local, out.toString(), (System.currentTimeMillis() - workerT0).coerceAtLeast(1L))
                         }
-                    }.awaitAll()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ArchitectEditor.Outcome(false, e.message ?: e.javaClass.simpleName)
+                    }
+                    listOf(WorkerResult(0, t, o, local, out.toString(), (System.currentTimeMillis() - workerT0).coerceAtLeast(1L)))
+                } else {
+                    coroutineScope {
+                        wave.mapIndexed { slot, t ->
+                            async {
+                                // Isolated: a fresh history per worker, so nothing of the main chat is sent.
+                                val local = ArrayList<ChatMessage>()
+                                val out = StringBuilder()
+                                val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
+                                val workerT0 = System.currentTimeMillis()
+                                val workerSnap = if (waveSnap != null) {
+                                    agent.wheelBus.consumeBroadcastSnapshot("worker-${t.id}") ?: waveSnap
+                                } else null
+                                val o = try {
+                                    agent.memoryMmu.ledger.withFileLocks("worker-${t.id}", t.ownedFiles) {
+                                        withContext(WheelWorkDispatchContext(sharedSnapshot = workerSnap, isParallelOuterWorker = useOuterParallel)) {
+                                            work(local, serial, snapshot, t, extra, originals, state, out)
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    ArchitectEditor.Outcome(false, e.message ?: e.javaClass.simpleName)
+                                }
+                                WorkerResult(slot, t, o, local, out.toString(), (System.currentTimeMillis() - workerT0).coerceAtLeast(1L))
+                            }
+                        }.awaitAll()
+                    }
                 }
             } finally {
                 agent.budgetDeferred = false

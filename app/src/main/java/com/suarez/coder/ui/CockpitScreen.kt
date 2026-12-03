@@ -580,6 +580,7 @@ private fun CostBreakdownSummaryCard(
 @Composable
 private fun HarnessMeshTelemetryCard(vm: ChatViewModel) {
     val mesh = vm.harnessTelemetry
+    val wt = vm.wheelTelemetry
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Harness v5 — Atomik Mesh Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
@@ -595,6 +596,13 @@ private fun HarnessMeshTelemetryCard(vm: ChatViewModel) {
             )
             Text(
                 "MicroConsult Kurtarma: $mcSaves · Maliyet Sigortası: $breakers · Sembol İndeksi: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
+                style = SapphireType.numericStyle.copy(fontSize = 11.sp),
+                color = coder.muted,
+            )
+            val hashTag = if (wt.activePrefixHash.isNotBlank()) " (#${wt.activePrefixHash.take(8)})" else ""
+            Text(
+                "Wheel v2: ${wt.activeRing.shortLabel} (${wt.activeGear.shortLabel}) · İşçi: ${wt.parallelWorkerCount} · " +
+                    "FailureChord: ${wt.failureChordCount} · Önek Cache: %${wt.prefixCacheReusePercent}$hashTag",
                 style = SapphireType.numericStyle.copy(fontSize = 11.sp),
                 color = coder.muted,
             )

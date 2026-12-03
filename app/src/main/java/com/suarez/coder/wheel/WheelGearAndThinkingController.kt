@@ -61,6 +61,13 @@ enum class ThinkingEffort(val wireLevel: String, val shortTag: String) {
     XHIGH("xhigh", "XHIGH"),
 }
 
+/** Eşmerkezli Çift Halka çalışma bölgesi (Wheel v2). */
+enum class WheelRing(val shortLabel: String, val badgeLabel: String) {
+    SINGLE_TRACK("Tek Hat", "Tek Hat · Vites 1/2"),
+    INNER_STRATEGY("İç Halka", "İç Halka · Strateji"),
+    OUTER_PARALLEL_WORKERS("Dış Halka", "Dış Halka · Paralel İşçi"),
+}
+
 /** Sinir ağı kartı ve maliyet özetinde gösterilen canlı tekerlek telemetri anlık görüntüsü. */
 data class WheelTelemetrySnapshot(
     val activeGear: WheelGear = WheelGear.GEAR_1_FAST,
@@ -77,6 +84,15 @@ data class WheelTelemetrySnapshot(
     val effortHighCount: Int = 0,
     val effortXHighCount: Int = 0,
     val lastEffort: ThinkingEffort? = null,
+    val activeRing: WheelRing = WheelRing.SINGLE_TRACK,
+    val parallelWorkerCount: Int = 1,
+    val l1LockedFilesCount: Int = 0,
+    val l1LockConflictCount: Int = 0,
+    val failureChordCount: Int = 0,
+    val activePrefixHash: String = "",
+    val prefixCacheReuseRate: Double = 0.0,
+    val snapshotBroadcastCount: Int = 0,
+    val snapshotReuseCount: Int = 0,
 ) {
     val highCombinedCount: Int
         get() = effortHighCount + effortXHighCount
@@ -86,6 +102,9 @@ data class WheelTelemetrySnapshot(
 
     val effortSummaryLabel: String
         get() = "LOW:$effortLowCount · MED:$effortMediumCount · HIGH:$highCombinedCount"
+
+    val prefixCacheReusePercent: Int
+        get() = (prefixCacheReuseRate * 100.0).toInt().coerceIn(0, 100)
 }
 
 /**
@@ -117,6 +136,22 @@ class WheelGearAndThinkingController {
         val isVerifierBackpressure: Boolean = false,
         val repeatedErrorCount: Int = 0,
         val isArchitectRecovery: Boolean = false,
+        val wheelNode: WheelNode? = null,
+        val activeRing: WheelRing? = null,
+        val isPlanOrAuditTurn: Boolean = false,
+        val isOuterParallelWorker: Boolean = false,
+    )
+
+    data class ConcentricRingPlan(
+        val ring: WheelRing,
+        val effectiveGear: WheelGear,
+        val parallelWorkerLanes: Int,
+        val useParallelOuterRing: Boolean,
+        val gracefulSingleTrackFallback: Boolean,
+        val workerModelHint: String,
+        val workerThinking: ThinkingEffort,
+        val innerStrategyThinking: ThinkingEffort,
+        val reason: String,
     )
 
     data class TurnEffortDecision(
@@ -131,6 +166,14 @@ class WheelGearAndThinkingController {
 
     @Volatile
     var currentGear: WheelGear = WheelGear.GEAR_1_FAST
+        private set
+
+    @Volatile
+    var currentRing: WheelRing = WheelRing.SINGLE_TRACK
+        private set
+
+    @Volatile
+    var activeParallelWorkers: Int = 1
         private set
 
     @Volatile
@@ -186,6 +229,94 @@ class WheelGearAndThinkingController {
         return next
     }
 
+    /** İç Halka (Strateji): `ROUTER ↔ PLANNER ↔ VERIFIER` turları için halka durumunu işaretler. */
+    @Suppress("UNUSED_PARAMETER")
+    fun enterInnerStrategyRing(node: WheelNode = WheelNode.PLANNER): WheelRing {
+        currentRing = WheelRing.INNER_STRATEGY
+        activeParallelWorkers = 1
+        return currentRing
+    }
+
+    /**
+     * Eşmerkezli Çift Halka planlayıcısı:
+     * - Tek alt görev veya küçük kapsamda (`<= 1` alt görev ya da paralel kapasite 1) gereksiz paralel hat
+     *   açmadan Vites 1 / Vites 2 tek hat (`SINGLE_TRACK`) akışına güvenli geri çekilir.
+     * - 2+ alt görevde dosya çakışması olmayan bağımsız görevleri (2–3 adet) Dış Halka paralel işçi
+     *   hatlarına (`OUTER_PARALLEL_WORKERS`) atar; tüm alt görevler aynı dosyada çakışıyorsa sıralı hatta alır.
+     */
+    fun planConcentricExecution(
+        subtaskFileGroups: List<List<String>>,
+        requestedMaxParallel: Int = 3,
+        fastWorkerHint: String = DEFAULT_FAST_WORKER_MODEL,
+    ): ConcentricRingPlan {
+        val normalizedGroups = subtaskFileGroups.map { files ->
+            files.map { NpuVirtualMemoryMmu.normalizeLedgerPath(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
+        val distinctFileCount = normalizedGroups.flatten().distinct().size
+
+        if (normalizedGroups.size <= 1 || requestedMaxParallel <= 1) {
+            if (currentGear == WheelGear.GEAR_3_ARCHITECT && distinctFileCount <= 6) {
+                currentGear = if (distinctFileCount <= 2) WheelGear.GEAR_1_FAST else WheelGear.GEAR_2_BALANCED
+            }
+            currentRing = WheelRing.SINGLE_TRACK
+            activeParallelWorkers = 1
+            val workerThink = if (distinctFileCount <= 1) ThinkingEffort.LOW else ThinkingEffort.MEDIUM
+            return ConcentricRingPlan(
+                ring = WheelRing.SINGLE_TRACK,
+                effectiveGear = currentGear,
+                parallelWorkerLanes = 1,
+                useParallelOuterRing = false,
+                gracefulSingleTrackFallback = true,
+                workerModelHint = fastWorkerHint,
+                workerThinking = workerThink,
+                innerStrategyThinking = ThinkingEffort.HIGH,
+                reason = "Tek alt görev / küçük kapsam: paralel hat açılmadan ${currentGear.shortLabel} tek yoldan devam ediyor",
+            )
+        }
+
+        val cap = requestedMaxParallel.coerceIn(2, 3)
+        val claimed = HashSet<String>()
+        var maxDisjointInWave = 0
+        for (group in normalizedGroups) {
+            if (maxDisjointInWave >= cap) break
+            if (group.any { it in claimed }) continue
+            claimed += group
+            maxDisjointInWave++
+        }
+
+        if (maxDisjointInWave >= 2) {
+            currentRing = WheelRing.OUTER_PARALLEL_WORKERS
+            activeParallelWorkers = maxDisjointInWave
+            return ConcentricRingPlan(
+                ring = WheelRing.OUTER_PARALLEL_WORKERS,
+                effectiveGear = currentGear,
+                parallelWorkerLanes = maxDisjointInWave,
+                useParallelOuterRing = true,
+                gracefulSingleTrackFallback = false,
+                workerModelHint = fastWorkerHint,
+                workerThinking = ThinkingEffort.MEDIUM,
+                innerStrategyThinking = ThinkingEffort.HIGH,
+                reason = "$maxDisjointInWave çakışmasız alt görev Dış Halka paralel işçi hatlarında koşuyor",
+            )
+        }
+
+        currentRing = WheelRing.SINGLE_TRACK
+        activeParallelWorkers = 1
+        return ConcentricRingPlan(
+            ring = WheelRing.SINGLE_TRACK,
+            effectiveGear = currentGear,
+            parallelWorkerLanes = 1,
+            useParallelOuterRing = false,
+            gracefulSingleTrackFallback = true,
+            workerModelHint = fastWorkerHint,
+            workerThinking = ThinkingEffort.MEDIUM,
+            innerStrategyThinking = ThinkingEffort.HIGH,
+            reason = "Dosya çakışması nedeniyle alt görevler yarışsız sıralı (serial) hatta alındı",
+        )
+    }
+
     /** Manuel rol veya düşünme kilidi yoksa (`null`, boş veya `"auto"`), `Efor: Oto` aktiftir. */
     fun isAutoEffort(roleEffortOverride: String?, manualThinkingOverride: String?): Boolean {
         val roleLocked = !roleEffortOverride.isNullOrBlank() && !roleEffortOverride.equals("auto", ignoreCase = true)
@@ -216,6 +347,26 @@ class WheelGearAndThinkingController {
                 ctx.isArchitectRecovery || ctx.repeatedErrorCount >= 2 -> {
                     rawRequested = "xhigh"
                     reason = "2+ tekrarlanan hata / Mimar kurtarma"
+                }
+                (ctx.activeRing == WheelRing.INNER_STRATEGY || ctx.wheelNode in INNER_STRATEGY_NODES) && ctx.isPlanOrAuditTurn -> {
+                    rawRequested = "high"
+                    reason = "İç Halka (Strateji) plan/denetim turu"
+                }
+                ctx.isOuterParallelWorker || ctx.activeRing == WheelRing.OUTER_PARALLEL_WORKERS -> {
+                    when {
+                        ctx.isVerifierBackpressure || ctx.isFirstCompileOrTestFailure -> {
+                            rawRequested = "high"
+                            reason = "Dış Halka derleme/denetçi onarımı"
+                        }
+                        !ctx.isReadOnlyOrSearch && (ctx.isSingleFilePatch || ctx.touchedFileCount >= 1) -> {
+                            rawRequested = "medium"
+                            reason = "Dış Halka paralel işçi yama turu"
+                        }
+                        else -> {
+                            rawRequested = "low"
+                            reason = "Dış Halka hızlı paralel işçi turu"
+                        }
+                    }
                 }
                 ctx.isVerifierBackpressure || ctx.isFirstCompileOrTestFailure || ctx.touchedFileCount >= 2 -> {
                     rawRequested = "high"
@@ -292,6 +443,8 @@ class WheelGearAndThinkingController {
 
     fun reset() {
         currentGear = WheelGear.GEAR_1_FAST
+        currentRing = WheelRing.SINGLE_TRACK
+        activeParallelWorkers = 1
         resetRunEffortCounters()
     }
 
@@ -305,5 +458,11 @@ class WheelGearAndThinkingController {
 
     companion object {
         private val FILE_MENTION_REGEX = Regex("""[\w./-]+\.[A-Za-z0-9]{1,8}""")
+        val INNER_STRATEGY_NODES: Set<WheelNode> = setOf(
+            WheelNode.ROUTER,
+            WheelNode.PLANNER,
+            WheelNode.VERIFIER,
+        )
+        const val DEFAULT_FAST_WORKER_MODEL = "qwen/qwen4-max"
     }
 }

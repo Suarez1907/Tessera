@@ -467,6 +467,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val sharedEmb = com.suarez.coder.memory.MemoryRuntime.embeddingManager(getApplication())
         a.wheelBus = com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = sharedEmb)
         a.tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(embeddingManager = sharedEmb)
+        a.wheelBus.memoryMmu = a.tools.memoryMmu
         a.onWheelTelemetry = { snap ->
             val sid = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
             viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1796,6 +1797,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val visionTowerFileName: String,
         val visionTowerBytes: Long,
         val signatureKey: String,
+        val wheelActiveRingLabel: String = "Tek Hat · Vites 1",
+        val wheelParallelWorkers: Int = 1,
+        val wheelFailureChords: Int = 0,
+        val wheelPrefixHash: String = "",
+        val wheelPrefixReusePercent: Int = 0,
     )
 
     fun setEmbeddingTargetDim(dim: Int) {
@@ -1838,6 +1844,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val hubStats = runCatching {
             com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(app).stats()
         }.getOrNull()
+        val wt = agent.wheelTelemetrySnapshot()
         return OnDeviceIntelligenceTelemetry(
             activeModelLabel = embState.unifiedModel.fileName.ifBlank { "Model seçilmedi (BM25/VPS)" },
             targetDim = embState.targetVectorDim,
@@ -1851,6 +1858,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             visionTowerFileName = embState.visionTower.fileName.ifBlank { "vision_encoder_q4.onnx" },
             visionTowerBytes = embState.visionTower.downloadedBytes,
             signatureKey = embState.indexSignatureKey,
+            wheelActiveRingLabel = "${wt.activeRing.shortLabel} · ${wt.activeGear.shortLabel}",
+            wheelParallelWorkers = wt.parallelWorkerCount,
+            wheelFailureChords = wt.failureChordCount,
+            wheelPrefixHash = wt.activePrefixHash,
+            wheelPrefixReusePercent = wt.prefixCacheReusePercent,
         )
     }
 
