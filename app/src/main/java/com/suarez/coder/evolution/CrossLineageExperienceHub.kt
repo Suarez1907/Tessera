@@ -122,7 +122,7 @@ class CrossLineageExperienceHub(
             ?: DarwinLineageArchive.embedText256(
                 embeddingManager,
                 embedInput,
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                com.suarez.coder.memory.EmbeddingRole.DOCUMENT,
             )
 
         val card = MechanismCard(
@@ -167,7 +167,7 @@ class CrossLineageExperienceHub(
         val qVec = DarwinLineageArchive.embedText256(
             embeddingManager,
             queryContext,
-            OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+            com.suarez.coder.memory.EmbeddingRole.QUERY,
         )
 
         pool.map { card ->

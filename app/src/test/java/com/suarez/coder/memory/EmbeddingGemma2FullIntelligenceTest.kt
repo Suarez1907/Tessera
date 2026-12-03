@@ -114,13 +114,13 @@ class EmbeddingGemma2FullIntelligenceTest {
         // Official prefixes
         assertEquals(
             "task: search result | query: ping interval",
-            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix("ping interval", OnnxEmbeddingEngine.EmbeddingRole.QUERY),
+            OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix("ping interval", EmbeddingRole.QUERY),
         )
         assertEquals(
             "title: app/src/main/Http.kt | text: fun connect() {}",
             OnnxEmbeddingEngine.applyEmbeddingGemma2Prefix(
                 "fun connect() {}",
-                OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                EmbeddingRole.DOCUMENT,
                 title = "app/src/main/Http.kt",
             ),
         )
@@ -198,7 +198,7 @@ class EmbeddingGemma2FullIntelligenceTest {
                 embedderOverride = { text, role, title ->
                     embedCalls.incrementAndGet()
                     when {
-                        role == OnnxEmbeddingEngine.EmbeddingRole.QUERY -> unitVec(768, 0 to 0.9f, 1 to 0.4f)
+                        role == EmbeddingRole.QUERY -> unitVec(768, 0 to 0.9f, 1 to 0.4f)
                         (title ?: text).contains("Http") -> unitVec(768, 0 to 0.95f, 1 to 0.3f)
                         (title ?: text).contains("NetworkRetry") -> unitVec(768, 0 to 0.85f, 1 to 0.4f)
                         else -> unitVec(768, 5 to 1f)

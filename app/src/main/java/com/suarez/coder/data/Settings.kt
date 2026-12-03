@@ -5,17 +5,6 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 
-enum class Provider(val label: String) {
-    GEMINI("Gemini"),
-    DEEPSEEK("DeepSeek"),
-    OPENROUTER("OpenRouter"),
-    ANTHROPIC("Claude"),
-    QWEN("Qwen"),
-    NVIDIA_NIM("NVIDIA NIM"),
-    AWS_BEDROCK("AWS Bedrock"),
-    AZURE_AI("Azure AI"),
-}
-
 /** Stores API keys and preferences, encrypted on the device. */
 class Settings(context: Context) {
     private val prefs: SharedPreferences = try {

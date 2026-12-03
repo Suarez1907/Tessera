@@ -186,8 +186,11 @@ class OpenAiCompatClient(
             val effort = OpenRouterCatalog.effortFor(options.thinkingLevel, options.minimalThinking)
             if (effort != null) {
                 body.put("reasoning", JSONObject().put("effort", effort))
-            } else if (options.reasoningMaxTokens != null && options.reasoningMaxTokens > 0) {
-                body.put("reasoning", JSONObject().put("max_tokens", options.reasoningMaxTokens))
+            } else {
+                val reasoningBudget = options.reasoningMaxTokens
+                if (reasoningBudget != null && reasoningBudget > 0) {
+                    body.put("reasoning", JSONObject().put("max_tokens", reasoningBudget))
+                }
             }
         }
         if (tools.isNotEmpty()) {

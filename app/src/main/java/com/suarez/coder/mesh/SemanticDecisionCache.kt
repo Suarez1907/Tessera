@@ -150,7 +150,7 @@ class SemanticDecisionCache(
     ): DecisionTrace = withContext(Dispatchers.IO) {
         val cleanQuery = queryText.trim().take(600)
         val emb = runCatching {
-            embeddingManager?.embedText(cleanQuery, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT)?.vector
+            embeddingManager?.embedText(cleanQuery, com.suarez.coder.memory.EmbeddingRole.DOCUMENT)?.vector
         }.getOrNull()
         val trace = DecisionTrace(
             id = id.ifBlank { "sdc-${System.nanoTime()}" },
@@ -238,7 +238,7 @@ class SemanticDecisionCache(
         }
 
         val embRes = runCatching {
-            embeddingManager?.embedText(clean, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+            embeddingManager?.embedText(clean, com.suarez.coder.memory.EmbeddingRole.QUERY)
         }.getOrNull()
         val scored: List<Pair<DecisionTrace, Double>>
         val backendUsed: String

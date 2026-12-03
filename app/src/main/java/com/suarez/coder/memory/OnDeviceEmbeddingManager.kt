@@ -47,7 +47,7 @@ class OnDeviceEmbeddingManager(
     private val minRequiredFreeMb: Long = DEFAULT_MIN_FREE_MB,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val context: Context? = null,
-) : AutoCloseable {
+) : AutoCloseable, CoreEmbeddingBackend {
 
     enum class ModelPreset(
         val id: String,
@@ -752,7 +752,7 @@ class OnDeviceEmbeddingManager(
      */
     suspend fun embedText(
         text: String,
-        role: OnnxEmbeddingEngine.EmbeddingRole = OnnxEmbeddingEngine.EmbeddingRole.QUERY,
+        role: EmbeddingRole = EmbeddingRole.QUERY,
         documentTitle: String? = null,
     ): EmbeddingResult? = withContext(Dispatchers.IO) {
         val clean = text.trim()
@@ -801,10 +801,18 @@ class OnDeviceEmbeddingManager(
     }
 
     suspend fun embedQuery(text: String): EmbeddingResult? =
-        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+        embedText(text, EmbeddingRole.QUERY)
 
     suspend fun embedDocument(text: String, title: String? = null): EmbeddingResult? =
-        embedText(text, OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, documentTitle = title)
+        embedText(text, EmbeddingRole.DOCUMENT, documentTitle = title)
+
+    /** Saf JVM :core sözleşmesi adaptörü: Wheel/MMU yalnızca vektörü görür, Android hızlandırıcısı burada kalır. */
+    override suspend fun embedCoreText(
+        text: String,
+        role: EmbeddingRole,
+        documentTitle: String?,
+    ): CoreEmbeddingBackend.CoreVector? =
+        embedText(text, role, documentTitle)?.let { CoreEmbeddingBackend.CoreVector(it.vector) }
 
     suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
         val file = resolveVisionModelFile()
@@ -835,12 +843,12 @@ class OnDeviceEmbeddingManager(
             } else {
                 val t0 = System.nanoTime()
                 val embA = if (modelFile != null) {
-                    embedText(queryA, OnnxEmbeddingEngine.EmbeddingRole.QUERY)
+                    embedText(queryA, EmbeddingRole.QUERY)
                 } else null
                 val embB = if (embA != null) {
                     embedText(
                         queryB,
-                        OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                        EmbeddingRole.DOCUMENT,
                         documentTitle = if (queryB == OnnxEmbeddingEngine.DEFAULT_PROBE_QUERY_B) "Http.kt" else null,
                     )
                 } else null
@@ -1692,38 +1700,9 @@ class OnDeviceEmbeddingManager(
             return ((max - used).coerceAtLeast(0L)) / (1024L * 1024L)
         }
 
-        fun normalizeMatryoshka(raw: FloatArray, dims: Int = MATRYOSHKA_DIMS): FloatArray {
-            val out = FloatArray(dims)
-            val n = minOf(raw.size, dims)
-            var sumSq = 0.0
-            for (i in 0 until n) {
-                val v = if (raw[i].isFinite()) raw[i] else 0f
-                out[i] = v
-                sumSq += v * v
-            }
-            val norm = sqrt(sumSq)
-            if (norm > 1e-12) {
-                for (i in 0 until dims) {
-                    out[i] = (out[i] / norm).toFloat()
-                }
-            }
-            return out
-        }
+        fun normalizeMatryoshka(raw: FloatArray, dims: Int = MATRYOSHKA_DIMS): FloatArray =
+            CoreEmbeddingBackend.normalizeMatryoshka(raw, dims)
 
-        fun cosine(a: FloatArray, b: FloatArray): Double {
-            val n = minOf(a.size, b.size)
-            if (n == 0) return 0.0
-            var dot = 0.0
-            var na = 0.0
-            var nb = 0.0
-            for (i in 0 until n) {
-                val va = a[i].toDouble()
-                val vb = b[i].toDouble()
-                dot += va * vb
-                na += va * va
-                nb += vb * vb
-            }
-            return if (na <= 1e-12 || nb <= 1e-12) 0.0 else (dot / (sqrt(na) * sqrt(nb))).coerceIn(-1.0, 1.0)
-        }
+        fun cosine(a: FloatArray, b: FloatArray): Double = CoreEmbeddingBackend.cosine(a, b)
     }
 }

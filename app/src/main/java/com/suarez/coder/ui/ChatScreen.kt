@@ -1192,8 +1192,9 @@ private fun TraceRouteRow(m: ChatMessage.RouteInfo, isLatest: Boolean, onOverrid
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
         )
-        if (detailOpen && m.detail != null) {
-            Text(m.detail, style = Mono.tiny, color = coder.muted)
+        val routeDetail = m.detail
+        if (detailOpen && routeDetail != null) {
+            Text(routeDetail, style = Mono.tiny, color = coder.muted)
         }
         if (isLatest && m.canOverride) {
             TextButton(onClick = onOverride, contentPadding = PaddingValues(0.dp)) {

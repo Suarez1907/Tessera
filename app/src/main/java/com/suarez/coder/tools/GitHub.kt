@@ -169,7 +169,8 @@ class GitHub(private val token: () -> String) {
         val r = Http.execute(b.build())
         if (method == "GET") {
             if (r.code == 304) ETags.hit(key)?.let { return it }
-            if (r.code == 200 && !r.etag.isNullOrBlank()) ETags.put(key, r.etag, r.body, r.contentType)
+            val etag = r.etag
+            if (r.code == 200 && !etag.isNullOrBlank()) ETags.put(key, etag, r.body, r.contentType)
         }
         return r
     }

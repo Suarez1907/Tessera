@@ -85,6 +85,8 @@ android {
 }
 
 dependencies {
+    // Saf JVM çekirdek modül (Wheel v2 / MMU / AutoRecovery / Watchdog / Http): paket adları birebir korunur.
+    implementation(project(":core"))
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

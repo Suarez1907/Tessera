@@ -296,7 +296,7 @@ class DarwinLineageArchive(
         internal suspend fun embedText256(
             embeddingManager: OnDeviceEmbeddingManager?,
             text: String,
-            role: OnnxEmbeddingEngine.EmbeddingRole = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            role: com.suarez.coder.memory.EmbeddingRole = com.suarez.coder.memory.EmbeddingRole.DOCUMENT,
         ): FloatArray {
             val clean = text.trim()
             if (clean.isNotEmpty() && embeddingManager != null) {

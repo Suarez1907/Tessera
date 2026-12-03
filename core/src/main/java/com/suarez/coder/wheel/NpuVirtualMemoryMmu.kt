@@ -3,8 +3,8 @@ package com.suarez.coder.wheel
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.memory.Bm25Scorer
 import com.suarez.coder.memory.HybridTokenizer
-import com.suarez.coder.memory.OnDeviceEmbeddingManager
-import com.suarez.coder.memory.OnnxEmbeddingEngine
+import com.suarez.coder.memory.CoreEmbeddingBackend
+import com.suarez.coder.memory.EmbeddingRole
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,9 +30,9 @@ typealias WorkerId = String
  *   hiçbir zaman vektör tahminiyle ezilmez.
  */
 class NpuVirtualMemoryMmu(
-    private val embeddingManager: OnDeviceEmbeddingManager? = null,
-    private val embedderOverride: (suspend (text: String, role: OnnxEmbeddingEngine.EmbeddingRole, title: String?) -> FloatArray?)? = null,
-    private val targetDim: Int = OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
+    private val embeddingManager: CoreEmbeddingBackend? = null,
+    private val embedderOverride: (suspend (text: String, role: EmbeddingRole, title: String?) -> FloatArray?)? = null,
+    private val targetDim: Int = CoreEmbeddingBackend.DEFAULT_TARGET_DIMS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
 
@@ -626,7 +626,7 @@ class NpuVirtualMemoryMmu(
             val page = pages[pid] ?: continue
             val vec = embedTextInternal(
                 text = page.searchableText(),
-                role = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+                role = EmbeddingRole.DOCUMENT,
                 title = page.sourceLabel,
             )
             if (vec != null) {
@@ -668,13 +668,13 @@ class NpuVirtualMemoryMmu(
 
         val cleanQuery = query.trim()
         val qVec = if (cleanQuery.isNotBlank()) {
-            embedTextInternal(cleanQuery, OnnxEmbeddingEngine.EmbeddingRole.QUERY, null)
+            embedTextInternal(cleanQuery, EmbeddingRole.QUERY, null)
         } else null
 
         if (qVec != null) {
             for (p in snapshot) {
                 if (p.vector == null) {
-                    val vec = embedTextInternal(p.searchableText(), OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT, p.sourceLabel)
+                    val vec = embedTextInternal(p.searchableText(), EmbeddingRole.DOCUMENT, p.sourceLabel)
                     if (vec != null) {
                         pages[p.pageId] = p.copy(vector = vec)
                     }
@@ -688,7 +688,7 @@ class NpuVirtualMemoryMmu(
             for (p in current) {
                 val pv = p.vector ?: continue
                 if (pv.size != qVec.size) continue
-                val cos = OnDeviceEmbeddingManager.cosine(qVec, pv)
+                val cos = CoreEmbeddingBackend.cosine(qVec, pv)
                 if (cos > 0.0) cosById[p.pageId] = cos
             }
         }
@@ -789,7 +789,7 @@ class NpuVirtualMemoryMmu(
                 append(page.searchableText())
                 if (affectedFiles.isNotEmpty()) append(' ').append(affectedFiles.joinToString(" "))
             },
-            role = OnnxEmbeddingEngine.EmbeddingRole.DOCUMENT,
+            role = EmbeddingRole.DOCUMENT,
             title = label,
         )
         val stored = if (vec != null) page.copy(vector = vec) else page
@@ -902,7 +902,7 @@ class NpuVirtualMemoryMmu(
 
     private suspend fun embedTextInternal(
         text: String,
-        role: OnnxEmbeddingEngine.EmbeddingRole,
+        role: EmbeddingRole,
         title: String?,
     ): FloatArray? {
         val clean = text.trim()
@@ -912,9 +912,9 @@ class NpuVirtualMemoryMmu(
         }
         val mgr = embeddingManager ?: return null
         return runCatching {
-            val res = mgr.embedText(clean, role = role, documentTitle = title) ?: return@runCatching null
+            val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
             if (res.vector.size >= targetDim && targetDim > 0) {
-                OnDeviceEmbeddingManager.normalizeMatryoshka(res.vector, targetDim)
+                CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
             } else {
                 res.vector
             }

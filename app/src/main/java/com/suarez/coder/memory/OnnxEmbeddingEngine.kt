@@ -86,11 +86,6 @@ class OnnxEmbeddingEngine(
         val probePairLabel: String = DEFAULT_PROBE_PAIR_LABEL,
     )
 
-    enum class EmbeddingRole {
-        QUERY,
-        DOCUMENT,
-    }
-
     interface ModelSession : AutoCloseable {
         val accelerator: ActiveAccelerator
         val hasMultimodalFeatureInputs: Boolean

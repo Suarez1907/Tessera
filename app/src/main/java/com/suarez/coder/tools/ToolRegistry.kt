@@ -1009,8 +1009,9 @@ class ToolRegistry(private val settings: Settings) {
             afterCommit?.invoke(repo, r, files.map { it.path }, files.count { it.content != null && dependencyGraph.source(it.path) == null })
             onCommittedDiffs?.invoke(repo, branch, staged)
             outcome.edits.forEach { e ->
-                if (e.after == null) dependencyGraph.remove(e.path)
-                else dependencyGraph.update(e.path, e.after.hashCode().toString(), e.after)
+                val after = e.after
+                if (after == null) dependencyGraph.remove(e.path)
+                else dependencyGraph.update(e.path, after.hashCode().toString(), after)
             }
         } + "\n" + outcome.summary
     }
