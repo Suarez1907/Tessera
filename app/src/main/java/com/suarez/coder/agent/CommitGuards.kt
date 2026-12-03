@@ -279,12 +279,27 @@ internal class CommitGuards(private val agent: Agent) {
             lockedVerifier = settings.roleBindingFor(com.suarez.coder.data.AgentRole.VERIFIER),
         ) ?: return
 
+        val hubRecall = runCatching {
+            agent.wheelBus.recallFromHub(
+                query = (touched + agent.activeUserGoal).joinToString(" "),
+                topK = 3,
+                allowedNodes = setOf(
+                    com.suarez.coder.wheel.WheelNode.ROUTER,
+                    com.suarez.coder.wheel.WheelNode.PLANNER,
+                ),
+            )
+        }.getOrNull()
         val packet = com.suarez.coder.mesh.HandoffPacket(
             taskId = "diff-$repo@$branch",
             goalSummary = agent.activeUserGoal.ifBlank { "Commit diff denetimi" },
             targetFiles = touched.take(6).map { com.suarez.coder.mesh.TargetRange(it, 1, 120) },
         )
-        val prompt = com.suarez.coder.mesh.CrossModelDiffVerifier.buildBlindAuditPrompt(packet, SelfReview.view(changes))
+        val basePrompt = com.suarez.coder.mesh.CrossModelDiffVerifier.buildBlindAuditPrompt(packet, SelfReview.view(changes))
+        val prompt = if (hubRecall != null && hubRecall.renderedContext.isNotBlank()) {
+            "$basePrompt\n\n${hubRecall.renderedContext}"
+        } else {
+            basePrompt
+        }
         val history = agent.liveHistory ?: ArrayList()
         agent.liveUi?.status("Çapraz-model kör diff denetimi (${reviewer.model})")
         val reply = try {
@@ -300,8 +315,16 @@ internal class CommitGuards(private val agent: Agent) {
         }
         val verdict = com.suarez.coder.mesh.CrossModelDiffVerifier.parseVerdict(reviewer.key, reply.text)
         if (verdict.blocked) {
-            agent.liveHistory?.add(ChatMessage.Notice("🛡️ Çapraz-Model Kör Denetim (${reviewer.model}) durdurdu", verdict.findings.joinToString("\n"), isError = true))
-            throw com.suarez.coder.tools.ToolException(verdict.fixPrompt)
+            val capsule = agent.wheelBus.emitBackpressure(
+                findings = verdict.findings,
+                affectedFiles = touched,
+                round = 1,
+                queryForIntent = agent.activeUserGoal,
+            )
+            agent.wheelBackpressureActive = true
+            agent.notifyWheelTelemetry()
+            agent.liveHistory?.add(ChatMessage.Notice("🛡️ Çapraz-Model Kör Denetim (${reviewer.model}) → Cerrahi Geri-Akış", capsule.renderCompact(1_600), isError = true))
+            throw com.suarez.coder.tools.ToolException((verdict.fixPrompt + "\n\n" + capsule.renderCompact()).take(com.suarez.coder.wheel.SemanticWheelBus.MAX_RING_PACKET_CHARS))
         }
     }
 

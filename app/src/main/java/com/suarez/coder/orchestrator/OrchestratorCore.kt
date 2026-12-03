@@ -101,13 +101,15 @@ object OrchestratorTools {
     }
 
     /** Review findings become fix tickets: one per file, so their owners stay disjoint. */
-    fun ticketsFor(review: Review, round: Int, plan: OrchestratorPlan): List<SubTask> =
+    fun ticketsFor(review: Review, round: Int, plan: OrchestratorPlan, surgicalCapsule: String? = null): List<SubTask> =
         review.issues.groupBy { it.path }.entries.mapIndexed { i, (path, list) ->
             val owner = list.firstNotNullOfOrNull { it.taskId }?.let { plan.task(it) }
+            val capsuleNote = surgicalCapsule?.trim()?.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
             SubTask(
                 id = "r$round-${i + 1}",
                 title = "Düzeltme: ${path.substringAfterLast('/')}",
-                description = "İnceleyici şu sorunları buldu; yalnızca bunları düzelt:\n" + list.joinToString("\n") { "- ${it.problem}" },
+                description = ("İnceleyici şu sorunları buldu; yalnızca bunları düzelt:\n" + list.joinToString("\n") { "- ${it.problem}" } + capsuleNote)
+                    .take(com.suarez.coder.wheel.SemanticWheelBus.MAX_RING_PACKET_CHARS),
                 files = listOf(TaskFile(path, "modify", list.joinToString("\n") { it.problem })),
                 acceptance = owner?.acceptance.orEmpty(),
                 requiresCi = owner?.requiresCi ?: false,
@@ -197,9 +199,48 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask, handoffs: List<String>,
         originals: MutableMap<String, String?>, state: MutableMap<String, String?>, outputs: StringBuilder,
     ): ArchitectEditor.Outcome {
+        val fromNode = if (plan.mode == OrchestratorMode.CONTRACT_DAG) com.suarez.coder.wheel.WheelNode.DAG else com.suarez.coder.wheel.WheelNode.PLANNER
+        val ringIn = agent.wheelBus.sendRingHandoff(
+            com.suarez.coder.wheel.SemanticWheelBus.WheelHandoffPacket(
+                fromNode = fromNode,
+                toNode = com.suarez.coder.wheel.WheelNode.WORKER,
+                taskSummary = "${t.title}: ${t.description}",
+                changedFiles = t.ownedFiles,
+                acceptanceCriteria = t.acceptance,
+                gear = agent.wheelController.currentGear,
+            ),
+        )
+        agent.notifyWheelTelemetry()
         val files = planFiles(t)
-        val text = editor.planTextFor("${plan.commitMessage} — ${t.title}", notesFor(t, handoffs), files)
-        return editor.editFiles(local, ui, text, files, plan.repo, plan.branch, plan.base, originals, state, outputs)
+        val noteWithRing = listOf(notesFor(t, handoffs), ringIn.renderCompact(1_800))
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        val text = editor.planTextFor("${plan.commitMessage} — ${t.title}", noteWithRing, files)
+        val outcome = editor.editFiles(local, ui, text, files, plan.repo, plan.branch, plan.base, originals, state, outputs)
+        if (outcome.ok) {
+            runCatching {
+                agent.wheelBus.publishToHub(
+                    node = com.suarez.coder.wheel.WheelNode.WORKER,
+                    kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.PATCH,
+                    title = "Alt görev ${t.id}: ${t.title}",
+                    content = outcome.text.ifBlank { "Düzenleme tamamlandı" },
+                    files = t.ownedFiles,
+                )
+            }
+            agent.wheelBus.sendRingHandoff(
+                com.suarez.coder.wheel.SemanticWheelBus.WheelHandoffPacket(
+                    fromNode = com.suarez.coder.wheel.WheelNode.WORKER,
+                    toNode = com.suarez.coder.wheel.WheelNode.VERIFIER,
+                    taskSummary = "${t.title} tamamlandı",
+                    changedFiles = t.ownedFiles,
+                    buildTestEvidence = outcome.text,
+                    acceptanceCriteria = t.acceptance,
+                    gear = agent.wheelController.currentGear,
+                ),
+            )
+            agent.notifyWheelTelemetry()
+        }
+        return outcome
     }
 
     /** Consults the locked architect model (never changing architectModel) for a concise fix when a subtask fails twice. */
@@ -245,11 +286,24 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     protected suspend fun review(history: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, diff: String, ci: String?): Review {
+        val spokeRecall = runCatching {
+            agent.wheelBus.recallFromHub(
+                query = plan.request,
+                topK = 3,
+                allowedNodes = setOf(
+                    com.suarez.coder.wheel.WheelNode.ROUTER,
+                    com.suarez.coder.wheel.WheelNode.PLANNER,
+                ),
+            )
+        }.getOrNull()
         val prompt = buildString {
             append("KULLANICI İSTEĞİ:\n").append(plan.request.take(3_000)).append("\n\nALT GÖREVLER VE KABUL ÖLÇÜTLERİ:\n")
             plan.tasks.filter { !it.fix }.forEach { t ->
                 append("- ").append(t.id).append(": ").append(t.title).append(" [").append(t.ownedFiles.joinToString()).append("]\n")
                 t.acceptance.forEach { append("    • ").append(it).append('\n') }
+            }
+            if (spokeRecall != null && spokeRecall.renderedContext.isNotBlank()) {
+                append("\n").append(spokeRecall.renderedContext).append('\n')
             }
             append("\nBİRLEŞİK DIFF:\n").append(diff)
             if (ci != null) append("\n\nCI SONUCU:\n").append(ci.take(8_000))
@@ -257,7 +311,23 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         // After planning the architect is not woken again: review runs on an executor-class model.
         val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.verifierRef(), "reviewer", REVIEWER_SYSTEM,
             listOf(OrchestratorTools.submitReview), ui, useCache = false, maxOut = settings.maxOutArchitect, thinking = "low")
-        return OrchestratorTools.parseReview(reply.toolCalls.firstOrNull { it.name == "submit_review" }, reply.text)
+        val parsed = OrchestratorTools.parseReview(reply.toolCalls.firstOrNull { it.name == "submit_review" }, reply.text)
+        if (!parsed.approved && parsed.issues.isNotEmpty()) {
+            runCatching {
+                agent.wheelBus.emitBackpressure(
+                    findings = parsed.issues.map { "${it.path}: ${it.problem}" },
+                    affectedFiles = parsed.issues.map { it.path }.distinct(),
+                    buildOrTestEvidence = ci?.takeLast(1_200).orEmpty(),
+                    round = plan.reviewRound + 1,
+                    queryForIntent = plan.request,
+                )
+            }
+            agent.wheelBackpressureActive = true
+        } else if (parsed.approved) {
+            agent.wheelBackpressureActive = false
+        }
+        agent.notifyWheelTelemetry()
+        return parsed
     }
 
     companion object {
@@ -268,7 +338,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
 }
 
 /** Planning step shared by both modes: the architect splits the request into subtasks. */
-class OrchestratorPlanner(private val agent: Agent) {
+class OrchestratorPlanner(
+    private val agent: Agent,
+    private val plannerTimeoutMs: Long = com.suarez.coder.wheel.SemanticWheelBus.DEFAULT_PLANNER_BYPASS_TIMEOUT_MS,
+) {
     companion object {
         fun system(base: String, mode: OrchestratorMode) = base + "\n\nORCHESTRATOR MODE (" + mode.label + "): do NOT call submit_plan. " +
             "Split the request into 2-6 small subtasks and call submit_task_plan once. Each subtask owns its files; never give the " +
@@ -278,25 +351,98 @@ class OrchestratorPlanner(private val agent: Agent) {
             if (mode == OrchestratorMode.CONTRACT_DAG) " CONTRACT DAG: owned files must not overlap. Put shared signatures and data models in the task text. Use depends_on when one task needs another's result." else ""
     }
 
-    /** Bounded like the normal architect: at most two calls, read-only, same prefix; may delegate to the executor. */
+    /** Bounded like the normal architect: at most two calls, read-only, same prefix; may delegate or bypass on stall. */
     suspend fun plan(history: MutableList<ChatMessage>, ui: AgentUi, mode: OrchestratorMode): OrchestratorPlan? {
         val request = (history.lastOrNull { it is ChatMessage.User } as? ChatMessage.User)?.text.orEmpty()
         val start = history.size
         val specs = agent.tools.singleShotSpecs.filter { it.name != "submit_plan" } + OrchestratorTools.submitTaskPlan
-        val outcome = agent.architectTurns(history, ui, "planner", system(agent.architectSystem(agent.architectHasMap), mode), specs,
-            "submit_task_plan") { call -> PlanJson.parse(call.args, agent.settings.defaultRepo, mode, request).second }
+        val bypass = agent.wheelBus.executeNodeWithBypass(
+            node = com.suarez.coder.wheel.WheelNode.PLANNER,
+            timeoutMs = plannerTimeoutMs,
+            currentGear = agent.wheelController.currentGear,
+        ) {
+            agent.architectTurns(history, ui, "planner", system(agent.architectSystem(agent.architectHasMap), mode), specs,
+                "submit_task_plan") { call -> PlanJson.parse(call.args, agent.settings.defaultRepo, mode, request).second }
+        }
+        val outcome = bypass.value
+        if (bypass.bypassed || outcome == null) {
+            agent.wheelController.stepDownGear(bypass.reason)
+            val recalled = runCatching {
+                agent.wheelBus.recallFromHub(
+                    query = request,
+                    topK = 3,
+                    allowedNodes = setOf(com.suarez.coder.wheel.WheelNode.ROUTER),
+                ).renderedContext
+            }.getOrDefault("")
+            agent.notifyWheelTelemetry()
+            history += ChatMessage.Notice(
+                "⚡ Kısa Devre Bypass: Planlayıcı atlandı (${bypass.previousGear.shortLabel} → ${bypass.effectiveGear.shortLabel})",
+                bypass.reason,
+            )
+            val fallbackPrompt = if (recalled.isNotBlank()) "$request\n\n$recalled" else request
+            agent.runDelegated(history, ui, ToolCall("planner-bypass", "delegate_to_executor", JSONObject()), fallbackPrompt)
+            return null
+        }
         return when (outcome) {
             is com.suarez.coder.agent.ArchOutcome.Submitted -> {
                 val plan = PlanJson.parse(outcome.call.args, agent.settings.defaultRepo, mode, request).first!!
                 history += ChatMessage.ToolResult(outcome.call.id, outcome.call.name, "Plan alındı: ${plan.tasks.size} alt görev.")
                 val cost = history.drop(start).filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
+                val criteria = plan.tasks.flatMap { it.acceptance }.distinct()
+                val allFiles = plan.tasks.flatMap { it.ownedFiles }.distinct()
+                runCatching {
+                    agent.wheelBus.publishToHub(
+                        node = com.suarez.coder.wheel.WheelNode.PLANNER,
+                        kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.PLAN,
+                        title = "Plan (${plan.tasks.size} alt görev)",
+                        content = buildString {
+                            append(plan.tasks.joinToString("\n") { "${it.id}: ${it.title} [${it.ownedFiles.joinToString()}]" })
+                            if (criteria.isNotEmpty()) append("\nÖlçütler: ").append(criteria.joinToString("; "))
+                        },
+                        files = allFiles,
+                    )
+                }
+                val nextGear = agent.wheelController.selectGear(
+                    com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
+                        estimatedFileCount = allFiles.size,
+                        complexityScore = agent.lastComplexity,
+                        riskScore = agent.runRiskScore,
+                        requestText = request,
+                        orchestratorMode = mode,
+                    ),
+                )
+                val targetNode = if (nextGear == com.suarez.coder.wheel.WheelGear.GEAR_3_ARCHITECT) {
+                    com.suarez.coder.wheel.WheelNode.DAG
+                } else {
+                    com.suarez.coder.wheel.WheelNode.WORKER
+                }
+                agent.wheelBus.sendRingHandoff(
+                    com.suarez.coder.wheel.SemanticWheelBus.WheelHandoffPacket(
+                        fromNode = com.suarez.coder.wheel.WheelNode.PLANNER,
+                        toNode = targetNode,
+                        taskSummary = plan.commitMessage.ifBlank { request.take(240) },
+                        changedFiles = allFiles,
+                        acceptanceCriteria = criteria,
+                        gear = nextGear,
+                    ),
+                )
+                agent.notifyWheelTelemetry()
                 plan.addCost("Planlayıcı", cost)
             }
             is com.suarez.coder.agent.ArchOutcome.Delegated -> { agent.runDelegated(history, ui, outcome.call, outcome.instructions); null }
             is com.suarez.coder.agent.ArchOutcome.Answered -> null
             is com.suarez.coder.agent.ArchOutcome.Unusable -> {
-                // 2 denemede plan çıkmadı: ham JSON şemasını sohbete basmadan tek-ajan moduna düş.
-                history += ChatMessage.Assistant("⚠️ Planlayıcı ${Agent.MAX_ARCHITECT_CALLS} denemede görev listesi veremedi; tek-ajan modunda devam ediyorum.", model = "coder")
+                val prevGear = agent.wheelController.currentGear
+                val nextGear = agent.wheelController.stepDownGear("PLANNER unusable")
+                runCatching {
+                    agent.wheelBus.recordShortCircuitBypass(
+                        node = com.suarez.coder.wheel.WheelNode.PLANNER,
+                        currentGear = prevGear,
+                        reason = outcome.why,
+                    )
+                }
+                agent.notifyWheelTelemetry()
+                history += ChatMessage.Assistant("⚠️ Planlayıcı ${Agent.MAX_ARCHITECT_CALLS} denemede görev listesi veremedi; ${nextGear.shortLabel} ile devam ediyorum.", model = "coder")
                 agent.runDelegated(history, ui, ToolCall("planner-fallback", "delegate_to_executor", JSONObject()), request)
                 null
             }

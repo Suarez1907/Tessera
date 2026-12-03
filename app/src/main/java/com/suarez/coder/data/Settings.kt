@@ -304,9 +304,9 @@ class Settings(context: Context) {
         get() = str("editor_model", "gemini/gemini-2.5-flash")
         set(v) = put("editor_model", v)
 
-    /** low | medium | high */
+    /** auto | low | medium | high */
     var thinkingLevel: String
-        get() = str("thinking_level", "low")
+        get() = str("thinking_level", "auto")
         set(v) = put("thinking_level", v)
 
     var cacheEnabled: Boolean
