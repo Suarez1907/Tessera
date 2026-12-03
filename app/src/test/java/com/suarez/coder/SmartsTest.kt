@@ -91,6 +91,20 @@ class SmartsTest {
         assertTrue(view.contains("- c") && view.contains("+ X") && view.contains("### N.kt (new)"))
     }
 
+    @Test fun selfReviewTruncationRecoveryHint() {
+        // Kesik dosya bulgularında modele açık kurtarma talimatı döner.
+        val hint = SelfReview.truncationRecoveryHint(listOf("Big.kt:120 - EOF - file is truncated"))
+        assertTrue(hint!!.contains("github_write_files"))
+        assertTrue(hint.contains("patch_file"))
+        assertTrue(hint.contains("tek tek"))
+        assertTrue(hint.contains("BİRLEŞTİRME"))
+        assertTrue(SelfReview.truncationRecoveryHint(listOf("A.kt:3 - truncated mid-function")) != null)
+        assertTrue(SelfReview.truncationRecoveryHint(listOf("B.kt:9 - dosya kesik görünüyor")) != null)
+        // Kesik olmayan bulgularda yönlendirme yok.
+        assertNull(SelfReview.truncationRecoveryHint(listOf("A.kt:3 - missing import")))
+        assertNull(SelfReview.truncationRecoveryHint(emptyList()))
+    }
+
     @Test fun docsLookupParsing() {
         val v1 = """{"results":[{"id":"/remotion-dev/remotion","title":"Remotion","versions":["v4.0.200","v4.0.242","v3.3.0"]}]}"""
         val libs = DocsLookup.parseLibraries(v1)

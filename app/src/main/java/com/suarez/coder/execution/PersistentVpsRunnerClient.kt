@@ -184,12 +184,15 @@ class PersistentVpsRunnerClient(
         idleTimeoutMs: Long = 65_000L,
         onEvent: suspend (JobEvent) -> Unit,
         onReconnect: (suspend (attempt: Int, lastEventId: String?, reason: String) -> Unit)? = null,
+        onReconnected: (suspend (lastEventId: String?) -> Unit)? = null,
     ): JobEvent? {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
         val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
         val eventsUrl = "$cleanBaseUrl/v2/jobs/$encodedId/events"
         var lastEventId: String? = initialLastEventId?.takeIf { it.isNotBlank() }
         var consecutiveDisconnects = 0
+        // En az 1 yeniden bağlanma olduktan sonra ilk canlı sinyalde (HTTP 200 / keepalive / event) bir kez tetiklenir.
+        var reconnectedSignalPending = false
 
         val streamHttp = http.newBuilder()
             .readTimeout(idleTimeoutMs.coerceAtLeast(1_000L), TimeUnit.MILLISECONDS)
@@ -213,6 +216,12 @@ class PersistentVpsRunnerClient(
 
             try {
                 terminalEvent = withContext(Dispatchers.IO) {
+                    suspend fun notifyReconnectedOnce() {
+                        if (reconnectedSignalPending) {
+                            reconnectedSignalPending = false
+                            onReconnected?.invoke(lastEventId)
+                        }
+                    }
                     val call = streamHttp.newCall(reqBuilder.build())
                     val job = coroutineContext[kotlinx.coroutines.Job]
                     val cancelHandle = job?.invokeOnCompletion { cause ->
@@ -235,6 +244,8 @@ class PersistentVpsRunnerClient(
                                 failureReason = "Boş SSE akışı"
                                 return@withContext null
                             }
+                            // HTTP 200 açıldı: reconnect sonrası ilk canlı sinyal.
+                            notifyReconnectedOnce()
                             val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
                             var curId: String? = null
                             var curType: String = ""
@@ -274,7 +285,7 @@ class PersistentVpsRunnerClient(
                                     line.isEmpty() -> {
                                         flushBuffer()?.let { return@withContext it }
                                     }
-                                    line.startsWith(":") -> Unit
+                                    line.startsWith(":") -> notifyReconnectedOnce() // `: keepalive` canlı sinyal
                                     line.startsWith("id:") -> {
                                         curId = line.removePrefix("id:").trim()
                                     }
@@ -326,6 +337,9 @@ class PersistentVpsRunnerClient(
                     "VPS SSE bağlantısı $maxReconnectAttempts denemeden sonra kurulamadı: ${failureReason.orEmpty()}",
                 )
             }
+            // Uçak modu / 5G geçişinde bayat soketleri temizle: yeniden bağlanmadan önce havuzu boşalt.
+            streamHttp.connectionPool.evictAll()
+            reconnectedSignalPending = true
             onReconnect?.invoke(consecutiveDisconnects, lastEventId, failureReason ?: "bağlantı koptu")
             if (reconnectBackoffMs > 0L) delay(reconnectBackoffMs)
         }

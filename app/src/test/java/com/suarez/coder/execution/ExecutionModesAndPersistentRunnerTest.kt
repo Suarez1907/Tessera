@@ -356,4 +356,81 @@ class ExecutionModesAndPersistentRunnerTest {
         val cancelReq = server.takeRequest()
         assertEquals("cancel", JSONObject(cancelReq.body.readUtf8()).getString("action"))
     }
+
+    @Test
+    fun persistentVpsRunnerClient_onReconnected_firesOnceOnFirstLiveSignalAfterReconnect() = runBlocking {
+        // Attempt 1: evt-1 gelir, terminal olmadan kopar (erken EOF).
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+                .setBody("id: evt-1\nevent: progress\ndata: {\"message\":\"Plan hazir\"}\n\n"),
+        )
+        // Attempt 2: önce iki keepalive, sonra terminal event. onReconnected yalnızca İLK canlı sinyalde 1 kez.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    ": keepalive\n\n" +
+                        ": keepalive\n\n" +
+                        "id: evt-2\nevent: completed\ndata: {\"message\":\"PR hazir\",\"terminal\":true}\n\n",
+                ),
+        )
+
+        val client = PersistentVpsRunnerClient(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            token = "tok-keepalive",
+            http = OkHttpClient(),
+            maxReconnectAttempts = 3,
+            reconnectBackoffMs = 5L,
+        )
+
+        val reconnectedLogs = mutableListOf<String?>()
+        val terminal = client.streamEvents(
+            jobId = "job-sse-keepalive",
+            onEvent = { },
+            onReconnect = { _, _, _ -> },
+            onReconnected = { lastId -> reconnectedLogs += lastId },
+        )
+
+        assertNotNull(terminal)
+        assertEquals("evt-2", terminal!!.id)
+        // Her keepalive'da değil: reconnect sonrası ilk canlı sinyalde bir kez, son eventId ile.
+        assertEquals(listOf<String?>("evt-1"), reconnectedLogs)
+
+        server.takeRequest() // attempt 1
+        val sseReq2 = server.takeRequest()
+        assertEquals("evt-1", sseReq2.getHeader("Last-Event-ID"))
+    }
+
+    @Test
+    fun persistentVpsRunnerClient_onReconnected_neverFiresWithoutReconnect() = runBlocking {
+        // Tek bağlantıda keepalive + terminal: hiç reconnect yok -> onReconnected ASLA çağrılmaz.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    ": keepalive\n\n" +
+                        "id: evt-1\nevent: completed\ndata: {\"message\":\"bitti\",\"terminal\":true}\n\n",
+                ),
+        )
+        val client = PersistentVpsRunnerClient(
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            token = "tok-no-reconnect",
+            http = OkHttpClient(),
+            maxReconnectAttempts = 3,
+            reconnectBackoffMs = 5L,
+        )
+        var reconnectedCalls = 0
+        val terminal = client.streamEvents(
+            jobId = "job-sse-clean",
+            onEvent = { },
+            onReconnected = { reconnectedCalls++ },
+        )
+        assertNotNull(terminal)
+        assertEquals(0, reconnectedCalls)
+    }
 }
