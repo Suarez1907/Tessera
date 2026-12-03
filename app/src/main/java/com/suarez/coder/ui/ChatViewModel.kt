@@ -295,6 +295,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var evolutionVelocity by mutableStateOf(EvolutionVelocitySnapshot())
         private set
+    var wheelTelemetry by mutableStateOf(com.suarez.coder.wheel.WheelTelemetrySnapshot())
+        private set
     var preview by mutableStateOf<String?>(null)
         private set
     /** What the agent is waiting for and since when (for the live timer). */
@@ -462,6 +464,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         a.semanticRouter = com.suarez.coder.memory.MemoryRuntime.semanticRouter(getApplication())
         a.visionEmbedder = com.suarez.coder.memory.MemoryRuntime.visionEmbedder(getApplication())
         a.semanticMemoryHub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(getApplication())
+        val sharedEmb = com.suarez.coder.memory.MemoryRuntime.embeddingManager(getApplication())
+        a.wheelBus = com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = sharedEmb)
+        a.tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(embeddingManager = sharedEmb)
+        a.onWheelTelemetry = { snap ->
+            val sid = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (sid == currentSessionId) wheelTelemetry = snap
+            }
+        }
+        if (a === agent) wheelTelemetry = a.wheelTelemetrySnapshot()
         a.lessonsFor = { repo -> if (settings.evoEnabled && settings.evoMemory) evoStore.lessons(repo) else null }
         a.context.ruleStore = evoStore.scopedRules
         a.context.rulesEnabled = { settings.evoEnabled && settings.evoMemory }
@@ -960,6 +972,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val baseBranch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { "main" }
         val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
             ?.text.orEmpty()
+        a.wheelController.selectGear(
+            com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
+                estimatedFileCount = settings.contextFiles.size,
+                requestText = promptText,
+                orchestratorMode = com.suarez.coder.orchestrator.OrchestratorMode.of(settings.orchestratorMode),
+            ),
+        )
+        runCatching {
+            a.wheelBus.publishToHub(
+                node = com.suarez.coder.wheel.WheelNode.ROUTER,
+                kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.INTENT,
+                title = "VPS Persistent Niyet",
+                content = promptText.take(240),
+                files = settings.contextFiles,
+            )
+        }
+        a.notifyWheelTelemetry()
         val client = buildPersistentRunnerClient(targetUrl)
         val req = PersistentVpsRunnerClient.CreateJobRequest(
             repo = repo,

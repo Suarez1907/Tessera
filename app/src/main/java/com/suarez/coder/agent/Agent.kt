@@ -100,6 +100,58 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     val merkleAstCache = com.suarez.coder.cache.MerkleAstCache().also { c ->
         filesDir?.let { c.load(java.io.File(it, "merkle_ast_cache.json")) }
     }
+    /** 3-Vitesli Semantik Tekerlek Topolojisi (Ring + Merkez NPU Spoke + Geri-Akış + Kısa Devre). */
+    var wheelBus: com.suarez.coder.wheel.SemanticWheelBus = if (filesDir != null) {
+        val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
+        val embMgr = com.suarez.coder.memory.OnDeviceEmbeddingManager(
+            modelsDir = embDir,
+            runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
+        )
+        com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = embMgr)
+    } else {
+        com.suarez.coder.wheel.SemanticWheelBus()
+    }
+    /** L1/L2 Semantik Sanal Bellek Yönetim Birimi (`ToolRegistry.memoryMmu` ile paylaşılır). */
+    val memoryMmu: com.suarez.coder.wheel.NpuVirtualMemoryMmu
+        get() = tools.memoryMmu
+    /** 3-Vites + Tur Bazlı Dinamik `thinking_level` Denetleyicisi. */
+    val wheelController = com.suarez.coder.wheel.WheelGearAndThinkingController()
+    /** Canlı Tekerlek telemetrisi dinleyicisi (UI / ChatViewModel). */
+    var onWheelTelemetry: ((com.suarez.coder.wheel.WheelTelemetrySnapshot) -> Unit)? = null
+
+    @Volatile internal var wheelReadOnlyTurn: Boolean = true
+    @Volatile internal var wheelSingleFilePatchTurn: Boolean = false
+    @Volatile internal var wheelFirstCompileOrTestFail: Boolean = false
+    @Volatile internal var wheelBackpressureActive: Boolean = false
+    @Volatile internal var wheelRepeatedErrorCount: Int = 0
+    @Volatile internal var wheelArchitectRecoveryActive: Boolean = false
+
+    fun wheelTelemetrySnapshot(): com.suarez.coder.wheel.WheelTelemetrySnapshot {
+        val busStats = wheelBus.stats()
+        val mmuStats = tools.memoryMmu.stats()
+        val eff = wheelController.effortCounts()
+        return com.suarez.coder.wheel.WheelTelemetrySnapshot(
+            activeGear = wheelController.currentGear,
+            activeNode = busStats.activeNode,
+            l2PagedCount = mmuStats.totalPages,
+            l2SavedChars = mmuStats.totalSavedChars,
+            l2RecallHits = mmuStats.recallHits,
+            hubEntriesCount = busStats.hubEntriesCount,
+            hubRecallCount = busStats.hubRecallCount,
+            backpressureCount = busStats.backpressureCount,
+            shortCircuitBypassCount = busStats.shortCircuitBypassCount,
+            effortLowCount = eff.low,
+            effortMediumCount = eff.medium,
+            effortHighCount = eff.high,
+            effortXHighCount = eff.xHigh,
+            lastEffort = eff.lastEffort,
+        )
+    }
+
+    internal fun notifyWheelTelemetry() {
+        val snap = wheelTelemetrySnapshot()
+        runCatching { onWheelTelemetry?.invoke(snap) }
+    }
     /** Faz 7A — Refleks kataloğu sağlayıcısı (aktif refleksleri $0 LLM-öncesi çalıştırır). */
     var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
     /** Ana sohbet kullanıcısının mevcut görev özeti (PinnedGoalAnchor ve TestIntegrityGuard için). */
@@ -114,6 +166,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     private val steerQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
     init {
+        if (filesDir != null) {
+            val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
+            tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(
+                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
+                    modelsDir = embDir,
+                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
+                ),
+            )
+        }
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
         tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
     }
@@ -485,6 +546,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             "github_list_symbols", "github_find_impact", "read_symbol", "semantic_search", "lsp_query",
             "web_search", "web_fetch", "fetch_live_docs", "lookup_docs", "fetch_md",
             "find_references", "ci_errors", "load_skill", "discover_tools",
+            "read_memory_page", "search_memory_pages",
         )
         /** Roles whose output cap is learned (adaptive budget). */
         val ADAPTIVE_ROLES = setOf("agent", "editor", "escalation", "architect")
@@ -524,6 +586,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         cache.invalidate()
         context.invalidate()
         invalidateSnapshot()
+        wheelBus.clear()
+        tools.memoryMmu.clear()
+        wheelController.reset()
+        wheelReadOnlyTurn = true
+        wheelSingleFilePatchTurn = false
+        wheelFirstCompileOrTestFail = false
+        wheelBackpressureActive = false
+        wheelRepeatedErrorCount = 0
+        wheelArchitectRecoveryActive = false
+        notifyWheelTelemetry()
     }
 
     /** Forces the stable context to be rebuilt on the next request (pinned files or repo changed). */
@@ -1103,14 +1175,24 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val prefix = stable?.let { listOf(ChatMessage.User(it), ChatMessage.Assistant(STABLE_ACK)) } ?: emptyList()
         val full = prefix + messages
         val roleEffort = com.suarez.coder.llm.RoleBindingResolver.resolveByRoleString(settings, role, botProfile).effortOverride
-        val dynamicThinking = thinking ?: roleEffort ?: com.suarez.coder.cost.FrontierHarnessOptimizer.selectPerTurnEffort(
-            provider = ref.provider,
-            modelId = ref.model,
-            userConfiguredThinking = settings.thinkingLevel,
-            isEscalation = role == "escalation",
-            complexityScore = lastComplexity,
-            readOnlyStep = role in setOf("router", "decision", "summary", "review"),
+        val effortDecision = wheelController.resolveTurnEffort(
+            com.suarez.coder.wheel.WheelGearAndThinkingController.TurnEffortContext(
+                modelId = ref.model,
+                roleEffortOverride = roleEffort,
+                manualThinkingOverride = thinking,
+                isReadOnlyOrSearch = wheelReadOnlyTurn || role in setOf("router", "decision", "summary", "review", "critic"),
+                touchedFileCount = runCompletedFiles.size,
+                isSingleFilePatch = wheelSingleFilePatchTurn,
+                isFirstCompileOrTestFailure = wheelFirstCompileOrTestFail,
+                isVerifierBackpressure = wheelBackpressureActive,
+                repeatedErrorCount = wheelRepeatedErrorCount,
+                isArchitectRecovery = wheelArchitectRecoveryActive || role in setOf("architect_retry", "escalation"),
+            ),
+            recordTelemetry = true,
         )
+        val dynamicThinking = effortDecision.wireValue
+        val effectiveTemperature = if (effortDecision.allowTemperature) temperature else null
+        notifyWheelTelemetry()
         val chosenTtl = if (ref.provider == Provider.ANTHROPIC) {
             com.suarez.coder.cost.FrontierHarnessOptimizer.chooseAnthropicCacheTtl(
                 prefixTokens = ((system.length + (stable?.length ?: 0)) / 4).toLong(),
@@ -1146,7 +1228,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             minimalThinking = dynamicThinking == "minimal",
             serviceTier = tier,
             jsonMode = jsonMode,
-            temperature = temperature,
+            temperature = effectiveTemperature,
             watchdog = dog,
             priceSort = economic.supported && economic.priceSort,
             cacheTtl = chosenTtl,
@@ -1425,9 +1507,27 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runFailedDigests.clear()
         lastCachedDecision = null
         suppressClarificationForTurn = false
+        wheelController.resetRunEffortCounters()
+        wheelReadOnlyTurn = true
+        wheelSingleFilePatchTurn = false
+        wheelFirstCompileOrTestFail = false
+        wheelBackpressureActive = false
+        wheelRepeatedErrorCount = 0
+        wheelArchitectRecoveryActive = false
         val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
+        if (activeUserGoal.isNotBlank() && !isEvolutionSession) {
+            runCatching {
+                wheelBus.publishToHub(
+                    node = com.suarez.coder.wheel.WheelNode.ROUTER,
+                    kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.INTENT,
+                    title = "Kullanıcı Niyeti",
+                    content = activeUserGoal,
+                    files = settings.contextFiles,
+                )
+            }
+        }
         // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
         tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
@@ -1698,6 +1798,31 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 )
             }
             lastRoute = (route ?: if (settings.architectMode) Route.COMPLEX_ARCHITECT else Route.SIMPLE_EDIT).name
+            val estScopeFiles = (autoPaths + settings.contextFiles + cachedDecision?.targetFiles.orEmpty()).distinct()
+            val selectedGear = wheelController.selectGear(
+                com.suarez.coder.wheel.WheelGearAndThinkingController.GearSelectionInput(
+                    estimatedFileCount = estScopeFiles.size,
+                    complexityScore = lastComplexity,
+                    riskScore = assessedRisk.score,
+                    requestText = request?.text.orEmpty(),
+                    orchestratorMode = orchestratorMode(),
+                ),
+            )
+            val nextWheelNode = if (selectedGear == com.suarez.coder.wheel.WheelGear.GEAR_1_FAST) {
+                com.suarez.coder.wheel.WheelNode.WORKER
+            } else {
+                com.suarez.coder.wheel.WheelNode.PLANNER
+            }
+            wheelBus.sendRingHandoff(
+                com.suarez.coder.wheel.SemanticWheelBus.WheelHandoffPacket(
+                    fromNode = com.suarez.coder.wheel.WheelNode.ROUTER,
+                    toNode = nextWheelNode,
+                    taskSummary = activeUserGoal.ifBlank { "Görev yönlendirmesi" },
+                    changedFiles = estScopeFiles,
+                    gear = selectedGear,
+                ),
+            )
+            notifyWheelTelemetry()
             lastCtx = null; lastProp = null
             val ctx = if (modelPicker != null && settings.contextualRouting) routeContext(maxOf(autoPaths.size, settings.contextFiles.size)) else null
             val intent = request?.text.orEmpty()
@@ -2178,6 +2303,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             (if (recs.any { estimated(it.model) }) "\n* Tahmini fiyat: bu model fiyat tablosunda yok; Ayarlar > Fiyat düzeltmeleri'nden girin." else "")
         val durPart = durLabel?.let { " · Süre $it" } ?: ""
         val hitText = hit?.let { " · KV %${(it * 100).roundToInt()}" } ?: ""
+        val wt = wheelTelemetrySnapshot()
+        val wheelHeadPart = " · ${wt.activeGear.shortLabel}" +
+            (if (wt.l2PagedCount > 0) " · L2 Sayfa: ${wt.l2PagedCount}" else "")
+        val wheelDetailBlock = "\nTekerlek: ${wt.activeGear.badgeLabel} · L2 Sayfa: ${wt.l2PagedCount} (~${Pricing.formatTokens(wt.l2SavedTokensEstimate.toLong())} token tasarrufu)" +
+            " · Efor: ${wt.effortSummaryLabel} · Hub: ${wt.hubEntriesCount} kayıt/${wt.hubRecallCount} hatırlama" +
+            (if (wt.backpressureCount > 0) " · Geri-Akış: ${wt.backpressureCount}" else "") +
+            (if (wt.shortCircuitBypassCount > 0) " · Kısa Devre: ${wt.shortCircuitBypassCount}" else "")
         val counters = HashMap<String, Int>()
         val steps = recs.filter { it.role in setOf("architect", "agent", "editor", "escalation", "planner", "reviewer") }.joinToString("\n") { r ->
             val n = counters.merge(r.role, 1, Int::plus)
@@ -2187,8 +2319,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 "${Pricing.formatTokens(u.output)} çıkış + ${Pricing.formatTokens(u.thoughts)} düşünme · ${Pricing.formatUsd(costOf(r))}" +
                 if (r.label == "flex") " (Flex)" else ""
         }
-        val detailWithSteps = if (steps.isBlank()) detail else "Adım adım:\n$steps\n\n$detail"
-        return ChatMessage.Notice("💰 " + parts.joinToString(" · ") + " · Toplam ${money(total)}$durPart$hitText", detailWithSteps)
+        val detailWithWheel = detail + wheelDetailBlock
+        val detailWithSteps = if (steps.isBlank()) detailWithWheel else "Adım adım:\n$steps\n\n$detailWithWheel"
+        return ChatMessage.Notice("💰 " + parts.joinToString(" · ") + " · Toplam ${money(total)}$durPart$hitText$wheelHeadPart", detailWithSteps)
     }
 
     /** Folds compacted old turns into a short summary once they get large (only right after a checkpoint). */
@@ -2278,6 +2411,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         fun raiseThinking(why: String) {
             if (think != thinking) { think = thinking; history += ChatMessage.Notice("Düşünme seviyesi $thinking'e yükseltildi ($why)") }
         }
+        var lastTurnWasReadOnlyOnly = true
         // Şeffaflık: salt okunur fazda başlayan görev zaman çizelgesine tek satırla kaydedilir.
         if (ro) {
             history += ChatMessage.Notice(ReadOnlyMismatchRecovery.phaseLine())
@@ -2291,6 +2425,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     val arch = architectRef()
                     cur = arch
                     think = architectThinking()
+                    wheelArchitectRecoveryActive = true
+                    notifyWheelTelemetry()
                     history += ChatMessage.Notice(
                         "🛡️ Watchdog Seviye 2 (3 dk ilerlemesiz): Kilitli Mimara (${arch.model}) cerrahi kurtarma devri",
                         wv.reason,
@@ -2333,10 +2469,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     hardCapReached = curChars >= tail * 2,
                 )
                 if (econ.shouldPrune) {
+                    val mmuEvict = tools.memoryMmu.evictEligibleToL2Async(
+                        history = history,
+                        keepRecentTurns = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_L1_RECENT_TURNS,
+                        minChars = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_EVICT_MIN_CHARS,
+                        upToExclusive = idx,
+                    )
                     history.add(idx, ChatMessage.CompactMark)
                     snapshots.clear()
-                    history += ChatMessage.Notice("🗜 Geçmiş toplu sıkıştırıldı (${econ.reason}); önbellek bu adımda bir kez yenilenecek.")
+                    val mmuNote = if (mmuEvict.pagedCount > 0) " · L2 Sayfa +${mmuEvict.pagedCount} (~${mmuEvict.savedTokensEstimate} token)" else ""
+                    history += ChatMessage.Notice("🗜 Geçmiş toplu sıkıştırıldı (${econ.reason})$mmuNote; önbellek bu adımda bir kez yenilenecek.")
                     maybeSummarize(history, ui)
+                    notifyWheelTelemetry()
                     ui.update()
                 }
             }
@@ -2367,6 +2511,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 } else compressedRaw
             } else compressedRaw
             val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
+            wheelReadOnlyTurn = ro || (runCompletedFiles.isEmpty() && lastTurnWasReadOnlyOnly && consecutiveFailures == 0 && !wheelBackpressureActive && !wheelFirstCompileOrTestFail)
+            wheelSingleFilePatchTurn = !wheelReadOnlyTurn && runCompletedFiles.size <= 1
+            wheelRepeatedErrorCount = consecutiveFailures
             val reply = try {
                 callModel(history, compressed, cur, role, system, stepSpecs, ui, maxOut = maxOut, thinking = think, stable = stable)
             } catch (e: com.suarez.coder.llm.WatchdogCut) {
@@ -2427,6 +2574,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 if (results.all { it.first.isError }) {
                     activeWatchdog?.recordFailure(results.firstOrNull()?.first?.content.orEmpty())
                 }
+                lastTurnWasReadOnlyOnly = true
+                wheelRepeatedErrorCount = consecutiveFailures
+                notifyWheelTelemetry()
                 ui.update()
                 continue
             } else if (calls.size > 1 && maxReads == null) {
@@ -2446,8 +2596,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     startIdx = leadReads
                 }
             }
+            var stepHadNonRead = false
             for (i in startIdx until calls.size) {
                 val call = calls[i]
+                if (call.name !in PARALLEL_SAFE && call.name != "update" && call.name != "update_todos") {
+                    stepHadNonRead = true
+                }
                 ui.step(step, call.name)
                 if (call.name == stopTool) { stopCall = call; continue }
                 val readCount = if (call.name == "github_read_files") call.args.optJSONArray("paths")?.length() ?: 1 else 1
@@ -2464,7 +2618,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     result = r2
                     if (ci.lastFailed) {
                         raiseThinking("kırmızı CI")
+                        wheelFirstCompileOrTestFail = true
                         activeWatchdog?.recordFailure(result.content.take(200))
+                        runCatching {
+                            wheelBus.publishToHub(
+                                node = com.suarez.coder.wheel.WheelNode.VERIFIER,
+                                kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.ERROR,
+                                title = "Kırmızı CI",
+                                content = result.content.takeLast(1_200),
+                                files = runCompletedFiles.toList(),
+                            )
+                        }
+                        notifyWheelTelemetry()
                         val key = "${tools.activeRepo()}@${context.ref ?: settings.defaultBranch}"
                         lastCheckpointByBranch[key]?.let { cpId ->
                             val rb = speculativeStack?.checkAndRollback(cpId, errorsAfter = 1)
@@ -2475,6 +2640,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     } else {
                         loopPassingTests++
                         runCompletedSteps += "CI geçti"
+                        wheelFirstCompileOrTestFail = false
+                        wheelBackpressureActive = false
+                        notifyWheelTelemetry()
                         activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "CI geçti (${call.args.optString("ref").ifBlank { "HEAD" }})")
                     }
                     if (next == null) {
@@ -2487,6 +2655,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 } else if (!result.isError && call.name in setOf("patch_file", "github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
                     runCompletedSteps += "${call.name} uygulandı"
                     val editedPath = call.args.optString("path").ifBlank { call.name }
+                    wheelBackpressureActive = false
+                    wheelFirstCompileOrTestFail = false
+                    runCatching {
+                        wheelBus.publishToHub(
+                            node = com.suarez.coder.wheel.WheelNode.WORKER,
+                            kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.PATCH,
+                            title = "${call.name}: $editedPath",
+                            content = result.content.take(800),
+                            files = if (editedPath != call.name) listOf(editedPath) else runCompletedFiles.toList(),
+                        )
+                    }
+                    notifyWheelTelemetry()
                     activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, editedPath)
                 } else if (!result.isError && call.name in setOf("github_create_branch", "github_create_pull_request", "submit_plan", "github_run_workflow")) {
                     val stageTag = "${call.name}:${call.args.optString("branch").ifBlank { call.args.optString("title") }}"
@@ -2515,6 +2695,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     activeWatchdog?.recordFailure(result.content.take(200))
                     val digest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(result.content)
                     if (digest.isNotBlank()) runFailedDigests += digest
+                    if (consecutiveFailures == 1) wheelFirstCompileOrTestFail = true
+                    wheelRepeatedErrorCount = consecutiveFailures
+                    runCatching {
+                        wheelBus.publishToHub(
+                            node = com.suarez.coder.wheel.WheelNode.WORKER,
+                            kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.ERROR,
+                            title = "Araç Hatası: ${call.name}",
+                            content = digest.ifBlank { result.content.take(500) },
+                        )
+                    }
+                    notifyWheelTelemetry()
+                } else {
+                    wheelRepeatedErrorCount = consecutiveFailures
                 }
                 val breakerDecision = runwayBreaker.observeTurn(
                     newPassingTests = loopPassingTests,
@@ -2582,6 +2775,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 }
             }
             if (stopCall != null) return stopCall
+            lastTurnWasReadOnlyOnly = !stepHadNonRead
         }
         history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.")
         return null

@@ -923,7 +923,34 @@ private fun AutonomousNeuralFlowCard(
                     }
                 }
             }
+            val wt = vm.wheelTelemetry
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WheelTelemetryPill(wt.activeGear.shortLabel)
+                WheelTelemetryPill("L2 Sayfa: ${wt.l2PagedCount}")
+                WheelTelemetryPill("LOW:${wt.effortLowCount} MED:${wt.effortMediumCount} HIGH:${wt.highCombinedCount}")
+            }
         }
+    }
+}
+
+@Composable
+private fun WheelTelemetryPill(text: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White.copy(alpha = 0.12f),
+        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.24f)),
+    ) {
+        Text(
+            text = text,
+            style = Mono.micro,
+            color = Color.White.copy(alpha = 0.92f),
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
     }
 }
 
@@ -1001,6 +1028,14 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
                         "%$cacheHitPct · ${Pricing.formatUsd(sessionCost)}",
                         style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
                         color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val wt = vm.wheelTelemetry
+                    Text(
+                        "${wt.activeGear.shortLabel} · L2 Sayfa: ${wt.l2PagedCount} · L${wt.effortLowCount}/M${wt.effortMediumCount}/H${wt.highCombinedCount}",
+                        style = Mono.micro,
+                        color = coder.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1645,9 +1680,9 @@ private fun ControlSheet(vm: ChatViewModel, onOpenContext: () -> Unit) {
         )
 
         Text("Düşünme", style = MaterialTheme.typography.labelLarge, color = coder.muted)
-        val levels = listOf("low", "medium", "high")
+        val levels = listOf("auto" to "Oto", "low" to "low", "medium" to "medium", "high" to "high")
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            levels.forEachIndexed { i, lv ->
+            levels.forEachIndexed { i, (lv, label) ->
                 SegmentedButton(
                     selected = s.thinkingLevel == lv,
                     onClick = { vm.setThinking(lv) },
@@ -1659,7 +1694,7 @@ private fun ControlSheet(vm: ChatViewModel, onOpenContext: () -> Unit) {
                         activeBorderColor = Color.Transparent,
                         inactiveBorderColor = Color.Transparent,
                     ),
-                ) { Text(lv) }
+                ) { Text(label) }
             }
         }
 

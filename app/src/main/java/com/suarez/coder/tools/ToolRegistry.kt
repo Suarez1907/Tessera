@@ -93,6 +93,9 @@ class ToolRegistry(private val settings: Settings) {
     /** Deterministic read-before-write gate: a file never read this run cannot be written. */
     val readGate = com.suarez.coder.agent.ReadBeforeWriteGate()
 
+    /** L1/L2 Semantik Sanal Bellek yöneticisi (`read_memory_page` / `search_memory_pages`). */
+    var memoryMmu: com.suarez.coder.wheel.NpuVirtualMemoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu()
+
     /**
      * May append `.coder/NOTES.md` to a commit the caller is already making.
      * Null, or a function that returns [files] unchanged, means no extra file and no extra commit.
@@ -336,6 +339,25 @@ class ToolRegistry(private val settings: Settings) {
             required = listOf("previous_step", "plan", "next_step"),
         ),
     )
+    private val readMemoryPageSpec = ToolSpec(
+        "read_memory_page",
+        "L2 NPU sanal bellek sayfa havuzundaki bir araç çıktısını (SAYFA #N) kayıpsız tam metin geri getirir.",
+        obj(
+            "page_id" to int("Geri getirilecek L2 sayfa numarası (SAYFA #N)"),
+            "start_line" to int("İlk satır (isteğe bağlı, 1 tabanlı)"),
+            "end_line" to int("Son satır (isteğe bağlı, dahil)"),
+            required = listOf("page_id"),
+        ),
+    )
+    private val searchMemoryPagesSpec = ToolSpec(
+        "search_memory_pages",
+        "L2 NPU sanal bellek sayfalarında (768-dim vektör + BM25) anlamsal arama yapar ve ilgili SAYFA #N işaretçilerini döndürür.",
+        obj(
+            "query" to str("Aranacak konu veya sembol"),
+            "top_k" to int("En fazla sayfa sayısı (varsayılan 3)"),
+            required = listOf("query"),
+        ),
+    )
     private val browserActionSpec = ToolSpec("browser_action",
         "VPS üzerindeki canlı Chromium tarayıcısını kontrol eder (sayfa açma, DOM öğelerini okuma, tıklama, form doldurma, JS eval ve ekran görüntüsü).",
         obj("action" to JSONObject().put("type", "string").put("enum", JSONArray(listOf("open", "click", "type", "eval", "screenshot", "close"))).put("description", "Tarayıcı eylemi"),
@@ -460,11 +482,11 @@ class ToolRegistry(private val settings: Settings) {
 
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, patchFile, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec, discoverTools, stateUpdateSpec, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools, stateUpdateSpec, readMemoryPageSpec, searchMemoryPagesSpec, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
-        githubApi, submitPlan, loadSkill, discoverTools, stateUpdateSpec) + extraSpecs(false)
+        githubApi, submitPlan, loadSkill, discoverTools, stateUpdateSpec, readMemoryPageSpec, searchMemoryPagesSpec) + extraSpecs(false)
 
     /** Optional tools, in a fixed order so the tool list (part of the cached prefix) only changes with the settings. */
     private fun extraSpecs(writer: Boolean): List<ToolSpec> = buildList {
@@ -573,8 +595,8 @@ class ToolRegistry(private val settings: Settings) {
         private val READ_TOOLS = setOf("web_search", "web_fetch", "github_list_repos", "github_get_tree", "github_read_file",
             "github_read_files", "github_search_code", "ci_errors", "github_releases", "github_api", "submit_plan", "load_skill",
             "lookup_docs", "fetch_live_docs", "fetch_md", "research_load_skill", "research_save_report",
-            "store_compliance_audit", "semantic_search", "update_todos", "update", "find_references",
-            "read_symbol", "github_find_impact", "github_list_symbols", "discover_tools", "lsp_query", "parallel_subagents")
+            "store_compliance_audit", "semantic_search", "update_todos", "update", "read_memory_page", "search_memory_pages",
+            "find_references", "read_symbol", "github_find_impact", "github_list_symbols", "discover_tools", "lsp_query", "parallel_subagents")
 
         /**
          * Access rule. Full access: everything. readOnly: read tools and GET requests only. readOnly + allowOps (architect):
@@ -840,6 +862,11 @@ class ToolRegistry(private val settings: Settings) {
                 plan = req("plan"),
                 nextStep = req("next_step"),
             )
+            "read_memory_page" -> {
+                val pageId = i("page_id") ?: throw ToolException("'page_id' parametresi gerekli")
+                memoryMmu.readMemoryPage(pageId, i("start_line"), i("end_line"))
+            }
+            "search_memory_pages" -> memoryMmu.searchMemoryPagesFormatted(req("query"), (i("top_k") ?: 3).coerceIn(1, 10))
             "semantic_search" -> vpsFirstSearchCode(repo(), req("query"))
                 ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),

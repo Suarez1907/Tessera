@@ -57,13 +57,16 @@ object OpenRouterCatalog {
         }
     }.getOrDefault(emptyMap())
 
-    /** Maps the app's thinking levels to OpenRouter's reasoning.effort (minimal → low). */
+    /** Maps the app's thinking levels to OpenRouter's reasoning.effort (minimal → low, xhigh → high). */
     fun effortFor(level: String?, minimal: Boolean): String? = when {
         minimal -> "low"
         level.isNullOrBlank() -> null
-        level == "minimal" -> "low"
-        level in setOf("low", "medium", "high") -> level
-        else -> null
+        else -> when (level.trim().lowercase()) {
+            "minimal" -> "low"
+            "xhigh" -> "high"
+            "low", "medium", "high" -> level.trim().lowercase()
+            else -> null
+        }
     }
 
     /** Anthropic and MiniMax M2+ on OpenRouter cache only with explicit breakpoints; others cache automatically. */
