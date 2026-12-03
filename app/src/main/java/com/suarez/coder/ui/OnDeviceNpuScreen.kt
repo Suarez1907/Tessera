@@ -64,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1086,6 +1087,7 @@ fun ExecutionModeSelectorCard(
                             if (effectiveMode != selectedMode) " (Seçili: ${selectedMode.badgeLabel} → düşüldü)" else "",
                         style = Mono.tiny,
                         color = coder.muted,
+                        modifier = Modifier.testTag("exec_mode_active_label"),
                     )
                 }
             }
@@ -1108,7 +1110,7 @@ fun ExecutionModeSelectorCard(
                             width = if (isSelected) 1.dp else 0.6.dp,
                             color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else coder.border,
                         ),
-                        modifier = Modifier.weight(1f).pressScale(hapticOnPress = false),
+                        modifier = Modifier.weight(1f).pressScale(hapticOnPress = false).testTag("exec_mode_option_${mode.name}"),
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp),

@@ -119,6 +119,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1427,7 +1428,7 @@ private fun InputRow(
         OutlinedTextField(
             value = text,
             onValueChange = onChange,
-            modifier = Modifier.weight(1f).heightIn(max = 150.dp),
+            modifier = Modifier.weight(1f).heightIn(max = 150.dp).testTag("chat_input_field"),
             placeholder = {
                 Text(
                     "Ne yapmamı istersin?",
@@ -1476,7 +1477,7 @@ private fun InputRow(
                     containerColor = coder.warn.copy(alpha = 0.22f),
                     contentColor = coder.warn,
                 ),
-                modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
+                modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false).testTag("chat_stop_button"),
             ) {
                 Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(19.dp))
             }
@@ -1486,7 +1487,7 @@ private fun InputRow(
                 enabled = text.isNotBlank() || hasAttachments,
                 shape = CircleShape,
                 colors = actionColors,
-                modifier = Modifier.size(36.dp).pressScale(enabled = text.isNotBlank() || hasAttachments, hapticOnPress = false),
+                modifier = Modifier.size(36.dp).pressScale(enabled = text.isNotBlank() || hasAttachments, hapticOnPress = false).testTag("chat_send_button"),
             ) {
                 Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(19.dp))
             }
@@ -1975,7 +1976,7 @@ private fun UserBubble(text: String, images: List<String> = emptyList(), onRewin
 
 @Composable
 private fun RunningRow(vm: ChatViewModel) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp).testTag("chat_running_row")) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = coder.architect)
         Spacer(Modifier.width(8.dp))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -2023,7 +2024,7 @@ private fun RunErrorBanner(error: String, onRetry: () -> Unit, onDismiss: () -> 
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = coder.warn.copy(alpha = 0.10f),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("chat_run_error_banner"),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

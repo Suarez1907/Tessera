@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -252,6 +253,7 @@ fun SettingsScreen(
                                 .fillMaxSize()
                                 .imePadding()
                                 .verticalScroll(vScroll)
+                                .testTag("settings_scroll_column")
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -593,7 +595,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
         key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.GEMINI }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.GEMINI },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.GEMINI.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Gemini modelleri alınıyor…"
@@ -615,7 +620,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         key(modelVersion) { TextSetting("Model", s.deepseekModel, mono = true) { s.deepseekModel = it.ifBlank { "deepseek-chat" }; vm.refreshSettings() } }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.DEEPSEEK }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.DEEPSEEK },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.DEEPSEEK.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "DeepSeek modelleri alınıyor…"
@@ -641,7 +649,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.OPENROUTER }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.OPENROUTER },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.OPENROUTER.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "OpenRouter modelleri alınıyor…"
@@ -666,7 +677,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         }
         TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.ANTHROPIC }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.ANTHROPIC },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.ANTHROPIC.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Claude modelleri alınıyor…"
@@ -691,7 +705,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         }
         TextSetting("API adresi", s.qwenBaseUrl, mono = true) { s.qwenBaseUrl = it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.QWEN }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.QWEN },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.QWEN.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Qwen modelleri alınıyor…"
@@ -733,7 +750,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.nvidiaNimBaseUrl = it.ifBlank { NvidiaNimProvider.DEFAULT_BASE_URL }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.NVIDIA_NIM }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.NVIDIA_NIM },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.NVIDIA_NIM.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "NVIDIA NIM modelleri alınıyor…"
@@ -776,7 +796,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.AWS_BEDROCK }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.AWS_BEDROCK },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.AWS_BEDROCK.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "AWS Bedrock modelleri alınıyor…"
@@ -809,7 +832,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.azureAiBaseUrl = it.ifBlank { RoleBindingResolver.AZURE_AI_DEFAULT_URL }; vm.refreshSettings()
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { pickerProvider = Provider.AZURE_AI }) { Text("Model seç") }
+            OutlinedButton(
+                onClick = { pickerProvider = Provider.AZURE_AI },
+                modifier = Modifier.testTag("provider_model_picker_${Provider.AZURE_AI.name}"),
+            ) { Text("Model seç") }
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Azure AI modelleri alınıyor…"
@@ -1003,7 +1029,8 @@ private fun ModelPickerBottomSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 400.dp),
+                    .heightIn(min = 120.dp, max = 400.dp)
+                    .testTag("model_picker_list_${provider.name}"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val customId = query.trim()
@@ -1067,6 +1094,7 @@ private fun ModelPickerBottomSheet(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("model_option_${provider.name}_$candidate")
                                 .clickable { onSelect(candidate) },
                         ) {
                             Row(
@@ -1132,7 +1160,7 @@ private fun RoleRoutingPage(
     val allExpanded = expandedRoleNames.size >= AgentRole.entries.size
 
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.testTag("role_routing_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomDockSpace),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1272,6 +1300,7 @@ private fun RoleBindingAccordionCard(
         Row(
             Modifier
                 .fillMaxWidth()
+                .testTag("role_header_${role.name}")
                 .clickable(onClick = onToggleExpand),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1298,7 +1327,9 @@ private fun RoleBindingAccordionCard(
                             if (locked) "Kilitli" else "Esnek",
                             style = Mono.micro,
                             color = if (locked) tone.fg else coder.muted,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("role_lock_badge_${role.name}"),
                         )
                     }
                 }
@@ -1397,7 +1428,10 @@ private fun RoleBindingAccordionCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(onClick = { showModelPicker = true }) {
+                    OutlinedButton(
+                        onClick = { showModelPicker = true },
+                        modifier = Modifier.testTag("role_model_picker_${role.name}"),
+                    ) {
                         Text("Katalogdan Model Seç (${availableModels.size})")
                     }
                     if (hasExplicit) {

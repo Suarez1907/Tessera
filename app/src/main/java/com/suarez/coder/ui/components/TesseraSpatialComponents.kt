@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -529,7 +530,7 @@ fun TesseraLiveStatusPill(
                         style = Mono.micro.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = if (isDark) SapphirePalette.TextPrimary else accent,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp).testTag("live_status_exec_mode_badge"),
                     )
                 }
                 Text(
@@ -538,6 +539,7 @@ fun TesseraLiveStatusPill(
                     color = if (isDark) SapphirePalette.TextPrimary else accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("live_status_state_text"),
                 )
             }
         }
