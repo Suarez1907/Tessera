@@ -3,6 +3,7 @@ package com.suarez.coder.memory
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import com.suarez.coder.llm.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -665,9 +666,9 @@ class OnDeviceEmbeddingManager(
                 return@withContext false
             }
 
+            lastErrorDiagnostics = ""
             resetEngineSessionsSafely()
             activeAccel = Accelerator.NONE
-            lastErrorDiagnostics = ""
             unifiedTransientState = null
             notifySignatureChanged()
             refreshState()
@@ -684,7 +685,11 @@ class OnDeviceEmbeddingManager(
             engine.resetSessions()
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            val detail = OnnxEmbeddingEngine.formatThrowable(err)
+            activeAccel = Accelerator.NONE
+            lastErrorDiagnostics = "ONNX oturum sıfırlama uyarısı: $detail"
+            runCatching { Log.w(TAG, "ONNX oturumları sıfırlanamadı: $detail", err) }
         }
     }
 
@@ -1047,9 +1052,9 @@ class OnDeviceEmbeddingManager(
         unifiedActiveCall = null
 
         if (result.isSuccess) {
+            lastErrorDiagnostics = ""
             resetEngineSessionsSafely()
             activeAccel = Accelerator.NONE
-            lastErrorDiagnostics = ""
             unifiedTransientState = null
             notifySignatureChanged()
             refreshState()
@@ -1502,6 +1507,7 @@ class OnDeviceEmbeddingManager(
     }
 
     companion object {
+        private const val TAG = "OnDeviceEmbeddingManager"
         const val MATRYOSHKA_DIMS = 256
         const val NATIVE_DIMS = 768
         const val DEFAULT_TARGET_DIMS = NATIVE_DIMS
