@@ -71,12 +71,29 @@ open class ContractDagRunner(
             com.suarez.coder.data.AgentRole.ARCHITECT,
         ).ref.key
         val mergeArbitrator = com.suarez.coder.mesh.ParallelMergeArbitrator()
-        val orch = ContractDagOrchestrator(architectId, settings.orchMaxParallel.coerceIn(1, 3)).also {
+        val nodes = start.tasks.map { t -> DagNode(t.id, t.dependsOn, t.ownedFiles, t.acceptance, t.title, t.description) }
+        val pendingTasks = start.tasks.filter { it.status != TaskStatus.DONE && it.status != TaskStatus.SKIPPED }
+        val ringPlan = agent.wheelController.planConcentricExecution(
+            subtaskFileGroups = pendingTasks.map { it.ownedFiles },
+            requestedMaxParallel = settings.orchMaxParallel.coerceIn(1, 3),
+        )
+        val effectiveConcurrency = if (ringPlan.useParallelOuterRing) ringPlan.parallelWorkerLanes else 1
+        val orch = ContractDagOrchestrator(architectId, effectiveConcurrency).also {
             it.cacheTracker = agent.cacheTtl
             it.cacheProvider = agent.cacheProviderKey()
         }
-        val nodes = start.tasks.map { t -> DagNode(t.id, t.dependsOn, t.ownedFiles, t.acceptance, t.title, t.description) }
         val contract = orch.lock(nodes)
+        agent.memoryMmu.ledger.registerContractsFromSignatures(contract.signatures + contract.models)
+        if (ringPlan.useParallelOuterRing && !contract.conflict) {
+            runCatching {
+                agent.wheelBus.broadcastContextSnapshot(
+                    staticAgentPrefix = agent.staticWheelPromptPrefix(),
+                    mmu = agent.memoryMmu,
+                    query = start.request,
+                )
+            }
+        }
+        agent.notifyWheelTelemetry()
         if (contract.conflict || contract.architectModelId != architectId) {
             history += ChatMessage.Notice("Kontratlı DAG sıralı moda düştü (dosya çakışması veya döngü). Mimar değişmedi: $architectId")
             ui.update()
@@ -121,6 +138,7 @@ open class ContractDagRunner(
                         mergeArbitrator = mergeArbitrator,
                         recoveryLedger = recoveryLedger,
                         fatalStop = fatalStop,
+                        isParallelOuterWorker = ringPlan.useParallelOuterRing,
                     )
                 } finally {
                     val elapsed = (System.currentTimeMillis() - nodeT0).coerceAtLeast(1L)
@@ -310,6 +328,7 @@ open class ContractDagRunner(
         mergeArbitrator: com.suarez.coder.mesh.ParallelMergeArbitrator,
         recoveryLedger: AutoRecoveryLedger,
         fatalStop: AtomicReference<DagFatalStop?>,
+        isParallelOuterWorker: Boolean = false,
     ): NodeResult {
         if (locked.architectModelId != architectId) return NodeResult.Fail("mimar değişti", conflict = true)
         val task = plan.task(node.id) ?: return NodeResult.Fail("görev yok")
@@ -330,7 +349,8 @@ open class ContractDagRunner(
         if (wtId != null) {
             runCatching { agent.tools.hotBackend().createWorktree(plan.repo, plan.base ?: plan.branch, wtId) }
         }
-        try {
+        return agent.memoryMmu.ledger.withFileLocks("dag-${node.id}", task.ownedFiles) {
+            try {
             var attempt = 0
             var architectRecoveryGranted = false
             var watchdogArchitectGuidance: String? = null
@@ -340,7 +360,7 @@ open class ContractDagRunner(
                 architectRecoveryGranted = false
                 when (val preVerdict = watchdog.evaluate()) {
                     is ExecutionWatchdog.Verdict.HardStopStagnation -> {
-                        return hardStopWatchdog(node.id, preVerdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
+                        return@withFileLocks hardStopWatchdog(node.id, preVerdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
                     }
                     is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
                         val archLocal = ArrayList<ChatMessage>()
@@ -381,7 +401,7 @@ open class ContractDagRunner(
                     val decision = AutoRecoveryPolicy.classifyDecision(lastError)
                     if (decision.hardStop) {
                         recoveryLedger.record(node.id, attempt, decision)
-                        return hardStopRedLine(node.id, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop)
+                        return@withFileLocks hardStopRedLine(node.id, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop)
                     }
                     handoffs += decision.guidance
                 }
@@ -403,20 +423,22 @@ open class ContractDagRunner(
                 }
                 val edited = try {
                     runWorkWithWatchdog(watchdog) {
-                        work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
+                        withContext(WheelWorkDispatchContext(isParallelOuterWorker = isParallelOuterWorker)) {
+                            work(local, ui, plan, task, handoffs, originals, state, StringBuilder())
+                        }
                     }
                 } catch (e: CancellationException) {
                     val stagnate = unwrapCause<WatchdogStagnationCancelException>(e)
                     if (stagnate != null) {
                         nodeMsgs.addAll(local)
                         recordLocalCost(node.id, local, nodeCosts)
-                        return hardStopWatchdog(node.id, stagnate.verdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
+                        return@withFileLocks hardStopWatchdog(node.id, stagnate.verdict.rootCause3Lines, nodeMsgs, ui, fatalStop)
                     }
                     val stagnateEx = unwrapCause<WatchdogStagnationException>(e)
                     if (stagnateEx != null) {
                         nodeMsgs.addAll(local)
                         recordLocalCost(node.id, local, nodeCosts)
-                        return hardStopWatchdog(node.id, stagnateEx.summary3Lines, nodeMsgs, ui, fatalStop)
+                        return@withFileLocks hardStopWatchdog(node.id, stagnateEx.summary3Lines, nodeMsgs, ui, fatalStop)
                     }
                     val handoffCancel = unwrapCause<WatchdogHandoffCancelException>(e)
                     if (handoffCancel != null) {
@@ -445,13 +467,13 @@ open class ContractDagRunner(
                 } catch (e: WatchdogStagnationException) {
                     nodeMsgs.addAll(local)
                     recordLocalCost(node.id, local, nodeCosts)
-                    return hardStopWatchdog(node.id, e.summary3Lines, nodeMsgs, ui, fatalStop)
+                    return@withFileLocks hardStopWatchdog(node.id, e.summary3Lines, nodeMsgs, ui, fatalStop)
                 } catch (e: Exception) {
                     val msg = e.message ?: "alt görev hatası"
                     failedHypotheses += msg.take(120)
                     nodeMsgs.addAll(local)
                     recordLocalCost(node.id, local, nodeCosts)
-                    if (msg.contains("çakış", true)) return NodeResult.Fail(msg, conflict = true)
+                    if (msg.contains("çakış", true)) return@withFileLocks NodeResult.Fail(msg, conflict = true)
                     lastError = msg
                     when (
                         val step = handleAttemptFailure(
@@ -469,7 +491,7 @@ open class ContractDagRunner(
                             fatalStop = fatalStop,
                         )
                     ) {
-                        is FailureStep.Fatal -> return step.fail
+                        is FailureStep.Fatal -> return@withFileLocks step.fail
                         is FailureStep.ArchitectRetry -> {
                             watchdogArchitectGuidance = step.guidance
                             architectRecoveryGranted = true
@@ -481,7 +503,7 @@ open class ContractDagRunner(
                                 attempt++
                                 continue
                             }
-                            return NodeResult.Fail(msg.take(300))
+                            return@withFileLocks NodeResult.Fail(msg.take(300))
                         }
                     }
                 }
@@ -506,7 +528,7 @@ open class ContractDagRunner(
                             fatalStop = fatalStop,
                         )
                     ) {
-                        is FailureStep.Fatal -> return step.fail
+                        is FailureStep.Fatal -> return@withFileLocks step.fail
                         is FailureStep.ArchitectRetry -> {
                             watchdogArchitectGuidance = step.guidance
                             architectRecoveryGranted = true
@@ -518,7 +540,7 @@ open class ContractDagRunner(
                                 attempt++
                                 continue
                             }
-                            return NodeResult.Fail(lastError.take(300))
+                            return@withFileLocks NodeResult.Fail(lastError.take(300))
                         }
                     }
                 }
@@ -548,12 +570,18 @@ open class ContractDagRunner(
                             )
                         }.getOrNull()
                     } else null
+                    if (diag != null) {
+                        agent.memoryMmu.ledger.recordGradleOutcome(
+                            exitCode = if (diag.ok || diag.summary.isBlank()) 0 else 1,
+                            rawOutput = diag.summary,
+                        )
+                    }
                     if (diag == null || diag.ok || diag.summary.isBlank()) {
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "DAG ${node.id} doğrulandı")
                         if (agent.activeWatchdog !== watchdog) {
                             agent.activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "DAG ${node.id} doğrulandı")
                         }
-                        return NodeResult.Ok(edits)
+                        return@withFileLocks NodeResult.Ok(edits)
                     }
                     lastError = "VPS worktree doğrulaması (${diag.tool}): ${diag.summary.take(500)}"
                 } else {
@@ -578,7 +606,7 @@ open class ContractDagRunner(
                         fatalStop = fatalStop,
                     )
                 ) {
-                    is FailureStep.Fatal -> return step.fail
+                    is FailureStep.Fatal -> return@withFileLocks step.fail
                     is FailureStep.ArchitectRetry -> {
                         watchdogArchitectGuidance = step.guidance
                         architectRecoveryGranted = true
@@ -590,16 +618,17 @@ open class ContractDagRunner(
                             attempt++
                             continue
                         }
-                        return NodeResult.Fail(lastError.take(300))
+                        return@withFileLocks NodeResult.Fail(lastError.take(300))
                     }
                 }
             }
-            return NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
+            return@withFileLocks NodeResult.Fail(lastError.ifBlank { "alt görev hatası" }.take(300))
         } finally {
             mergeArbitrator.releaseOwner(node.id)
             if (wtId != null) {
                 withContext(NonCancellable) { runCatching { agent.tools.hotBackend().removeWorktree(wtId) } }
             }
+        }
         }
     }
 
@@ -619,6 +648,17 @@ open class ContractDagRunner(
     ): FailureStep {
         watchdog.recordFailure(lastError)
         if (agent.activeWatchdog !== watchdog) agent.activeWatchdog?.recordFailure(lastError)
+        runCatching {
+            agent.wheelBus.routeVerifierFailure(
+                findings = listOf(lastError),
+                affectedFiles = task.ownedFiles,
+                fullErrorOrStacktrace = lastError,
+                consecutiveLocalFailures = attempt,
+                round = attempt + 1,
+                queryForIntent = plan.request,
+            )
+            agent.notifyWheelTelemetry()
+        }
         val decision = AutoRecoveryPolicy.classifyDecision(lastError)
         recoveryLedger.record(nodeId, attempt + 1, decision)
         if (decision.hardStop) {

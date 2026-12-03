@@ -648,6 +648,34 @@ fun OnDeviceNpuScreen(
                     }
                 }
 
+                // 3b. NPU Wheel v2 Telemetri Kartı (Çift Merkezli L1 + FailureChord + Hiperçark Önek)
+                item(key = "npu-wheel-v2-telemetry") {
+                    val wt = vm.wheelTelemetry
+                    val hashShort = if (wt.activePrefixHash.isNotBlank()) "#${wt.activePrefixHash.take(8)}" else "—"
+                    TesseraSurfaceCard {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "NPU Wheel v2 · Dual-Hub & Hiperçark",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                "${intel.wheelActiveRingLabel} · Paralel İşçi: ${wt.parallelWorkerCount} · FailureChord: ${wt.failureChordCount}",
+                                style = Mono.tiny,
+                                color = TesseraSpatialPalette.PrimaryBlue,
+                            )
+                            Text(
+                                "L1 Kilit: ${wt.l1LockedFilesCount} dosya (çakışma: ${wt.l1LockConflictCount}) · Önek Hash: $hashShort · Cache Tekrar: %${wt.prefixCacheReusePercent}",
+                                style = Mono.tiny,
+                                color = coder.muted,
+                            )
+                        }
+                    }
+                }
+
                 // 4. EmbeddingGemma 2 Vision Tower (Görsel → Compose/UI Ortak Uzay)
                 item(key = "npu-vision-tower") {
                     val vStatusLabel = when (visionTower.status) {

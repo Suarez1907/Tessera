@@ -262,6 +262,9 @@ class ArchitectEditor(private val agent: Agent) {
         originals: MutableMap<String, String?>,
         state: MutableMap<String, String?>,
         outputs: StringBuilder,
+        sharedPrefixSnapshot: String? = null,
+        workerRefOverride: ModelRef? = null,
+        isOuterParallelWorker: Boolean = false,
     ): Outcome {
         val editable = files.filter { it.action != "delete" }
         for (f in editable) {
@@ -276,7 +279,19 @@ class ArchitectEditor(private val agent: Agent) {
             groups.last() += f; size += len
         }
         for (group in groups) {
-            val ok = editGroup(history, ui, planText, group, originals, state, outputs, repo)
+            val ok = editGroup(
+                history = history,
+                ui = ui,
+                planText = planText,
+                group = group,
+                originals = originals,
+                state = state,
+                outputs = outputs,
+                repo = repo,
+                sharedPrefixSnapshot = sharedPrefixSnapshot,
+                workerRefOverride = workerRefOverride,
+                isOuterParallelWorker = isOuterParallelWorker,
+            )
             if (!ok.ok) return ok
         }
         return Outcome(true, "")
@@ -342,6 +357,7 @@ class ArchitectEditor(private val agent: Agent) {
         history: MutableList<ChatMessage>, ui: AgentUi, convo: List<ChatMessage>, step: Step, n: Int, thinking: String?,
         paths: Set<String>, pending: List<PlanFile>, originals: Map<String, String?>, state: Map<String, String?>,
         repo: String = "",
+        sharedPrefixSnapshot: String? = null,
     ): ChatMessage.Assistant {
         ui.status("$n aday düzenleme aynı anda üretiliyor")
         val replies = try {
@@ -352,8 +368,8 @@ class ArchitectEditor(private val agent: Agent) {
                             val candTemp = if (agent.settings.modelPresetsEnabled) {
                                 agent.settings.presetFor(step.ref.model).effectiveTemperature(step.role, Candidates.temperature(i))
                             } else Candidates.temperature(i)
-                            agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui, useCache = false,
-                                maxOut = agent.settings.maxOutEditor, thinking = thinking, temperature = candTemp)
+                            agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui, useCache = sharedPrefixSnapshot != null,
+                                maxOut = agent.settings.maxOutEditor, thinking = thinking, stable = sharedPrefixSnapshot, temperature = candTemp)
                         }.getOrNull()
                     }
                 }.map { it.await() }
@@ -420,11 +436,15 @@ class ArchitectEditor(private val agent: Agent) {
         state: MutableMap<String, String?>,
         outputs: StringBuilder,
         repo: String = "",
+        sharedPrefixSnapshot: String? = null,
+        workerRefOverride: ModelRef? = null,
+        isOuterParallelWorker: Boolean = false,
     ): Outcome {
         val paths = group.map { it.path }.toSet()
         // Executor-only self-repair: never the architect. The last attempts may use the (executor-class) escalation model.
-        val ladder = executorLadder(agent.settings.maxExecutorRetries, agent.editorRef(), agent.escalationChain(),
-            early = agent.earlyEscalation(agent.editorRef().model))
+        val baseEditorRef = workerRefOverride ?: agent.editorRef()
+        val ladder = executorLadder(agent.settings.maxExecutorRetries, baseEditorRef, agent.escalationChain(),
+            early = agent.earlyEscalation(baseEditorRef.model))
         var pending = group
         var feedback: String? = null
         var failedNow: Set<String> = emptySet()
@@ -457,9 +477,15 @@ class ArchitectEditor(private val agent: Agent) {
             // Risky groups (or Best-of-N Tournament mode) get several candidate edits on the first attempt.
             val baseCand = if (attempt == 0) agent.foresight.candidates(repo, group.map { it.path }, group.count { originals[it.path] == null }) else 1
             val nCand = if (attempt == 0 && agent.settings.tournamentEnabled) maxOf(baseCand, 3) else baseCand
-            val reply = if (nCand > 1) bestCandidate(history, ui, convo, step, nCand, thinking, paths, pending, originals, state, repo)
-            else agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui,
-                useCache = false, maxOut = agent.settings.maxOutEditor, thinking = thinking)
+            val prevOuter = agent.wheelOuterParallelWorker
+            val reply = try {
+                agent.wheelOuterParallelWorker = isOuterParallelWorker
+                if (nCand > 1) bestCandidate(history, ui, convo, step, nCand, thinking, paths, pending, originals, state, repo, sharedPrefixSnapshot)
+                else agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui,
+                    useCache = sharedPrefixSnapshot != null, maxOut = agent.settings.maxOutEditor, thinking = thinking, stable = sharedPrefixSnapshot)
+            } finally {
+                agent.wheelOuterParallelWorker = prevOuter
+            }
             convo += reply
             outputs.append(reply.text).append("\n\n")
 

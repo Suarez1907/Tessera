@@ -170,6 +170,18 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     protected val editor = ArchitectEditor(agent)
     protected val settings get() = agent.settings
 
+    /** Son Kör Denetçi arıza çözümlemesi (`LOCAL_DEFECT` vs `ARCHITECTURAL_DEFECT` Hata Kirişi). */
+    var lastFailureResolution: com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution? = null
+        protected set
+
+    /** Coroutine-local Wheel v2 dispatch metadata so subclasses overriding [work] are always invoked directly. */
+    protected class WheelWorkDispatchContext(
+        val sharedSnapshot: com.suarez.coder.wheel.SemanticWheelBus.WheelContextSnapshot? = null,
+        val isParallelOuterWorker: Boolean = false,
+    ) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<WheelWorkDispatchContext>
+    }
+
     protected fun costSince(list: List<ChatMessage>, from: Int) =
         list.drop(from).filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
 
@@ -199,6 +211,9 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask, handoffs: List<String>,
         originals: MutableMap<String, String?>, state: MutableMap<String, String?>, outputs: StringBuilder,
     ): ArchitectEditor.Outcome {
+        val dispatch = kotlin.coroutines.coroutineContext[WheelWorkDispatchContext]
+        val isParallelOuterWorker = dispatch?.isParallelOuterWorker == true
+        val sharedSnapshot = dispatch?.sharedSnapshot
         val fromNode = if (plan.mode == OrchestratorMode.CONTRACT_DAG) com.suarez.coder.wheel.WheelNode.DAG else com.suarez.coder.wheel.WheelNode.PLANNER
         val ringIn = agent.wheelBus.sendRingHandoff(
             com.suarez.coder.wheel.SemanticWheelBus.WheelHandoffPacket(
@@ -211,13 +226,32 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             ),
         )
         agent.notifyWheelTelemetry()
+        val snap = sharedSnapshot ?: if (isParallelOuterWorker) {
+            agent.wheelBus.consumeBroadcastSnapshot("worker-${t.id}")
+        } else null
+        val outerWorkerRef = if (isParallelOuterWorker) agent.resolveOuterRingWorkerRef() else null
         val files = planFiles(t)
         val noteWithRing = listOf(notesFor(t, handoffs), ringIn.renderCompact(1_800))
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
         val text = editor.planTextFor("${plan.commitMessage} — ${t.title}", noteWithRing, files)
-        val outcome = editor.editFiles(local, ui, text, files, plan.repo, plan.branch, plan.base, originals, state, outputs)
+        val outcome = editor.editFiles(
+            history = local,
+            ui = ui,
+            planText = text,
+            files = files,
+            repo = plan.repo,
+            branch = plan.branch,
+            base = plan.base,
+            originals = originals,
+            state = state,
+            outputs = outputs,
+            sharedPrefixSnapshot = snap?.renderedSharedPrefix,
+            workerRefOverride = outerWorkerRef,
+            isOuterParallelWorker = isParallelOuterWorker,
+        )
         if (outcome.ok) {
+            agent.memoryMmu.ledger.recordModifiedFiles(t.ownedFiles)
             runCatching {
                 agent.wheelBus.publishToHub(
                     node = com.suarez.coder.wheel.WheelNode.WORKER,
@@ -308,23 +342,48 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             append("\nBİRLEŞİK DIFF:\n").append(diff)
             if (ci != null) append("\n\nCI SONUCU:\n").append(ci.take(8_000))
         }
-        // After planning the architect is not woken again: review runs on an executor-class model.
-        val reply = agent.callModel(history, listOf(ChatMessage.User(prompt)), agent.verifierRef(), "reviewer", REVIEWER_SYSTEM,
-            listOf(OrchestratorTools.submitReview), ui, useCache = false, maxOut = settings.maxOutArchitect, thinking = "low")
+        // Inner Strategy Ring (HIGH thinking on plan/audit turns) + Hyper-Wheel shared prefix snapshot
+        val prevPlanOrAudit = agent.wheelPlanOrAuditTurn
+        agent.wheelController.enterInnerStrategyRing(com.suarez.coder.wheel.WheelNode.VERIFIER)
+        agent.wheelPlanOrAuditTurn = true
+        val verifierSnap = agent.wheelBus.consumeBroadcastSnapshot("verifier-r${plan.reviewRound}")
+        val reply = try {
+            agent.callModel(
+                history = history,
+                messages = listOf(ChatMessage.User(prompt)),
+                ref = agent.verifierRef(),
+                role = "reviewer",
+                system = REVIEWER_SYSTEM,
+                toolSpecs = listOf(OrchestratorTools.submitReview),
+                ui = ui,
+                useCache = verifierSnap != null,
+                maxOut = settings.maxOutArchitect,
+                thinking = "auto",
+                stable = verifierSnap?.renderedSharedPrefix,
+            )
+        } finally {
+            agent.wheelPlanOrAuditTurn = prevPlanOrAudit
+        }
         val parsed = OrchestratorTools.parseReview(reply.toolCalls.firstOrNull { it.name == "submit_review" }, reply.text)
         if (!parsed.approved && parsed.issues.isNotEmpty()) {
-            runCatching {
-                agent.wheelBus.emitBackpressure(
+            val resolution = runCatching {
+                agent.wheelBus.routeVerifierFailure(
                     findings = parsed.issues.map { "${it.path}: ${it.problem}" },
                     affectedFiles = parsed.issues.map { it.path }.distinct(),
-                    buildOrTestEvidence = ci?.takeLast(1_200).orEmpty(),
+                    diffSummary = diff.take(1_800),
+                    fullErrorOrStacktrace = ci?.takeLast(2_400).orEmpty(),
+                    consecutiveLocalFailures = plan.reviewRound,
                     round = plan.reviewRound + 1,
                     queryForIntent = plan.request,
                 )
-            }
-            agent.wheelBackpressureActive = true
+            }.getOrNull()
+            lastFailureResolution = resolution
+            agent.wheelBackpressureActive =
+                resolution is com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution.LocalBackEdge
         } else if (parsed.approved) {
+            lastFailureResolution = null
             agent.wheelBackpressureActive = false
+            agent.wheelBus.markVerifierPassed()
         }
         agent.notifyWheelTelemetry()
         return parsed
@@ -390,6 +449,7 @@ class OrchestratorPlanner(
                 val cost = history.drop(start).filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
                 val criteria = plan.tasks.flatMap { it.acceptance }.distinct()
                 val allFiles = plan.tasks.flatMap { it.ownedFiles }.distinct()
+                agent.memoryMmu.ledger.registerContractsFromSignatures(criteria)
                 runCatching {
                     agent.wheelBus.publishToHub(
                         node = com.suarez.coder.wheel.WheelNode.PLANNER,
@@ -447,5 +507,59 @@ class OrchestratorPlanner(
                 null
             }
         }
+    }
+
+    /**
+     * Geri Dönüş Hata Kirişi (`VERIFIER ⇢ PLANNER`):
+     * Mimari/sözleşme hatasında `ROUTER` atlanarak doğrudan Planlayıcı'ya yeni revizyon turu açar.
+     */
+    suspend fun replanFromFailureChord(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        currentPlan: OrchestratorPlan,
+        chord: com.suarez.coder.wheel.SemanticWheelBus.FailureChordPacket,
+    ): OrchestratorPlan? {
+        agent.wheelController.enterInnerStrategyRing(com.suarez.coder.wheel.WheelNode.PLANNER)
+        val specs = agent.tools.singleShotSpecs.filter { it.name != "submit_plan" } + OrchestratorTools.submitTaskPlan
+        val replanHistory = mutableListOf<ChatMessage>(
+            ChatMessage.User(
+                buildString {
+                    appendLine("[HATA KİRİŞİ — KÖR DENETÇİ ⇢ PLANLAYICI (YÖNLENDİRİCİ ATLANDI)]")
+                    appendLine("Asıl İstek: ${currentPlan.request.take(1_200)}")
+                    appendLine("Repo: ${currentPlan.repo} | Dal: ${currentPlan.branch}")
+                    appendLine(chord.renderCompact())
+                    appendLine()
+                    appendLine("Yukarıdaki mimari/sözleşme hatasını gideren revize görev planını submit_task_plan ile gönder.")
+                },
+                isHarnessInternal = true,
+            ),
+        )
+        val outcome = runCatching {
+            agent.architectTurns(
+                history = replanHistory,
+                ui = ui,
+                role = "planner",
+                system = system(agent.architectSystem(agent.architectHasMap), currentPlan.mode),
+                tools = specs,
+                submitName = "submit_task_plan",
+            ) { call -> PlanJson.parse(call.args, currentPlan.repo, currentPlan.mode, currentPlan.request).second }
+        }.getOrNull() ?: return null
+
+        val usage = replanHistory.filterIsInstance<ChatMessage.UsageRecord>()
+        history.addAll(usage)
+        val cost = usage.sumOf { agent.costOf(it) }
+
+        if (outcome !is com.suarez.coder.agent.ArchOutcome.Submitted) return null
+        val revised = PlanJson.parse(outcome.call.args, currentPlan.repo, currentPlan.mode, currentPlan.request).first
+            ?: return null
+        val revisedCriteria = revised.tasks.flatMap { it.acceptance }.distinct()
+        agent.memoryMmu.ledger.registerContractsFromSignatures(revisedCriteria)
+        agent.notifyWheelTelemetry()
+        return revised.copy(
+            id = currentPlan.id,
+            reviewRound = currentPlan.reviewRound + 1,
+            roleCosts = currentPlan.roleCosts,
+            staged = currentPlan.staged,
+        ).addCost("Planlayıcı (Hata Kirişi)", cost)
     }
 }

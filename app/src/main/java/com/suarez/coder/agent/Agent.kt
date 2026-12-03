@@ -125,6 +125,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     @Volatile internal var wheelBackpressureActive: Boolean = false
     @Volatile internal var wheelRepeatedErrorCount: Int = 0
     @Volatile internal var wheelArchitectRecoveryActive: Boolean = false
+    @Volatile internal var wheelPlanOrAuditTurn: Boolean = false
+    @Volatile internal var wheelOuterParallelWorker: Boolean = false
+
+    fun staticWheelPromptPrefix(): String = prompts.header()
 
     fun wheelTelemetrySnapshot(): com.suarez.coder.wheel.WheelTelemetrySnapshot {
         val busStats = wheelBus.stats()
@@ -145,6 +149,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             effortHighCount = eff.high,
             effortXHighCount = eff.xHigh,
             lastEffort = eff.lastEffort,
+            activeRing = wheelController.currentRing,
+            parallelWorkerCount = wheelController.activeParallelWorkers,
+            l1LockedFilesCount = mmuStats.activeFileLocks,
+            l1LockConflictCount = mmuStats.lockConflicts,
+            failureChordCount = busStats.failureChordCount,
+            activePrefixHash = busStats.activePrefixHash,
+            prefixCacheReuseRate = busStats.prefixCacheReuseRate,
+            snapshotBroadcastCount = busStats.snapshotBroadcastCount,
+            snapshotReuseCount = busStats.snapshotReuseCount,
         )
     }
 
@@ -175,6 +188,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 ),
             )
         }
+        wheelBus.memoryMmu = tools.memoryMmu
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
         tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
     }
@@ -595,6 +609,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         wheelBackpressureActive = false
         wheelRepeatedErrorCount = 0
         wheelArchitectRecoveryActive = false
+        wheelPlanOrAuditTurn = false
+        wheelOuterParallelWorker = false
+        tools.memoryMmu.ledger.configureBudget(
+            maxTokens = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_TOKEN_BUDGET,
+            maxCostUsd = if (settings.budgetUsd > 0.0) settings.budgetUsd else com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_COST_BUDGET_USD,
+        )
         notifyWheelTelemetry()
     }
 
@@ -649,6 +669,43 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             botBinding = botProfile?.endpointBinding,
         )
         return enforceFree(resolved.ref)
+    }
+
+    /** Dış Halka paralel işçi hatları için `qwen4-max` / hızlı worker modeli seçer; kilitli rolü asla ezmez. */
+    internal fun resolveOuterRingWorkerRef(): ModelRef {
+        val base = editorRef()
+        if (modelOverride != null ||
+            com.suarez.coder.llm.RoleBindingResolver.isLocked(
+                settings,
+                com.suarez.coder.data.AgentRole.IMPLEMENTER,
+                botProfile?.endpointBinding,
+            )
+        ) {
+            return base
+        }
+        val archKey = architectRef().key
+        val candidates = buildList {
+            if (settings.qwenKey.isNotBlank()) {
+                if (settings.qwenModel.contains("qwen4-max", ignoreCase = true)) {
+                    add(ModelRef(Provider.QWEN, settings.qwenModel.trim()))
+                }
+                settings.modelCatalog
+                    .mapNotNull { ModelRef.parse(it) }
+                    .filter { it.provider == Provider.QWEN && it.model.contains("qwen4-max", ignoreCase = true) }
+                    .forEach { add(it) }
+            }
+            if (settings.openrouterKey.isNotBlank()) {
+                settings.modelCatalog
+                    .mapNotNull { ModelRef.parse(it) }
+                    .filter { it.provider == Provider.OPENROUTER && it.model.contains("qwen4-max", ignoreCase = true) }
+                    .forEach { add(it) }
+            }
+        }
+        return candidates.firstOrNull { ref ->
+            ref.key != archKey &&
+                settings.keyFor(ref.provider).isNotBlank() &&
+                (!settings.freeOnlyMode || isFreeModel(ref))
+        } ?: base
     }
 
     fun plannerRef(): ModelRef {
@@ -758,43 +815,54 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     ): ArchOutcome {
         val stable = stableContext("architect", history, ui)
         var lastError = "Mimar plan göndermedi."
-        for (step in 1..MAX_ARCHITECT_CALLS) {
-            val final = step == MAX_ARCHITECT_CALLS
-            val prepared = HistoryPruner.prepare(history, settings.keepTurns)
-            val turnRef = if (role == "planner") plannerRef() else architectRef()
-            val reply = callModel(history, prepared.messages, turnRef, role, system, tools, ui,
-                maxOut = settings.maxOutArchitect, thinking = architectThinking(), stable = stable)
-            history += reply
-            ui.update()
-            if (reply.toolCalls.isEmpty()) return ArchOutcome.Answered
-            val submit = reply.toolCalls.firstOrNull { it.name == submitName }
-            val delegate = reply.toolCalls.firstOrNull { it.name == "delegate_to_executor" }
-            val chosen = submit?.takeIf { validate(it) == null } ?: delegate
-            // Every call needs an answer before the next request; the chosen one is answered by the caller.
-            for (c in reply.toolCalls) {
-                if (c === chosen) continue
-                val text = when {
-                    c === submit -> "Plan kullanılamadı: ${validate(c)}".also { lastError = it }
-                    c.name == "need_more_info" && !final -> {
-                        val repo = context.repo.takeIf { it.isNotBlank() }?.let { this.tools.normalizeRepo(it) }
-                        val paths = com.suarez.coder.tools.Args.stringList(c.args, "paths").orEmpty().take(MAX_ARCHITECT_READS)
-                        val files = if (repo != null && paths.isNotEmpty()) {
-                            runCatching { this.tools.readFilesText(repo, paths, context.ref) }.getOrElse { "(okunamadı: ${it.message})" }
-                        } else "(dosya yolu verilmedi)"
-                        "İstenen dosyalar aşağıda. Bu SON adım: şimdi $submitName veya delegate_to_executor çağır ya da metinle cevap ver.\n\n$files"
+        val prevPlanOrAudit = wheelPlanOrAuditTurn
+        wheelController.enterInnerStrategyRing(
+            if (role == "planner") com.suarez.coder.wheel.WheelNode.PLANNER else com.suarez.coder.wheel.WheelNode.ROUTER,
+        )
+        wheelPlanOrAuditTurn = true
+        notifyWheelTelemetry()
+        try {
+            for (step in 1..MAX_ARCHITECT_CALLS) {
+                val final = step == MAX_ARCHITECT_CALLS
+                val prepared = HistoryPruner.prepare(history, settings.keepTurns)
+                val turnRef = if (role == "planner") plannerRef() else architectRef()
+                val reply = callModel(history, prepared.messages, turnRef, role, system, tools, ui,
+                    maxOut = settings.maxOutArchitect, thinking = architectThinking(), stable = stable)
+                history += reply
+                ui.update()
+                if (reply.toolCalls.isEmpty()) return ArchOutcome.Answered
+                val submit = reply.toolCalls.firstOrNull { it.name == submitName }
+                val delegate = reply.toolCalls.firstOrNull { it.name == "delegate_to_executor" }
+                val chosen = submit?.takeIf { validate(it) == null } ?: delegate
+                // Every call needs an answer before the next request; the chosen one is answered by the caller.
+                for (c in reply.toolCalls) {
+                    if (c === chosen) continue
+                    val text = when {
+                        c === submit -> "Plan kullanılamadı: ${validate(c)}".also { lastError = it }
+                        c.name == "need_more_info" && !final -> {
+                            val repo = context.repo.takeIf { it.isNotBlank() }?.let { this.tools.normalizeRepo(it) }
+                            val paths = com.suarez.coder.tools.Args.stringList(c.args, "paths").orEmpty().take(MAX_ARCHITECT_READS)
+                            val files = if (repo != null && paths.isNotEmpty()) {
+                                runCatching { this.tools.readFilesText(repo, paths, context.ref) }.getOrElse { "(okunamadı: ${it.message})" }
+                            } else "(dosya yolu verilmedi)"
+                            "İstenen dosyalar aşağıda. Bu SON adım: şimdi $submitName veya delegate_to_executor çağır ya da metinle cevap ver.\n\n$files"
+                        }
+                        else -> "Bu adımda kullanılamaz: ${c.name}. $submitName veya delegate_to_executor çağır.".also { lastError = it }
                     }
-                    else -> "Bu adımda kullanılamaz: ${c.name}. $submitName veya delegate_to_executor çağır.".also { lastError = it }
+                    history += ChatMessage.ToolResult(c.id, c.name, text, isError = c === submit || c.name != "need_more_info")
                 }
-                history += ChatMessage.ToolResult(c.id, c.name, text, isError = c === submit || c.name != "need_more_info")
+                ui.update()
+                when {
+                    chosen != null && chosen === delegate -> return ArchOutcome.Delegated(delegate,
+                        delegate.args.optString("instructions").ifBlank { "Kullanıcının isteğini uygula." })
+                    chosen != null -> return ArchOutcome.Submitted(chosen)
+                }
             }
-            ui.update()
-            when {
-                chosen != null && chosen === delegate -> return ArchOutcome.Delegated(delegate,
-                    delegate.args.optString("instructions").ifBlank { "Kullanıcının isteğini uygula." })
-                chosen != null -> return ArchOutcome.Submitted(chosen)
-            }
+            return ArchOutcome.Unusable(lastError)
+        } finally {
+            wheelPlanOrAuditTurn = prevPlanOrAudit
+            notifyWheelTelemetry()
         }
-        return ArchOutcome.Unusable(lastError)
     }
 
     /** Runs a delegated task with the executor (full tools); the architect is not involved any more. */
@@ -1187,6 +1255,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 isVerifierBackpressure = wheelBackpressureActive,
                 repeatedErrorCount = wheelRepeatedErrorCount,
                 isArchitectRecovery = wheelArchitectRecoveryActive || role in setOf("architect_retry", "escalation"),
+                wheelNode = wheelBus.stats().activeNode,
+                activeRing = wheelController.currentRing,
+                isPlanOrAuditTurn = wheelPlanOrAuditTurn || role in setOf("architect", "planner", "reviewer", "critic"),
+                isOuterParallelWorker = wheelOuterParallelWorker,
             ),
             recordTelemetry = true,
         )
@@ -1283,10 +1355,18 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
         fun record(resp: com.suarez.coder.llm.LlmResponse, o: CallOptions) {
             val servedFlex = resp.serviceTier?.contains("flex") ?: (o.serviceTier == "flex" && !flexDisabledForRun)
-            history += ChatMessage.UsageRecord(ref.model, role, resp.usage,
-                label = if (servedFlex) "flex" else "", discount = if (servedFlex) 0.5 else 1.0, actualUsd = resp.costUsd)
+            val usageRec = ChatMessage.UsageRecord(
+                ref.model, role, resp.usage,
+                label = if (servedFlex) "flex" else "", discount = if (servedFlex) 0.5 else 1.0, actualUsd = resp.costUsd,
+            )
+            history += usageRec
             if (!resp.truncated && role in ADAPTIVE_ROLES) runCatching { outputStats?.add(role, resp.usage.output + resp.usage.thoughts) }
-            onUsage?.invoke(costOf(history.last() as ChatMessage.UsageRecord))
+            val stepUsd = costOf(usageRec)
+            onUsage?.invoke(stepUsd)
+            tools.memoryMmu.ledger.recordSpend(
+                tokens = resp.usage.input + resp.usage.output + resp.usage.thoughts,
+                costUsd = stepUsd,
+            )
             if (client is GeminiClient) cache.recordUsage(ref.model, resp.usage, o.cachedContent != null)
             if (resp.usage.cached > 0 || o.cachedContent != null) {
                 val explicit = o.cachedContent != null
@@ -1514,6 +1594,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         wheelBackpressureActive = false
         wheelRepeatedErrorCount = 0
         wheelArchitectRecoveryActive = false
+        wheelPlanOrAuditTurn = false
+        wheelOuterParallelWorker = false
+        tools.memoryMmu.ledger.configureBudget(
+            maxTokens = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_TOKEN_BUDGET,
+            maxCostUsd = if (settings.budgetUsd > 0.0) settings.budgetUsd else com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_COST_BUDGET_USD,
+        )
         val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
@@ -2306,9 +2392,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val wt = wheelTelemetrySnapshot()
         val wheelHeadPart = " · ${wt.activeGear.shortLabel}" +
             (if (wt.l2PagedCount > 0) " · L2 Sayfa: ${wt.l2PagedCount}" else "")
-        val wheelDetailBlock = "\nTekerlek: ${wt.activeGear.badgeLabel} · L2 Sayfa: ${wt.l2PagedCount} (~${Pricing.formatTokens(wt.l2SavedTokensEstimate.toLong())} token tasarrufu)" +
+        val wheelDetailBlock = "\nTekerlek: ${wt.activeGear.badgeLabel} (${wt.activeRing.shortLabel}, İşçi:${wt.parallelWorkerCount})" +
+            " · L2 Sayfa: ${wt.l2PagedCount} (~${Pricing.formatTokens(wt.l2SavedTokensEstimate.toLong())} token tasarrufu)" +
             " · Efor: ${wt.effortSummaryLabel} · Hub: ${wt.hubEntriesCount} kayıt/${wt.hubRecallCount} hatırlama" +
             (if (wt.backpressureCount > 0) " · Geri-Akış: ${wt.backpressureCount}" else "") +
+            (if (wt.failureChordCount > 0) " · FailureChord: ${wt.failureChordCount}" else "") +
+            (if (wt.activePrefixHash.isNotBlank()) " · Önek #${wt.activePrefixHash.take(6)} (%${wt.prefixCacheReusePercent})" else "") +
             (if (wt.shortCircuitBypassCount > 0) " · Kısa Devre: ${wt.shortCircuitBypassCount}" else "")
         val counters = HashMap<String, Int>()
         val steps = recs.filter { it.role in setOf("architect", "agent", "editor", "escalation", "planner", "reviewer") }.joinToString("\n") { r ->
@@ -2620,6 +2709,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         raiseThinking("kırmızı CI")
                         wheelFirstCompileOrTestFail = true
                         activeWatchdog?.recordFailure(result.content.take(200))
+                        tools.memoryMmu.ledger.recordGradleOutcome(exitCode = 1, rawOutput = result.content)
                         runCatching {
                             wheelBus.publishToHub(
                                 node = com.suarez.coder.wheel.WheelNode.VERIFIER,
@@ -2642,6 +2732,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         runCompletedSteps += "CI geçti"
                         wheelFirstCompileOrTestFail = false
                         wheelBackpressureActive = false
+                        tools.memoryMmu.ledger.recordGradleOutcome(exitCode = 0, rawOutput = result.content)
+                        wheelBus.markVerifierPassed()
                         notifyWheelTelemetry()
                         activeWatchdog?.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, "CI geçti (${call.args.optString("ref").ifBlank { "HEAD" }})")
                     }
@@ -2655,6 +2747,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 } else if (!result.isError && call.name in setOf("patch_file", "github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
                     runCompletedSteps += "${call.name} uygulandı"
                     val editedPath = call.args.optString("path").ifBlank { call.name }
+                    if (editedPath != call.name) {
+                        tools.memoryMmu.ledger.markFileModified(editedPath)
+                    } else {
+                        tools.memoryMmu.ledger.recordModifiedFiles(runCompletedFiles)
+                    }
                     wheelBackpressureActive = false
                     wheelFirstCompileOrTestFail = false
                     runCatching {
@@ -3044,6 +3141,22 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
         }
 
+        val ringPlan = wheelController.planConcentricExecution(
+            subtaskFileGroups = bounded.map { it.paths },
+            requestedMaxParallel = bounded.size.coerceIn(1, 3),
+        )
+        if (ringPlan.useParallelOuterRing) {
+            runCatching {
+                wheelBus.broadcastContextSnapshot(
+                    staticAgentPrefix = staticWheelPromptPrefix(),
+                    mmu = tools.memoryMmu,
+                    query = message,
+                )
+            }
+        }
+        notifyWheelTelemetry()
+        val outerWorkerRef = if (ringPlan.useParallelOuterRing) resolveOuterRingWorkerRef() else null
+
         data class WorkerOut(
             val role: String,
             val outcome: ArchitectEditor.Outcome,
@@ -3052,21 +3165,43 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val state: Map<String, String?>,
         )
 
-        val workerOuts = kotlinx.coroutines.coroutineScope {
-            bounded.map { task ->
-                async {
-                    val paths = task.paths.map { it.trim().removePrefix("./").removePrefix("/") }.distinct()
-                    val planFiles = paths.map { p -> PlanFile(p, "modify", task.goal) }
-                    val planText = editor.planTextFor(message, "[${task.role}] ${task.goal}", planFiles)
-                    val originals = LinkedHashMap<String, String?>()
-                    val state = LinkedHashMap<String, String?>()
-                    val outputs = StringBuilder()
-                    val h = mutableListOf<ChatMessage>()
-                    val outcome = editor.editFiles(h, noopUi, planText, planFiles, repo, branch, base, originals, state, outputs)
-                    WorkerOut(task.role, outcome, paths, originals, state)
-                }
-            }.map { it.await() }
+        val workerOuts = tools.memoryMmu.ledger.executeLockGuardedTasks(
+            tasks = bounded,
+            workerIdOf = { "swarm-${it.role.ifBlank { "worker" }}" },
+            filesOf = { it.paths },
+            maxParallel = if (ringPlan.useParallelOuterRing) ringPlan.parallelWorkerLanes else 1,
+        ) { task ->
+            val paths = task.paths.map { it.trim().removePrefix("./").removePrefix("/") }.distinct()
+            val planFiles = paths.map { p -> PlanFile(p, "modify", task.goal) }
+            val planText = editor.planTextFor(message, "[${task.role}] ${task.goal}", planFiles)
+            val originals = LinkedHashMap<String, String?>()
+            val state = LinkedHashMap<String, String?>()
+            val outputs = StringBuilder()
+            val h = mutableListOf<ChatMessage>()
+            val snap = if (ringPlan.useParallelOuterRing) {
+                wheelBus.consumeBroadcastSnapshot("swarm-${task.role.ifBlank { "worker" }}")
+            } else null
+            val outcome = editor.editFiles(
+                history = h,
+                ui = noopUi,
+                planText = planText,
+                files = planFiles,
+                repo = repo,
+                branch = branch,
+                base = base,
+                originals = originals,
+                state = state,
+                outputs = outputs,
+                sharedPrefixSnapshot = snap?.renderedSharedPrefix,
+                workerRefOverride = outerWorkerRef,
+                isOuterParallelWorker = ringPlan.useParallelOuterRing,
+            )
+            if (outcome.ok) {
+                tools.memoryMmu.ledger.recordModifiedFiles(paths)
+            }
+            WorkerOut(task.role, outcome, paths, originals, state)
         }
+        notifyWheelTelemetry()
 
         val failed = workerOuts.filter { !it.outcome.ok }
         if (failed.isNotEmpty()) {

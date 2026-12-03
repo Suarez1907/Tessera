@@ -302,29 +302,48 @@ internal class CommitGuards(private val agent: Agent) {
         }
         val history = agent.liveHistory ?: ArrayList()
         agent.liveUi?.status("Çapraz-model kör diff denetimi (${reviewer.model})")
+        val prevPlanOrAudit = agent.wheelPlanOrAuditTurn
+        agent.wheelController.enterInnerStrategyRing(com.suarez.coder.wheel.WheelNode.VERIFIER)
+        agent.wheelPlanOrAuditTurn = true
+        val snap = agent.wheelBus.consumeBroadcastSnapshot("cross-verifier")
         val reply = try {
             agent.callModel(history, listOf(ChatMessage.User(prompt)), reviewer, "reviewer",
                 "Yalnızca diff ve HandoffPacket inceleyen bağımsız denetçisin.", emptyList(), Agent.NoUi,
-                useCache = false, maxOut = 320, thinking = "low")
+                useCache = snap != null, maxOut = 320, thinking = "auto", stable = snap?.renderedSharedPrefix)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return
         } finally {
+            agent.wheelPlanOrAuditTurn = prevPlanOrAudit
             agent.liveUi?.status(null)
         }
         val verdict = com.suarez.coder.mesh.CrossModelDiffVerifier.parseVerdict(reviewer.key, reply.text)
         if (verdict.blocked) {
-            val capsule = agent.wheelBus.emitBackpressure(
+            val resolution = agent.wheelBus.routeVerifierFailure(
                 findings = verdict.findings,
                 affectedFiles = touched,
+                diffSummary = SelfReview.view(changes).take(1_600),
                 round = 1,
                 queryForIntent = agent.activeUserGoal,
             )
-            agent.wheelBackpressureActive = true
+            val capsuleText = when (resolution) {
+                is com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
+                    agent.wheelBackpressureActive = true
+                    resolution.capsule.renderCompact(1_600)
+                }
+                is com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
+                    agent.wheelBackpressureActive = false
+                    resolution.packet.renderCompact(1_600)
+                }
+            }
             agent.notifyWheelTelemetry()
-            agent.liveHistory?.add(ChatMessage.Notice("🛡️ Çapraz-Model Kör Denetim (${reviewer.model}) → Cerrahi Geri-Akış", capsule.renderCompact(1_600), isError = true))
-            throw com.suarez.coder.tools.ToolException((verdict.fixPrompt + "\n\n" + capsule.renderCompact()).take(com.suarez.coder.wheel.SemanticWheelBus.MAX_RING_PACKET_CHARS))
+            agent.liveHistory?.add(ChatMessage.Notice("🛡️ Çapraz-Model Kör Denetim (${reviewer.model}) → Cerrahi Geri-Akış", capsuleText, isError = true))
+            throw com.suarez.coder.tools.ToolException((verdict.fixPrompt + "\n\n" + capsuleText).take(com.suarez.coder.wheel.SemanticWheelBus.MAX_RING_PACKET_CHARS))
+        } else {
+            agent.wheelBus.markVerifierPassed()
+            agent.wheelBackpressureActive = false
+            agent.notifyWheelTelemetry()
         }
     }
 
@@ -451,6 +470,11 @@ internal class CommitGuards(private val agent: Agent) {
             TestSelector.files(selected).takeIf { it.isNotEmpty() }?.let { inputs.put("test_files", it.joinToString(" ")) }
         }
         fun finish(r: QuickCheck.Result) {
+            agent.memoryMmu.ledger.recordGradleOutcome(
+                exitCode = if (r.ok) 0 else 1,
+                rawOutput = r.report,
+            )
+            agent.notifyWheelTelemetry()
             agent.liveHistory?.add(ChatMessage.Notice(if (r.ok) "Hızlı ön kontrol: geçti" else "Hızlı ön kontrol: hata, commit durdu", r.report, isError = !r.ok))
             agent.liveUi?.update()
             if (!r.ok) {
