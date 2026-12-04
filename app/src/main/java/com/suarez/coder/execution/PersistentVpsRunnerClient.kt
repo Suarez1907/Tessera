@@ -341,7 +341,8 @@ class PersistentVpsRunnerClient(
             streamHttp.connectionPool.evictAll()
             reconnectedSignalPending = true
             onReconnect?.invoke(consecutiveDisconnects, lastEventId, failureReason ?: "bağlantı koptu")
-            if (reconnectBackoffMs > 0L) delay(reconnectBackoffMs)
+            val backoffMs = reconnectDelayMs(consecutiveDisconnects, reconnectBackoffMs)
+            if (backoffMs > 0L) delay(backoffMs)
         }
     }
 
@@ -381,8 +382,20 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
-        const val DEFAULT_MAX_RECONNECTS = 6
-        const val DEFAULT_RECONNECT_BACKOFF_MS = 1_500L
+        const val DEFAULT_MAX_RECONNECTS = 20
+        const val DEFAULT_RECONNECT_BACKOFF_MS = 2_000L
+        const val MAX_RECONNECT_BACKOFF_MS = 15_000L
+
+        /**
+         * Yumuşak üstel geri çekilme: `base -> 2*base -> 4*base -> ... -> max 15s`.
+         * Testlerin verdiği özel küçük `reconnectBackoffMs` değerleri aynen korunur (üstel büyür, tavan 15 sn).
+         */
+        fun reconnectDelayMs(attempt: Int, baseMs: Long = DEFAULT_RECONNECT_BACKOFF_MS): Long {
+            if (baseMs <= 0L) return 0L
+            if (baseMs >= MAX_RECONNECT_BACKOFF_MS) return MAX_RECONNECT_BACKOFF_MS
+            val shift = (attempt - 1).coerceIn(0, 16)
+            return minOf(baseMs * (1L shl shift), MAX_RECONNECT_BACKOFF_MS)
+        }
 
         private val STALLED_EVENT_TYPES = setOf("stalled", "watchdog_stagnation", "watchdog")
         private val FAILED_EVENT_TYPES = setOf("failed", "error", "hard_stop")

@@ -1532,6 +1532,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     notifyDetail = msg
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 val msg = t.message ?: t.toString()
                 work += ChatMessage.Notice("Hata: $msg", isError = true)
                 if (sid == currentSessionId) runError = msg.take(300)

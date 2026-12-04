@@ -545,6 +545,7 @@ class SemanticWheelBus(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             failureReason = "${node.labelTr} hatası: ${t.message?.take(160) ?: t.javaClass.simpleName}"
             null
         }

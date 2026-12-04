@@ -83,7 +83,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 if (attempt == 1 && !lastError.isNullOrBlank()) {
                     history += ChatMessage.Notice("🔄 ${t.id} otomatik yeniden deneniyor (1/$maxRetries — uygulayıcı)", lastError.take(300))
                     ui.update()
-                    extraHandoffs += "Önceki deneme hatası (doğrudan düzelt ve tekrar uygula): ${lastError.take(1_500)}"
+                    extraHandoffs += "Önceki deneme hatası (doğrudan düzelt ve tekrar uygula): ${lastError.take(4_000)}"
                 } else if (attempt >= 2 && !lastError.isNullOrBlank()) {
                     val archKey = agent.architectRef().key
                     history += ChatMessage.Notice("🧠 ${t.id} için kilitli Mimara danışılıyor ($attempt/$maxRetries — $archKey)")

@@ -82,6 +82,26 @@ open class ContractDagRunner(
         try {
             return runGuarded(history, ui, start) { delegatedToSequential = true }
         } catch (t: Throwable) {
+            if (t is CancellationException) {
+                // İptal asla yutulmaz: planı devam ettirilebilir PAUSED olarak sakla (save suspend değildir)
+                // ve CancellationException'ı hemen yeniden fırlat.
+                val lastCe = current ?: start
+                if (!delegatedToSequential && lastCe.state == PlanState.RUNNING) {
+                    runCatching {
+                        save(
+                            lastCe.copy(
+                                tasks = lastCe.tasks.map { task ->
+                                    if (task.status == TaskStatus.RUNNING) task.copy(status = TaskStatus.PENDING) else task
+                                },
+                                state = PlanState.PAUSED,
+                                note = "Durduruldu.",
+                            ),
+                            ui,
+                        )
+                    }
+                }
+                throw t
+            }
             val last = current ?: start
             if (!delegatedToSequential && last.state == PlanState.RUNNING) {
                 val pausedTasks = last.tasks.map { task ->
