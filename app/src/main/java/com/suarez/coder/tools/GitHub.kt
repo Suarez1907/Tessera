@@ -296,6 +296,16 @@ class GitHub(private val token: () -> String) {
         @Volatile var API = "https://api.github.com"
         const val GRAPHQL_BATCH = 40
 
+        /** Pencereli okuma (VPS paritesi): parametresiz tam okumada döndürülen en fazla satır sayısı. */
+        const val READ_DEFAULT_WINDOW_LINES = 250
+
+        /** start_line/end_line verildiğinde tek okumada döndürülen en fazla satırlık pencere. */
+        const val READ_MAX_WINDOW_LINES = 300
+
+        /** Pencerelenmiş okumanın alt bilgisi: kalan satırlar için net devam yönlendirmesi. */
+        fun readWindowFooter(totalLines: Int): String =
+            "[Dosya toplam $totalLines satır; kalanı için start_line/end_line veya find_references kullan]"
+
         /**
          * A contents request for a folder returns a JSON array of entries. Files may also start with '['
          * (TOML sections like `[versions]`, JSON arrays), so only a real array of {type, path} objects counts.
@@ -348,12 +358,18 @@ class GitHub(private val token: () -> String) {
         val text = readFileRaw(repo, path, ref) ?: throw ToolException("Dosya bulunamadı: $path")
         val lines = text.split("\n")
         if (startLine == null && endLine == null) {
+            // Pencereli okuma: 250 satırdan uzun dosyada tüm içeriği bağlama yığma; ilk pencere + devam alt bilgisi.
+            if (lines.size > READ_DEFAULT_WINDOW_LINES) {
+                return "$path (${lines.size} satır)\n" + lines.take(READ_DEFAULT_WINDOW_LINES).joinToString("\n") +
+                    "\n" + readWindowFooter(lines.size)
+            }
             val limit = 80_000
             return "$path (${lines.size} satır)\n" + if (text.length <= limit) text
             else text.take(limit) + "\n... (kesildi; devamı için start_line kullan, toplam ${lines.size} satır)"
         }
         val from = (startLine ?: 1).coerceAtLeast(1)
-        val to = (endLine ?: lines.size).coerceAtMost(lines.size)
+        val requestedTo = (endLine ?: lines.size).coerceAtMost(lines.size)
+        val to = minOf(requestedTo, from + READ_MAX_WINDOW_LINES - 1)
         val sb = StringBuilder()
         for (i in from..to) {
             sb.append(i).append(": ").append(lines[i - 1]).append('\n')
@@ -362,6 +378,7 @@ class GitHub(private val token: () -> String) {
                 break
             }
         }
+        if (to < requestedTo) sb.append(readWindowFooter(lines.size)).append('\n')
         return sb.toString()
     }
 

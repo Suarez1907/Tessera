@@ -126,7 +126,8 @@ class ToolRegistry(private val settings: Settings) {
         "Repodaki dosya yollarını listeler (build, bağımlılık, binary ve .gitignore'daki dosyalar gizlenir).",
         obj("repo" to str(repoDesc), "ref" to str("Branch/tag/commit (boşsa varsayılan)"), required = listOf("repo")))
     private val readFile = ToolSpec("github_read_file",
-        "Tek dosya okur. Tam okumada satır numarası yoktur; start_line/end_line verilirse o aralık satır numaralarıyla gelir.",
+        "Tek dosya okur. Tam okumada satır numarası yoktur; start_line/end_line verilirse o aralık satır numaralarıyla gelir. " +
+            "250 satırdan uzun dosyada parametresiz okuma ilk 250 satırı döndürür; kalanı için start_line/end_line (tek seferde en fazla 300 satır) veya find_references kullan.",
         obj("repo" to str(repoDesc), "path" to str("Dosya yolu"), "ref" to str("Branch/tag/commit"),
             "start_line" to int("İlk satır"), "end_line" to int("Son satır"),
             "force" to bool("Filtrelenen (lock/binary) dosyayı yine de oku"), required = listOf("repo", "path")))
@@ -183,7 +184,8 @@ class ToolRegistry(private val settings: Settings) {
             "message" to str("Commit mesajı"), "base_branch" to str("Branch yoksa kaynağı"),
             required = listOf("repo", "branch", "path", "start_line", "end_line", "message")))
     private val writeFiles = ToolSpec("github_write_files",
-        "Yalnızca YENİ dosya oluşturmak, dosyayı tamamen baştan yazmak veya silmek için. Mevcut dosyada değişiklik için github_apply_diff kullan.",
+        "Yalnızca YENİ dosya oluşturmak, dosyayı tamamen baştan yazmak veya silmek için. Yeni dosyaları tek seferde 1 dosya olarak yaz. " +
+            "Mevcut dosyada değişiklik için patch_file (cerrahi) veya github_apply_diff kullan; 300 satırdan uzun mevcut dosyayı baştan yazmak kesilme/hata riski taşır, patch_file önceliklidir.",
         obj("repo" to str(repoDesc), "branch" to str("Hedef branch"), "message" to str("Commit mesajı"),
             "files" to JSONObject().put("type", "array").put("description", "Dosyalar")
                 .put("items", obj("path" to str("Yol"), "content" to str("Tam içerik"), "delete" to bool("true ise sil"), required = listOf("path"))),
@@ -576,6 +578,32 @@ class ToolRegistry(private val settings: Settings) {
         /** Planning roles: read-only, whatever a caller passes (enforced in [execute], not only in the prompt). */
         val ARCHITECT_ROLES = setOf("architect", "planner")
         const val REF_SCAN_FILES = 150
+
+        /** Bu eşikten uzun MEVCUT dosyada github_write_files hatası patch_file'a yönlendirilir (VPS paritesi). */
+        const val LARGE_FILE_PATCH_LINES = 300
+
+        /**
+         * Büyük mevcut dosyayı baştan yazma denemesi kesik/hata verdiğinde modele açık cerrahi yol gösterir:
+         * 300+ satırlık mevcut dosyada `patch_file`, yeni dosyalarda tek seferde 1 dosya.
+         */
+        internal fun writeFilesRecoveryHint(files: List<GitHub.FileChange>, befores: Map<String, String?>): String {
+            val bigExisting = files.filter { f ->
+                !f.delete && f.content != null &&
+                    (befores[f.path]?.replace("\r\n", "\n")?.split("\n")?.size ?: 0) > LARGE_FILE_PATCH_LINES
+            }
+            val newFiles = files.filter { !it.delete && it.content != null && befores[it.path] == null }
+            if (bigExisting.isEmpty() && newFiles.size <= 1) return ""
+            val sb = StringBuilder()
+            if (bigExisting.isNotEmpty()) {
+                sb.append("\nYönlendirme: ").append(bigExisting.joinToString(", ") { it.path })
+                    .append(" mevcut ve $LARGE_FILE_PATCH_LINES satırdan uzun; tüm içeriği github_write_files ile baştan yazma. ")
+                    .append("patch_file kullan: yalnızca değişen blokları old_block/new_block ile cerrahi yamala (EOF kesilmesini ve bu hatayı önler).")
+            }
+            if (newFiles.size > 1) {
+                sb.append("\nYeni dosyaları tek seferde 1 dosya olarak yaz: her github_write_files çağrısında yalnızca tek yeni dosya gönder.")
+            }
+            return sb.toString()
+        }
         /** CI polling interval; tests shorten it. */
         @Volatile var CI_POLL_MS = 15_000L
 
@@ -729,6 +757,7 @@ class ToolRegistry(private val settings: Settings) {
                 }
                 val repo = repo(); val branch = req("branch"); val base = s("base_branch")
                 val befores = files.associate { f -> f.path to runCatching { readForEdit(repo, branch, base, f.path) }.getOrNull() }
+                try {
                 files.forEach { f ->
                     if (!f.delete) {
                         readGate.block(f.path, exists = befores[f.path] != null)?.let { throw ToolException(it) }
@@ -757,6 +786,11 @@ class ToolRegistry(private val settings: Settings) {
                     afterCommit?.invoke(repo, r, files.map { it.path }, files.count { !it.delete && befores[it.path] == null })
                     onCommittedDiffs?.invoke(repo, branch, staged)
                 } + staleNote(files.map { it.path }) + notes()
+                } catch (e: ToolException) {
+                    val hint = writeFilesRecoveryHint(files, befores)
+                    if (hint.isEmpty()) throw e
+                    throw ToolException((e.message ?: "Yazma başarısız.") + hint)
+                }
             }
             "github_create_branch" -> github.createBranch(repo(), req("branch"), s("from"))
             "github_create_pull_request" -> {
@@ -1378,14 +1412,22 @@ class ToolRegistry(private val settings: Settings) {
 
     private fun formatFileRead(path: String, text: String, start: Int?, end: Int?): String {
         val normalized = text.replace("\r\n", "\n")
-        if (start == null && end == null) {
-            return "### $path (${normalized.count { it == '\n' } + 1} satır · VPS SSD)\n$normalized"
-        }
         val lines = normalized.split("\n")
+        if (start == null && end == null) {
+            // Pencereli okuma (VPS paritesi): uzun dosyada ilk 250 satır + net devam alt bilgisi.
+            if (lines.size > GitHub.READ_DEFAULT_WINDOW_LINES) {
+                return "### $path (${lines.size} satır · VPS SSD)\n" +
+                    lines.take(GitHub.READ_DEFAULT_WINDOW_LINES).joinToString("\n") +
+                    "\n" + GitHub.readWindowFooter(lines.size)
+            }
+            return "### $path (${lines.size} satır · VPS SSD)\n$normalized"
+        }
         val from = (start ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
-        val to = (end ?: lines.size).coerceIn(from, lines.size.coerceAtLeast(1))
+        val requestedTo = (end ?: lines.size).coerceIn(from, lines.size.coerceAtLeast(1))
+        val to = minOf(requestedTo, from + GitHub.READ_MAX_WINDOW_LINES - 1)
         val slice = (from..to).joinToString("\n") { n -> "$n: ${lines[n - 1]}" }
-        return "### $path:$from-$to (${lines.size} satır · VPS SSD)\n$slice"
+        val footer = if (to < requestedTo) "\n" + GitHub.readWindowFooter(lines.size) else ""
+        return "### $path:$from-$to (${lines.size} satır · VPS SSD)\n$slice$footer"
     }
 
     private fun readGateDiffEnabled(): Boolean {
