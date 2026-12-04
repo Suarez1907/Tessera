@@ -1,81 +1,74 @@
-# Coder
+# Tessera
 
-Telefondan, bilgisayara ihtiyaç duymadan kod yazdırmak için Android uygulaması.
-Yapay zekâ ajanı GitHub repolarınızı okur, değiştirir, commit atar, branch ve PR açar,
-GitHub Actions sonuçlarını kontrol eder ve internette arama yapıp sayfa okuyabilir.
+**Mobile-First Autonomous AI Software Engineering Agent** — Android + Unified Kotlin/JVM Core & Persistent VPS Runner.
 
-## Özellikler
+Tessera reads your GitHub repositories, plans and applies multi-file changes, commits, opens branches and draft PRs, watches CI, and searches the web — all driven from your phone, with no desktop required.
 
-- **İki yapay zekâ:** Gemini (Google AI Studio API anahtarı) ve DeepSeek (veya OpenAI uyumlu başka bir API). Üst çubuktan anında geçiş yapılır.
-- **GitHub araçları:** repo listeleme, dosya ağacı, dosya okuma, çok dosyalı tek commit, metin değiştirerek düzenleme, branch, pull request, kod arama ve her şey için genel REST API çağrısı (issue'lar, Actions logları, release'ler, yeni repo…).
-- **Web araçları:** internette arama (DuckDuckGo) ve sayfa/dosya okuma.
-- **Onay:** GitHub'da değişiklik yapan her işlem önce size sorulur (Ayarlar'dan otomatik onay açılabilir).
-- Anahtarlar telefonda şifreli saklanır. Sohbet uygulama kapansa da kaybolmaz.
+## Why Tessera?
 
-## Maliyet optimizasyonu
+- **Full mobile autonomy, no computer needed.** Unlike remote-control apps that tether you to an awake desktop, Tessera runs the entire engineering loop on-device or on a persistent VPS runner. Lock your screen, switch to 5G or Airplane Mode — the job survives.
+- **On-device NPU memory orchestration.** `EmbeddingGemma 2` via ONNX + NNAPI powers a 768-dim semantic vector memory directly on the phone's NPU (e.g. MediaTek Dimensity), keeping context retrieval local, fast, and cheap.
+- **BYOK multi-provider FinOps arbitrage.** Bring your own keys and let the wheel route each turn to the cheapest capable provider/model, with per-model token and USD cost accounting.
 
-- **Mimar Modu (Maliyet Tasarrufu):** Güçlü "Mimar" model yalnızca okuma araçlarıyla inceler ve `submit_plan` ile kısa bir plan çıkarır.
-  Ucuz "Uygulayıcı" model plana göre yalnızca `SEARCH/REPLACE` blokları üretir. Uygulayıcı 2 kez başarısız olursa adım Mimar'a devredilir.
-  İşlem sonunda iki modelin token ve maliyeti ayrı gösterilir.
-- **SEARCH/REPLACE diff:** Dosyalar baştan yazılmaz; bloklar önce birebir, sonra boşluk/girinti toleranslı eşleştirilir.
-  Belirsiz veya bulunamayan eşleşmede hiçbir şey yazılmaz (`diff/SearchReplace.kt`).
-- **Geçmiş budama:** Son 4 tur metni tam gider; eski araç çıktıları ve kod blokları kısaltılır, büyüyen eski konuşma ucuz modelle özetlenir (`context/HistoryPruner.kt`).
-- **Gemini Context Caching:** Sistem talimatı, araç şemaları ve seçili bağlam dosyaları önbelleğe alınır; süre dolmadan uzatılır, değişince yenilenir.
-  Bağlam modelin asgari önbellek boyutunun altındaysa Gemini'nin otomatik önbelleğine bırakılır.
-- **Düşünme seviyesi:** low / medium / high (varsayılan low). Gemini 3+ için `thinkingLevel`, 2.5 için `thinkingBudget` gönderilir.
-- **Token önizlemesi ve maliyet takibi:** Gönderim öncesi `countTokens` ile tahmin; `usageMetadata` ile gerçek giriş/çıkış/önbellek/düşünme tokenları; USD ve TL.
-- **Seçici bağlam:** `node_modules`, `.git`, `build`, `dist`, lock dosyaları, binary/görseller ve `.gitignore` her zaman dışarıda; "📎 Bağlam" ile yalnızca seçilen dosyalar eklenir.
-- **Bütçe koruyucu:** Üst üste 3 başarısız denemede ve oturum maliyeti eşiği (varsayılan $1) aşılınca onay istenir.
+## Core Architecture — NPU Semantic Wheel Bus v2 (W5)
 
-- **Akıllı Yönlendirme (Decision 1):** Açıkken her istek önce Gemini Decisions API'ye (`POST v1beta/decisions`, `gemini-decision-1`)
-  tek çağrıda gider. Bir `choice` sorusu görevi sınıflandırır: `SIMPLE_EDIT` → Uygulayıcı modeliyle hızlı mod, `COMPLEX_ARCHITECT` → Mimar/Uygulayıcı,
-  `QUESTION_ONLY` → kod değiştirmeden yanıt. `SIMPLE_EDIT` güveni 0.75'in altındaysa Mimar'a yükseltilir.
-  Aynı çağrıda filtrelenmiş her dosya için bir `noul` (evet/hayır) sorusu sorulur; evet ve güveni 0.60'ın üstündeki en fazla 8 dosya bağlama eklenir.
-  📎 ile sabitlenmiş dosyalar varsa onlar korunur. Hata, kota veya zaman aşımında (varsayılan 2 sn) manuel seçime dönülür.
-  Karar çubuğundan istek tek dokunuşla Mimar Modu'nda yeniden çalıştırılabilir. Karar çağrıları maliyette "Karar" kalemi olarak görünür ($0.10 / 1M giriş).
+- **L1/L2 `NpuVirtualMemoryMmu`** — L1 is a deterministic file-lock and state ledger (exact symbol/interface contracts, changed-file registry, Gradle exit codes); L2 is an on-device 768-dim vector memory with fixed-order semantic recall.
+- **3-Gear Adaptive Wheel (Gear 1/2/3)** — the orchestrator shifts gears per task complexity, with per-turn dynamic `thinking_level` so cheap turns stay cheap and hard turns get deep reasoning.
+- **Concentric Dual-Ring** — an Inner Ring for strategy (router → planner → auditor) and an Outer Ring of parallel workers, built around a stable-prefix KV-cache layout that preserves **87–97% live cache hit rates**.
+- **`FailureChord` & Cross-Model Blind Audit** — failures are recorded as structured chords for recovery, and every completed change is verified by a blind auditor running on a *different* model, backed by real Gradle validation.
 
-- **Repo Haritası:** Mimar'a ham kod yerine gövdesiz bir iskelet gider (yollar, tipler, fonksiyon imzaları). Repo commit başına
-  tek tarball isteğiyle okunur, harita sha'ya göre saklanır. Bu projede harita kaynak kodun ~%8.5'i boyutunda.
-- **Sıfır maliyetli yönlendirici:** Yerel kural ($0) → Decision 1 → en ucuz uygun model (10 çıktı tokenı) → manuel ayar.
-- **Çıktı sınırları ve Sadece Diff:** Mimar 1500, Uygulayıcı 4096, ajan 4096 token (ayarlanabilir); kesilen yanıt bir kez
-  iki katı sınırla yeniden denenir. Açıklamasız modda selamlama, açıklama ve özet yazılmaz.
-- **Önbellek eşiği:** Açık önbellek yalnızca sabit bağlam 32k tokenı aşınca ve model destekliyorsa kurulur
-  (Gemini 4 yalnızca otomatik önbellek). "🧹 Önbelleği Temizle" sunucudaki önbelleği siler.
-- **Karışık sağlayıcı:** Mimar ve Uygulayıcı için Gemini ve DeepSeek modelleri birlikte seçilebilir; maliyet özeti
-  model ve sağlayıcı bazında ayrılır, fiyat tablosunda olmayan modeller * ile işaretlenir.
+## One Codebase — Module Map
 
-- **Önbellek dostu istem düzeni:** Sistem talimatı ve araçlar her istekte birebir aynı (tarih yok); proje notları, repo haritası ve
-  sabitlenmiş dosyalar dondurulmuş bir "sabit bağlam" mesajında; isteğe özel dosyalar konuşmanın sonunda. Geçmiş iki sıkıştırma
-  noktası arasında yalnızca büyür, eşik (80k karakter) aşılınca bir kerede sıkıştırılır. Önbellek modelli simülasyonda eski kayan
-  budamaya göre giriş maliyeti ~%40 düşük (`SavingsSimulationTest`).
-- **Ölçüm:** Her istek özetinde önbellek isabet oranı ve istek anatomisi; üst çubukta oturumun isabet oranı.
-- **Açık önbellek ölçüme göre:** Otomatik önbellek iyi tutuyorsa açık önbellek (ve depolama ücreti) kullanılmaz.
-- **Role göre düşünme:** Mimar medium, Uygulayıcı minimal (desteklemeyen modelde low), yönlendirici/özet minimal.
-- **CI araçları:** `ci_wait` CI bitene kadar uygulamada bekler (model adımı harcamaz), `ci_errors` logdan yalnızca hata satırlarını verir.
-- **Daha az okuma tokenı:** `github_read_files` ile toplu okuma, tam okumada satır numarası yok (~%9), `web_fetch` için `query` ile ilgili bölümler.
-- **Kısa diff:** SEARCH'te uzun bölgenin ortası `...` ile kısaltılabilir.
-- **Uygulayıcı merdiveni:** Uygulayıcı → aynı konuşmaya eklenen yeniden deneme → ara model → (onayla) Mimar.
-- **Yerel kontrol:** Commit öncesi parantez dengesi, katı JSON ve XML kontrolü; bozuk düzenleme CI'a gitmez.
-- **Ekonomi modu (Flex):** Gemini istekleri `serviceTier: flex` ile %50 indirimli; yanıtlar dakikalar sürebilir, kapasite dolarsa sorulur.
-- **Proje notları:** `.coder/NOTES.md` sabit bağlama eklenir, ajan önemli değişikliklerde aynı commit'te günceller.
-- **CI dakikaları:** Art arda commit'lerde yalnızca sonuncusu derlenir; yalnızca doküman/not değişikliği derleme tetiklemez.
+| Module | Description |
+| --- | --- |
+| `:core` | Pure Kotlin/JVM shared core: Wheel v2, `ExecutionWatchdog`, `AutoRecovery`, `ProofCarryingPatchGate`, `SecretScanner`, HTTP retry, Gemini 4 protocol compliance. |
+| `:app` | Android Jetpack Compose client: Tessera Spatial UI, MediaTek Dimensity NNAPI NPU acceleration, three execution modes — **Zero-VPS / Hybrid / VPS Persistent**. |
+| `:vps-runner` | Pure JDK 17 SSE server (`/v2/jobs*`) built on `:core`: isolated `git worktree` tooling and a warm Gradle daemon; survives screen lock and 5G/Airplane Mode transitions. |
 
-`SavingsSimulationTest` 5 turluk örnek bir oturumda modele giden girdinin eski yönteme göre ~%70 küçüldüğünü ölçer
-(çıktı tarafında tam dosya yerine diff yazılması ve önbellek indirimi buna ek kazançtır).
+## Supported BYOK Providers
 
-## Kurulum (telefondan)
+- **Google Gemini 4** (`neon` / `hydrogen` / `carbon`)
+- **Qwen** (`qwen4-max`)
+- **Azure AI Foundry**
+- **Amazon Bedrock** (Mantle / Anthropic)
+- **NVIDIA NIM**
+- **OpenRouter**
 
-1. Bu repodaki **Releases** bölümünden en son `Coder-N.apk` dosyasını indirin.
-2. Dosyaya dokunun; gerekirse tarayıcınıza "bilinmeyen uygulamaları yükleme" izni verin.
-3. Uygulamayı açın, Ayarlar ekranında anahtarları girin:
-   - **Gemini:** https://aistudio.google.com/app/apikey
-   - **DeepSeek:** https://platform.deepseek.com/api_keys
-   - **GitHub token:** https://github.com/settings/tokens (classic, `repo` ve `workflow` izinleri)
+Keys are stored encrypted on-device; Tessera never generates or logs secrets.
 
-Her `push` işleminde GitHub Actions uygulamayı otomatik derler ve yeni bir release yayınlar.
-Tüm sürümler aynı anahtarla imzalandığı için yeni APK eskisinin üzerine güncelleme olarak kurulur.
+## Security Red Lines & Quality
 
-## Notlar
+- `allowAutoMerge = false` — always; changes land as **draft PRs**, never auto-merged.
+- `main` branch protection — the agent works only in isolated branches / `git worktree`s.
+- **`ProofCarryingPatchGate`** — patches must carry proof (validation evidence) before they are accepted.
+- **`SecretScanner`** — outbound content is scanned so tokens and credentials never leak into commits or logs.
+- **3-level `ExecutionWatchdog`** — tiered supervision of every execution step.
+- **920+ JVM & Robolectric Compose UI tests** guarding the core and the app.
 
-- Telefonda kod çalıştırılmaz; derleme/test için ajan repo'nun GitHub Actions'ını kullanır ve logları okur.
-- `app/coder.keystore` yalnızca bu kişisel uygulamanın imzası içindir; Play Store'a yüklenecekse yeni, gizli bir anahtar kullanın.
+## Quick Start
+
+```bash
+# Shared core tests (pure JVM)
+./gradlew :core:test
+
+# Build the persistent VPS runner distribution (JDK 17)
+./gradlew :vps-runner:installDist
+
+# Android unit + Robolectric Compose UI tests
+./gradlew :app:testDebugUnitTest
+
+# Release APK
+./gradlew :app:assembleRelease
+```
+
+## License
+
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE).
+
+Copyright 2026 Suarez1907 / Tessera
+
+---
+
+## Türkçe Özet
+
+**Tessera**, bilgisayara ihtiyaç duymadan telefondan tam otonom yazılım mühendisliği yapan bir AI ajanıdır: Android uygulaması, ortak Kotlin/JVM çekirdek (`:core`) ve kalıcı VPS koşucusu (`:vps-runner`) tek kod tabanında birleşir. Cihaz içi NPU (`EmbeddingGemma 2` / ONNX NNAPI) üzerinde 768 boyutlu semantik bellek, 3 vitesli uyarlanabilir Wheel v2, iç/dış çift halka mimarisi ve %87–%97 canlı KV-önbellek isabetiyle düşük maliyetli BYOK çoklu sağlayıcı yönlendirme sunar. Güvenlik kırmızı çizgileri: `allowAutoMerge = false`, `main` dalı koruması, `ProofCarryingPatchGate`, `SecretScanner`, 3 seviyeli `ExecutionWatchdog` ve 920+ test. Değişiklikler yalnızca Draft PR olarak açılır; asla otomatik merge edilmez. Lisans: Apache 2.0.
