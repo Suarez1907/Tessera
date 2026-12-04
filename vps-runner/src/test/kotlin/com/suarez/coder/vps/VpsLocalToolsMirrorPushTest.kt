@@ -32,6 +32,7 @@ class VpsLocalToolsMirrorPushTest {
                     VpsLocalTools.CommandResult(0, "")
                 }
             },
+            envProvider = { null },
         )
         tools.writeFile("A.kt", "class A\n")
         val url = tools.commitPushAndDraftPr(
@@ -67,6 +68,7 @@ class VpsLocalToolsMirrorPushTest {
                 if (args.contains("--unset-all")) throw RuntimeException("git config çöktü")
                 VpsLocalTools.CommandResult(0, "")
             },
+            envProvider = { null },
         )
         tools.writeFile("B.kt", "class B\n")
         tools.commitPushAndDraftPr(

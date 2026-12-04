@@ -93,6 +93,7 @@ class VpsWheelJobRunnerTest {
             commandRunner = runner,
             gradleRunner = gradle,
             githubApiBase = github.url("/").toString().trimEnd('/'),
+            envProvider = { null },
         )
     }
 
@@ -582,6 +583,7 @@ class VpsWheelJobRunnerTest {
                 }
             },
             githubApiBase = github.url("/").toString().trimEnd('/'),
+            envProvider = { null },
         )
         tools.writeFile("Demo.kt", "fun ok() = 1\n")
 
@@ -650,6 +652,7 @@ class VpsWheelJobRunnerTest {
                 }
             },
             githubApiBase = github.url("/").toString().trimEnd('/'),
+            envProvider = { null },
         )
         tools.writeFile("LeakCheck.kt", "val x = 1\n")
 

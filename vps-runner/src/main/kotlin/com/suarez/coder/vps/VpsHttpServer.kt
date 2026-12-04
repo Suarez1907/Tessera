@@ -32,6 +32,7 @@ class VpsHttpServer(
     private val engine: VpsJobEngine,
     private val keepAliveMs: Long = 10_000L,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val envProvider: (String) -> String? = System::getenv,
 ) {
     val registry = VpsJobRegistry()
 
@@ -118,7 +119,7 @@ class VpsHttpServer(
             return
         }
         val jobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
-        val spec = VpsJobSpec.fromJson(obj, jobId)
+        val spec = VpsJobSpec.fromJson(obj, jobId, envProvider)
         if (spec.repo.isBlank()) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
             return

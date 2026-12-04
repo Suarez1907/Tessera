@@ -43,8 +43,25 @@ data class VpsJobSpec(
     }
 
     companion object {
+        /**
+         * İstek gövdesinde `githubToken` / `ghToken` boşsa ortam değişkenlerinden
+         * (`GITHUB_TOKEN`, ardından `GH_TOKEN`) fallback okur.
+         */
+        fun resolveGithubToken(
+            rawToken: String = "",
+            envProvider: (String) -> String? = System::getenv,
+        ): String = rawToken.trim().ifBlank {
+            envProvider("GITHUB_TOKEN")?.trim().orEmpty().ifBlank {
+                envProvider("GH_TOKEN")?.trim().orEmpty()
+            }
+        }
+
         /** `modelBindings` hem JSONArray hem JSONObject (role -> binding) kabul edilir. */
-        fun fromJson(o: JSONObject, jobId: String): VpsJobSpec {
+        fun fromJson(
+            o: JSONObject,
+            jobId: String,
+            envProvider: (String) -> String? = System::getenv,
+        ): VpsJobSpec {
             val bindings = ArrayList<VpsModelBinding>()
             when (val raw = o.opt("modelBindings")) {
                 is JSONArray -> for (i in 0 until raw.length()) {
@@ -60,13 +77,15 @@ data class VpsJobSpec(
             val base = o.optString("baseBranch").trim()
             val newBr = o.optString("newBranch").ifBlank { o.optString("branch") }.trim()
                 .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
+            val rawGithubToken = o.optString("githubToken").trim()
+                .ifBlank { o.optString("ghToken").trim() }
             return VpsJobSpec(
                 repo = o.optString("repo").trim(),
                 baseBranch = base,
                 newBranch = newBr,
                 prompt = o.optString("prompt"),
                 bindings = bindings,
-                githubToken = o.optString("githubToken").ifBlank { o.optString("ghToken") },
+                githubToken = resolveGithubToken(rawGithubToken, envProvider),
                 apiKey = o.optString("apiKey"),
                 baseUrl = o.optString("baseUrl").trim().trimEnd('/'),
                 model = o.optString("model").trim(),
