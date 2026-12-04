@@ -742,6 +742,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 "yalnızca bir not eklenir. Yine de gönderilsin mi? Görsel için Gemini veya görsel destekli bir OpenRouter modeli seçin."
             return
         }
+        // Yeni görev başlarken önceki çalışmadan kalan bayat hata kartını temizle.
+        runError = null
         doSend(text)
     }
 
@@ -960,6 +962,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         agentUi: AgentUi,
         override: Route?,
     ) {
+        // Yeni VPS Persistent görevi başlarken bayat runError'u temizle.
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (sid == currentSessionId) runError = null
+        }
         val resolution = withContext(Dispatchers.IO) {
             ExecutionModeResolver.resolve(
                 requested = settings.executionMode,
@@ -1064,7 +1070,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 agentUi = agentUi,
                 repo = repo,
             )
-            applyVpsTerminalOutcome(terminal, work)
+            applyVpsTerminalOutcome(sid, terminal, work)
             if (terminal != null) {
                 withContext(Dispatchers.IO) {
                     sessionStore.clearVpsJob(sid)
@@ -1165,7 +1171,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     agentUi = agentUi,
                     repo = repo,
                 )
-                applyVpsTerminalOutcome(terminal, work)
+                applyVpsTerminalOutcome(sid, terminal, work)
                 if (terminal != null) {
                     val finalSnap = synchronized(work) { work.toList() }
                     saveSession(sid, finalSnap, now = true)
@@ -1295,6 +1301,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyVpsTerminalOutcome(
+        sid: String,
         terminal: PersistentVpsRunnerClient.JobEvent?,
         work: MutableList<ChatMessage>,
     ) {
@@ -1315,6 +1322,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val answer = msgText.ifBlank { "VPS Persistent görevi tamamlandı." }
                 val alreadyAdded = (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
                 if (!alreadyAdded) work += ChatMessage.Assistant(answer)
+                // completed/done terminal akışı: bayat runError'u temizle; gerçek hata akışı bozulmaz.
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (sid == currentSessionId) runError = null
+                }
             }
         }
     }
@@ -1495,6 +1506,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         ?: "${hardStoppedNotice?.text.orEmpty()}\n${hardStoppedNotice?.detail.orEmpty()}".trim()
                     if (sid == currentSessionId && runError == null) runError = notifyDetail.take(300)
                 } else {
+                    // Başarılı tamamlanma: önceki çalışmadan kalan bayat hata kartı ekranda kalmasın.
+                    if (sid == currentSessionId) runError = null
                     val elapsedTr = DurationFormatter.formatDurationTr((System.currentTimeMillis() - runT0).coerceAtLeast(0L))
                     val answer = (work.drop(runStart).lastOrNull { it is ChatMessage.Assistant && it.text.isNotBlank() } as? ChatMessage.Assistant)
                         ?.text.orEmpty().take(280)
