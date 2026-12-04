@@ -42,7 +42,7 @@ import java.io.IOException
 class VpsWheelJobRunner(
     private val workspacesRoot: File = File("/opt/workspaces/worktrees"),
     private val gradleTask: String = "testDebugUnitTest",
-    private val maxWorkerTurns: Int = 8,
+    private val maxWorkerTurns: Int = MAX_WORKER_TURNS,
     private val httpClient: OkHttpClient = Http.client,
     private val githubApiBase: String = "https://api.github.com",
     private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,
@@ -77,12 +77,24 @@ class VpsWheelJobRunner(
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
             tools.prepareWorktree(spec.repo, spec.baseBranch, spec.githubToken)
-            ctx.emit("worktree", JSONObject().put("path", workdir.absolutePath).put("baseBranch", spec.baseBranch))
+            ctx.emit(
+                "worktree",
+                JSONObject()
+                    .put("path", workdir.absolutePath)
+                    .put("baseBranch", spec.baseBranch)
+                    .put("message", "Worktree hazır · ${spec.baseBranch}"),
+            )
 
             val gear = gearCtl.selectGear(
                 WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = 0, requestText = spec.prompt),
             )
-            ctx.emit("gear", JSONObject().put("gear", gear.shortLabel).put("nodes", gear.activeNodes.joinToString(",") { it.name }))
+            ctx.emit(
+                "gear",
+                JSONObject()
+                    .put("gear", gear.shortLabel)
+                    .put("nodes", gear.activeNodes.joinToString(",") { it.name })
+                    .put("message", "${gear.shortLabel} · Hazır"),
+            )
             bus.publishToHub(WheelNode.ROUTER, SemanticWheelBus.HubArtifactKind.INTENT, "Görev niyeti", spec.prompt)
 
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
@@ -102,14 +114,23 @@ class VpsWheelJobRunner(
             }
             if (planResult.bypassed) {
                 gearCtl.stepDownGear(planResult.reason)
-                ctx.emit("bypass", JSONObject().put("node", "PLANNER").put("reason", planResult.reason))
+                ctx.emit(
+                    "bypass",
+                    JSONObject()
+                        .put("node", "PLANNER")
+                        .put("reason", planResult.reason)
+                        .put("message", "PLANNER kısa devre · ${planResult.reason.take(80)}"),
+                )
             }
             val plan = planResult.value ?: "Planlayıcı kısa devreyle atlandı; görev doğrudan uygulanacak:\n${spec.prompt.take(800)}"
             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "Tur planı", plan)
             ctx.emit(
                 "plan",
-                JSONObject().put("summary", plan.take(1_500)).put("prefixSha256", snapshot.prefixSha256)
-                    .put("thinking", planDecision.wireValue),
+                JSONObject()
+                    .put("summary", plan.take(1_500))
+                    .put("prefixSha256", snapshot.prefixSha256)
+                    .put("thinking", planDecision.wireValue)
+                    .put("message", "Plan hazır (${planDecision.wireValue})"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
 
@@ -118,12 +139,19 @@ class VpsWheelJobRunner(
             var gradleStreak = 0
             var verified = false
             var turn = 0
+            var toolStep = 0
             while (turn < maxWorkerTurns && !verified) {
                 turn++
                 ctx.checkpoint()
                 when (val verdict = watchdog.evaluate()) {
                     is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
-                        ctx.emit("watchdog", JSONObject().put("level", 2).put("reason", verdict.reason))
+                        ctx.emit(
+                            "watchdog",
+                            JSONObject()
+                                .put("level", 2)
+                                .put("reason", verdict.reason)
+                                .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
+                        )
                         feedback += "\n" + consultArchitect(watchdog, roles, gearCtl, verdict.reason, spec)
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
                     }
@@ -182,10 +210,19 @@ class VpsWheelJobRunner(
                     } catch (t: Throwable) {
                         "ARAÇ HATASI ($tool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
                     }
+                    toolStep++
                     outputs += "[$tool] $out"
                     if (tool in WRITE_TOOLS && path.isNotBlank()) touched += path
                     history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
-                    ctx.emit("tool", JSONObject().put("tool", tool).put("path", path).put("result", out.take(500)))
+                    ctx.emit(
+                        "tool",
+                        JSONObject()
+                            .put("step", toolStep)
+                            .put("tool", tool)
+                            .put("path", path)
+                            .put("message", formatToolMessage(toolStep, tool, path))
+                            .put("result", out.take(500)),
+                    )
                 }
                 if (touched.isNotEmpty()) {
                     mmu.ledger.recordModifiedFiles(touched)
@@ -207,10 +244,25 @@ class VpsWheelJobRunner(
                 }
 
                 // ---- Kör Denetçi: Gradle doğrulaması ----
-                ctx.emit("verify", JSONObject().put("task", gradleTask).put("round", turn))
+                ctx.emit(
+                    "verify",
+                    JSONObject()
+                        .put("task", gradleTask)
+                        .put("round", turn)
+                        .put("message", "Doğrulama · $gradleTask (tur $turn)"),
+                )
                 val gradle = tools.runGradle(gradleTask)
                 mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
-                ctx.emit("gradle", JSONObject().put("exitCode", gradle.exitCode).put("output", gradle.output.take(1_200)))
+                ctx.emit(
+                    "gradle",
+                    JSONObject()
+                        .put("exitCode", gradle.exitCode)
+                        .put("output", gradle.output.take(1_200))
+                        .put(
+                            "message",
+                            if (gradle.exitCode == 0) "Gradle geçti · $gradleTask" else "Gradle başarısız (exit=${gradle.exitCode})",
+                        ),
+                )
                 if (gradle.exitCode == 0) {
                     verified = true
                     bus.markVerifierPassed()
@@ -231,7 +283,13 @@ class VpsWheelJobRunner(
                     val rec = recovery.onBlocked("Gradle derleme hatası: ${gradle.output.take(1_500)}")
                     when (resolution) {
                         is SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
-                            ctx.emit("backpressure", JSONObject().put("round", turn).put("streak", gradleStreak))
+                            ctx.emit(
+                                "backpressure",
+                                JSONObject()
+                                    .put("round", turn)
+                                    .put("streak", gradleStreak)
+                                    .put("message", "Geri basınç · tur $turn (seri $gradleStreak)"),
+                            )
                             feedback = resolution.capsule.renderCompact() + "\n" + rec.feedback
                         }
                         is SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
@@ -240,7 +298,8 @@ class VpsWheelJobRunner(
                                 "failure_chord",
                                 JSONObject().put("round", turn)
                                     .put("packet", resolution.packet.renderCompact().take(2_000))
-                                    .put("l2PageId", resolution.packet.l2MemoryPageId ?: -1),
+                                    .put("l2PageId", resolution.packet.l2MemoryPageId ?: -1)
+                                    .put("message", "FailureChord · Mimara cerrahi devir (tur $turn)"),
                             )
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
                             val advice = consultArchitect(
@@ -393,7 +452,7 @@ class VpsWheelJobRunner(
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
-        val url = if (binding.baseUrl.endsWith("/chat/completions")) binding.baseUrl else binding.baseUrl + "/chat/completions"
+        val url = resolveChatCompletionsUrl(binding.baseUrl)
         val body = JSONObject()
             .put("model", binding.model)
             .put(
@@ -408,12 +467,15 @@ class VpsWheelJobRunner(
         } else {
             body.put("reasoning_effort", decision.wireValue)
         }
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${binding.apiKey}")
             .header("Accept", "application/json")
             .post(body.toString().toRequestBody(Http.JSON))
-            .build()
+        if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
+            reqBuilder.header("api-key", binding.apiKey)
+        }
+        val request = reqBuilder.build()
         val idleMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS
         val res = watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
             Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
@@ -499,8 +561,37 @@ class VpsWheelJobRunner(
     }
 
     companion object {
+        const val MAX_WORKER_TURNS = 65
+        const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
+
+        /**
+         * LLM sohbet tamamlama uç noktasını çözümler.
+         * Gemini OpenAI-uyumlu uç nokta (`generativelanguage.googleapis.com`) için doğrudan
+         * `/v1beta/openai/chat/completions` adresini döndürür (HTTP 404 düzeltmesi).
+         */
+        fun resolveChatCompletionsUrl(baseUrl: String): String {
+            val clean = baseUrl.trim().trimEnd('/')
+            if (clean.contains("generativelanguage.googleapis.com", ignoreCase = true)) {
+                return GEMINI_OPENAI_CHAT_URL
+            }
+            return if (clean.endsWith("/chat/completions")) clean else "$clean/chat/completions"
+        }
+
+        /** Azure AI Foundry / Azure OpenAI uç noktaları için `api-key` başlığını korur. */
+        fun isAzureEndpoint(baseUrl: String, provider: String = ""): Boolean {
+            val u = baseUrl.lowercase()
+            val p = provider.trim().lowercase()
+            return u.contains("azure.com") || u.contains("services.ai.azure.com") || p == "azure_ai" || p == "azure"
+        }
+
+        /** SSE `tool` olayları için kısa, insan-okunur başlık üretir. */
+        fun formatToolMessage(step: Int, tool: String, path: String = ""): String {
+            val name = tool.trim().ifBlank { "tool" }
+            val target = path.trim().substringAfterLast('/').take(60)
+            return if (target.isNotBlank()) "Adım $step · $name($target)" else "Adım $step · $name"
+        }
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
