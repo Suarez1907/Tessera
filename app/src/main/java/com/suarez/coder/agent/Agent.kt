@@ -548,6 +548,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         const val MAX_ARCHITECT_READS = 3
         /** The architect is called at most this many times per task: plan, or ask for ≤3 files and then plan. */
         const val MAX_ARCHITECT_CALLS = 2
+        /**
+         * Watchdog Seviye 2 sınırlı cerrahi kurtarma: Kilitli Mimar en fazla bu kadar tur çalışır
+         * (veya ilk başarılı yamadan sonra hemen), sonra kontrol ucuz/sabit-planlı Uygulayıcıya geri devredilir.
+         * Kilitli Mimar modeli asla değiştirilmez; yalnızca aktif rol geri döner.
+         */
+        const val MAX_ARCHITECT_RECOVERY_TURNS = 2
         const val CLARIFY_MARK = "❓"
         /** Prefix of messages the "until green" controller adds in the user's place. */
         const val AUTO_NUDGE = "[Otomatik denetleyici] "
@@ -2480,6 +2486,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         var cur = ref
         var watchdogStrikes = 0
         var swappedImplementer = false
+        // Sınırlı cerrahi Mimar devri: en fazla MAX_ARCHITECT_RECOVERY_TURNS tur, sonra Uygulayıcıya geri dönüş.
+        val architectRecovery = ArchitectRecoveryWindow()
+        var preRecoveryRef: ModelRef? = null
+        var preRecoveryThink: String? = null
         watchdogProse = !readOnly && role in setOf("agent", "editor", "escalation")
         val ci = CiController.CiState()
         val runwayBreaker = com.suarez.coder.mesh.RunwayCostCircuitBreaker(budgetUsd = settings.budgetUsd)
@@ -2517,21 +2527,47 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         try {
         for (step in 1..settings.maxSteps) {
             ui.step(step, null)
+            // Sınırlı cerrahi pencere: bütçe tükendiğinde veya ilk başarılı yama sonrası kontrol Uygulayıcıya döner.
+            if (architectRecovery.active && architectRecovery.onTurnStart()) {
+                val back = preRecoveryRef ?: cur
+                cur = back
+                think = preRecoveryThink
+                preRecoveryRef = null
+                preRecoveryThink = null
+                wheelArchitectRecoveryActive = false
+                notifyWheelTelemetry()
+                history += ChatMessage.Notice(
+                    "🔁 Sınırlı cerrahi kurtarma tamamlandı: kontrol Uygulayıcıya (${back.model}) geri devredildi (Kilitli Mimar modeli değişmedi).",
+                )
+                history += ChatMessage.User(
+                    "[KURTARMA DEVRİ TAMAM — UYGULAYICI]: Mimar cerrahi düzeltmeyi uyguladı. Göreve normal uygulama planıyla devam et; " +
+                        "aynı başarısız adımı tekrarlama, mevcut temiz işi koru.",
+                    isHarnessInternal = true,
+                )
+                ui.update()
+            }
             when (val wv = activeWatchdog?.evaluate()) {
                 is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
                     val arch = architectRef()
+                    if (!architectRecovery.active) {
+                        preRecoveryRef = cur
+                        preRecoveryThink = think
+                    }
+                    architectRecovery.start()
                     cur = arch
                     think = architectThinking()
                     wheelArchitectRecoveryActive = true
                     notifyWheelTelemetry()
                     history += ChatMessage.Notice(
-                        "🛡️ Watchdog Seviye 2 (3 dk ilerlemesiz): Kilitli Mimara (${arch.model}) cerrahi kurtarma devri",
+                        "🛡️ Watchdog Seviye 2 (3 dk ilerlemesiz): Kilitli Mimara (${arch.model}) sınırlı cerrahi kurtarma devri " +
+                            "(en fazla $MAX_ARCHITECT_RECOVERY_TURNS tur veya ilk başarılı yama; sonra Uygulayıcıya geri dönüş)",
                         wv.reason,
                     )
                     history += ChatMessage.User(
                         "[WATCHDOG CERRAHİ KURTARMA — KİLİTLİ MİMAR]: Son 3 dakikada yeni dosya değişikliği, test geçişi veya aşama ilerlemesi olmadı. " +
                             "Son hata: ${activeWatchdog?.lastObservedError.orEmpty().ifBlank { "tekrarlayan döngü" }}. " +
-                            "Aynı başarısız adımı tekrarlama; mevcut temiz işi koruyarak doğrudan cerrahi düzeltme uygula.",
+                            "Aynı başarısız adımı tekrarlama; mevcut temiz işi koruyarak doğrudan cerrahi düzeltme uygula. " +
+                            "En fazla $MAX_ARCHITECT_RECOVERY_TURNS cerrahi turun var; ilk başarılı yamadan sonra kontrol Uygulayıcıya geri devredilecek.",
                         isHarnessInternal = true,
                     )
                     ui.update()
@@ -2753,6 +2789,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     }
                     cur = next
                 } else if (!result.isError && call.name in setOf("patch_file", "github_apply_diff", "github_write_files", "replace_lines", "parallel_swarm")) {
+                    architectRecovery.recordSuccessfulPatch()
                     runCompletedSteps += "${call.name} uygulandı"
                     val editedPath = call.args.optString("path").ifBlank { call.name }
                     if (editedPath != call.name) {

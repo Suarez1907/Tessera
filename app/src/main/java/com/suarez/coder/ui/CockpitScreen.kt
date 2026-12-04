@@ -106,7 +106,21 @@ fun CockpitScreen(
     var activeSegment by remember { mutableStateOf("POOL") }
     var loadingTelemetry by remember { mutableStateOf(false) }
     var actionStatus by remember { mutableStateOf("") }
-    var balances by remember { mutableStateOf(vm.providerBalances) }
+    var balances by remember {
+        mutableStateOf(
+            vm.providerBalances.ifEmpty {
+                com.suarez.coder.data.Provider.entries.map { provider ->
+                    ProviderBalanceClient.BalanceInfo(
+                        provider = provider,
+                        live = false,
+                        remainingUsd = null,
+                        usedUsd = 0.0,
+                        label = "…",
+                    )
+                }
+            },
+        )
+    }
     var balLoading by remember { mutableStateOf(false) }
     var costData by remember { mutableStateOf<CostBreakdown?>(null) }
     var finOps by remember { mutableStateOf<FinOpsReport.Summary?>(null) }
