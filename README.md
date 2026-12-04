@@ -4,6 +4,25 @@
 
 Tessera reads your GitHub repositories, plans and applies multi-file changes, commits, opens branches and draft PRs, watches CI, and searches the web — all driven from your phone, with no desktop required.
 
+## Screenshots
+
+Clean Tessera Spatial UI captures (390×844dp, fully anonymous demo data — no real keys or personal data), rendered on the JVM via Roborazzi + Robolectric:
+
+<table>
+  <tr>
+    <td align="center"><b>Chat · Wheel v2</b></td>
+    <td align="center"><b>On-Device NPU</b></td>
+    <td align="center"><b>Cockpit · FinOps</b></td>
+    <td align="center"><b>Role Routing</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — autonomous neural flow and Wheel v2 telemetry" /></td>
+    <td><img src="docs/screenshots/npu_core.png" width="210" alt="On-device NPU — EmbeddingGemma 2, 768-dim, ONNX NNAPI" /></td>
+    <td><img src="docs/screenshots/cockpit.png" width="210" alt="Cockpit — Wheel v2 and FinOps telemetry" /></td>
+    <td><img src="docs/screenshots/settings_routing.png" width="210" alt="Settings — role-based BYOK routing" /></td>
+  </tr>
+</table>
+
 ## Why Tessera?
 
 - **Full mobile autonomy, no computer needed.** Unlike remote-control apps that tether you to an awake desktop, Tessera runs the entire engineering loop on-device or on a persistent VPS runner. Lock your screen, switch to 5G or Airplane Mode — the job survives.
