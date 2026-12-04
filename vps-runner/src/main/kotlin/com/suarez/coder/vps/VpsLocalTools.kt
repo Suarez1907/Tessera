@@ -64,9 +64,9 @@ class VpsLocalTools(
         val url = "https://${auth}github.com/$repo.git"
         val mirror = File(root.parentFile, repo.substringAfterLast('/') + "-mirror.git")
         if (!mirror.exists()) {
-            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror")
+            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", githubToken)
         } else {
-            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch")
+            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", githubToken)
         }
         checked(
             listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, baseBranch),
@@ -180,10 +180,15 @@ class VpsLocalTools(
             listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
             root, "git commit",
         )
-        // Bare/mirror önbellek kalıntısı: remote.origin.mirror=true, refspec'li push ile
-        // "--mirror can't be combined with refspecs" hatası üretir. Push öncesi hata yutarak temizle (exit kodu önemsiz).
-        runCatching { commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root) }
-        checked(listOf("git", "push", "origin", "HEAD:refs/heads/$newBranch", "--force"), root, "git push")
+        runCatching {
+            commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        }
+        val pushTarget = if (githubToken.isBlank()) {
+            "origin"
+        } else {
+            "https://x-access-token:$githubToken@github.com/$repo.git"
+        }
+        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", "--force"), root, "git push", githubToken)
         if (githubToken.isBlank()) return null
         val prBody = JSONObject()
             .put("title", message.lineSequence().first().take(120))
@@ -206,13 +211,18 @@ class VpsLocalTools(
             .post(prBody.toString().toRequestBody(Http.JSON))
             .build()
         val res = Http.execute(req, httpClient)
-        if (res.code !in 200..299) throw IOException("GitHub Draft PR hatası (${res.code}): ${res.body.take(200)}")
+        if (res.code !in 200..299) {
+            throw IOException("GitHub Draft PR hatası (${res.code}): ${maskSecret(res.body, githubToken).take(200)}")
+        }
         return runCatching { JSONObject(res.body).optString("html_url") }.getOrNull()?.ifBlank { null }
     }
 
-    private fun checked(args: List<String>, workdir: File, label: String) {
+    private fun checked(args: List<String>, workdir: File, label: String, secretToMask: String = "") {
         val r = commandRunner.run(args, workdir)
-        if (r.exitCode != 0) throw IOException("$label başarısız (exit=${r.exitCode}): ${r.output.take(400)}")
+        if (r.exitCode != 0) {
+            val safeOutput = maskSecret(r.output, secretToMask).take(400)
+            throw IOException("$label başarısız (exit=${r.exitCode}): $safeOutput")
+        }
     }
 
     private fun countOccurrences(text: String, needle: String): Int {
@@ -227,11 +237,26 @@ class VpsLocalTools(
     }
 
     companion object {
+        private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
+        private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
+        private const val REDACTED = "***REDACTED***"
+
+        fun maskSecret(text: String, secret: String = ""): String {
+            var masked = text
+            if (secret.isNotBlank()) {
+                masked = masked.replace(secret, REDACTED)
+            }
+            masked = X_ACCESS_TOKEN_REGEX.replace(masked, "x-access-token:$REDACTED@")
+            masked = AUTH_HEADER_REGEX.replace(masked, "$1$REDACTED")
+            return masked
+        }
+
         val DefaultCommandRunner = CommandRunner { args, workdir ->
-            val proc = ProcessBuilder(args)
+            val pb = ProcessBuilder(args)
                 .directory(workdir)
                 .redirectErrorStream(true)
-                .start()
+            pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            val proc = pb.start()
             val output = proc.inputStream.bufferedReader().readText()
             val finished = proc.waitFor(20, TimeUnit.MINUTES)
             if (!finished) {

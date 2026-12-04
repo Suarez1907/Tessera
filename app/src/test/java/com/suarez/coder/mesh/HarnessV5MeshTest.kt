@@ -288,6 +288,30 @@ class HarnessV5MeshTest {
     }
 
     @Test
+    fun crossModelDiffVerifier_enforces32kLimitTruncationNoteAndStdlibRule() {
+        assertEquals(32_000, CrossModelDiffVerifier.MAX_DIFF_CHARS)
+        val packet = HandoffPacket(
+            taskId = "blind-audit-1",
+            goalSummary = "Büyük diff denetimi",
+            targetFiles = listOf(TargetRange("app/src/main/java/com/suarez/coder/mesh/CrossModelDiffVerifier.kt")),
+        )
+
+        // 10.000 karakterlik diff (eski 4.500 sınırının üstünde, yeni 32.000 sınırının altında) kırpılmaz.
+        val mediumDiff = "a".repeat(10_000) + "UNIQUE_TAIL_MARKER"
+        val mediumPrompt = CrossModelDiffVerifier.buildBlindAuditPrompt(packet, mediumDiff)
+        assertTrue(mediumPrompt.contains("UNIQUE_TAIL_MARKER"))
+        assertTrue(mediumPrompt.contains(CrossModelDiffVerifier.STDLIB_AUTO_IMPORT_RULE))
+        assertFalse(mediumPrompt.contains(CrossModelDiffVerifier.TRUNCATION_NOTE))
+
+        // 32.000 sınırı aşılınca kırpılır ve sonuna kırpma notu eklenir.
+        val hugeDiff = "x".repeat(32_000) + "SHOULD_BE_TRUNCATED_MARKER"
+        val hugePrompt = CrossModelDiffVerifier.buildBlindAuditPrompt(packet, hugeDiff)
+        assertFalse(hugePrompt.contains("SHOULD_BE_TRUNCATED_MARKER"))
+        assertTrue(hugePrompt.contains(CrossModelDiffVerifier.TRUNCATION_NOTE))
+        assertTrue(hugePrompt.contains(CrossModelDiffVerifier.STDLIB_AUTO_IMPORT_RULE))
+    }
+
+    @Test
     fun runwayCostCircuitBreaker_tripsOnlyAfterBudgetAndZeroProgressThreshold() {
         val breaker = RunwayCostCircuitBreaker(budgetUsd = 1.0, budgetRatioThreshold = 0.70, zeroProgressLimit = 2)
         // Progress resets streak
