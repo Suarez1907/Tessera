@@ -178,6 +178,21 @@ class VpsWheelJobRunnerTest {
         assertTrue("gradle" in types && "plan" in types && "gear" in types)
         assertEquals(3, gradleCalls.get())
 
+        // 2b) SSE olaylarında insan-okunur "message" alanı (ham JSON dökümü yok)
+        val toolEvent = JSONObject(events.first { it.type == "tool" }.data)
+        assertEquals("Adım 1 · write_file(Hello.kt)", toolEvent.getString("message"))
+        assertEquals(1, toolEvent.getInt("step"))
+        val gearEvent = JSONObject(events.first { it.type == "gear" }.data)
+        assertTrue("Vites mesajı bekleniyordu: $gearEvent", gearEvent.getString("message").contains("· Hazır"))
+        val nonTerminalEvents = events.filterNot { it.terminal }
+        assertTrue(
+            "Tüm ara olaylarda okunaklı message bekleniyordu",
+            nonTerminalEvents.all { evt ->
+                val msg = JSONObject(evt.data).optString("message")
+                msg.isNotBlank() && !msg.trimStart().startsWith("{")
+            },
+        )
+
         // 3) SecretScanner: sahte anahtar maskelendi, gerçek desen dosyada kalmadı
         val hello = File(workdir, "Hello.kt").readText()
         assertTrue(hello.contains("***REDACTED***"))
@@ -279,5 +294,86 @@ class VpsWheelJobRunnerTest {
         assertTrue(a.vector.contentEquals(b.vector))
         val cos = com.suarez.coder.memory.CoreEmbeddingBackend.cosine(a.vector, b.vector)
         assertTrue(cos > 0.99)
+    }
+
+    @Test
+    fun gemini_url_cozumleme_ve_azure_api_key_basligi() = runBlocking {
+        assertEquals(
+            VpsWheelJobRunner.GEMINI_OPENAI_CHAT_URL,
+            VpsWheelJobRunner.resolveChatCompletionsUrl("https://generativelanguage.googleapis.com"),
+        )
+        assertEquals(
+            VpsWheelJobRunner.GEMINI_OPENAI_CHAT_URL,
+            VpsWheelJobRunner.resolveChatCompletionsUrl("https://generativelanguage.googleapis.com/v1beta/"),
+        )
+        assertEquals(
+            VpsWheelJobRunner.GEMINI_OPENAI_CHAT_URL,
+            VpsWheelJobRunner.resolveChatCompletionsUrl("https://generativelanguage.googleapis.com/v1beta/openai"),
+        )
+        assertEquals(
+            "https://api.deepseek.com/v1/chat/completions",
+            VpsWheelJobRunner.resolveChatCompletionsUrl("https://api.deepseek.com/v1/"),
+        )
+        assertEquals(
+            "https://myres.services.ai.azure.com/openai/v1/chat/completions",
+            VpsWheelJobRunner.resolveChatCompletionsUrl("https://myres.services.ai.azure.com/openai/v1/chat/completions"),
+        )
+
+        assertTrue(VpsWheelJobRunner.isAzureEndpoint("https://myres.services.ai.azure.com/openai/v1"))
+        assertTrue(VpsWheelJobRunner.isAzureEndpoint("https://127.0.0.1:8080/v1", provider = "azure_ai"))
+        assertFalse(VpsWheelJobRunner.isAzureEndpoint("https://generativelanguage.googleapis.com/v1beta/openai", provider = "gemini"))
+
+        // Gerçek MockWebServer üzerinde Azure sağlayıcısı için api-key + Authorization başlığı gönderilir.
+        llmQueue += "Plan: tek turda bitir."
+        llmQueue += workerJson(done = true)
+        val azureSpec = VpsJobSpec(
+            repo = "Suarez1907/coder",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            newBranch = "feat/azure-header-check",
+            prompt = "Azure başlık testi",
+            bindings = listOf(
+                VpsModelBinding(
+                    role = "planner",
+                    provider = "azure_ai",
+                    model = "gpt-5.4",
+                    baseUrl = llm.url("/v1").toString().trimEnd('/'),
+                    apiKey = "az-secret-header-key",
+                ),
+            ),
+            githubToken = "ghp_testtoken123456",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, dir -> fakeTools(dir, listOf(VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL"))) },
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(azureSpec, "job-azure")
+        runner.run(VpsJobContext(job, registry))
+        val firstReq = llm.takeRequest()
+        assertEquals("az-secret-header-key", firstReq.getHeader("api-key"))
+        assertEquals("Bearer az-secret-header-key", firstReq.getHeader("Authorization"))
+    }
+
+    @Test
+    fun varsayilan_maksimum_isci_turu_en_az_65_ve_okunakli_sse_mesajlari() {
+        assertTrue("MAX_WORKER_TURNS >= 65 bekleniyordu", VpsWheelJobRunner.MAX_WORKER_TURNS >= 65)
+        assertEquals(65, VpsWheelJobRunner.MAX_WORKER_TURNS)
+
+        assertEquals(
+            "Adım 3 · patch_file(CrossModelDiffVerifier.kt)",
+            VpsWheelJobRunner.formatToolMessage(3, "patch_file", "app/src/main/java/com/suarez/coder/mesh/CrossModelDiffVerifier.kt"),
+        )
+        assertEquals("Adım 4 · run_gradle", VpsWheelJobRunner.formatToolMessage(4, "run_gradle"))
+
+        val registry = VpsJobRegistry()
+        val job = registry.create(VpsJobSpec("r", "dev", "feat/x", "p"), "job-msg")
+        val toolEvt = job.emit("tool", JSONObject().put("step", 3).put("tool", "patch_file").put("path", "a/b/CrossModelDiffVerifier.kt").put("result", "1: package x"))!!
+        val stepEvt = job.emit("step", JSONObject().put("step", 2).put("tool", "read_file"))!!
+        val stageEvt = job.emit("stage", JSONObject().put("stage", "Vites 2"))!!
+
+        assertEquals("Adım 3 · patch_file(CrossModelDiffVerifier.kt)", JSONObject(toolEvt.data).getString("message"))
+        assertEquals("Adım 2 · read_file", JSONObject(stepEvt.data).getString("message"))
+        assertEquals("Vites 2 · Hazır", JSONObject(stageEvt.data).getString("message"))
     }
 }

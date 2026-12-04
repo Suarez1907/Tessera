@@ -40,6 +40,9 @@ class VpsJobRegistry {
                 if (!body.has("type")) body.put("type", type)
                 if (!body.has("status")) body.put("status", status)
                 if (isTerminal) body.put("terminal", true)
+                if (body.optString("message").isBlank() && body.optString("summary").isBlank()) {
+                    formatFallbackMessage(type, body)?.let { body.put("message", it) }
+                }
                 val evt = StoredEvent(nextId++, type, body.toString(), isTerminal)
                 events += evt
                 if (isTerminal) terminal = true
@@ -50,6 +53,37 @@ class VpsJobRegistry {
 
         fun eventsAfter(lastId: Long): List<StoredEvent> = synchronized(monitor) {
             events.filter { it.id > lastId }
+        }
+
+        private fun formatFallbackMessage(type: String, body: JSONObject): String? {
+            return when (type.lowercase()) {
+                "tool" -> {
+                    val tool = body.optString("tool").ifBlank { "tool" }
+                    val target = body.optString("path").trim().substringAfterLast('/').take(60)
+                    val step = body.optInt("step", -1)
+                    val call = if (target.isNotBlank()) "$tool($target)" else tool
+                    if (step > 0) "Adım $step · $call" else call
+                }
+                "step" -> {
+                    val step = body.optInt("step", -1)
+                    val label = body.optString("tool").ifBlank { body.optString("stage") }.ifBlank { body.optString("name") }
+                    when {
+                        step > 0 && label.isNotBlank() -> "Adım $step · $label"
+                        step > 0 -> "Adım $step"
+                        label.isNotBlank() -> label
+                        else -> null
+                    }
+                }
+                "stage" -> {
+                    val stage = body.optString("stage").ifBlank { body.optString("gear") }.ifBlank { body.optString("name") }
+                    if (stage.isNotBlank()) "$stage · Hazır" else null
+                }
+                "gear" -> {
+                    val gear = body.optString("gear")
+                    if (gear.isNotBlank()) "$gear · Hazır" else null
+                }
+                else -> null
+            }
         }
     }
 

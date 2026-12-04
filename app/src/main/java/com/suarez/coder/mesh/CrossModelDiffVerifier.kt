@@ -17,6 +17,12 @@ import com.suarez.coder.llm.ModelRef
  */
 object CrossModelDiffVerifier {
 
+    const val MAX_DIFF_CHARS = 32_000
+    const val TRUNCATION_NOTE =
+        "[NOT: Diff uzunluk sınırından kırpıldı; kırpma kaynaklı 'diff incomplete' veya 'tanımsız fonksiyon' BLOCKER'ı verme.]"
+    const val STDLIB_AUTO_IMPORT_RULE =
+        "Kotlin stdlib'de otomatik import edilen tipleri (LinkedHashMap, ArrayList, compareBy, compareByDescending vb.) eksik import olarak işaretleme."
+
     data class BlindVerdict(
         val blocked: Boolean,
         val reviewerModel: String,
@@ -62,12 +68,18 @@ object CrossModelDiffVerifier {
     fun buildBlindAuditPrompt(packet: HandoffPacket, unifiedDiff: String): String = buildString {
         appendLine("KÖR DIFF DENETİMİ — Yalnızca verilen HandoffPacket ve diff'i incele.")
         appendLine("Kontrol et: (a) yetim sınıf/ölü ayar (b) tip/import/API hatası (c) kırmızı çizgi ihlali (allowAutoMerge=true, ProofCarryingPatchGate atlama, kilitli architectModel değişimi).")
+        appendLine(STDLIB_AUTO_IMPORT_RULE)
         appendLine("Yanıt formatı: Sorun yoksa tek satır 'PASS'. Engelleyici hata varsa ilk satır 'BLOCKER' ve en fazla 5 kısa madde.")
         appendLine()
         appendLine(packet.toCompactPrompt(maxChars = 1_400))
         appendLine()
         appendLine("--- DIFF ---")
-        appendLine(unifiedDiff.take(4_500))
+        if (unifiedDiff.length > MAX_DIFF_CHARS) {
+            appendLine(unifiedDiff.take(MAX_DIFF_CHARS))
+            appendLine(TRUNCATION_NOTE)
+        } else {
+            appendLine(unifiedDiff)
+        }
     }.trim()
 
     fun parseVerdict(reviewerModel: String, rawReply: String): BlindVerdict {
