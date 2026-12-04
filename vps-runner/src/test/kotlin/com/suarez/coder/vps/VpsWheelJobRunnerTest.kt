@@ -33,6 +33,7 @@ class VpsWheelJobRunnerTest {
     private lateinit var github: MockWebServer
     private lateinit var tempRoot: File
     private val llmQueue = ConcurrentLinkedQueue<String>()
+    private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
     private val gradleCalls = AtomicInteger(0)
 
@@ -42,8 +43,9 @@ class VpsWheelJobRunnerTest {
         llm = MockWebServer()
         llm.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val content = llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}"""
-                return MockResponse().setResponseCode(200).setBody(chatCompletion(content))
+                val raw = rawLlmQueue.poll()
+                val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}""")
+                return MockResponse().setResponseCode(200).setBody(body)
             }
         }
         llm.start()
@@ -375,5 +377,191 @@ class VpsWheelJobRunnerTest {
         assertEquals("Adım 3 · patch_file(CrossModelDiffVerifier.kt)", JSONObject(toolEvt.data).getString("message"))
         assertEquals("Adım 2 · read_file", JSONObject(stepEvt.data).getString("message"))
         assertEquals("Vites 2 · Hazır", JSONObject(stageEvt.data).getString("message"))
+    }
+
+    private fun toolCallResponse(
+        callId: String,
+        toolName: String,
+        argumentsJson: String,
+        promptTokens: Long,
+        completionTokens: Long,
+        cachedTokens: Long,
+    ): String {
+        val tc = JSONObject()
+            .put("id", callId)
+            .put("type", "function")
+            .put("function", JSONObject().put("name", toolName).put("arguments", argumentsJson))
+        val msg = JSONObject()
+            .put("role", "assistant")
+            .put("content", JSONObject.NULL)
+            .put("tool_calls", JSONArray().put(tc))
+        val usage = JSONObject()
+            .put("prompt_tokens", promptTokens)
+            .put("completion_tokens", completionTokens)
+            .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens))
+        return JSONObject()
+            .put("choices", JSONArray().put(JSONObject().put("message", msg)))
+            .put("usage", usage)
+            .toString()
+    }
+
+    private fun textResponse(
+        content: String,
+        promptTokens: Long,
+        completionTokens: Long,
+        cachedTokens: Long,
+    ): String {
+        val msg = JSONObject().put("role", "assistant").put("content", content)
+        val usage = JSONObject()
+            .put("prompt_tokens", promptTokens)
+            .put("completion_tokens", completionTokens)
+            .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens))
+        return JSONObject()
+            .put("choices", JSONArray().put(JSONObject().put("message", msg)))
+            .put("usage", usage)
+            .toString()
+    }
+
+    @Test
+    fun openai_tool_calls_gecmisi_kv_cache_loop_breaker_ve_bitis_telemetrisi() = runBlocking {
+        val workdir = File(tempRoot, "job-tool-history").apply { mkdirs() }
+        File(workdir, "Pricing.kt").writeText("package cost\nval price = 1.0\n")
+
+        // 0) Planner (İç Halka)
+        rawLlmQueue += textResponse("Plan: Pricing.kt oku ve güncelle.", 1_000, 200, 0)
+        // 1) İşçi Tur 1: read_file(Pricing.kt) — 1. okuma
+        rawLlmQueue += toolCallResponse("call_read_1", "read_file", """{"path":"Pricing.kt"}""", 2_000, 50, 1_800)
+        // 2) İşçi Tur 2: read_file(Pricing.kt) — 2. okuma (henüz izinli)
+        rawLlmQueue += toolCallResponse("call_read_2", "read_file", """{"path":"./Pricing.kt"}""", 2_200, 50, 2_000)
+        // 3) İşçi Tur 3: read_file(Pricing.kt) — 3. okuma (LOOP BREAKER tetiklenir)
+        rawLlmQueue += toolCallResponse("call_read_3", "read_file", """{"path":"Pricing.kt"}""", 2_400, 50, 2_200)
+        // 4) İşçi Tur 4: patch_file(Pricing.kt) — dosya değişir, okuma sayacı sıfırlanır
+        rawLlmQueue += toolCallResponse(
+            "call_patch_1",
+            "patch_file",
+            """{"path":"Pricing.kt","old_block":"val price = 1.0","new_block":"val price = 2.0"}""",
+            2_600,
+            80,
+            2_400,
+        )
+        // 5) İşçi Tur 5: read_file(Pricing.kt) — değişiklik sonrası tekrar okuma serbest
+        rawLlmQueue += toolCallResponse("call_read_4", "read_file", """{"path":"Pricing.kt"}""", 2_800, 50, 2_600)
+        // 6) İşçi Tur 6: düz metin bitiş yanıtı → Gradle doğrulaması → completed
+        rawLlmQueue += textResponse("Pricing.kt güncellendi ve doğrulamaya hazır.", 3_000, 40, 2_800)
+
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/coder",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            newBranch = "fix/vps-runner-v4-tool-history-loop",
+            prompt = "Pricing.kt fiyatını 2.0 yap",
+            bindings = listOf(
+                binding("planner", "gemini-4-carbon", locked = true),
+                binding("implementer", "qwen4-max"),
+            ),
+            githubToken = "ghp_testtoken123456",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 10,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, dir -> fakeTools(dir, listOf(VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL"))) },
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-tool-history")
+        runner.run(VpsJobContext(job, registry))
+
+        assertTrue(job.terminal)
+        assertEquals("completed", job.status)
+
+        val requests = mutableListOf<RecordedRequest>()
+        while (true) requests += llm.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+        assertEquals(7, requests.size) // 1 planner + 6 worker
+
+        val workerTurn1 = JSONObject(requests[1].body.readUtf8())
+        val workerTurn2 = JSONObject(requests[2].body.readUtf8())
+        val workerTurn4 = JSONObject(requests[4].body.readUtf8())
+        val workerTurn6 = JSONObject(requests[6].body.readUtf8())
+
+        // 1) KV-cache prefix korunumu: sistem ve ilk kullanıcı mesajı 1. ve 2. turda birebir aynı
+        val t1Msgs = workerTurn1.getJSONArray("messages")
+        val t2Msgs = workerTurn2.getJSONArray("messages")
+        assertEquals(2, t1Msgs.length())
+        assertEquals(4, t2Msgs.length())
+        assertEquals(t1Msgs.getJSONObject(0).getString("content"), t2Msgs.getJSONObject(0).getString("content"))
+        assertEquals(t1Msgs.getJSONObject(1).getString("content"), t2Msgs.getJSONObject(1).getString("content"))
+
+        // 2) 2. tur HTTP gövdesinde 1. turun assistant.tool_calls VE eşleşen tool_call_id'li role="tool" çıktısı var
+        val t2Assistant = t2Msgs.getJSONObject(2)
+        assertEquals("assistant", t2Assistant.getString("role"))
+        val t2ToolCalls = t2Assistant.optJSONArray("tool_calls")
+        assertNotNull("2. turda 1. turun assistant.tool_calls alanı eksik", t2ToolCalls)
+        assertEquals(1, t2ToolCalls!!.length())
+        assertEquals("call_read_1", t2ToolCalls.getJSONObject(0).getString("id"))
+        assertEquals("read_file", t2ToolCalls.getJSONObject(0).getJSONObject("function").getString("name"))
+
+        val t2ToolResp = t2Msgs.getJSONObject(3)
+        assertEquals("tool", t2ToolResp.getString("role"))
+        assertEquals("call_read_1", t2ToolResp.getString("tool_call_id"))
+        assertTrue(t2ToolResp.getString("content").contains("val price = 1.0"))
+
+        // 3) 3. aynı read_file çağrısında loop-breaker uyarısı döndü; 2. çağrı hâlâ gerçek dosya içeriğini aldı
+        val t4Msgs = workerTurn4.getJSONArray("messages")
+        val toolRepliesById = LinkedHashMap<String, String>()
+        for (i in 0 until t4Msgs.length()) {
+            val m = t4Msgs.getJSONObject(i)
+            if (m.optString("role") == "tool") {
+                toolRepliesById[m.getString("tool_call_id")] = m.getString("content")
+            }
+        }
+        assertTrue(toolRepliesById["call_read_2"]!!.contains("val price = 1.0"))
+        assertEquals(VpsWheelJobRunner.LOOP_BREAKER_WARNING, toolRepliesById["call_read_3"])
+
+        // 4) patch_file sonrası okuma sayacı sıfırlandığı için call_read_4 güncel içeriği okudu
+        val t6Msgs = workerTurn6.getJSONArray("messages")
+        val t6ToolReplies = LinkedHashMap<String, String>()
+        for (i in 0 until t6Msgs.length()) {
+            val m = t6Msgs.getJSONObject(i)
+            if (m.optString("role") == "tool") {
+                t6ToolReplies[m.getString("tool_call_id")] = m.getString("content")
+            }
+        }
+        assertTrue(t6ToolReplies["call_read_4"]!!.contains("val price = 2.0"))
+        assertFalse(t6ToolReplies["call_read_4"]!!.contains("UYARI"))
+
+        // 5) Bitiş özeti telemetri satırı
+        val terminalPayload = JSONObject(job.events.last().data)
+        val summary = terminalPayload.getString("summary")
+        assertTrue("Wheel v4 telemetrisi eksik: $summary", summary.contains("Wheel v4 (Kotlin :core)"))
+        assertTrue("Ic model/tur eksik: $summary", summary.contains("Ic:gemini-4-carbon(1)"))
+        assertTrue("Dis model/tur eksik: $summary", summary.contains("Dis:qwen4-max(6)"))
+        assertTrue("Chord eksik: $summary", summary.contains("Chord:0"))
+        assertTrue("Sure eksik: $summary", summary.contains("Sure:"))
+        assertTrue("Token/onbellek eksik: $summary", summary.contains("Token: 16.0k->520 (onbellek %86)"))
+        assertTrue("Tahmini USD eksik: $summary", summary.contains("Tahmini: $"))
+    }
+
+    @Test
+    fun aliyuncs_marjinal_maliyet_sifir_ve_telemetri_formati() {
+        assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
+        assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://dashscope.aliyuncs.com/compatible-mode/v1"))
+        assertFalse(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://generativelanguage.googleapis.com/v1beta/openai"))
+
+        val line = VpsWheelJobRunner.formatCompletionTelemetry(
+            innerModel = "gemini-4-carbon",
+            innerTurns = 2,
+            outerModel = "qwen4-max",
+            outerTurns = 5,
+            failureChords = 1,
+            elapsedMs = 75_000L,
+            inputTokens = 20_000L,
+            outputTokens = 1_500L,
+            cachedTokens = 18_000L,
+            estimatedUsd = 0.0,
+        )
+        assertEquals(
+            "Wheel v4 (Kotlin :core) · Ic:gemini-4-carbon(2) Dis:qwen4-max(5) Chord:1 · Sure: 1dk 15sn · Token: 20.0k->1.5k (onbellek %90) · Tahmini: \$0.00",
+            line,
+        )
     }
 }

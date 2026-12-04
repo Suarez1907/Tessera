@@ -3,9 +3,11 @@ package com.suarez.coder.vps
 import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.WatchdogStagnationException
+import com.suarez.coder.cost.Pricing
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
+import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
@@ -24,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Python `persistent_runner.py` servisinin yerini alan, `:core` üzerindeki TEK kod tabanlı
@@ -57,11 +60,51 @@ class VpsWheelJobRunner(
 
     private data class WorkerReply(val actions: List<JSONObject>, val done: Boolean, val summary: String)
 
+    private data class ToolCallSpec(
+        val id: String,
+        val name: String,
+        val args: JSONObject,
+    )
+
+    private data class LlmResponse(
+        val text: String,
+        val rawMessage: JSONObject,
+        val toolCalls: List<ToolCallSpec>,
+        val usage: Usage,
+    )
+
+    private data class ReadSearchEntry(
+        val tool: String,
+        val normalizedArgs: String,
+        val targetPath: String,
+        var count: Int,
+    )
+
+    private class JobTelemetry(val startedAtMs: Long = System.currentTimeMillis()) {
+        var innerTurns: Int = 0
+        var outerTurns: Int = 0
+        var inputTokens: Long = 0L
+        var outputTokens: Long = 0L
+        var cachedTokens: Long = 0L
+        var estimatedUsd: Double = 0.0
+
+        fun record(ring: WheelRing, binding: VpsModelBinding, usage: Usage) {
+            if (ring == WheelRing.INNER_STRATEGY) innerTurns++ else outerTurns++
+            inputTokens += usage.input.coerceAtLeast(0L)
+            outputTokens += usage.output.coerceAtLeast(0L)
+            cachedTokens += usage.cached.coerceAtLeast(0L)
+            if (!isZeroMarginalCostEndpoint(binding.baseUrl)) {
+                estimatedUsd += Pricing.cost(usage, Pricing.defaultFor(binding.model))
+            }
+        }
+    }
+
     override suspend fun run(ctx: VpsJobContext) {
         val spec = ctx.spec
         require(!spec.baseBranch.equals("main", ignoreCase = true) && !spec.newBranch.equals("main", ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: main dalına iş koşulamaz"
         }
+        val telemetry = JobTelemetry()
         val roles = resolveRoles(spec)
         val backend = JvmCoreEmbeddingBackend()
         val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
@@ -73,6 +116,7 @@ class VpsWheelJobRunner(
         val tools = toolsFactory?.invoke(spec, workdir)
             ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient)
         val history = mutableListOf<ChatMessage>()
+        val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -110,7 +154,9 @@ class VpsWheelJobRunner(
                 recordTelemetry = true,
             )
             val planResult = bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                callLlm(watchdog, roles.inner, STATIC_PREFIX + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision)
+                val resp = callLlm(watchdog, roles.inner, STATIC_PREFIX + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision)
+                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
+                resp.text
             }
             if (planResult.bypassed) {
                 gearCtl.stepDownGear(planResult.reason)
@@ -134,12 +180,21 @@ class VpsWheelJobRunner(
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
 
-            // ---- Dış Halka: işçi turları + Kör Denetçi (Gradle) ----
-            var feedback = ""
+            // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
+            val initialWorkerSnap = bus.broadcastContextSnapshot(
+                STATIC_PREFIX, mmu, query = spec.prompt, explicitRoundId = 0,
+            )
+            val workerMessages = mutableListOf(
+                JSONObject().put("role", "system").put("content", initialWorkerSnap.renderedSharedPrefix + WORKER_PROTOCOL),
+                JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
+            )
+
+            var hasBackpressure = false
             var gradleStreak = 0
             var verified = false
             var turn = 0
             var toolStep = 0
+            var usedNativeToolCalls = false
             while (turn < maxWorkerTurns && !verified) {
                 turn++
                 ctx.checkpoint()
@@ -152,7 +207,9 @@ class VpsWheelJobRunner(
                                 .put("reason", verdict.reason)
                                 .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
                         )
-                        feedback += "\n" + consultArchitect(watchdog, roles, gearCtl, verdict.reason, spec)
+                        val advice = consultArchitect(watchdog, roles, gearCtl, verdict.reason, spec, telemetry)
+                        workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
+                        hasBackpressure = true
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
                     }
                     is ExecutionWatchdog.Verdict.HardStopStagnation ->
@@ -160,16 +217,13 @@ class VpsWheelJobRunner(
                     ExecutionWatchdog.Verdict.Healthy -> Unit
                 }
 
-                val workerSnap = bus.broadcastContextSnapshot(
-                    STATIC_PREFIX, mmu, query = spec.prompt + " " + feedback.take(400), explicitRoundId = turn,
-                )
                 bus.consumeBroadcastSnapshot("worker-$turn")
                 val effort = gearCtl.resolveTurnEffort(
                     WheelGearAndThinkingController.TurnEffortContext(
                         modelId = roles.outer.model,
                         touchedFileCount = tools.changedPaths().size,
                         isFirstCompileOrTestFailure = gradleStreak == 1,
-                        isVerifierBackpressure = feedback.isNotBlank(),
+                        isVerifierBackpressure = hasBackpressure,
                         repeatedErrorCount = gradleStreak,
                         wheelNode = WheelNode.WORKER,
                         activeRing = gearCtl.currentRing,
@@ -183,36 +237,69 @@ class VpsWheelJobRunner(
                         changedFiles = tools.changedPaths(), gear = gearCtl.currentGear,
                     ),
                 )
-                val raw = callOuterWithInnerFallback(
-                    watchdog, roles, gearCtl,
-                    workerSnap.renderedSharedPrefix + WORKER_PROTOCOL,
-                    workerUser(spec, plan, feedback, mmu),
-                    effort,
+                val llmResp = callOuterWithInnerFallback(
+                    watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
                 )
+
+                // Her turda choices[0].message (role="assistant", content, tool_calls) eksiksiz korunarak eklenir.
+                val assistantMsg = JSONObject(llmResp.rawMessage.toString())
+                if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
+                workerMessages += assistantMsg
+
                 history += ChatMessage.User("tur #$turn")
-                history += ChatMessage.Assistant(raw, model = roles.outer.model)
-                val reply = parseWorkerReply(raw)
+                history += ChatMessage.Assistant(llmResp.text.ifBlank { assistantMsg.toString() }, model = roles.outer.model)
 
                 val outputs = ArrayList<String>()
                 val touched = ArrayList<String>()
+
+                if (llmResp.toolCalls.isNotEmpty()) {
+                    usedNativeToolCalls = true
+                    for (tc in llmResp.toolCalls) {
+                        ctx.checkpoint()
+                        val path = tc.args.optString("path").ifBlank { tc.args.optString("query").take(40) }
+                        val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, tc.name, tc.args)
+                        toolStep++
+                        outputs += "[${tc.name}] $out"
+                        if (didWrite && path.isNotBlank()) touched += path
+                        history += ChatMessage.ToolResult(tc.id, tc.name, out)
+                        // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
+                        workerMessages += JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", tc.id)
+                            .put("content", out)
+                        ctx.emit(
+                            "tool",
+                            JSONObject()
+                                .put("step", toolStep)
+                                .put("tool", tc.name)
+                                .put("path", path)
+                                .put("message", formatToolMessage(toolStep, tc.name, path))
+                                .put("result", out.take(500)),
+                        )
+                    }
+                    if (touched.isNotEmpty()) {
+                        mmu.ledger.recordModifiedFiles(touched)
+                        bus.publishToHub(
+                            WheelNode.WORKER, SemanticWheelBus.HubArtifactKind.PATCH,
+                            "Tur #$turn yamaları", outputs.joinToString("\n").take(2_400), touched,
+                        )
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
+                    }
+                    mmu.evictEligibleToL2Async(history)
+                    hasBackpressure = false
+                    continue
+                }
+
+                // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
+                val reply = parseWorkerReply(llmResp.text)
                 for (action in reply.actions) {
                     ctx.checkpoint()
                     val tool = action.optString("tool")
                     val path = action.optString("path").ifBlank { action.optString("query").take(40) }
-                    val out = try {
-                        if (tool in WRITE_TOOLS && path.isNotBlank()) {
-                            mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, action) }
-                        } else {
-                            executeTool(tools, action)
-                        }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        "ARAÇ HATASI ($tool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
-                    }
+                    val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, tool, action)
                     toolStep++
                     outputs += "[$tool] $out"
-                    if (tool in WRITE_TOOLS && path.isNotBlank()) touched += path
+                    if (didWrite && path.isNotBlank()) touched += path
                     history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
                     ctx.emit(
                         "tool",
@@ -234,12 +321,20 @@ class VpsWheelJobRunner(
                 }
                 mmu.evictEligibleToL2Async(history)
 
-                if (reply.actions.isEmpty() && !reply.done) {
-                    feedback = "Yanıtında geçerli araç çağrısı yok. Yalnızca JSON protokolüyle yanıtla.\n${reply.summary.take(800)}"
+                val isJsonObj = looksLikeJsonObject(llmResp.text)
+                val effectiveDone = reply.done || (!isJsonObj && reply.actions.isEmpty() && (usedNativeToolCalls || tools.changedPaths().isNotEmpty()))
+
+                if (reply.actions.isEmpty() && !effectiveDone) {
+                    val msg = "Yanıtında geçerli araç çağrısı yok. Yalnızca araç çağrısı veya JSON protokolüyle yanıtla.\n${reply.summary.take(800)}"
+                    workerMessages += JSONObject().put("role", "user").put("content", msg)
+                    hasBackpressure = true
                     continue
                 }
-                if (!reply.done) {
-                    feedback = outputs.joinToString("\n").take(4_000)
+                if (!effectiveDone) {
+                    workerMessages += JSONObject()
+                        .put("role", "user")
+                        .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
+                    hasBackpressure = false
                     continue
                 }
 
@@ -281,7 +376,7 @@ class VpsWheelJobRunner(
                         queryForIntent = spec.prompt,
                     )
                     val rec = recovery.onBlocked("Gradle derleme hatası: ${gradle.output.take(1_500)}")
-                    when (resolution) {
+                    val verifyFeedback = when (resolution) {
                         is SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
                             ctx.emit(
                                 "backpressure",
@@ -290,7 +385,7 @@ class VpsWheelJobRunner(
                                     .put("streak", gradleStreak)
                                     .put("message", "Geri basınç · tur $turn (seri $gradleStreak)"),
                             )
-                            feedback = resolution.capsule.renderCompact() + "\n" + rec.feedback
+                            resolution.capsule.renderCompact() + "\n" + rec.feedback
                         }
                         is SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
                             // Ardışık 2 Gradle hatası: ROUTER atlanır, VERIFIER ⇢ PLANNER Hata Kirişi.
@@ -303,14 +398,18 @@ class VpsWheelJobRunner(
                             )
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
                             val advice = consultArchitect(
-                                watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec,
+                                watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
                             )
                             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
-                            feedback = advice + "\n" + rec.feedback
                             gradleStreak = 0
                             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
+                            advice + "\n" + rec.feedback
                         }
                     }
+                    workerMessages += JSONObject()
+                        .put("role", "user")
+                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
+                    hasBackpressure = true
                     if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
                 }
             }
@@ -345,10 +444,23 @@ class VpsWheelJobRunner(
             )
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
+            val telemetryLine = formatCompletionTelemetry(
+                innerModel = roles.inner.model,
+                innerTurns = telemetry.innerTurns,
+                outerModel = roles.outer.model,
+                outerTurns = telemetry.outerTurns,
+                failureChords = stats.failureChordCount,
+                elapsedMs = System.currentTimeMillis() - telemetry.startedAtMs,
+                inputTokens = telemetry.inputTokens,
+                outputTokens = telemetry.outputTokens,
+                cachedTokens = telemetry.cachedTokens,
+                estimatedUsd = telemetry.estimatedUsd,
+            )
             ctx.complete(
                 "completed",
                 JSONObject()
-                    .put("summary", "İş tamamlandı: ${tools.changedPaths().size} dosya, ${gearCtl.currentGear.shortLabel}.")
+                    .put("summary", "İş tamamlandı: ${tools.changedPaths().size} dosya, ${gearCtl.currentGear.shortLabel}.\n$telemetryLine")
+                    .put("telemetry", telemetryLine)
                     .put("branch", spec.newBranch)
                     .put("prUrl", prUrl ?: JSONObject.NULL)
                     .put("draft", true)
@@ -391,11 +503,14 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog,
         roles: ResolvedRoles,
         gearCtl: WheelGearAndThinkingController,
-        system: String,
-        user: String,
+        messages: List<JSONObject>,
         effort: WheelGearAndThinkingController.TurnEffortDecision,
-    ): String = try {
-        callLlm(watchdog, roles.outer, system, user, effort)
+        telemetry: JobTelemetry,
+        includeTools: Boolean = false,
+    ): LlmResponse = try {
+        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools).also {
+            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
+        }
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {
@@ -408,7 +523,9 @@ class VpsWheelJobRunner(
             ),
             recordTelemetry = true,
         )
-        callLlm(watchdog, roles.inner, system, user, innerEffort)
+        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools).also {
+            telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
+        }
     }
 
     private suspend fun consultArchitect(
@@ -417,6 +534,7 @@ class VpsWheelJobRunner(
         gearCtl: WheelGearAndThinkingController,
         errorContext: String,
         spec: VpsJobSpec,
+        telemetry: JobTelemetry,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
         val decision = gearCtl.resolveTurnEffort(
@@ -429,12 +547,14 @@ class VpsWheelJobRunner(
             recordTelemetry = true,
         )
         return try {
-            callLlm(
+            val resp = callLlm(
                 watchdog, roles.architect,
                 STATIC_PREFIX + ARCHITECT_PROTOCOL,
                 "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
                 decision,
-            ).take(4_000)
+            )
+            telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage)
+            resp.text.take(4_000)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -448,18 +568,36 @@ class VpsWheelJobRunner(
         system: String,
         user: String,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
-    ): String {
+    ): LlmResponse = callLlmMessages(
+        watchdog = watchdog,
+        binding = binding,
+        messages = listOf(
+            JSONObject().put("role", "system").put("content", system),
+            JSONObject().put("role", "user").put("content", user),
+        ),
+        decision = decision,
+        includeTools = false,
+    )
+
+    private suspend fun callLlmMessages(
+        watchdog: ExecutionWatchdog,
+        binding: VpsModelBinding,
+        messages: List<JSONObject>,
+        decision: WheelGearAndThinkingController.TurnEffortDecision,
+        includeTools: Boolean = false,
+    ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
         val url = resolveChatCompletionsUrl(binding.baseUrl)
+        val msgArray = JSONArray()
+        for (m in messages) msgArray.put(JSONObject(m.toString()))
         val body = JSONObject()
             .put("model", binding.model)
-            .put(
-                "messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", system))
-                    .put(JSONObject().put("role", "user").put("content", user)),
-            )
+            .put("messages", msgArray)
+        if (includeTools) {
+            body.put("tools", WORKER_TOOLS)
+        }
         // Gemini 4: temperature ASLA gönderilmez; thinking_level kullanılır (:core kararı).
         if (decision.allowTemperature) body.put("temperature", 0.2)
         if (GeminiClient.isGemini4(binding.model)) {
@@ -482,19 +620,132 @@ class VpsWheelJobRunner(
         }
         if (res.code !in 200..299) throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
         val json = JSONObject(res.body)
-        val content = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.opt("content")
+        val rawMsg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            ?: throw IOException("LLM message eksik (${binding.role})")
+        val content = rawMsg.opt("content")
         val text = when (content) {
             is String -> content
             is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it)?.optString("text") }.joinToString("\n")
             else -> ""
         }
-        if (text.isBlank()) throw IOException("LLM boş yanıt (${binding.role})")
-        return text
+        val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        if (text.isBlank() && toolCalls.isEmpty()) throw IOException("LLM boş yanıt (${binding.role})")
+        val usage = parseUsage(json.optJSONObject("usage"))
+        return LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage)
     }
 
     // ---------------------------------------------------------------- yardımcılar
 
-    private fun executeTool(tools: VpsLocalTools, a: JSONObject): String = when (a.optString("tool")) {
+    private fun parseOpenAiToolCalls(arr: JSONArray?): List<ToolCallSpec> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<ToolCallSpec>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val fn = item.optJSONObject("function") ?: continue
+            val name = fn.optString("name").trim()
+            if (name.isBlank()) continue
+            val id = item.optString("id").ifBlank { "call_${i + 1}" }
+            val argsObj = when (val rawArgs = fn.opt("arguments")) {
+                is JSONObject -> rawArgs
+                is String -> runCatching {
+                    val t = rawArgs.trim()
+                    if (t.isBlank()) JSONObject() else JSONObject(t)
+                }.getOrDefault(JSONObject())
+                else -> JSONObject()
+            }
+            out += ToolCallSpec(id = id, name = name, args = argsObj)
+        }
+        return out
+    }
+
+    private fun parseUsage(u: JSONObject?): Usage {
+        if (u == null) return Usage()
+        val input = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
+        val output = u.optLong("completion_tokens", u.optLong("output_tokens", 0L)).coerceAtLeast(0L)
+        val promptDetails = u.optJSONObject("prompt_tokens_details")
+        val cached = (
+            promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
+                ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
+                ?: u.optLong("cached_tokens", 0L)
+            ).coerceAtLeast(0L)
+        val compDetails = u.optJSONObject("completion_tokens_details")
+        val thoughts = (
+            compDetails?.optLong("reasoning_tokens", -1L)?.takeIf { it >= 0L }
+                ?: u.optLong("reasoning_tokens", 0L)
+            ).coerceAtLeast(0L)
+        return Usage(input = input, output = output, cached = cached, thoughts = thoughts)
+    }
+
+    private suspend fun executeToolGuarded(
+        tools: VpsLocalTools,
+        mmu: NpuVirtualMemoryMmu,
+        readSearchCounts: MutableMap<Pair<String, String>, ReadSearchEntry>,
+        toolName: String,
+        args: JSONObject,
+    ): Pair<String, Boolean> {
+        val normTool = toolName.trim()
+        if (normTool in READ_SEARCH_TOOLS) {
+            val normArgs = normalizeToolArgs(normTool, args)
+            val key = normTool to normArgs
+            val existing = readSearchCounts[key]
+            if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
+                return LOOP_BREAKER_WARNING to false
+            }
+            val result = try {
+                executeTool(tools, normTool, args)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
+            }
+            val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
+            if (existing == null) {
+                readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1)
+            } else {
+                existing.count++
+            }
+            return result to false
+        }
+
+        val path = args.optString("path")
+        return try {
+            val out = if (normTool in WRITE_TOOLS && path.isNotBlank()) {
+                mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
+            } else {
+                executeTool(tools, normTool, args)
+            }
+            val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
+            if (didWrite) {
+                invalidateReadSearchCache(readSearchCounts, path)
+            }
+            out to didWrite
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}" to false
+        }
+    }
+
+    private fun invalidateReadSearchCache(
+        readSearchCounts: MutableMap<Pair<String, String>, ReadSearchEntry>,
+        modifiedPath: String,
+    ) {
+        val normMod = normalizePath(modifiedPath)
+        if (normMod.isBlank()) return
+        val iter = readSearchCounts.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next().value
+            val matches = when (e.tool) {
+                "read_file" -> e.targetPath == normMod
+                "rg_search" -> e.targetPath == "." || e.targetPath.isBlank() ||
+                    normMod == e.targetPath || normMod.startsWith("${e.targetPath}/")
+                else -> false
+            }
+            if (matches) iter.remove()
+        }
+    }
+
+    private fun executeTool(tools: VpsLocalTools, toolName: String, a: JSONObject): String = when (toolName) {
         "rg_search" -> tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
         "read_file" -> tools.readFile(
             a.optString("path"),
@@ -512,7 +763,15 @@ class VpsWheelJobRunner(
             val g = tools.runGradle(a.optString("task").ifBlank { gradleTask })
             "exit=${g.exitCode}\n${g.output.take(2_000)}"
         }
-        else -> "Bilinmeyen araç: ${a.optString("tool")}"
+        else -> "Bilinmeyen araç: $toolName"
+    }
+
+    private fun looksLikeJsonObject(raw: String): Boolean {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) return false
+        return runCatching { JSONObject(cleaned.substring(start, end + 1)) }.isSuccess
     }
 
     private fun parseWorkerReply(raw: String): WorkerReply {
@@ -562,9 +821,61 @@ class VpsWheelJobRunner(
 
     companion object {
         const val MAX_WORKER_TURNS = 65
+        const val MAX_REPEAT_READ_SEARCH = 2
+        const val LOOP_BREAKER_WARNING =
+            "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
+        private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
+
+        private fun normalizePath(path: String): String =
+            path.trim().replace('\\', '/').removePrefix("./")
+
+        fun normalizeToolArgs(tool: String, args: JSONObject): String = when (tool.trim()) {
+            "read_file" -> {
+                val p = normalizePath(args.optString("path"))
+                val s = args.optInt("start_line", -1).takeIf { it > 0 }?.toString() ?: ""
+                val e = args.optInt("end_line", -1).takeIf { it > 0 }?.toString() ?: ""
+                "path=$p|start=$s|end=$e"
+            }
+            "rg_search" -> {
+                val q = args.optString("query").trim()
+                val p = normalizePath(args.optString("path")).ifBlank { "." }
+                "query=$q|path=$p"
+            }
+            else -> args.keys().asSequence().sorted().joinToString("|") { k -> "$k=${args.opt(k)}" }
+        }
+
+        /** `aliyuncs.com` (Alibaba DashScope) istekleri marjinal USD maliyetinde 0 sayılır. */
+        fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean =
+            baseUrl.lowercase().contains("aliyuncs.com")
+
+        /** Görev tamamlandığında `completed` özetine eklenen tek satırlık Wheel v4 telemetrisi. */
+        fun formatCompletionTelemetry(
+            innerModel: String,
+            innerTurns: Int,
+            outerModel: String,
+            outerTurns: Int,
+            failureChords: Int,
+            elapsedMs: Long,
+            inputTokens: Long,
+            outputTokens: Long,
+            cachedTokens: Long,
+            estimatedUsd: Double,
+        ): String {
+            val elapsedSec = elapsedMs.coerceAtLeast(0L) / 1000L
+            val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
+            val cachePct = if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L) else 0L
+            val usdStr = when {
+                estimatedUsd <= 0.0 -> "0.00"
+                estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
+                else -> String.format(Locale.US, "%.2f", estimatedUsd)
+            }
+            return "Wheel v4 (Kotlin :core) · Ic:$innerModel($innerTurns) Dis:$outerModel($outerTurns) Chord:$failureChords · " +
+                "Sure: $dur · Token: ${Pricing.formatTokens(inputTokens)}->${Pricing.formatTokens(outputTokens)} " +
+                "(onbellek %$cachePct) · Tahmini: \$$usdStr"
+        }
 
         /**
          * LLM sohbet tamamlama uç noktasını çözümler.
@@ -593,6 +904,83 @@ class VpsWheelJobRunner(
             return if (target.isNotBlank()) "Adım $step · $name($target)" else "Adım $step · $name"
         }
 
+        private fun toolDef(name: String, description: String, props: JSONObject, required: List<String>): JSONObject =
+            JSONObject()
+                .put("type", "function")
+                .put(
+                    "function",
+                    JSONObject()
+                        .put("name", name)
+                        .put("description", description)
+                        .put(
+                            "parameters",
+                            JSONObject()
+                                .put("type", "object")
+                                .put("properties", props)
+                                .put("required", JSONArray(required)),
+                        ),
+                )
+
+        private val WORKER_TOOLS: JSONArray = JSONArray()
+            .put(
+                toolDef(
+                    "read_file",
+                    "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
+                    JSONObject()
+                        .put("path", JSONObject().put("type", "string"))
+                        .put("start_line", JSONObject().put("type", "integer"))
+                        .put("end_line", JSONObject().put("type", "integer")),
+                    listOf("path"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "rg_search",
+                    "Çalışma ağacında metin/regex araması yapar.",
+                    JSONObject()
+                        .put("query", JSONObject().put("type", "string"))
+                        .put("path", JSONObject().put("type", "string")),
+                    listOf("query"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "patch_file",
+                    "Dosyadaki benzersiz old_block metnini new_block ile değiştirir.",
+                    JSONObject()
+                        .put("path", JSONObject().put("type", "string"))
+                        .put("old_block", JSONObject().put("type", "string"))
+                        .put("new_block", JSONObject().put("type", "string")),
+                    listOf("path", "old_block", "new_block"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "write_file",
+                    "Dosyayı oluşturur veya üzerine yazar.",
+                    JSONObject()
+                        .put("path", JSONObject().put("type", "string"))
+                        .put("content", JSONObject().put("type", "string")),
+                    listOf("path", "content"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "delete_file",
+                    "Çalışma ağacındaki bir dosyayı siler.",
+                    JSONObject().put("path", JSONObject().put("type", "string")),
+                    listOf("path"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "run_gradle",
+                    "Gradle doğrulama/test görevini çalıştırır.",
+                    JSONObject().put("task", JSONObject().put("type", "string")),
+                    emptyList(),
+                ),
+            )
+
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
             "Sen Tessera VPS Wheel v3 koşucususun. İzole git worktree içinde çalışırsın; " +
@@ -605,7 +993,7 @@ class VpsWheelJobRunner(
             "\n[GÖREV] Kilitli Mimar olarak kök nedeni analiz et ve işçiye tek turluk cerrahi düzeltme talimatı ver. Düz metin yanıtla.\n"
 
         private const val WORKER_PROTOCOL =
-            "\n[PROTOKOL] Yalnızca tek JSON nesnesiyle yanıtla:\n" +
+            "\n[PROTOKOL] Araçları OpenAI function/tool_calls veya tek JSON nesnesiyle çağır:\n" +
                 "{\"summary\":\"...\",\"done\":false,\"actions\":[{\"tool\":\"write_file\",\"path\":\"...\",\"content\":\"...\"}," +
                 "{\"tool\":\"patch_file\",\"path\":\"...\",\"old_block\":\"...\",\"new_block\":\"...\"}," +
                 "{\"tool\":\"delete_file\",\"path\":\"...\"},{\"tool\":\"read_file\",\"path\":\"...\"}," +
