@@ -1,6 +1,7 @@
 package com.suarez.coder.wheel
 
 import android.app.Application
+import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -54,6 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -626,6 +628,20 @@ class SemanticWheelBusV2Test {
         compose.onNodeWithText("Dış Halka · İşçi:2").performScrollTo().assertIsDisplayed()
 
         compose.runOnIdle { stage.intValue = 1 }
+        compose.waitForIdle()
+        // Kök neden (CI yarışı): CockpitScreen açılışta harness telemetrisi ve sağlayıcı
+        // bakiyelerini Dispatchers.IO üzerinden asenkron yükler (ChatViewModel.loadHarnessTelemetry /
+        // fetchProviderBalances). waitForIdle yalnızca Compose + main looper'ı boşaltır; IO işleri
+        // bitmeden scroll edilirse, sonradan gelen recomposition kart yüksekliklerini/scroll konumunu
+        // değiştirip düğümü görünür alan dışına itebiliyordu. Assertion'dan önce yüklemelerin
+        // tamamlanmasını deterministik biçimde bekle (main looper'ı idle'layarak IO devamını işle).
+        val cockpitSettleDeadline = System.currentTimeMillis() + 10_000L
+        while ((vm.harnessTelemetry == null || vm.providerBalances.isEmpty()) &&
+            System.currentTimeMillis() < cockpitSettleDeadline
+        ) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10L)
+        }
         compose.waitForIdle()
         compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Wheel v2: Dış Halka", substring = true).performScrollTo().assertIsDisplayed()
