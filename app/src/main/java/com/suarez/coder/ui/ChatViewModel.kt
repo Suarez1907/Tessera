@@ -801,6 +801,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun doSend(text: String) {
+        runError = null
         previewJob?.cancel(); preview = null
         agent.prefetchedPaths = if (settings.speculativePrefetchEnabled) {
             prefetcher.consumeIfFresh()?.candidatePaths.orEmpty()
@@ -1044,6 +1045,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ),
         )
         val created = try {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (sid == currentSessionId) runError = null
+            }
             withContext(Dispatchers.IO) { client.createJob(req) }
         } catch (ce: CancellationException) {
             throw ce
@@ -1095,7 +1099,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 agentUi = agentUi,
                 repo = repo,
             )
-            applyVpsTerminalOutcome(terminal, work)
+            applyVpsTerminalOutcome(sid, terminal, work)
             if (terminal != null) {
                 withContext(Dispatchers.IO) {
                     sessionStore.clearVpsJob(sid)
@@ -1141,6 +1145,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (sid == currentSessionId) {
                     activeVpsJobId = cleanJobId
                     running = true
+                    runError = null
                     status = "VPS görevine bağlanılıyor ($cleanJobId)…"
                     streamingText = null
                     if (messages.isEmpty()) {
@@ -1196,7 +1201,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     agentUi = agentUi,
                     repo = repo,
                 )
-                applyVpsTerminalOutcome(terminal, work)
+                applyVpsTerminalOutcome(sid, terminal, work)
                 if (terminal != null) {
                     val finalSnap = synchronized(work) { work.toList() }
                     saveSession(sid, finalSnap, now = true)
@@ -1326,6 +1331,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyVpsTerminalOutcome(
+        sid: String,
         terminal: PersistentVpsRunnerClient.JobEvent?,
         work: MutableList<ChatMessage>,
     ) {
@@ -1346,6 +1352,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val answer = msgText.ifBlank { "VPS Persistent görevi tamamlandı." }
                 val alreadyAdded = (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
                 if (!alreadyAdded) work += ChatMessage.Assistant(answer)
+                viewModelScope.launch(Dispatchers.Main.immediate) {
+                    if (sid == currentSessionId) runError = null
+                }
             }
         }
     }
@@ -1526,6 +1535,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         ?: "${hardStoppedNotice?.text.orEmpty()}\n${hardStoppedNotice?.detail.orEmpty()}".trim()
                     if (sid == currentSessionId && runError == null) runError = notifyDetail.take(300)
                 } else {
+                    if (sid == currentSessionId) runError = null
                     val elapsedTr = DurationFormatter.formatDurationTr((System.currentTimeMillis() - runT0).coerceAtLeast(0L))
                     val answer = (work.drop(runStart).lastOrNull { it is ChatMessage.Assistant && it.text.isNotBlank() } as? ChatMessage.Assistant)
                         ?.text.orEmpty().take(280)
