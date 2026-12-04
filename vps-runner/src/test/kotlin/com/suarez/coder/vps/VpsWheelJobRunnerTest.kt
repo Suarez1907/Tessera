@@ -115,7 +115,7 @@ class VpsWheelJobRunnerTest {
         llmQueue += "Plan: Hello.kt oluştur, Gradle doğrula."
         llmQueue += workerJson(
             JSONObject().put("tool", "write_file").put("path", "Hello.kt")
-                .put("content", "package demo\nval key = \"AIzaSyDUMMYFAKEKEY123456\"\nfun hello() = \"hi\"\n"),
+                .put("content", "package demo\nval key = \"***REDACTED***EKEY123456\"\nfun hello() = \"hi\"\n"),
             done = true,
         )
         llmQueue += workerJson(
@@ -141,7 +141,7 @@ class VpsWheelJobRunnerTest {
                 binding("planner", "gemini-4-carbon", locked = true),
                 binding("implementer", "qwen/qwen4-max"),
             ),
-            githubToken = "ghp_testtoken123456",
+            githubToken = "***REDACTED***23456",
             apiKey = "sk-fallback-123456",
             baseUrl = llm.url("/v1").toString().trimEnd('/'),
             model = "fallback-model",
@@ -249,6 +249,57 @@ class VpsWheelJobRunnerTest {
         assertFalse(File(root, "src/silinecek.txt").exists())
         assertTrue(tools.staged.paths().contains("src/silinecek.txt"))
         assertEquals(null, tools.staged.edit("src/silinecek.txt")!!.after)
+    }
+
+    @Test
+    fun worktree_uzak_pr_dali_varsa_fetch_head_secilir() {
+        val root = File(tempRoot, "wt-remote").apply { mkdirs() }
+        val log = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(root, commandRunner = { args, _ ->
+            log += args
+            VpsLocalTools.CommandResult(0, "")
+        })
+        // targetBranch verilmezse baseBranch hedeflenir; uzak dal mevcut (fetch exit=0).
+        tools.prepareWorktree("Suarez1907/coder", "ccr-cb1cf617-73w6ci", "")
+
+        val fetch = log.firstOrNull { it.contains("fetch") && it.contains("ccr-cb1cf617-73w6ci") }
+        assertNotNull("git fetch <url> <targetBranch> denenmeli: $log", fetch)
+        val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
+        assertTrue("Uzak PR dalı varken FETCH_HEAD seçilmeli: $worktreeAdd", worktreeAdd.contains("FETCH_HEAD"))
+        assertFalse(worktreeAdd.contains("ccr-cb1cf617-73w6ci"))
+        assertTrue(worktreeAdd.contains("--detach"))
+    }
+
+    @Test
+    fun worktree_uzak_pr_dali_yoksa_base_branch_secilir() {
+        val root = File(tempRoot, "wt-missing").apply { mkdirs() }
+        val log = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(root, commandRunner = { args, _ ->
+            log += args
+            if (args.contains("fetch") && args.contains("ccr-kirmizi-pr")) {
+                VpsLocalTools.CommandResult(128, "fatal: couldn't find remote ref ccr-kirmizi-pr")
+            } else {
+                VpsLocalTools.CommandResult(0, "")
+            }
+        })
+        // Uzak dal henüz yok → fetch başarısız → origin/<baseBranch> (aynada baseBranch) üzerinden aç.
+        tools.prepareWorktree("Suarez1907/coder", "dev", "", targetBranch = "ccr-kirmizi-pr")
+
+        val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
+        assertTrue("Uzak dal yokken baseBranch seçilmeli: $worktreeAdd", worktreeAdd.contains("dev"))
+        assertFalse("FETCH_HEAD seçilmemeli: $worktreeAdd", worktreeAdd.contains("FETCH_HEAD"))
+    }
+
+    @Test
+    fun worktree_main_hedef_dali_kirmizi_cizgi() {
+        val root = File(tempRoot, "wt-main").apply { mkdirs() }
+        val tools = VpsLocalTools(root, commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") })
+        assertTrue(
+            runCatching { tools.prepareWorktree("r/x", "dev", "", targetBranch = "main") }.isFailure,
+        )
+        assertTrue(
+            runCatching { tools.prepareWorktree("r/x", "main", "") }.isFailure,
+        )
     }
 
     @Test
