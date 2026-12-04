@@ -77,7 +77,9 @@ class HotSandboxBackendWakeTest {
 
         val jobCall = calls.first { it.url.endsWith("/v1/jobs") }
         assertEquals("$newBaseUrl/v1/jobs", jobCall.url)
-        assertEquals(180_000L, jobCall.timeoutMs)
+        // Soğuk Gradle derlemeleri için iş bütçesi 360 sn'ye çıkarıldı (fix/proactive-landmine-hardening).
+        assertEquals(360_000L, jobCall.timeoutMs)
+        assertEquals(HotSandboxBackend.JOB_TIMEOUT_MS, jobCall.timeoutMs)
     }
 
     @Test

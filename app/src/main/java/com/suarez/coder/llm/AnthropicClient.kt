@@ -127,6 +127,11 @@ class AnthropicClient(
         root.put("stream", stream)
 
         val thinkingBudget = resolveThinkingBudget(options, maxTokens)
+        // Thinking/reasoning açık isteklerde temperature/top_p ASLA gönderilmez (Anthropic HTTP 400 önlemi);
+        // bütçe 0'a kısalsa bile (ör. max_tokens sınırı) istek thinking istiyorsa sampling alanları atlanır.
+        val thinkingRequested = !options.minimalThinking &&
+            ((options.reasoningMaxTokens ?: 0) > 0 ||
+                options.thinkingLevel?.lowercase() in setOf("low", "medium", "high", "xhigh"))
         if (thinkingBudget > 0 && supportsThinking(model)) {
             root.put(
                 "thinking",
@@ -134,7 +139,7 @@ class AnthropicClient(
                     .put("type", "enabled")
                     .put("budget_tokens", thinkingBudget),
             )
-        } else {
+        } else if (!(thinkingRequested && supportsThinking(model))) {
             options.temperature?.let { root.put("temperature", it) }
             options.topP?.let { root.put("top_p", it) }
         }

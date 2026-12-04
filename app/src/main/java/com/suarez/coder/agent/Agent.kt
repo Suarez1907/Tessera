@@ -993,6 +993,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 else -> seq!!.run(history, ui, plan)
             }
         } catch (e: Throwable) {
+            if (e is CancellationException) {
+                // İptal asla yutulmaz: planı devam ettirilebilir PAUSED olarak sakla ve CE'yi hemen yeniden fırlat.
+                val lastCe = dag?.current ?: runner?.current ?: seq?.current ?: plan
+                if (!lastCe.state.finished) runCatching {
+                    hooks.save(lastCe.copy(state = PlanState.PAUSED, note = "Durduruldu.",
+                        tasks = lastCe.tasks.map { if (it.status == TaskStatus.RUNNING) it.copy(status = TaskStatus.PENDING) else it }))
+                }
+                throw e
+            }
             // Stopped or crashed mid-step: keep the plan resumable.
             val last = dag?.current ?: runner?.current ?: seq?.current ?: plan
             if (!last.state.finished) hooks.save(last.copy(state = PlanState.PAUSED, note = "Durduruldu: ${e.message ?: e.javaClass.simpleName}".take(200),

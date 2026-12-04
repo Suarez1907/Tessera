@@ -305,7 +305,11 @@ class NpuVirtualMemoryMmu(
                 if (waiter == null) break
                 try {
                     waiter!!.await()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    synchronized(lock) { waitQueue.remove(waiter) }
+                    throw ce
                 } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
                     synchronized(lock) { waitQueue.remove(waiter) }
                     throw t
                 }

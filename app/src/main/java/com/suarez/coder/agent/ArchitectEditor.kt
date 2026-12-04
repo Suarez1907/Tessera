@@ -1,5 +1,6 @@
 package com.suarez.coder.agent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 
 import com.suarez.coder.diff.SearchReplace
@@ -360,23 +361,47 @@ class ArchitectEditor(private val agent: Agent) {
         sharedPrefixSnapshot: String? = null,
     ): ChatMessage.Assistant {
         ui.status("$n aday düzenleme aynı anda üretiliyor")
-        val replies = try {
+        // Result saklanır: CancellationException asla yutulmaz, ilk gerçek hata kök-neden olarak raporlanır.
+        val replies: List<Result<ChatMessage.Assistant>> = try {
             kotlinx.coroutines.coroutineScope {
                 (0 until n).map { i ->
                     async {
-                        runCatching {
+                        val r = runCatching {
                             val candTemp = if (agent.settings.modelPresetsEnabled) {
                                 agent.settings.presetFor(step.ref.model).effectiveTemperature(step.role, Candidates.temperature(i))
                             } else Candidates.temperature(i)
                             agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui, useCache = sharedPrefixSnapshot != null,
                                 maxOut = agent.settings.maxOutEditor, thinking = thinking, stable = sharedPrefixSnapshot, temperature = candTemp)
-                        }.getOrNull()
+                        }
+                        r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                        r
                     }
                 }.map { it.await() }
             }
         } finally { ui.status(null) }
-        val ok = replies.withIndex().filter { it.value != null }.map { it.index to it.value!! }
-        if (ok.isEmpty()) throw com.suarez.coder.llm.LlmException("Aday düzenlemelerin hiçbiri üretilemedi.")
+        var ok = replies.withIndex().filter { it.value.isSuccess }.map { it.index to it.value.getOrThrow() }
+        if (ok.isEmpty()) {
+            val firstError = replies.firstNotNullOfOrNull { it.exceptionOrNull() }
+            // Tüm paralel adaylar başarısız: 1 kez tekil (serial) temperature=null fallback (Anthropic thinking/HTTP 400 önlemi).
+            ui.status("Tüm adaylar başarısız; tekil (serial) fallback deneniyor")
+            val serial = try {
+                val r = runCatching {
+                    agent.callModel(history, convo, step.ref, step.role, agent.editorSystem, emptyList(), ui,
+                        useCache = sharedPrefixSnapshot != null, maxOut = agent.settings.maxOutEditor,
+                        thinking = thinking, stable = sharedPrefixSnapshot, temperature = null)
+                }
+                r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                r
+            } finally { ui.status(null) }
+            val serialReply = serial.getOrNull()
+            if (serialReply != null) {
+                ok = listOf(0 to serialReply)
+            } else {
+                val rootCause = firstError ?: serial.exceptionOrNull()
+                val detail = rootCause?.let { it.message ?: it.javaClass.simpleName } ?: "bilinmeyen hata"
+                throw com.suarez.coder.llm.LlmException("Aday düzenlemelerin hiçbiri üretilemedi. İlk hata: $detail")
+            }
+        }
         val applied = ok.map { (i, r) -> i to applyReply(r.text, paths, pending, originals, state) }
         val passing = applied.filter { it.second.problems.isEmpty() }
 
@@ -392,7 +417,10 @@ class ArchitectEditor(private val agent: Agent) {
             }
             val tourOutcome = runCatching {
                 agent.runCandidateTournament(repo, branch, patchCandidates, originals, useVpsWorktrees = true)
-            }.getOrNull()
+            }.let { r ->
+                r.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                r.getOrNull()
+            }
             ui.status(null)
             if (tourOutcome != null) {
                 val winOriginalIdx = passing[tourOutcome.winner.index].first

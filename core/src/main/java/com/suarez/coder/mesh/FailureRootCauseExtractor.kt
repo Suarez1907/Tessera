@@ -10,6 +10,10 @@ object FailureRootCauseExtractor {
 
     const val MAX_LINES = 10
 
+    /** VpsFastCompile / derleme çıktısında `Redeclaration` görüldüğünde modele verilen kesin düzeltme ipucu. */
+    const val REDECLARATION_HINT =
+        "Aynı pakette zaten tanımlı sınıf/enum adını yeniden tanımlama; mevcut tipi kullan veya benzersiz ad ver."
+
     data class Digest(
         val location: String,
         val errorType: String,
@@ -32,6 +36,7 @@ object FailureRootCauseExtractor {
         var errorType = "BuildOrTestFailure"
         var failingTest = "-"
         var expectedActual = ""
+        val redeclaration = rawLog.contains("Redeclaration", ignoreCase = true)
 
         val ktErr = Regex("""e:\s*file:///([^\s:]+):(\d+):(?:\d+:)?\s*(.+)""")
         val relKtErr = Regex("""([^\s:]+\.(?:kt|java|py)):(\d+):\s*(.+)""")
@@ -93,9 +98,11 @@ object FailureRootCauseExtractor {
                 .forEach { picked += it.take(160) }
         }
 
+        if (redeclaration) errorType = "Redeclaration"
         val finalLines = buildList {
             add("Kök Neden [$errorType] konum=$location test=$failingTest")
-            picked.take(MAX_LINES - 1).forEach { add(it) }
+            if (redeclaration) add(REDECLARATION_HINT)
+            picked.take(MAX_LINES - size).forEach { add(it) }
         }.take(MAX_LINES)
 
         return Digest(location, errorType, failingTest, expectedActual, finalLines)

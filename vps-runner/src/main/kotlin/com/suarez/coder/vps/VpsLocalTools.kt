@@ -180,6 +180,9 @@ class VpsLocalTools(
             listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
             root, "git commit",
         )
+        // Bare/mirror önbellek kalıntısı: remote.origin.mirror=true, refspec'li push ile
+        // "--mirror can't be combined with refspecs" hatası üretir. Push öncesi hata yutarak temizle (exit kodu önemsiz).
+        runCatching { commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root) }
         checked(listOf("git", "push", "origin", "HEAD:refs/heads/$newBranch", "--force"), root, "git push")
         if (githubToken.isBlank()) return null
         val prBody = JSONObject()

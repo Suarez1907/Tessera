@@ -1042,12 +1042,12 @@ class HotSandboxBackend(
         const val FAILOVER = "Sıcak sandbox erişilemedi; GitHub Actions kullanılıyor."
         const val INTERMEDIATE_COMPILE_CMD = "./gradlew compileDebugKotlin --daemon --build-cache -q"
         const val FULL_VERIFY_TEST_CMD = "./gradlew testDebugUnitTest --daemon --build-cache"
-        const val HEALTH_TIMEOUT_MS = 2_000L
+        const val HEALTH_TIMEOUT_MS = 5_000L
         const val RESOLVER_HEALTH_TIMEOUT_MS = 3_000L
         const val SHORT_TIMEOUT_MS = 4_000L
         const val LSP_TIMEOUT_MS = 45_000L
         const val APK_TIMEOUT_MS = 240_000L
-        const val JOB_TIMEOUT_MS = 180_000L
+        const val JOB_TIMEOUT_MS = 360_000L
         const val WAKE_TIMEOUT_MS = 60_000L
         const val WAKE_POLL_INTERVAL_MS = 3_000L
         const val WAKE_MAX_WAIT_MS = 50_000L
