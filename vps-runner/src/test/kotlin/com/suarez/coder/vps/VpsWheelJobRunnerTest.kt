@@ -564,4 +564,110 @@ class VpsWheelJobRunnerTest {
             line,
         )
     }
+
+    @Test
+    fun git_push_token_auth_ve_mirror_unset_kullanilir() = runBlocking {
+        val workdir = File(tempRoot, "push-auth").apply { mkdirs() }
+        val recorded = CopyOnWriteArrayList<List<String>>()
+        val secretToken = "ghp_superSecretPushToken987654"
+        val tools = VpsLocalTools(
+            root = workdir,
+            commandRunner = { args, _ ->
+                recorded += args
+                when {
+                    // remote.origin.mirror tanımlı değilse git config --unset-all exit=5 döner; hata yutulmalı.
+                    args.size >= 4 && args[1] == "config" && args[2] == "--unset-all" ->
+                        VpsLocalTools.CommandResult(5, "")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+        )
+        tools.writeFile("Demo.kt", "fun ok() = 1\n")
+
+        val prUrl = tools.commitPushAndDraftPr(
+            message = "fix: push auth",
+            newBranch = "fix/vps-runner-git-push-auth",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            repo = "Suarez1907/coder",
+            githubToken = secretToken,
+            proofSummary = "Proof: 0/0",
+        )
+        assertEquals("https://github.com/Suarez1907/coder/pull/1", prUrl)
+
+        val unsetIdx = recorded.indexOfFirst {
+            it == listOf("git", "config", "--unset-all", "remote.origin.mirror")
+        }
+        val pushIdx = recorded.indexOfFirst { it.size >= 2 && it[0] == "git" && it[1] == "push" }
+        assertTrue("git config --unset-all remote.origin.mirror bekleniyordu: $recorded", unsetIdx >= 0)
+        assertTrue("git push bekleniyordu: $recorded", pushIdx > unsetIdx)
+        assertEquals(
+            listOf(
+                "git",
+                "push",
+                "https://x-access-token:$secretToken@github.com/Suarez1907/coder.git",
+                "HEAD:refs/heads/fix/vps-runner-git-push-auth",
+                "--force",
+            ),
+            recorded[pushIdx],
+        )
+
+        // Token boşsa origin hedefine düşer.
+        recorded.clear()
+        tools.writeFile("Demo2.kt", "fun ok2() = 2\n")
+        val noTokenPr = tools.commitPushAndDraftPr(
+            message = "fix: no token",
+            newBranch = "fix/no-token",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            repo = "Suarez1907/coder",
+            githubToken = "",
+            proofSummary = "Proof: 0/0",
+        )
+        assertEquals(null, noTokenPr)
+        val fallbackPush = recorded.first { it.size >= 2 && it[0] == "git" && it[1] == "push" }
+        assertEquals(
+            listOf("git", "push", "origin", "HEAD:refs/heads/fix/no-token", "--force"),
+            fallbackPush,
+        )
+    }
+
+    @Test
+    fun git_push_hata_ciktisinda_token_maskelenir() = runBlocking {
+        val workdir = File(tempRoot, "push-mask").apply { mkdirs() }
+        val secretToken = "ghp_neverLeakThisToken123456789"
+        val tools = VpsLocalTools(
+            root = workdir,
+            commandRunner = { args, _ ->
+                if (args.size >= 2 && args[0] == "git" && args[1] == "push") {
+                    VpsLocalTools.CommandResult(
+                        128,
+                        "remote: Permission to Suarez1907/coder.git denied.\n" +
+                            "fatal: unable to access 'https://x-access-token:$secretToken@github.com/Suarez1907/coder.git/': " +
+                            "The requested URL returned error: 403 (token=$secretToken)",
+                    )
+                } else {
+                    VpsLocalTools.CommandResult(0, "")
+                }
+            },
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+        )
+        tools.writeFile("LeakCheck.kt", "val x = 1\n")
+
+        val failure = runCatching {
+            tools.commitPushAndDraftPr(
+                message = "fix: mask check",
+                newBranch = "fix/mask-check",
+                baseBranch = "ccr-cb1cf617-73w6ci",
+                repo = "Suarez1907/coder",
+                githubToken = secretToken,
+                proofSummary = "Proof: 0/0",
+            )
+        }.exceptionOrNull()
+
+        assertNotNull("git push hatası bekleniyordu", failure)
+        val msg = failure!!.message.orEmpty()
+        assertFalse("githubToken hata mesajına sızdı: $msg", msg.contains(secretToken))
+        assertTrue("Maskeli ifade bekleniyordu: $msg", msg.contains("x-access-token:***REDACTED***@github.com/Suarez1907/coder.git/"))
+        assertTrue("Tekil token da maskelenmeli: $msg", msg.contains("token=***REDACTED***"))
+    }
 }
