@@ -24,6 +24,7 @@ class VpsLocalTools(
     private val gradleRunner: ((String) -> GradleResult)? = null,
     private val githubApiBase: String = "https://api.github.com",
     private val httpClient: OkHttpClient = Http.client,
+    private val envProvider: (String) -> String? = System::getenv,
 ) {
     data class CommandResult(val exitCode: Int, val output: String)
     data class GradleResult(val exitCode: Int, val output: String)
@@ -60,13 +61,14 @@ class VpsLocalTools(
         require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main worktree'si açılamaz" }
         root.parentFile?.mkdirs()
         if (File(root, ".git").exists()) return
-        val auth = if (githubToken.isBlank()) "" else "x-access-token:$githubToken@"
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val auth = if (effectiveToken.isBlank()) "" else "x-access-token:$effectiveToken@"
         val url = "https://${auth}github.com/$repo.git"
         val mirror = File(root.parentFile, repo.substringAfterLast('/') + "-mirror.git")
         if (!mirror.exists()) {
-            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", githubToken)
+            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken)
         } else {
-            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", githubToken)
+            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken)
         }
         checked(
             listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, baseBranch),
@@ -140,10 +142,10 @@ class VpsLocalTools(
         return "delete_file OK: $path"
     }
 
-    fun runGradle(task: String): GradleResult {
-        require(task.matches(Regex("[A-Za-z0-9:._-]+"))) { "Geçersiz Gradle görevi: $task" }
+    fun runGradle(task: String, extraArgs: List<String> = emptyList()): GradleResult {
+        val cmd = buildGradleCommand(task, extraArgs)
         gradleRunner?.let { return it(task) }
-        val result = commandRunner.run(listOf("./gradlew", task, "--no-daemon"), root)
+        val result = commandRunner.run(cmd, root)
         return GradleResult(result.exitCode, result.output)
     }
 
@@ -183,13 +185,14 @@ class VpsLocalTools(
         runCatching {
             commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
         }
-        val pushTarget = if (githubToken.isBlank()) {
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val pushTarget = if (effectiveToken.isBlank()) {
             "origin"
         } else {
-            "https://x-access-token:$githubToken@github.com/$repo.git"
+            "https://x-access-token:$effectiveToken@github.com/$repo.git"
         }
-        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", "--force"), root, "git push", githubToken)
-        if (githubToken.isBlank()) return null
+        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", "--force"), root, "git push", effectiveToken)
+        if (effectiveToken.isBlank()) return null
         val prBody = JSONObject()
             .put("title", message.lineSequence().first().take(120))
             .put("head", newBranch)
@@ -206,13 +209,13 @@ class VpsLocalTools(
             )
         val req = Request.Builder()
             .url("$githubApiBase/repos/$repo/pulls")
-            .header("Authorization", "Bearer $githubToken")
+            .header("Authorization", "Bearer $effectiveToken")
             .header("Accept", "application/vnd.github+json")
             .post(prBody.toString().toRequestBody(Http.JSON))
             .build()
         val res = Http.execute(req, httpClient)
         if (res.code !in 200..299) {
-            throw IOException("GitHub Draft PR hatası (${res.code}): ${maskSecret(res.body, githubToken).take(200)}")
+            throw IOException("GitHub Draft PR hatası (${res.code}): ${maskSecret(res.body, effectiveToken).take(200)}")
         }
         return runCatching { JSONObject(res.body).optString("html_url") }.getOrNull()?.ifBlank { null }
     }
@@ -239,12 +242,44 @@ class VpsLocalTools(
     companion object {
         private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
         private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
+        private val GRADLE_ARG_REGEX = Regex("[A-Za-z0-9:._=-]+")
         private const val REDACTED = "***REDACTED***"
+
+        /**
+         * Sıcak Gradle daemon için `./gradlew` komutunu kurar:
+         * `--no-daemon` argümanlarını (görev metni veya ek argümanlarda gelse dahi) filtreler,
+         * `--build-cache` bayrağını tekil olarak ekler.
+         */
+        fun buildGradleCommand(task: String, extraArgs: List<String> = emptyList()): List<String> {
+            val rawTokens = buildList {
+                addAll(task.trim().split(Regex("\\s+")).filter { it.isNotBlank() })
+                addAll(extraArgs.flatMap { it.trim().split(Regex("\\s+")) }.filter { it.isNotBlank() })
+            }
+            val filtered = rawTokens.filterNot { it.equals("--no-daemon", ignoreCase = true) }
+            require(filtered.isNotEmpty() && filtered.any { !it.startsWith("-") }) {
+                "Geçersiz Gradle görevi: $task"
+            }
+            for (tok in filtered) {
+                require(tok.matches(GRADLE_ARG_REGEX)) { "Geçersiz Gradle argümanı: $tok" }
+            }
+            return buildList {
+                add("./gradlew")
+                addAll(filtered)
+                if (filtered.none { it == "--build-cache" }) {
+                    add("--build-cache")
+                }
+            }
+        }
 
         fun maskSecret(text: String, secret: String = ""): String {
             var masked = text
-            if (secret.isNotBlank()) {
-                masked = masked.replace(secret, REDACTED)
+            val secrets = listOfNotNull(
+                secret.takeIf { it.isNotBlank() },
+                System.getenv("GITHUB_TOKEN")?.trim()?.takeIf { it.isNotBlank() },
+                System.getenv("GH_TOKEN")?.trim()?.takeIf { it.isNotBlank() },
+            ).distinct()
+            for (s in secrets) {
+                masked = masked.replace(s, REDACTED)
             }
             masked = X_ACCESS_TOKEN_REGEX.replace(masked, "x-access-token:$REDACTED@")
             masked = AUTH_HEADER_REGEX.replace(masked, "$1$REDACTED")

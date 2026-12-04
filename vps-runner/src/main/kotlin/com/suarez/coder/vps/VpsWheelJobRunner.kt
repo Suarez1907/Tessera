@@ -49,6 +49,7 @@ class VpsWheelJobRunner(
     private val httpClient: OkHttpClient = Http.client,
     private val githubApiBase: String = "https://api.github.com",
     private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,
+    private val envProvider: (String) -> String? = System::getenv,
 ) : VpsJobEngine {
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
@@ -101,6 +102,10 @@ class VpsWheelJobRunner(
 
     override suspend fun run(ctx: VpsJobContext) {
         val spec = ctx.spec
+        val effectiveGithubToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+        if (spec.githubToken.isBlank() && effectiveGithubToken.isNotBlank()) {
+            spec.githubToken = effectiveGithubToken
+        }
         require(!spec.baseBranch.equals("main", ignoreCase = true) && !spec.newBranch.equals("main", ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: main dalına iş koşulamaz"
         }
@@ -114,7 +119,7 @@ class VpsWheelJobRunner(
         val recovery = AutoRecoveryPolicy()
         val workdir = File(workspacesRoot, ctx.jobId)
         val tools = toolsFactory?.invoke(spec, workdir)
-            ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient)
+            ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         try {
