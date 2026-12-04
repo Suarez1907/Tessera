@@ -75,6 +75,37 @@ import java.io.File
 import java.util.Collections
 import kotlin.coroutines.coroutineContext
 
+/**
+ * Evrim triage hakemi için etkin `(provider, model)` çiftini çözer.
+ *
+ * Sıra:
+ * 1. `settings.draftJudgeModel` "provider/model" biçiminde açıkça yazılmışsa o ref kullanılır.
+ * 2. Çıplak model id yazılmışsa sağlayıcı, API anahtarı tanımlı ilk geçerli rolden alınır:
+ *    `AgentRole.VERIFIER` → `AgentRole.PLANNER` → `settings.provider`.
+ * 3. `draftJudgeModel` boşsa aynı rol sırasıyla güvenli fallback yapılır; hiçbir rolün anahtarı
+ *    yoksa ana sohbet sağlayıcısı + `currentModel` kullanılır.
+ *
+ * Kırmızı çizgi: `architectModel` okunmaz/ezilmez; `locked = true` rol bağlamaları
+ * [com.suarez.coder.llm.RoleBindingResolver.resolve] üzerinden aynen korunur (yalnızca okunur).
+ */
+internal fun resolveEvolutionJudgeRef(settings: Settings): ModelRef {
+    val explicit = settings.draftJudgeModel.trim()
+    ModelRef.parse(explicit)?.let { return it }
+    val roleRef = listOf(
+        com.suarez.coder.data.AgentRole.VERIFIER,
+        com.suarez.coder.data.AgentRole.PLANNER,
+    ).firstNotNullOfOrNull { role ->
+        runCatching { com.suarez.coder.llm.RoleBindingResolver.resolve(settings, role) }
+            .getOrNull()
+            ?.takeIf { it.apiKey.isNotBlank() && it.ref.model.isNotBlank() }
+            ?.ref
+    }
+    if (explicit.isNotBlank()) {
+        return ModelRef(roleRef?.provider ?: settings.provider, explicit)
+    }
+    return roleRef ?: ModelRef(settings.provider, settings.currentModel)
+}
+
 class PendingConfirm(
     val title: String,
     val body: String,
@@ -2772,7 +2803,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private fun hasConfiguredJudgeKey(): Boolean {
-        val provider = settings.provider
+        val provider = resolveEvolutionJudgeRef(settings).provider
         return settings.keyFor(provider).isNotBlank()
     }
 
@@ -2808,9 +2839,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (!forceRejudge && survivorsSnapshot.none { it.judgeRecommendation == null }) {
                 return@launch
             }
+            // Hakem sağlayıcısı ana sohbet sağlayıcısından bağımsız çözülür (VERIFIER → PLANNER → ana sağlayıcı).
+            val judgeRef = resolveEvolutionJudgeRef(settings)
             if (!hasConfiguredJudgeKey()) {
                 if (forceRejudge) {
-                    evoJudgeNote = "${settings.provider.label} API anahtarı girilmedi; hakem çağrısı atlandı."
+                    evoJudgeNote = "${judgeRef.provider.label} API anahtarı girilmedi; hakem çağrısı atlandı."
                 }
                 return@launch
             }
@@ -2820,8 +2853,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val batchRes = withContext(Dispatchers.IO) {
                     // Kırmızı çizgi: architectModel okunmaz/ezilmez; yalnızca hakem modeli kullanılır.
-                    val judgeModel = com.suarez.coder.evolution.DraftJudge.resolveJudgeModel(settings.draftJudgeModel, settings.currentModel)
-                    val provider = settings.provider
+                    val judgeModel = judgeRef.model
+                    val provider = judgeRef.provider
                     val silentUi = object : AgentUi {
                         override fun update() {}
                         override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
@@ -2869,6 +2902,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     batchRes.recommendations.isNotEmpty() -> "Hakem (${batchRes.judgeModel}): ${batchRes.recommendations.size} aday değerlendirildi."
                     else -> "Hakem yanıtı eşleşen karar döndürmedi."
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val reason = t.message?.trim()?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                evoJudgeNote = "Hakem çağrısı başarısız (${judgeRef.label}): ${reason.take(200)}"
             } finally {
                 evoJudgeBusy = false
             }
