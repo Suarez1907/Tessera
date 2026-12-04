@@ -113,6 +113,29 @@ class WheelBenchmarkReportFormatterTest {
     }
 
     @Test
+    fun compactOneLinerOnEmptyReport() {
+        val empty = WheelBenchmarkAnalyzer.analyze(emptyList())
+        assertEquals("Wheel · henüz koşu yok", WheelBenchmarkReportFormatter.toCompactOneLiner(empty))
+    }
+
+    @Test
+    fun compactOneLinerOnFullReportIsDeterministicSingleLine() {
+        val line = WheelBenchmarkReportFormatter.toCompactOneLiner(report())
+        assertEquals("Wheel · 10 koşu · Başarı %80.00 · KV %50.00 · Tasarruf %75.00", line)
+        assertTrue("Tek satır olmalı", !line.contains('\n') && !line.contains('\r'))
+        assertEquals(line, WheelBenchmarkReportFormatter.toCompactOneLiner(report()))
+    }
+
+    @Test
+    fun compactOneLinerSanitizesNonFinitePercents() {
+        val bad = report().copy(successRatePercent = Double.NaN, savingsPercent = Double.POSITIVE_INFINITY)
+        assertEquals(
+            "Wheel · 10 koşu · Başarı %0.00 · KV %50.00 · Tasarruf %0.00",
+            WheelBenchmarkReportFormatter.toCompactOneLiner(bad),
+        )
+    }
+
+    @Test
     fun jsonEscapesSpecialCharacters() {
         val q = WheelBenchmarkReportFormatter.quote("a\"b\\c\nd\re\tf\u0001g")
         assertEquals("\"a\\\"b\\\\c\\nd\\re\\tf\\u0001g\"", q)

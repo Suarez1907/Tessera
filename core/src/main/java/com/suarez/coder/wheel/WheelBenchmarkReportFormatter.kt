@@ -6,6 +6,7 @@ import java.util.Locale
  * [WheelBenchmarkReport] için deterministik biçimlendiriciler:
  * - [toJson]: anahtarları alfabetik sıralı, kaçışları tam, makine okunur JSON.
  * - [toMarkdown]: okunaklı kısa Türkçe karne tablosu.
+ * - [toCompactOneLiner]: tek satırlık özet; boş raporda "Wheel · henüz koşu yok".
  *
  * Saf JVM; harici JSON kütüphanesi veya Android bağımlılığı kullanmaz.
  */
@@ -64,6 +65,13 @@ object WheelBenchmarkReportFormatter {
             row(sb, "Vites $gear", (report.gearDistribution[gear] ?: 0).toString())
         }
         return sb.toString().trimEnd() + "\n"
+    }
+
+    /** Tek satırlık özet; boş raporda "Wheel · henüz koşu yok". Deterministik, Locale.US. */
+    fun toCompactOneLiner(report: WheelBenchmarkReport): String {
+        if (report.runCount <= 0) return "Wheel · henüz koşu yok"
+        return "Wheel · ${report.runCount} koşu · Başarı %${num(report.successRatePercent)}" +
+            " · KV %${num(report.avgCachePercent)} · Tasarruf %${num(report.savingsPercent)}"
     }
 
     private fun row(sb: StringBuilder, key: String, value: String) {
