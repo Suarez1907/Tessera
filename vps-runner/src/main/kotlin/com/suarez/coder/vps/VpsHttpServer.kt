@@ -142,7 +142,8 @@ class VpsHttpServer(
             } catch (ce: CancellationException) {
                 registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
             } catch (t: Throwable) {
-                registry.finish(job, "error", JSONObject().put("message", t.message ?: t.javaClass.simpleName))
+                val safeMsg = VpsLocalTools.maskSecret(t.message ?: t.javaClass.simpleName, spec.githubToken)
+                registry.finish(job, "error", JSONObject().put("message", safeMsg))
             } finally {
                 spec.wipeSecrets()
             }
