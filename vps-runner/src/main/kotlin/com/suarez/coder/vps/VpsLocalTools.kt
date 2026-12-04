@@ -56,9 +56,17 @@ class VpsLocalTools(
 
     // ---------------------------------------------------------------- worktree hazırlığı
 
-    /** İzole worktree: ayna klon + `git worktree add --detach`. Token yalnızca URL'de, diske loglanmaz. */
-    fun prepareWorktree(repo: String, baseBranch: String, githubToken: String) {
+    /**
+     * İzole worktree: ayna klon + `git worktree add --detach`. Token yalnızca URL'de, diske loglanmaz.
+     *
+     * Önce `git fetch <url> <targetBranch>` denenir: uzak dal GitHub'da zaten varsa
+     * (ör. kırmızı bir PR dalı düzeltiliyorsa) worktree doğrudan `FETCH_HEAD` üzerinden açılır.
+     * Uzak dal henüz yoksa ayna klondaki `baseBranch` (aynada `origin/<baseBranch>` ile eşdeğer,
+     * `--mirror` refs'leri birebir eşler) üzerinden yeni dal açılır.
+     */
+    fun prepareWorktree(repo: String, baseBranch: String, githubToken: String, targetBranch: String = baseBranch) {
         require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main worktree'si açılamaz" }
+        require(!targetBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main worktree'si açılamaz" }
         root.parentFile?.mkdirs()
         if (File(root, ".git").exists()) return
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
@@ -70,10 +78,23 @@ class VpsLocalTools(
         } else {
             checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken)
         }
+        val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch)
         checked(
-            listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, baseBranch),
+            listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
             mirror, "git worktree add",
         )
+    }
+
+    /**
+     * Uzak [targetBranch] varsa `FETCH_HEAD`, yoksa [baseBranch] döner.
+     * Fetch hatası (uzak dal yok / ağ sorunu) fırlatılmaz; çıktı/token loglanmaz, sessizce geri düşülür.
+     */
+    internal fun resolveWorktreeStartRef(mirror: File, url: String, targetBranch: String, baseBranch: String): String {
+        if (targetBranch.isBlank()) return baseBranch
+        val fetch = runCatching {
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror)
+        }.getOrNull()
+        return if (fetch != null && fetch.exitCode == 0) "FETCH_HEAD" else baseBranch
     }
 
     // ---------------------------------------------------------------- araçlar
