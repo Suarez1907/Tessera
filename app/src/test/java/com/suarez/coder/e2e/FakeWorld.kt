@@ -209,9 +209,26 @@ class FakeWorld(val repo: String = "me/app", defaultBranch: String = "main", fil
             }
             p.matches(Regex("/actions/jobs/\\d+/logs")) -> MockResponse().setBody(runs[p.split('/')[3].toLong() / 10]?.second?.second ?: "")
             p == "/releases" -> json(JSONArray())
+            p == "/pulls" && m == "GET" -> {
+                val state = param("state") ?: "open"
+                val arr = JSONArray()
+                for (pr in pulls) {
+                    val st = pr.optString("state", "open")
+                    if (state == "all" || st == state) arr.put(pr)
+                }
+                json(arr)
+            }
             p == "/pulls" && m == "POST" -> {
-                val o = JSONObject(body).put("number", pulls.size + 1).put("html_url", "https://github.com/$repo/pull/${pulls.size + 1}")
-                pulls += o; json(o, 201)
+                val incoming = JSONObject(body)
+                val number = pulls.size + 1
+                val o = JSONObject(body)
+                    .put("number", number)
+                    .put("html_url", "https://github.com/$repo/pull/$number")
+                    .put("state", "open")
+                    .put("draft", incoming.optBoolean("draft"))
+                    .put("head", JSONObject().put("ref", incoming.optString("head")))
+                pulls += o
+                json(o, 201)
             }
             p.matches(Regex("/pulls/\\d+/merge")) -> { merges++; json(JSONObject().put("merged", true).put("sha", sha())) }
             else -> notFound()

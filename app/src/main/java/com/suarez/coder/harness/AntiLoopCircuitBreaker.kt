@@ -52,6 +52,12 @@ class AntiLoopCircuitBreaker(
         counts.clear()
     }
 
+    /** A new commit is a new CI observation, not a repeat of the previous `ci_wait`. */
+    fun resetConsecutiveToolCalls() {
+        lastKey = null
+        repeats = 0
+    }
+
     fun blockMessage(tool: String, repeats: Int): String =
         "Aynı araç çağrısı $repeats kez tekrarlandı ($tool). Döngü kesicisi durdu: " +
             "aynı yolu tekrar deneme; dosyayı yeniden oku veya farklı bir araç/kullanım seç."

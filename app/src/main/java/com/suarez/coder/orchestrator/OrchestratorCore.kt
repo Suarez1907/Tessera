@@ -238,6 +238,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
         val text = editor.planTextFor("${plan.commitMessage} — ${t.title}", noteWithRing, files)
+        val dagPrefix = agent.dagSharedPrefixSnapshot?.takeIf { it.isNotBlank() }
         val outcome = editor.editFiles(
             history = local,
             ui = ui,
@@ -249,7 +250,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             originals = originals,
             state = state,
             outputs = outputs,
-            sharedPrefixSnapshot = snap?.renderedSharedPrefix,
+            sharedPrefixSnapshot = dagPrefix ?: snap?.renderedSharedPrefix,
             workerRefOverride = outerWorkerRef,
             isOuterParallelWorker = isParallelOuterWorker,
         )
@@ -313,13 +314,173 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         }.getOrDefault("")
     }
 
+    /**
+     * Opens a draft pull request for [plan.branch] when none is already open.
+     * Skips `main` and [OrchestratorPlan.baseBranch]. `allowAutoMerge` stays false: the merge API is never called.
+     * Returns the PR URL, or null when a PR must not be opened or the API call failed.
+     */
+    protected suspend fun ensureDraftPrOpened(plan: OrchestratorPlan, summary: String): String? {
+        val head = plan.branch.trim()
+        val base = plan.baseBranch?.trim().orEmpty()
+        if (head.isBlank() || head == "main" || (base.isNotBlank() && head == base)) return null
+        if (ALLOW_AUTO_MERGE) return null
+        return try {
+            val existing = agent.tools.github.openPullRequests(plan.repo).firstOrNull { it.head == head }
+            if (existing != null && existing.url.isNotBlank()) return existing.url
+            val title = plan.commitMessage.ifBlank { head }.take(120)
+            val body = summary.trim().ifBlank { plan.request }.take(8_000)
+            val created = agent.tools.github.createPullRequest(
+                repo = plan.repo,
+                title = title,
+                head = head,
+                base = base.ifBlank { null },
+                body = body,
+                draft = true,
+            )
+            Regex("""https://github\.com/\S+""").find(created)?.value?.trimEnd('.', ')', ',') ?: created
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Up to [MAX_CI_REPAIR_ROUNDS] surgical commits on the same feature branch.
+     * Returns (stillFailed, latestReport). A green CI short-circuits with stillFailed = false.
+     */
+    protected suspend fun runCiRepairRounds(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        report: String,
+        files: List<PlanFile>,
+        sharedPrefixSnapshot: String? = agent.dagSharedPrefixSnapshot,
+    ): Pair<Boolean, String> {
+        var failed = true
+        var latest = report
+        if (files.isEmpty()) return true to latest
+        for (round in 1..MAX_CI_REPAIR_ROUNDS) {
+            val actionable = extractActionableCiError(latest)
+            history += ChatMessage.Notice("🔧 CI cerrahi onarım $round/$MAX_CI_REPAIR_ROUNDS", actionable, isError = true)
+            ui.update()
+            val known = files.map { it.path }
+            val failing = ArchitectEditor.failingFilesFromReport(actionable.ifBlank { latest }, known)
+            val targets = files.filter { failing.isEmpty() || it.path in failing.keys }.ifEmpty { files }
+            val originals = HashMap<String, String?>()
+            val state = HashMap<String, String?>()
+            for (f in targets) {
+                if (f.action == "delete") continue
+                val text = runCatching { agent.tools.readForEdit(plan.repo, plan.branch, plan.base, f.path) }.getOrNull()
+                originals[f.path] = text
+                state[f.path] = text
+            }
+            val surgical = if (failing.isNotEmpty()) ArchitectEditor.surgicalRepairPrompt(actionable, failing, state) else null
+            val planText = editor.planTextFor(
+                "${plan.commitMessage} — CI onarım $round",
+                "CI hatalarını düzelt:\n$actionable",
+                targets,
+            )
+            val local = ArrayList<ChatMessage>()
+            val outcome = try {
+                editor.editFiles(
+                    history = local,
+                    ui = ui,
+                    planText = planText,
+                    files = targets,
+                    repo = plan.repo,
+                    branch = plan.branch,
+                    base = plan.base,
+                    originals = originals,
+                    state = state,
+                    outputs = StringBuilder(),
+                    sharedPrefixSnapshot = sharedPrefixSnapshot?.takeIf { it.isNotBlank() },
+                    surgicalPrompt = surgical,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                history.addAll(local)
+                history += ChatMessage.Notice("CI onarım turu $round uygulanamadı", e.message?.let { extractActionableCiError(it, 2_500) }, isError = true)
+                break
+            }
+            history.addAll(local)
+            if (!outcome.ok) {
+                history += ChatMessage.Notice(
+                    "CI onarım turu $round değişiklik üretemedi",
+                    extractActionableCiError(outcome.text, 2_500),
+                    isError = true,
+                )
+                break
+            }
+            val (changes, changeSummary) = editor.changesFor(targets.map { it.path to (it.action == "delete") }, originals, state)
+            if (changes.isEmpty()) {
+                history += ChatMessage.Notice("CI onarım turu $round dosya değiştirmedi", isError = true)
+                break
+            }
+            try {
+                val staged = changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) }
+                agent.tools.preCommit?.invoke(plan.repo, plan.branch, staged)
+                agent.tools.beforeWrite?.invoke(plan.repo, plan.branch)
+                val res = agent.tools.github.commitFiles(
+                    plan.repo,
+                    plan.branch,
+                    "${plan.commitMessage} — CI onarım $round",
+                    changes,
+                    plan.base,
+                )
+                agent.tools.afterCommit?.invoke(plan.repo, res, changes.map { it.path }, changes.count { !it.delete && originals[it.path] == null })
+                agent.tools.onCommittedDiffs?.invoke(plan.repo, plan.branch, staged)
+                agent.tools.onRepoChanged()
+                history += ChatMessage.Notice("CI onarım $round commit edildi", "$res\n$changeSummary")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                history += ChatMessage.Notice("CI onarım commit başarısız", e.message?.let { extractActionableCiError(it, 2_500) }, isError = true)
+                break
+            }
+            agent.tools.antiLoop.resetConsecutiveToolCalls()
+            val again = waitCi(plan)
+            val unreadable = again.second.contains("CI okunamadı") || again.second.contains("Döngü kesicisi")
+            if (unreadable) {
+                failed = true
+                latest = latest + "\n\n" + again.second
+            } else {
+                failed = again.first
+                latest = again.second
+            }
+            history += ChatMessage.Notice(
+                if (failed) "❌ CI onarım $round sonrası hâlâ başarısız" else "🟢 CI onarım $round sonrası yeşil",
+                latest,
+                isError = failed,
+            )
+            ui.update()
+            if (!failed) return false to latest
+        }
+        return failed to latest
+    }
+
+    /** Success summary plus the draft PR URL when one was opened or already existed. */
+    protected suspend fun draftPrSummary(plan: OrchestratorPlan, summary: String): Pair<String, String?> {
+        val url = try {
+            ensureDraftPrOpened(plan, summary)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }?.takeIf { it.isNotBlank() }
+        val text = if (url == null) summary else "$summary\n\nTaslak PR: $url"
+        return text to url
+    }
+
     /** Waits for CI on the branch; returns (failed, report). */
     protected suspend fun waitCi(plan: OrchestratorPlan): Pair<Boolean, String> {
         val r = runCatching {
             agent.tools.execute(ToolCall("orch_ci", "ci_wait", JSONObject().put("repo", plan.repo).put("ref", plan.branch)),
                 readOnly = false, allowOps = true)
         }.getOrElse { "CI okunamadı: ${it.message}" }
-        return r.contains("\nHatalar (") to r
+        val failed = r.contains("\nHatalar (") || r.contains("CI okunamadı") || r.contains("Döngü kesicisi")
+        return failed to r
     }
 
     protected suspend fun review(history: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, diff: String, ci: String?): Review {
@@ -349,7 +510,9 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         val prevPlanOrAudit = agent.wheelPlanOrAuditTurn
         agent.wheelController.enterInnerStrategyRing(com.suarez.coder.wheel.WheelNode.VERIFIER)
         agent.wheelPlanOrAuditTurn = true
-        val verifierSnap = agent.wheelBus.consumeBroadcastSnapshot("verifier-r${plan.reviewRound}")
+        val dagPrefix = agent.dagSharedPrefixSnapshot?.takeIf { it.isNotBlank() }
+        val verifierSnap = if (dagPrefix == null) agent.wheelBus.consumeBroadcastSnapshot("verifier-r${plan.reviewRound}") else null
+        val stablePrefix = dagPrefix ?: verifierSnap?.renderedSharedPrefix
         val reply = try {
             agent.callModel(
                 history = history,
@@ -359,10 +522,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                 system = REVIEWER_SYSTEM,
                 toolSpecs = listOf(OrchestratorTools.submitReview),
                 ui = ui,
-                useCache = verifierSnap != null,
+                useCache = stablePrefix != null,
                 maxOut = settings.maxOutArchitect,
                 thinking = "auto",
-                stable = verifierSnap?.renderedSharedPrefix,
+                stable = stablePrefix,
             )
         } finally {
             agent.wheelPlanOrAuditTurn = prevPlanOrAudit
@@ -393,6 +556,81 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     companion object {
+        const val MAX_CI_REPAIR_ROUNDS = 2
+
+        /** Draft PRs opened here never auto-merge. */
+        const val ALLOW_AUTO_MERGE = false
+
+        private val ACTIONABLE_CI = Regex("""(?i)(AssertionError|\bFAILED\b|Exception|e:\s*file://|\.kt\s*:)""")
+
+        /**
+         * Keeps AssertionError / FAILED / Exception / `e: file://` / `.kt:` lines (±2 context)
+         * instead of [String.takeLast] of the raw log, so trailing `Post job cleanup` cannot hide the failure.
+         */
+        fun extractActionableCiError(report: String, maxChars: Int = 4_000): String {
+            val cap = maxChars.coerceAtLeast(1)
+            if (report.isBlank()) return ""
+            val lines = report.replace("\r\n", "\n").lines()
+            val hits = lines.indices.filter { ACTIONABLE_CI.containsMatchIn(lines[it]) }
+            if (hits.isEmpty()) {
+                val cleaned = lines.filterNot { line ->
+                    val t = line.trim()
+                    t.contains("Post job cleanup", ignoreCase = true) ||
+                        t.equals("Cleaning up orphan processes", ignoreCase = true)
+                }
+                val text = cleaned.joinToString("\n").trim()
+                if (text.isEmpty()) return ""
+                return if (text.length <= cap) text else text.takeLast(cap)
+            }
+            val keep = BooleanArray(lines.size)
+            for (i in hits) {
+                val from = (i - 2).coerceAtLeast(0)
+                val to = (i + 2).coerceAtMost(lines.lastIndex)
+                for (j in from..to) keep[j] = true
+            }
+            val sb = StringBuilder()
+            var prev = -2
+            for (i in lines.indices) {
+                if (!keep[i]) continue
+                if (prev >= 0 && i != prev + 1) sb.append("…\n")
+                sb.append(lines[i]).append('\n')
+                prev = i
+                if (sb.length >= cap) break
+            }
+            val text = sb.toString().trim()
+            return if (text.length <= cap) text else text.take(cap)
+        }
+
+        /** One frozen prefix: project context, repo map, locked contract. No timestamps. */
+        fun buildDagSharedPrefixSnapshot(projectContext: String, repoMap: String, lockedContractSummary: String): String =
+            buildString {
+                append("DAG SHARED PREFIX v1\n")
+                append("=== PROJECT CONTEXT ===\n")
+                append(projectContext.trim())
+                append("\n=== REPO MAP ===\n")
+                append(repoMap.trim())
+                append("\n=== LOCKED CONTRACT ===\n")
+                append(lockedContractSummary.trim())
+                append('\n')
+            }
+
+        /** Deterministic contract block so every DAG node hashes the same prefix bytes. */
+        fun renderLockedContractSummary(contract: TaskContract): String = buildString {
+            append("architect=").append(contract.architectModelId).append('\n')
+            append("signatures:\n")
+            contract.signatures.sorted().forEach { append("- ").append(it).append('\n') }
+            append("models:\n")
+            contract.models.sorted().forEach { append("- ").append(it).append('\n') }
+            append("ownership:\n")
+            contract.ownership.toSortedMap().forEach { (id, files) ->
+                append(id).append(": ").append(files.sorted().joinToString(",")).append('\n')
+            }
+            append("acceptance:\n")
+            contract.acceptance.forEach { append("- ").append(it).append('\n') }
+            append("tests:\n")
+            contract.testExpectations.sorted().forEach { append("- ").append(it).append('\n') }
+        }
+
         const val REVIEWER_SYSTEM = "You are a strict code REVIEWER. Check the combined diff (and CI result, if given) against the user's " +
             "request and each subtask's acceptance criteria. Report only real bugs, compile errors, missing criteria or broken behaviour, " +
             "each tied to one file path. Do not ask for style changes. Always answer by calling submit_review."

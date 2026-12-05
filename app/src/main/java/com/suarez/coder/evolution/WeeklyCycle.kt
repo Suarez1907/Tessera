@@ -135,7 +135,7 @@ class WeeklyCycle(
                 mine.take(30).joinToString("\n") { "- (${it.optString("path")}) ${it.optString("body").replace('\n', ' ').take(400)}" }
             val tmp = ArrayList<com.suarez.coder.llm.ChatMessage>()
             val reply = agent.callModel(tmp, listOf(com.suarez.coder.llm.ChatMessage.User(prompt)), agent.routerRef() ?: agent.editorRef(), "evolution",
-                com.suarez.coder.agent.ReviewLearner.SYSTEM, emptyList(), silentUi, useCache = false, maxOut = 800, thinking = "low")
+                com.suarez.coder.agent.ReviewLearner.SYSTEM, emptyList(), silentUi, useCache = false, maxOut = 2_048, thinking = "low")
             val cost = tmp.filterIsInstance<com.suarez.coder.llm.ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
             val rules = com.suarez.coder.agent.ReviewLearner.rules(reply.text)
             if (rules.isEmpty()) continue
