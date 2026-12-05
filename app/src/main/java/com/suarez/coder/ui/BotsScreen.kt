@@ -446,6 +446,9 @@ fun BotsScreen(
                     )
                 }
             } else {
+            item(key = "pr-ci-radar") {
+                OpenPrCiRadarCard(vm = vm)
+            }
             // 0a. Proactive Morning/Evening Briefing Card (Claude Duet)
             item(key = "proactive-briefing") {
                 ProactiveBriefingCard(
