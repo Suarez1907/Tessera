@@ -4070,19 +4070,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return com.suarez.coder.llm.NvidiaNimProvider.fetchModels(settings, forceRefresh = true)
         }
         if (provider == Provider.AWS_BEDROCK) {
+            val baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }
             val mantleClient = OpenAiCompatClient(
                 name = "AWS Bedrock",
-                baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL },
+                baseUrl = baseUrl,
                 apiKey = com.suarez.coder.llm.CredentialPoolManager.pickKey(Provider.AWS_BEDROCK, settings.awsBedrockKey),
                 model = settings.awsBedrockModel,
                 provider = Provider.AWS_BEDROCK,
                 keyPoolRaw = settings.awsBedrockKey,
             )
-            val live = runCatching { mantleClient.listModels() }.getOrElse {
+            val mantle = runCatching { mantleClient.listModels() }.getOrElse {
                 runCatching { agent.client(agent.singleRef(Provider.AWS_BEDROCK)).listModels() }.getOrDefault(emptyList())
             }
-            return (live + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
-                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val region = com.suarez.coder.llm.BedrockModelCatalog.resolveRegion(settings.awsBedrockBaseUrl)
+            val discovered = runCatching {
+                com.suarez.coder.llm.BedrockModelCatalog.fetch(
+                    region = region,
+                    apiKey = settings.awsBedrockKey,
+                )
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                com.suarez.coder.llm.BedrockModelCatalog.Discovery(emptyList(), emptyList())
+            }
+            return com.suarez.coder.llm.BedrockModelCatalog.merge(
+                mantle,
+                discovered.foundationModelIds,
+                discovered.inferenceProfileIds,
+                com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS,
+            )
         }
         val client = agent.client(agent.singleRef(provider))
         if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()
