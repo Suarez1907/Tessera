@@ -5,15 +5,18 @@ import com.suarez.coder.llm.Http
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.net.URI
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 /**
  * İzole `git worktree` (`/opt/workspaces/worktrees/{jobId}`) sınırları içinde yerel SSD araçları:
  * `rg_search`, `read_file`, `patch_file`, `apply_patch`, `write_file`, `delete_file`,
- * `run_gradle`, `run_shell`, `list_files`, `git_inspect`.
+ * `run_gradle`, `run_shell`, `list_files`, `git_inspect`, `verify_web_ui`.
  *
  * - Tüm yollar kök dizine göre çözülür; path traversal (`..`, mutlak yol, symlink kaçışı) engellenir.
  * - `run_shell` yalnızca worktree dizininde `bash -lc` çalıştırır. Engelleme listesi yalnızca
@@ -29,10 +32,22 @@ class VpsLocalTools(
     private val httpClient: OkHttpClient = Http.client,
     private val envProvider: (String) -> String? = System::getenv,
     private val shellRunner: ShellRunner = DefaultShellRunner,
+    private val toolLookup: (String) -> Boolean = VpsToolkitProbe::onPath,
 ) {
     data class CommandResult(val exitCode: Int, val output: String)
     data class GradleResult(val exitCode: Int, val output: String)
     data class PatchHunk(val oldBlock: String, val newBlock: String)
+
+    /**
+     * Pre-PR Security & Lint Gate sonucu.
+     * [feedback] ham sır içermez; sızıntı satırları `secret=***REDACTED***` ile yazılır.
+     * [checklist] Draft PR gövdesindeki `Security & Lint Gate` bölümüdür.
+     */
+    data class SecurityLintGateResult(
+        val blocked: Boolean,
+        val feedback: String,
+        val checklist: String,
+    )
 
     fun interface CommandRunner {
         fun run(args: List<String>, workdir: File): CommandResult
@@ -281,6 +296,154 @@ class VpsLocalTools(
         return "exit=${raw.exitCode} duration_ms=$elapsedMs action=$act\n$body"
     }
 
+    /**
+     * Headless Chromium (Playwright) ile worktree içindeki bir HTML dosyasını veya
+     * `http://127.0.0.1` / `http://localhost` adresini açar.
+     * Konsol hataları, yakalanmamış sayfa hataları, HTTP >= 400 ve yatay viewport taşması toplanır.
+     * [captureOcr] true ise ekran görüntüsünde `tesseract` çalışır.
+     * Playwright/Chromium yoksa istisna fırlatılmaz; [PLAYWRIGHT_ABSENT_MESSAGE] döner.
+     */
+    fun verifyWebUi(
+        target: String,
+        waitMs: Int = 1_500,
+        captureOcr: Boolean = false,
+        toolLookup: (String) -> Boolean = this.toolLookup,
+    ): String {
+        val normalized = normalizedVerifyTarget(target, waitMs)
+        if (!toolLookup("playwright")) return PLAYWRIGHT_ABSENT_MESSAGE
+        val tmp = Files.createTempDirectory("tessera-verify-").toFile()
+        try {
+            val script = File(tmp, "verify_web_ui.py")
+            script.writeText(PLAYWRIGHT_SNIPPET)
+            val shot = File(tmp, "shot.png")
+            val result = try {
+                commandRunner.run(
+                    listOf(
+                        "python3",
+                        script.absolutePath,
+                        normalized,
+                        waitMs.toString(),
+                        if (captureOcr) shot.absolutePath else "",
+                    ),
+                    root,
+                )
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if (isMissingExecutable(msg)) return PLAYWRIGHT_ABSENT_MESSAGE
+                return "verify_web_ui UNAVAILABLE: Playwright/Chromium çalışmadı. " +
+                    redactShellOutput(msg).take(300)
+            }
+            val output = result.output
+            if (
+                result.exitCode == 127 ||
+                output.contains("PLAYWRIGHT_ABSENT") ||
+                output.contains("ModuleNotFoundError") ||
+                output.contains("Executable doesn't exist")
+            ) {
+                return PLAYWRIGHT_ABSENT_MESSAGE
+            }
+            if (result.exitCode != 0) {
+                return "verify_web_ui UNAVAILABLE: Playwright/Chromium çalışmadı (exit=${result.exitCode}). " +
+                    redactShellOutput(output).take(400)
+            }
+            val report = extractJsonObject(output)
+                ?: return "verify_web_ui UNAVAILABLE: Playwright çıktısı okunamadı."
+            val ocr = captureOcrText(captureOcr, shot, toolLookup)
+            return formatVerifyReport(target.trim(), waitMs, captureOcr, report, ocr)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    /**
+     * Push öncesi güvenlik kapısı.
+     * `gitleaks` PATH'teyse staged/branch diff ve değişen dosyalar taranır; gerçek sır push'u engeller.
+     * `.github/workflows/` değiştiyse ve `actionlint` PATH'teyse workflow sözdizimi denetlenir.
+     * Araç yoksa push engellenmez; checklist `skipped (not on PATH)` der.
+     */
+    fun runSecurityLintGate(
+        gradleSummary: String = "",
+        toolLookup: (String) -> Boolean = this.toolLookup,
+    ): SecurityLintGateResult {
+        val feedback = ArrayList<String>()
+        var blocked = false
+
+        val gitleaksStatus = if (!toolLookup("gitleaks")) {
+            "skipped (not on PATH)"
+        } else {
+            val scan = scanWithGitleaks()
+            when (scan.kind) {
+                ScanKind.PASS -> "pass"
+                ScanKind.SKIPPED -> "skipped (not on PATH)"
+                ScanKind.INCONCLUSIVE -> "inconclusive (exit=${scan.exitCode})"
+                ScanKind.BLOCKED -> {
+                    blocked = true
+                    feedback += scan.detail
+                    "fail"
+                }
+            }
+        }
+
+        val workflows = changedPaths().any { isWorkflowPath(it) }
+        val actionlintStatus = when {
+            !workflows -> "skipped (no workflow changes)"
+            !toolLookup("actionlint") -> "skipped (not on PATH)"
+            else -> {
+                val lint = tryCommand(listOf("actionlint"))
+                when {
+                    lint == null || lint.exitCode == 127 ->
+                        "skipped (not on PATH)"
+                    lint.exitCode != 0 -> {
+                        blocked = true
+                        val safe = redactShellOutput(lint.output).take(2_000)
+                        feedback += "Actionlint BLOCKED exit=${lint.exitCode}\n$safe"
+                        "fail (exit=${lint.exitCode})"
+                    }
+                    else -> "pass"
+                }
+            }
+        }
+
+        val checklist = renderSecurityChecklist(
+            gitleaks = gitleaksStatus,
+            actionlint = actionlintStatus,
+            gradle = gradleSummary.lineSequence().firstOrNull()?.trim().orEmpty(),
+        )
+        val safeFeedback = redactShellOutput(feedback.joinToString("\n")).take(4_000)
+        return SecurityLintGateResult(
+            blocked = blocked,
+            feedback = if (blocked) safeFeedback else "",
+            checklist = redactShellOutput(checklist),
+        )
+    }
+
+    /** `target` worktree içi `.html`/`.htm` veya loopback http URL'sine çözülür. Aksi halde fırlatır. */
+    fun normalizedVerifyTarget(target: String, waitMs: Int = 1_500): String {
+        require(waitMs in 0..MAX_VERIFY_WAIT_MS) {
+            "verify_web_ui: wait_ms 0..$MAX_VERIFY_WAIT_MS olmalı"
+        }
+        val trimmed = target.trim()
+        require(trimmed.isNotBlank()) { "verify_web_ui: target boş" }
+        require(trimmed.length <= 2_048) { "verify_web_ui: target çok uzun" }
+        require(!trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) {
+            "verify_web_ui: target geçersiz karakter içeriyor"
+        }
+        val lower = trimmed.lowercase()
+        if (lower.contains("://") || trimmed.startsWith("//")) {
+            return normalizeLoopbackUrl(trimmed)
+        }
+        require(!lower.startsWith("file:")) {
+            "verify_web_ui: file URL yasak; worktree içi göreli yol kullan"
+        }
+        val file = resolve(trimmed)
+        require(file.isFile) { "verify_web_ui: HTML dosyası bulunamadı: $trimmed" }
+        val name = file.name.lowercase()
+        require(name.endsWith(".html") || name.endsWith(".htm")) {
+            "verify_web_ui: yalnızca .html/.htm dosyaları açılır"
+        }
+        return file.canonicalFile.toURI().toASCIIString()
+    }
+
     // ---------------------------------------------------------------- commit + push + draft PR
 
     fun changedPaths(): List<String> {
@@ -307,7 +470,13 @@ class VpsLocalTools(
         proofSummary: String,
         gradleSummary: String = "",
         selfReview: String = "",
+        securityChecklist: String = "",
+        securityGate: SecurityLintGateResult? = null,
     ): String? {
+        if (securityGate != null && securityGate.blocked) {
+            val safe = redactShellOutput(securityGate.feedback)
+            throw SecurityException("PRE-PR SECURITY GATE: push engellendi\n$safe")
+        }
         require(!newBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main dalına push yasak" }
         require(!newBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master dalına push yasak" }
         require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main tabanlı PR açılamaz" }
@@ -358,6 +527,16 @@ class VpsLocalTools(
                     appendLine()
                     appendLine("## Gradle")
                     appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(2_000))
+                    appendLine()
+                    appendLine(
+                        securityChecklist.trim().ifBlank {
+                            renderSecurityChecklist(
+                                gitleaks = "not run",
+                                actionlint = "not run",
+                                gradle = gradleSummary.ifBlank { "not run" },
+                            )
+                        },
+                    )
                     appendLine()
                     appendLine("## Self-Review")
                     appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
@@ -436,6 +615,192 @@ class VpsLocalTools(
         return false
     }
 
+    private enum class ScanKind { PASS, BLOCKED, SKIPPED, INCONCLUSIVE }
+
+    private data class ScanOutcome(val kind: ScanKind, val detail: String, val exitCode: Int)
+
+    private fun scanWithGitleaks(): ScanOutcome {
+        val tmp = Files.createTempDirectory("tessera-gitleaks-").toFile()
+        val scanRoot = File(tmp, "src").apply { mkdirs() }
+        val report = File(tmp, "report.json")
+        try {
+            materializeSecurityScan(scanRoot)
+            val result = tryCommand(
+                listOf(
+                    "gitleaks", "detect",
+                    "--no-git",
+                    "--source", scanRoot.absolutePath,
+                    "--redact",
+                    "--report-format", "json",
+                    "--report-path", report.absolutePath,
+                    "--exit-code", "1",
+                ),
+            ) ?: return ScanOutcome(ScanKind.SKIPPED, "", 127)
+            if (result.exitCode == 127) {
+                return ScanOutcome(ScanKind.SKIPPED, "", result.exitCode)
+            }
+            val raw = when {
+                report.isFile && report.length() > 0L -> report.readText()
+                else -> result.output
+            }
+            report.delete()
+            val leaks = parseGitleaksFindings(raw, scanRoot)
+            if (!leaks.isNullOrEmpty()) {
+                return ScanOutcome(ScanKind.BLOCKED, leaks.joinToString("\n"), result.exitCode)
+            }
+            if (result.exitCode == 0 || leaks != null) {
+                return ScanOutcome(ScanKind.PASS, "", 0)
+            }
+            if (result.exitCode == 1 && looksLikeLeakSignal(result.output)) {
+                return ScanOutcome(
+                    ScanKind.BLOCKED,
+                    "Gitleaks BLOCKED: staged/branch diff içinde sır tespit edildi secret=***REDACTED***",
+                    1,
+                )
+            }
+            return ScanOutcome(ScanKind.INCONCLUSIVE, "", result.exitCode)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    private fun materializeSecurityScan(scanRoot: File) {
+        val unstaged = gitCapture(listOf("git", "diff", "--"))
+        val stagedDiff = gitCapture(listOf("git", "diff", "--cached", "--"))
+        if (unstaged.isNotBlank()) File(scanRoot, "unstaged.diff").writeText(unstaged.take(MAX_SCAN_CHARS))
+        if (stagedDiff.isNotBlank()) File(scanRoot, "staged.diff").writeText(stagedDiff.take(MAX_SCAN_CHARS))
+        var copied = 0
+        for (raw in changedPaths()) {
+            if (copied >= 500) break
+            val rel = raw.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/')
+            if (rel.isBlank() || rel.startsWith("/") || rel.split('/').any { it == ".." }) continue
+            val lower = rel.lowercase()
+            if (lower.endsWith(".keystore") || lower.endsWith(".jks") || lower.endsWith(".pfx")) continue
+            val file = runCatching { resolve(rel) }.getOrNull() ?: continue
+            if (!file.isFile || file.length() > 1_000_000L) continue
+            val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            if (text.indexOf('\u0000') >= 0) continue
+            val dest = File(scanRoot, "paths/$rel")
+            val rootCanon = scanRoot.canonicalFile
+            val destCanon = dest.canonicalFile
+            if (destCanon != rootCanon && !destCanon.path.startsWith(rootCanon.path + File.separator)) continue
+            dest.parentFile?.mkdirs()
+            dest.writeText(text.take(MAX_SCAN_CHARS))
+            copied++
+        }
+    }
+
+    private fun gitCapture(args: List<String>): String =
+        runCatching { commandRunner.run(args, root) }
+            .getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output
+            .orEmpty()
+
+    private fun tryCommand(args: List<String>): CommandResult? {
+        val result = try {
+            commandRunner.run(args, root)
+        } catch (t: Throwable) {
+            if (isMissingExecutable(t.message.orEmpty())) return null
+            throw t
+        }
+        return result
+    }
+
+    private fun captureOcrText(captureOcr: Boolean, shot: File, lookup: (String) -> Boolean): String? {
+        if (!captureOcr) return null
+        if (!lookup("tesseract")) return "skipped (tesseract not on PATH)"
+        if (!shot.isFile) return "skipped (screenshot yok)"
+        val ocr = tryCommand(listOf("tesseract", shot.absolutePath, "stdout", "-l", "eng"))
+            ?: return "skipped (tesseract not on PATH)"
+        if (ocr.exitCode == 127) return "skipped (tesseract not on PATH)"
+        if (ocr.exitCode != 0) return "tesseract exit=${ocr.exitCode}"
+        return ocr.output
+    }
+
+    private fun formatVerifyReport(
+        displayTarget: String,
+        waitMs: Int,
+        captureOcr: Boolean,
+        report: JSONObject,
+        ocr: String?,
+    ): String {
+        val console = jsonStrings(report.optJSONArray("consoleErrors"))
+        val pages = jsonStrings(report.optJSONArray("pageErrors"))
+        val http = ArrayList<String>()
+        val httpArr = report.optJSONArray("httpFailures")
+        if (httpArr != null) {
+            for (i in 0 until httpArr.length()) {
+                val item = httpArr.optJSONObject(i) ?: continue
+                val status = item.optInt("status", 0)
+                if (status < 400) continue
+                http += "$status ${redactShellOutput(item.optString("url")).take(200)}"
+            }
+        }
+        val overflowX = report.optBoolean("overflowX", false)
+        val overflowY = report.optBoolean("overflowY", false)
+        val offenders = jsonStrings(report.optJSONArray("offenders"))
+        val failed = console.isNotEmpty() || pages.isNotEmpty() || http.isNotEmpty() || overflowX || offenders.isNotEmpty()
+        val shown = displayTarget.take(300)
+        return buildString {
+            append("verify_web_ui ").append(if (failed) "FAIL" else "OK")
+            append(" target=").append(shown)
+            append(" wait_ms=").append(waitMs)
+            append(" capture_ocr=").append(captureOcr)
+            append('\n')
+            append("console_errors=").append(console.size).append('\n')
+            console.forEach { append("- ").append(it).append('\n') }
+            append("page_errors=").append(pages.size).append('\n')
+            pages.forEach { append("- ").append(it).append('\n') }
+            append("http_ge_400=").append(http.size).append('\n')
+            http.forEach { append("- ").append(it).append('\n') }
+            append("overflow_x=").append(overflowX)
+            append(" overflow_y=").append(overflowY)
+            if (offenders.isNotEmpty()) {
+                append("\noffenders=").append(offenders.joinToString(","))
+            }
+            if (ocr != null) {
+                append("\nocr:\n").append(redactShellOutput(ocr).take(2_000))
+            }
+        }.let { redactShellOutput(it.trimEnd()) }
+    }
+
+    private fun normalizeLoopbackUrl(raw: String): String {
+        require(!raw.contains('@') && !raw.contains("%40", ignoreCase = true)) {
+            "verify_web_ui: kimlik bilgili URL yasak"
+        }
+        val uri = try {
+            URI(raw)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("verify_web_ui: yalnızca http://127.0.0.1 veya http://localhost kabul edilir")
+        }
+        require(uri.scheme?.equals("http", ignoreCase = true) == true) {
+            "verify_web_ui: yalnızca http://127.0.0.1 veya http://localhost kabul edilir"
+        }
+        require(uri.userInfo == null) { "verify_web_ui: kimlik bilgili URL yasak" }
+        val host = uri.host?.lowercase()
+        require(host == "127.0.0.1" || host == "localhost") {
+            "verify_web_ui: host yasak (${host ?: "yok"}). Yalnızca 127.0.0.1 ve localhost"
+        }
+        val rawHost = uri.rawAuthority?.substringBefore(':')?.trim()?.lowercase().orEmpty()
+        require(rawHost == "127.0.0.1" || rawHost == "localhost") {
+            "verify_web_ui: host yasak ($rawHost). Yalnızca 127.0.0.1 ve localhost"
+        }
+        require(uri.port == -1 || uri.port in 1..65535) { "verify_web_ui: port geçersiz" }
+        val path = uri.rawPath ?: ""
+        require(!path.contains('@')) { "verify_web_ui: path geçersiz" }
+        val query = uri.rawQuery
+        require(query == null || !query.contains('@')) { "verify_web_ui: query geçersiz" }
+        val fragment = uri.rawFragment
+        require(fragment == null || (!fragment.contains("://") && !fragment.contains('@'))) {
+            "verify_web_ui: fragment yasak"
+        }
+        val portPart = if (uri.port == -1) "" else ":${uri.port}"
+        val queryPart = query?.let { "?$it" } ?: ""
+        val fragPart = fragment?.let { "#$it" } ?: ""
+        return "http://$host$portPart$path$queryPart$fragPart"
+    }
+
     private fun checked(args: List<String>, workdir: File, label: String, secretToMask: String = "") {
         val r = commandRunner.run(args, workdir)
         if (r.exitCode != 0) {
@@ -468,7 +833,222 @@ class VpsLocalTools(
         const val OUTPUT_CAP = 16_000
         const val OUTPUT_HEAD = 4_000
         const val OUTPUT_TAIL = 12_000
+        const val MAX_VERIFY_WAIT_MS = 30_000
+        private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
+
+        const val PLAYWRIGHT_ABSENT_MESSAGE =
+            "verify_web_ui UNAVAILABLE: Playwright/Chromium yok. Headless Chromium (playwright) PATH'te değil " +
+                "veya PLAYWRIGHT_BROWSERS_PATH altında tarayıcı bulunamadı. UI doğrulaması atlandı."
+
+        /** Draft PR gövdesine yazılan sabit başlıklı kontrol listesi. */
+        fun renderSecurityChecklist(gitleaks: String, actionlint: String, gradle: String): String = buildString {
+            appendLine("## Security & Lint Gate")
+            append("- Gitleaks: ").appendLine(gitleaks.ifBlank { "not run" })
+            append("- Actionlint: ").appendLine(actionlint.ifBlank { "not run" })
+            append("- Gradle: ").append(gradle.ifBlank { "not run" })
+        }
+
+        fun isWorkflowPath(path: String): Boolean {
+            val clean = path.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/').lowercase()
+            return clean.startsWith(".github/workflows/") && (clean.endsWith(".yml") || clean.endsWith(".yaml"))
+        }
+
+        private fun isMissingExecutable(text: String): Boolean {
+            val t = text.lowercase()
+            return t.contains("cannot run program") ||
+                t.contains("no such file or directory") ||
+                t.contains("command not found") ||
+                t.contains("error=2")
+        }
+
+        private fun looksLikeLeakSignal(output: String): Boolean {
+            val t = output.lowercase()
+            if (t.contains("unknown flag") || t.contains("usage:") || t.contains("error:")) return false
+            return t.contains("leak")
+        }
+
+        private fun isGitleaksRedactedToken(value: String): Boolean {
+            val v = value.trim()
+            if (v.isBlank()) return true
+            if (v.equals("REDACTED", ignoreCase = true)) return true
+            if (v.contains("***REDACTED***")) return true
+            return false
+        }
+
+        /**
+         * Gitleaks JSON raporundan yalnızca dosya/satır/kural/açıklama alır.
+         * `Secret` ve `Match` alanları çıktıya hiç kopyalanmaz.
+         * Placeholder değerler (example, changeme, …) gerçek sır sayılmaz.
+         */
+        internal fun parseGitleaksFindings(raw: String, scanRoot: File? = null): List<String>? {
+            val body = extractJsonArrayOrObject(raw) ?: return null
+            val arr = when {
+                body.trimStart().startsWith("[") -> runCatching { JSONArray(body) }.getOrNull() ?: return null
+                else -> {
+                    val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+                    obj.optJSONArray("findings") ?: obj.optJSONArray("Leaks") ?: return null
+                }
+            }
+            val rootPrefix = scanRoot?.canonicalFile?.path?.replace('\\', '/')
+            val lines = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val secretValue = obj.optString("Secret").ifBlank { obj.optString("Match") }
+                if (!isGitleaksRedactedToken(secretValue) &&
+                    com.suarez.coder.orchestrator.SecretScanner.isPlaceholder(secretValue)
+                ) {
+                    continue
+                }
+                val file = relativizeScanPath(obj.optString("File"), rootPrefix)
+                val line = obj.optInt("StartLine", 0)
+                val rule = redactShellOutput(obj.optString("RuleID")).take(80).ifBlank { "unknown" }
+                val desc = redactShellOutput(obj.optString("Description")).take(160).ifBlank { "secret" }
+                lines += "Gitleaks BLOCKED $file:$line rule=$rule desc=$desc secret=***REDACTED***"
+            }
+            return lines
+        }
+
+        private fun relativizeScanPath(file: String, rootPrefix: String?): String {
+            var rel = file.replace('\\', '/')
+            if (!rootPrefix.isNullOrBlank() && rel.startsWith(rootPrefix)) {
+                rel = rel.removePrefix(rootPrefix).removePrefix("/")
+            }
+            rel = rel.removePrefix("paths/")
+            rel = redactShellOutput(rel).take(200)
+            return rel.ifBlank { "(diff)" }
+        }
+
+        private fun extractJsonObject(raw: String): JSONObject? {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull()
+        }
+
+        private fun extractJsonArrayOrObject(raw: String): String? {
+            val arr = raw.indexOf('[')
+            val obj = raw.indexOf('{')
+            val start = when {
+                arr >= 0 && (obj < 0 || arr < obj) -> arr
+                obj >= 0 -> obj
+                else -> return null
+            }
+            val end = if (raw[start] == '[') raw.lastIndexOf(']') else raw.lastIndexOf('}')
+            if (end <= start) return null
+            return raw.substring(start, end + 1)
+        }
+
+        private fun jsonStrings(arr: JSONArray?): List<String> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            val out = ArrayList<String>()
+            for (i in 0 until arr.length().coerceAtMost(20)) {
+                val v = arr.opt(i) ?: continue
+                val text = when (v) {
+                    is String -> v
+                    is JSONObject -> v.optString("text").ifBlank { v.toString() }
+                    else -> v.toString()
+                }
+                if (text.isBlank()) continue
+                out += redactShellOutput(text).take(300)
+            }
+            return out
+        }
+
+        internal val PLAYWRIGHT_SNIPPET = """
+            import json, sys
+
+            def host_ok(url):
+                try:
+                    from urllib.parse import urlparse
+                    parsed = urlparse(url)
+                    if parsed.scheme == "file":
+                        return True
+                    if parsed.scheme != "http":
+                        return False
+                    host = (parsed.hostname or "").lower()
+                    return host in ("127.0.0.1", "localhost")
+                except Exception:
+                    return False
+
+            def main():
+                target = sys.argv[1]
+                wait_ms = int(sys.argv[2]) if len(sys.argv) > 2 else 1500
+                shot = sys.argv[3] if len(sys.argv) > 3 else ""
+                try:
+                    from playwright.sync_api import sync_playwright
+                except Exception as exc:
+                    sys.stdout.write("PLAYWRIGHT_ABSENT: " + type(exc).__name__)
+                    return 2
+                console_errors = []
+                page_errors = []
+                http_failures = []
+                try:
+                    with sync_playwright() as p:
+                        browser = p.chromium.launch(headless=True)
+                        try:
+                            page = browser.new_page(viewport={"width": 1280, "height": 720})
+                            page.on("console", lambda msg: console_errors.append(str(getattr(msg, "text", msg))[:300]) if getattr(msg, "type", "") == "error" else None)
+                            page.on("pageerror", lambda err: page_errors.append(str(err)[:300]))
+                            def on_response(resp):
+                                try:
+                                    if resp.status >= 400:
+                                        http_failures.append({"url": str(resp.url)[:300], "status": int(resp.status)})
+                                except Exception:
+                                    pass
+                            page.on("response", on_response)
+                            def on_route(route):
+                                if host_ok(route.request.url):
+                                    route.continue_()
+                                else:
+                                    route.abort()
+                            page.route("**/*", on_route)
+                            page.goto(target, wait_until="load", timeout=max(wait_ms + 4000, 8000))
+                            if wait_ms > 0:
+                                page.wait_for_timeout(wait_ms)
+                            overflow = page.evaluate(
+                                "() => {"
+                                "const doc = document.documentElement;"
+                                "const overflowX = doc.scrollWidth > window.innerWidth + 1;"
+                                "const overflowY = doc.scrollHeight > window.innerHeight + 1;"
+                                "const offenders = [];"
+                                "const nodes = document.body ? document.body.querySelectorAll('*') : [];"
+                                "for (const el of nodes) {"
+                                "const r = el.getBoundingClientRect();"
+                                "if (r.right > window.innerWidth + 1 || r.left < -1) {"
+                                "offenders.push(el.id ? ('#' + el.id) : el.tagName.toLowerCase());"
+                                "if (offenders.length >= 8) break;"
+                                "}"
+                                "}"
+                                "return {overflowX: overflowX, overflowY: overflowY, offenders: offenders};"
+                                "}"
+                            ) or {}
+                            if shot:
+                                page.screenshot(path=shot, full_page=False)
+                        finally:
+                            browser.close()
+                    sys.stdout.write(json.dumps({
+                        "ok": True,
+                        "consoleErrors": console_errors[:20],
+                        "pageErrors": page_errors[:20],
+                        "httpFailures": http_failures[:20],
+                        "overflowX": bool(overflow.get("overflowX")),
+                        "overflowY": bool(overflow.get("overflowY")),
+                        "offenders": (overflow.get("offenders") or [])[:8],
+                    }))
+                    return 0
+                except Exception as exc:
+                    msg = str(exc)
+                    lowered = msg.lower()
+                    if "executable doesn't exist" in lowered or "playwright" in lowered or "browsertype.launch" in lowered:
+                        sys.stdout.write("PLAYWRIGHT_ABSENT: " + msg[:240])
+                        return 2
+                    sys.stdout.write("PLAYWRIGHT_ERROR: " + msg[:400])
+                    return 1
+
+            if __name__ == "__main__":
+                sys.exit(main())
+        """.trimIndent()
 
         /**
          * Returns a rejection reason for host-escape / destructive shell commands.
