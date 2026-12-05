@@ -55,8 +55,9 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
             val deleted = plan.tasks.flatMap { t -> t.files.filter { it.action == "delete" }.map { it.path } }.toSet()
             val diff = OrchestratorTools.renderDiff(originals, state, deleted)
             if (diff.isBlank() && ciReport == null) {
-                history += ChatMessage.Assistant("ℹ️ Alt görevler değişiklik üretmedi; commit yapılmadı.", model = "coder")
-                return save(plan.copy(state = PlanState.DONE, staged = emptyMap()), ui)
+                val (text, prUrl) = draftPrSummary(plan, "ℹ️ Alt görevler değişiklik üretmedi; commit yapılmadı.")
+                history += ChatMessage.Assistant(text, model = "coder")
+                return save(plan.copy(state = PlanState.DONE, staged = emptyMap(), note = prUrl), ui)
             }
             stopReason(history)?.let { return save(plan.copy(state = PlanState.PAUSED, note = it, staged = HashMap(state)), ui) }
 
@@ -135,7 +136,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    return save(plan.copy(state = PlanState.PAUSED, note = "Commit başarısız: ${e.message?.take(200)}", staged = HashMap(state)), ui)
+                    return save(plan.copy(state = PlanState.PAUSED, note = "Commit başarısız: ${e.message?.let { extractActionableCiError(it, 2_500) }}", staged = HashMap(state)), ui)
                 }
                 for (c in changes) originals[c.path] = if (c.delete) null else c.content
                 plan = save(plan.copy(staged = emptyMap()), ui)
@@ -191,10 +192,12 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                     )
                 }
             }
-            history += ChatMessage.Assistant("✅ Çoklu ajan planı tamamlandı: ${plan.tasks.size} alt görev, ${plan.reviewRound} düzeltme turu.\n\n" +
+            val doneSummary = "✅ Çoklu ajan planı tamamlandı: ${plan.tasks.size} alt görev, ${plan.reviewRound} düzeltme turu.\n\n" +
                 plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" } +
-                recoveryText, model = "coder")
-            return save(plan.copy(state = PlanState.DONE, note = null), ui)
+                recoveryText
+            val (text, prUrl) = draftPrSummary(plan, doneSummary)
+            history += ChatMessage.Assistant(text, model = "coder")
+            return save(plan.copy(state = PlanState.DONE, note = prUrl), ui)
         }
     }
 
@@ -340,7 +343,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                     val t = wave[0]
                     val local = ArrayList<ChatMessage>()
                     val out = StringBuilder()
-                    val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
+                    val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${extractActionableCiError(it, 2_500)}" })
                     val workerT0 = System.currentTimeMillis()
                     val o = try {
                         agent.memoryMmu.ledger.withFileLocks("worker-${t.id}", t.ownedFiles) {
@@ -361,7 +364,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                                 // Isolated: a fresh history per worker, so nothing of the main chat is sent.
                                 val local = ArrayList<ChatMessage>()
                                 val out = StringBuilder()
-                                val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${it.take(400)}" })
+                                val extra = handoffs + listOfNotNull(t.error?.let { "Önceki deneme: ${extractActionableCiError(it, 2_500)}" })
                                 val workerT0 = System.currentTimeMillis()
                                 val workerSnap = if (waveSnap != null) {
                                     agent.wheelBus.consumeBroadcastSnapshot("worker-${t.id}") ?: waveSnap
@@ -390,7 +393,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 val cost = r.local.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
                 val (_, summary) = editor.changesFor(r.task.files.map { it.path to (it.action == "delete") }, originals, state)
                 val done = if (r.outcome.ok) r.task.copy(status = TaskStatus.DONE, handoff = OrchestratorTools.handoffFor(r.task, summary))
-                    else r.task.copy(status = TaskStatus.FAILED, error = r.outcome.text.take(600))
+                    else r.task.copy(status = TaskStatus.FAILED, error = extractActionableCiError(r.outcome.text, 2_500))
                 if (r.outcome.ok && !r.task.error.isNullOrBlank()) {
                     recovery.onResolved("${r.task.id}: ${r.task.error!!.take(120)}", "Aktif ajan, hata geri beslemesiyle kök nedeni düzeltti", "Alt görev tamamlandı; ek işlem gerekmiyor.")
                 }

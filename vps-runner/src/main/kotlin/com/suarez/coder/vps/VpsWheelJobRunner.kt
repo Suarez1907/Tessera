@@ -867,14 +867,7 @@ class VpsWheelJobRunner(
         return WorkerReply(actions, obj.optBoolean("done", false), obj.optString("summary"))
     }
 
-    private fun firstErrorLines(output: String): List<String> {
-        val errors = output.lineSequence()
-            .filter { it.contains("error:", true) || it.contains("FAILED") || it.trimStart().startsWith("e: ") }
-            .map { it.trim() }
-            .take(6)
-            .toList()
-        return errors.ifEmpty { output.lineSequence().filter { it.isNotBlank() }.take(3).toList() }
-    }
+    private fun firstErrorLines(output: String): List<String> = actionableGradleLines(output)
 
     private fun loadInvariants(file: File): List<InvariantMiner.Invariant> {
         if (!file.isFile) return emptyList()
@@ -913,6 +906,28 @@ class VpsWheelJobRunner(
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
+
+        /**
+         * Gradle failure fallback: up to 25 lines, preferring AssertionError, FAILED, `e: ` and Exception
+         * over the first blank-trimmed lines of the log (so `Post job cleanup` cannot hide the real error).
+         */
+        fun actionableGradleLines(output: String, limit: Int = 25): List<String> {
+            val cap = limit.coerceIn(1, 25)
+            val lines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            if (lines.isEmpty()) return emptyList()
+            fun priority(line: String): Boolean =
+                line.contains("AssertionError") ||
+                    line.contains("FAILED") ||
+                    line.contains("Exception") ||
+                    line.contains("e: ") ||
+                    line.trimStart().startsWith("e:")
+            val ranked = lines.filter { priority(it) }
+            val secondary = lines.filter { line ->
+                line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
+            }
+            val picked = (ranked + secondary).distinct()
+            return (if (picked.isNotEmpty()) picked else lines).take(cap)
+        }
 
         private fun normalizePath(path: String): String =
             path.trim().replace('\\', '/').removePrefix("./")
