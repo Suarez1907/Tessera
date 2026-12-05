@@ -77,6 +77,54 @@ class ArchitectEditor(private val agent: Agent) {
             }
         }
 
+        /** Artımlı Cerrahi Onarım: hata satırı etrafında Uygulayıcıya gönderilen ±pencere (satır). */
+        const val SURGICAL_WINDOW_LINES = 80
+        /** Kapı hatası en fazla bu kadar çalışma-seti dosyasını adlandırıyorsa cerrahi onarım denenir. */
+        const val MAX_SURGICAL_FILES = 2
+        /** Bir implement() koşusunda en fazla bu kadar cerrahi tur; sonra güvenli tam-deneme fallback'i. */
+        const val MAX_SURGICAL_ROUNDS = 2
+
+        private val REPORT_PATH = Regex("""(?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.[A-Za-z0-9]+(?::(\d+))?""")
+
+        /**
+         * Derleme/denetçi hata raporunda adı geçen çalışma-seti dosyaları ve ilk bildirilen satır (varsa).
+         * Boş sonuç = genel/çapraz hata (dosya yolu çıkarılamadı) → çağıran mevcut tam-deneme akışına düşer.
+         */
+        fun failingFilesFromReport(report: String, paths: Collection<String>): Map<String, Int?> {
+            val known = paths.map { it.trim().removePrefix("./").removePrefix("/") }.filter { it.isNotBlank() }.distinct()
+            if (report.isBlank() || known.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, Int?>()
+            for (m in REPORT_PATH.findAll(report)) {
+                val cand = m.value.substringBefore(':')
+                val line = m.groupValues[1].toIntOrNull()
+                val hit = known.firstOrNull { it == cand || cand.endsWith("/$it") || it.endsWith("/$cand") }
+                    ?: if ('/' !in cand) known.filter { it.substringAfterLast('/') == cand }.singleOrNull() else null
+                if (hit != null && hit !in out) out[hit] = line
+            }
+            return out
+        }
+
+        /**
+         * Cerrahi onarım istemi: yalnızca hata özeti + hatalı dosyanın ±[SURGICAL_WINDOW_LINES] satır penceresi.
+         * Önceki başarısız dev diff'ler ve sağlam dosyalar ASLA tekrar yapıştırılmaz (token + KV-cache koruması).
+         */
+        fun surgicalRepairPrompt(report: String, failing: Map<String, Int?>, state: Map<String, String?>): String = buildString {
+            append("SURGICAL REPAIR: the other files of this change already passed the gate and are preserved untouched. ")
+            append("Fix ONLY the file(s) below; output SEARCH/REPLACE blocks only for them, never rewrite a whole file.\n\n")
+            append("ERROR REPORT:\n").append(report.take(2_000)).append('\n')
+            for ((p, line) in failing) {
+                val text = state[p]
+                append("\nCURRENT ").append(p)
+                if (text == null) { append(" (file does not exist yet)\n"); continue }
+                val lines = text.split("\n")
+                val idx = ((line ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+                val from = (idx - SURGICAL_WINDOW_LINES).coerceAtLeast(0)
+                val to = (idx + SURGICAL_WINDOW_LINES + 1).coerceAtMost(lines.size)
+                append(" (lines ${from + 1}-$to of ${lines.size}, error near line ${line ?: "?"}):\n```\n")
+                append(lines.subList(from, to).joinToString("\n")).append("\n```\n")
+            }
+        }
+
         const val PLAN_FORMAT = "submit_plan biçimi: {\"repo\":\"sahip/isim\",\"branch\":\"feat/x\",\"commit_message\":\"...\"," +
             "\"files\":[{\"path\":\"app/src/main/java/.../A.kt\",\"action\":\"modify\",\"instructions\":\"1. ...\"}]} — " +
             "'files' dizisinin her öğesi path, action (modify/create/delete) ve instructions alanları olan bir NESNE olmalı."
@@ -199,7 +247,7 @@ class ArchitectEditor(private val agent: Agent) {
         p.files.forEach { append("\n## ").append(it.path).append(" [").append(it.action).append("]\n").append(it.instructions).append('\n') }
     }
 
-    private suspend fun implement(history: MutableList<ChatMessage>, ui: AgentUi, plan: ParsedPlan): Outcome {
+    internal suspend fun implement(history: MutableList<ChatMessage>, ui: AgentUi, plan: ParsedPlan): Outcome {
         val repo = plan.repo
         val branch = plan.branch
         val base = plan.base
@@ -218,7 +266,7 @@ class ArchitectEditor(private val agent: Agent) {
         val edited = editFiles(history, ui, planText(plan), files, repo, branch, base, originals, state, editorOutputs)
         if (!edited.ok) return edited
 
-        val (changes, summary) = changesFor(files.map { it.path to (it.action == "delete") }, originals, state)
+        var (changes, summary) = changesFor(files.map { it.path to (it.action == "delete") }, originals, state)
         if (changes.isEmpty()) return Outcome(false, "Uygulayıcı hiçbir değişiklik üretmedi.")
 
         if (!agent.settings.autoApprove) {
@@ -230,11 +278,44 @@ class ArchitectEditor(private val agent: Agent) {
             if (!ok) return Outcome(false, "Kullanıcı commit'i reddetti. Değişiklikler yazılmadı.")
         }
         // The same checks as direct commits: secrets, dependencies, self-review, quick check.
-        agent.tools.commitNotes.clear()
-        try {
-            agent.tools.preCommit?.invoke(repo, branch, changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) })
-        } catch (e: com.suarez.coder.tools.ToolException) {
-            return Outcome(false, "Commit denetimi değişikliği durdurdu, commit yapılmadı:\n${e.message}", repairable = true)
+        // Artımlı Cerrahi Onarım: VpsFastCompile / CrossModelDiffVerifier kapısı yalnızca 1-2 çalışma-seti
+        // dosyasını adlandırıyorsa sağlam yamalar bellekte korunur (preservedChanges) ve Uygulayıcıya tüm plan
+        // yerine yalnızca hatalı dosya(lar)ın ±80 satır penceresi + kesin hata gönderilir; düzeltme birleştirilip
+        // kapıdan tekrar geçirilir. Dosya yolu çıkarılamazsa mevcut tam-deneme akışına güvenli fallback.
+        val editablePaths = files.filter { it.action != "delete" }.map { it.path }
+        var surgicalRounds = 0
+        while (true) {
+            agent.tools.commitNotes.clear()
+            try {
+                agent.tools.preCommit?.invoke(repo, branch, changes.map { Triple(it.path, originals[it.path], if (it.delete) null else it.content) })
+                break
+            } catch (e: com.suarez.coder.tools.ToolException) {
+                val report = e.message ?: ""
+                val failing = failingFilesFromReport(report, editablePaths)
+                if (failing.isEmpty() || failing.size > MAX_SURGICAL_FILES || failing.size >= editablePaths.size || surgicalRounds >= MAX_SURGICAL_ROUNDS) {
+                    return Outcome(false, "Commit denetimi değişikliği durdurdu, commit yapılmadı:\n$report", repairable = true)
+                }
+                val preservedChanges = state.filterKeys { it !in failing.keys }
+                history += ChatMessage.Notice(
+                    "🩺 Artımlı Cerrahi Onarım ${surgicalRounds + 1}/$MAX_SURGICAL_ROUNDS: ${preservedChanges.size} sağlam dosyanın yaması korunuyor (preservedChanges); yalnızca ${failing.keys.joinToString()} onarılacak",
+                    report.take(1_500),
+                )
+                ui.update()
+                val prompt = surgicalRepairPrompt(report, failing, state)
+                val repaired = editFiles(
+                    history, ui, prompt, files.filter { it.path in failing.keys }, repo, branch, base,
+                    originals, state, editorOutputs, surgicalPrompt = prompt,
+                )
+                // Merge: cerrahi tur yalnızca hatalı dosyalara dokunur; korunan yamaları savunmacı olarak geri koy.
+                for ((p, content) in preservedChanges) state[p] = content
+                if (!repaired.ok) {
+                    return Outcome(false, "Cerrahi onarım başarısız, commit yapılmadı:\n${repaired.text}\n\nİlk kapı hatası:\n$report", repairable = true)
+                }
+                val (merged, mergedSummary) = changesFor(files.map { it.path to (it.action == "delete") }, originals, state)
+                changes = merged; summary = mergedSummary
+                if (changes.isEmpty()) return Outcome(false, "Uygulayıcı hiçbir değişiklik üretmedi.")
+                surgicalRounds++
+            }
         }
         agent.tools.beforeWrite?.invoke(repo, branch)
         val withNotes = agent.tools.attachNotes?.invoke(repo, branch, changes) ?: changes
@@ -266,6 +347,8 @@ class ArchitectEditor(private val agent: Agent) {
         sharedPrefixSnapshot: String? = null,
         workerRefOverride: ModelRef? = null,
         isOuterParallelWorker: Boolean = false,
+        /** Artımlı Cerrahi Onarım: doluysa ilk deneme istemi bu olur (yalnızca hata özeti + ±80 satır pencere). */
+        surgicalPrompt: String? = null,
     ): Outcome {
         val editable = files.filter { it.action != "delete" }
         for (f in editable) {
@@ -292,6 +375,7 @@ class ArchitectEditor(private val agent: Agent) {
                 sharedPrefixSnapshot = sharedPrefixSnapshot,
                 workerRefOverride = workerRefOverride,
                 isOuterParallelWorker = isOuterParallelWorker,
+                surgicalPrompt = surgicalPrompt,
             )
             if (!ok.ok) return ok
         }
@@ -467,6 +551,7 @@ class ArchitectEditor(private val agent: Agent) {
         sharedPrefixSnapshot: String? = null,
         workerRefOverride: ModelRef? = null,
         isOuterParallelWorker: Boolean = false,
+        surgicalPrompt: String? = null,
     ): Outcome {
         val paths = group.map { it.path }.toSet()
         // Executor-only self-repair: never the architect. The last attempts may use the (executor-class) escalation model.
@@ -488,7 +573,8 @@ class ArchitectEditor(private val agent: Agent) {
                 // Append-only repair turn: the error plus a fresh read of the failing files (the big first message stays cached).
                 convo += ChatMessage.User(repairPrompt(feedback ?: "", failedNow.ifEmpty { pending.map { it.path }.toSet() }, state))
             } else {
-                convo = arrayListOf(ChatMessage.User(buildPrompt(planText, pending, state, feedback)))
+                // Cerrahi onarım turunda dev plan/diff yerine yalnızca hata özeti + pencere gider (KV-cache koruması).
+                convo = arrayListOf(ChatMessage.User(surgicalPrompt ?: buildPrompt(planText, pending, state, feedback)))
             }
             val implEffort = com.suarez.coder.llm.RoleBindingResolver.resolve(
                 agent.settings,
