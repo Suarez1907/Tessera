@@ -67,6 +67,9 @@ class HybridCodeRetriever(
         val signature: OnDeviceEmbeddingManager.IndexSignature,
     )
 
+    /** İndekslenmiş parçanın 1-tabanlı satır aralığı (windowed read_file ipucu). */
+    data class LineRange(val startLine: Int, val endLine: Int)
+
     data class CodeMapHit(
         val path: String,
         val rrfScore: Double,
@@ -76,6 +79,7 @@ class HybridCodeRetriever(
         val symbols: List<String>,
         val summary: String,
         val signals: List<String>,
+        val matchedLineRanges: List<LineRange> = emptyList(),
     )
 
     data class RetrievalResult(
@@ -376,6 +380,7 @@ class HybridCodeRetriever(
                     symbols = entry.symbols,
                     summary = entry.summary,
                     signals = signals,
+                    matchedLineRanges = bestMatchedLineRanges(entry.chunks, queryVec),
                 )
             }
 
@@ -414,6 +419,7 @@ class HybridCodeRetriever(
                 symbols = entry.symbols,
                 summary = entry.summary,
                 signals = listOf("vision"),
+                matchedLineRanges = bestMatchedLineRanges(entry.chunks, queryVec),
             )
             hit to best
         }.sortedByDescending { it.second }.take(topK)
@@ -546,6 +552,21 @@ class HybridCodeRetriever(
     companion object {
         const val RRF_K = 60
         const val DEFAULT_TOP_K = 8
+        const val MAX_MATCHED_LINE_RANGES = 3
+
+        /** Sorgu vektörüne en yakın parçaların satır aralıkları (vektör yoksa indeks sırasıyla ilk parçalar). */
+        internal fun bestMatchedLineRanges(chunks: List<IndexedChunk>, queryVec: FloatArray?): List<LineRange> {
+            if (chunks.isEmpty()) return emptyList()
+            val ordered = if (queryVec != null && queryVec.isNotEmpty()) {
+                chunks.sortedByDescending { c ->
+                    c.vector?.let { OnDeviceEmbeddingManager.cosine(queryVec, it) } ?: Double.NEGATIVE_INFINITY
+                }
+            } else {
+                chunks
+            }
+            return ordered.take(MAX_MATCHED_LINE_RANGES)
+                .map { LineRange(it.startLine.coerceAtLeast(1), it.endLine.coerceAtLeast(it.startLine.coerceAtLeast(1))) }
+        }
         const val MAX_INDEXABLE_FILES = 450
         const val MAX_CHUNKS_PER_FILE = 4
         const val MAX_SYMBOLS_PER_FILE = 12

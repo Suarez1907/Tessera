@@ -31,6 +31,12 @@ data class VpsJobSpec(
     val baseUrl: String = "",
     val model: String = "",
     val lockedArchitectModel: String = "",
+    /**
+     * İsteğe bağlı NPU-Guided Hybrid Bridge ipuçları: telefon NPU'su (EmbeddingGemma 2) tarafından
+     * önceden çıkarılmış en ilgili dosya/satır aralıkları + semantik kapsül.
+     * Eski istemciler bu alanı hiç göndermez (null) → davranış %100 geriye uyumlu.
+     */
+    val npuSemanticHints: JSONObject? = null,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -90,8 +96,61 @@ data class VpsJobSpec(
                 baseUrl = o.optString("baseUrl").trim().trimEnd('/'),
                 model = o.optString("model").trim(),
                 lockedArchitectModel = redLines.optString("lockedArchitectModel").trim(),
+                npuSemanticHints = parseNpuSemanticHints(o.opt("npu_semantic_hints")),
             )
         }
+
+        /** `npu_semantic_hints` JSONObject veya JSON string olarak kabul edilir; bozuk veri null sayılır. */
+        fun parseNpuSemanticHints(raw: Any?): JSONObject? = when (raw) {
+            is JSONObject -> raw.takeIf { it.length() > 0 }
+            is String -> runCatching {
+                val t = raw.trim()
+                if (t.startsWith("{")) JSONObject(t).takeIf { it.length() > 0 } else null
+            }.getOrNull()
+            else -> null
+        }
+
+        /**
+         * İşçi sistem/başlangıç bağlamına enjekte edilen deterministik NPU ipucu bloğu.
+         * İpuçları yoksa boş string döner (eski istemci akışı bayt bazında değişmez).
+         */
+        fun renderNpuHintsBlock(hints: JSONObject?): String {
+            if (hints == null) return ""
+            val files = hints.optJSONArray("topFiles") ?: JSONArray()
+            val capsule = hints.optString("semanticCapsule").trim()
+            if (files.length() == 0 && capsule.isBlank()) return ""
+            return buildString {
+                appendLine("[NPU SEMANTİK İPUÇLARI — Telefon NPU / EmbeddingGemma 2]")
+                appendLine(NPU_HINTS_INSTRUCTION)
+                for (i in 0 until minOf(files.length(), 10)) {
+                    val f = files.optJSONObject(i) ?: continue
+                    val path = f.optString("path").trim()
+                    if (path.isBlank()) continue
+                    val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
+                    val rangeText = (0 until ranges.length()).mapNotNull { j ->
+                        val r = ranges.optJSONObject(j) ?: return@mapNotNull null
+                        "${r.optInt("start", 1)}-${r.optInt("end", 1)}"
+                    }.joinToString(", ")
+                    append("- ").append(path)
+                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", f.optDouble("score", 0.0)))
+                    if (rangeText.isNotBlank()) append("; satır aralıkları: ").append(rangeText)
+                    appendLine(")")
+                }
+                if (capsule.isNotBlank()) {
+                    appendLine("Semantik kapsül:")
+                    appendLine(capsule.take(2_500))
+                }
+                val backend = hints.optString("npuBackend").trim()
+                val latencyMs = hints.optLong("latencyMs", 0L)
+                if (backend.isNotBlank() || latencyMs > 0L) {
+                    append("Backend: ").append(backend.ifBlank { "NPU" }).append(" · ").append(latencyMs).append(" ms")
+                }
+            }.trimEnd()
+        }
+
+        const val NPU_HINTS_INSTRUCTION =
+            "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
+                "kör repo taraması yapmak yerine önce bunları windowed read_file (start_line/end_line) ile incele."
 
         private fun bindingFrom(role: String, b: JSONObject): VpsModelBinding = VpsModelBinding(
             role = role.trim().lowercase(),

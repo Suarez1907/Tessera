@@ -284,6 +284,15 @@ class Settings(context: Context) {
         get() = bool("auto_inject_memory_turn0", true)
         set(v) = putBool("auto_inject_memory_turn0", v)
 
+    /**
+     * NPU-Guided Hybrid Bridge: Hibrit modda VPS sağlıklı ve erişilebilirken yürütmeyi telefondaki
+     * gerçek NPU (EmbeddingGemma 2) semantik ipuçlarıyla (`npu_semantic_hints`) VPS'e devreder.
+     * VPS ulaşılamazsa mevcut telefon-içi Hibrit akışa sessizce geri düşülür.
+     */
+    var npuGuidedVpsExecution: Boolean
+        get() = bool("npu_guided_vps_execution", true)
+        set(v) = putBool("npu_guided_vps_execution", v)
+
     /** "provider/model" */
     var architectModel: String
         get() = str("architect_model", "gemini/gemini-2.5-pro")
