@@ -1019,7 +1019,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
-        val baseBranch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { "main" }
+        val baseBranch = listOf(settings.contextRef, settings.defaultBranch).map { it.trim() }.firstOrNull { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) } ?: "main"
         val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
             ?.text.orEmpty()
         a.wheelController.selectGear(
@@ -1105,7 +1105,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
-        val baseBranch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { "main" }
+        val baseBranch = listOf(settings.contextRef, settings.defaultBranch).map { it.trim() }.firstOrNull { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) } ?: "main"
         val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
             ?.text.orEmpty()
         val hints = buildNpuSemanticHintsForVps(a, repo, promptText)
