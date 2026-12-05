@@ -737,6 +737,22 @@ class GitHub(private val token: () -> String) {
         }.ifBlank { "(Sonuç yok)" }
     }
 
+    /**
+     * Open pull requests with combined GitHub Actions check status.
+     * Read-only: no merge, no dispatch. Failing check names are attached when CI is red.
+     */
+    suspend fun listOpenPullRequestsWithChecks(
+        repo: String,
+        limit: Int = 8,
+    ): List<com.suarez.coder.github.OpenPullRequestWithChecks> {
+        val radar = com.suarez.coder.github.GitHub { path ->
+            val res = call("GET", path)
+            if (res.code !in 200..299) throw ToolException("GitHub HTTP ${res.code}: ${res.body.take(180)}")
+            res.body
+        }
+        return radar.listOpenPullRequestsWithChecks(repo, limit)
+    }
+
     suspend fun raw(method: String, path: String, body: String?): String {
         if (method.uppercase() != "GET") checkWrite("", null)
         val parsedBody: Any? = body?.takeIf { it.isNotBlank() }?.let {

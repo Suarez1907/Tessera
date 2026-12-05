@@ -57,9 +57,9 @@ class AgentBotWorker(
         agent.tools.github.writeGuard = { _, branch ->
             if (safe.readOnly || safe.id == ResearcherBotProfile.BOT_ID) {
                 "ResearcherBot salt-okunurdur (readOnly=true); repo değişikliği yapamaz."
-            } else if (branch != null && !branch.startsWith(safe.branchPrefix)) {
-                "Bot yalnızca '${safe.branchPrefix}*' dallarına yazabilir."
-            } else null
+            } else {
+                CiRadarMission.branchWriteError(safe, mission.branchName, branch)
+            }
         }
 
         val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY

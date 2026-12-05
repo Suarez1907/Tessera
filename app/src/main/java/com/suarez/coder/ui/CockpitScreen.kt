@@ -221,6 +221,8 @@ fun CockpitScreen(
                     accentColor = TesseraSpatialPalette.CockpitFg,
                 )
 
+                OpenPrCiRadarCard(vm = vm)
+
                 FinOpsRingsRow(
                     vm = vm,
                     costData = costData,

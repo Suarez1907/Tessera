@@ -38,7 +38,7 @@ import java.util.Locale
  *  - [SemanticWheelBus]: çember devri, FailureChord (ardışık 2 Gradle hatasında İç Halkaya cerrahi devir),
  *    [SemanticWheelBus.WheelContextSnapshot] önek yayını.
  *  - [ExecutionWatchdog] + [AutoRecoveryPolicy]: 3 seviyeli ilerleme denetimi ve otonom kurtarma defteri.
- *  - Commit öncesi [SecretScanner] + [ProofCarryingPatchGate]; push sonrası yalnızca **Draft** PR.
+ *  - Commit öncesi [SecretScanner] + [ProofCarryingPatchGate]; push öncesi Gitleaks/Actionlint kapısı; yalnızca **Draft** PR.
  *
  * Kırmızı çizgiler: `main` asla hedeflenmez, `allowAutoMerge=false` sabittir, token'lar `finally`de silinir.
  */
@@ -264,6 +264,7 @@ class VpsWheelJobRunner(
             var usedNativeToolCalls = false
             var selfReview = ""
             var gradleSummary = ""
+            var gateBlockFeedback: String? = null
             val turnBudget = (spec.maxWorkerTurns ?: maxWorkerTurns).coerceIn(1, 200)
             while (turn < turnBudget && !verified) {
                 turn++
@@ -327,7 +328,7 @@ class VpsWheelJobRunner(
                     usedNativeToolCalls = true
                     for (tc in llmResp.toolCalls) {
                         ctx.checkpoint()
-                        val path = tc.args.optString("path").ifBlank { tc.args.optString("query").take(40) }
+                        val path = toolTarget(tc.args)
                         val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args)
                         toolStep++
                         outputs += "[${tc.name}] $out"
@@ -367,7 +368,7 @@ class VpsWheelJobRunner(
                 for (action in reply.actions) {
                     ctx.checkpoint()
                     val tool = action.optString("tool")
-                    val path = action.optString("path").ifBlank { action.optString("query").take(40) }
+                    val path = toolTarget(action)
                     val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tool, action)
                     toolStep++
                     outputs += "[$tool] $out"
@@ -431,8 +432,27 @@ class VpsWheelJobRunner(
                         ),
                 )
                 if (gradle.exitCode == 0) {
+                    val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                    val gate = tools.runSecurityLintGate(gradleSummary = passedSummary)
+                    if (gate.blocked) {
+                        gateBlockFeedback = gate.feedback
+                        ctx.emit(
+                            "security_gate",
+                            JSONObject()
+                                .put("blocked", true)
+                                .put("round", turn)
+                                .put("feedback", gate.feedback.take(1_500))
+                                .put("message", "Security & Lint Gate · push engellendi (tur $turn)"),
+                        )
+                        workerMessages += JSONObject()
+                            .put("role", "user")
+                            .put("content", securityGateFeedback(gate.feedback))
+                        hasBackpressure = true
+                        continue
+                    }
+                    gateBlockFeedback = null
                     verified = true
-                    gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                    gradleSummary = passedSummary
                     bus.markVerifierPassed()
                     bus.publishToHub(WheelNode.VERIFIER, SemanticWheelBus.HubArtifactKind.AUDIT, "Doğrulama geçti", gradle.output.take(1_500))
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
@@ -484,9 +504,19 @@ class VpsWheelJobRunner(
                         .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
                     hasBackpressure = true
                     if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
+                    gateBlockFeedback = null
                 }
             }
-            if (!verified) throw StopException("Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi.")
+            if (!verified) {
+                val blocked = gateBlockFeedback
+                throw StopException(
+                    if (blocked != null) {
+                        securityGateFeedback(blocked)
+                    } else {
+                        "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
+                    },
+                )
+            }
 
             // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
             val original = tools.stagedChanges()
@@ -507,6 +537,18 @@ class VpsWheelJobRunner(
             val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
             if (proof.blocked) throw StopException(proof.blockMessage())
 
+            // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok.
+            val finalGate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+            if (finalGate.blocked) {
+                ctx.emit(
+                    "security_gate",
+                    JSONObject()
+                        .put("blocked", true)
+                        .put("feedback", finalGate.feedback.take(1_500))
+                        .put("message", "Security & Lint Gate · push engellendi"),
+                )
+                throw StopException(securityGateFeedback(finalGate.feedback))
+            }
             val prUrl = tools.commitPushAndDraftPr(
                 message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
                 newBranch = spec.newBranch,
@@ -516,6 +558,8 @@ class VpsWheelJobRunner(
                 proofSummary = proof.prSummary(),
                 gradleSummary = gradleSummary,
                 selfReview = selfReview,
+                securityChecklist = finalGate.checklist,
+                securityGate = finalGate,
             )
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
@@ -894,8 +938,30 @@ class VpsWheelJobRunner(
             a.optString("action").ifBlank { "status" },
             a.optString("target").ifBlank { a.optString("path") },
         )
+        "verify_web_ui" -> {
+            val wait = when {
+                a.has("wait_ms") -> a.optInt("wait_ms")
+                a.has("waitMs") -> a.optInt("waitMs")
+                else -> 1_500
+            }
+            val ocr = when {
+                a.has("capture_ocr") -> a.optBoolean("capture_ocr")
+                a.has("captureOcr") -> a.optBoolean("captureOcr")
+                else -> false
+            }
+            tools.verifyWebUi(
+                target = a.optString("target").ifBlank { a.optString("path") },
+                waitMs = wait,
+                captureOcr = ocr,
+            )
+        }
         else -> "Bilinmeyen araç: $toolName"
     }
+
+    private fun toolTarget(args: JSONObject): String =
+        args.optString("path").ifBlank {
+            args.optString("target").ifBlank { args.optString("query").take(40) }
+        }
 
     private fun looksLikeJsonObject(raw: String): Boolean {
         val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -1280,6 +1346,20 @@ class VpsWheelJobRunner(
                     listOf("action"),
                 ),
             )
+            .put(
+                toolDef(
+                    "verify_web_ui",
+                    "Headless Chromium (Playwright, PLAYWRIGHT_BROWSERS_PATH) ile worktree içindeki bir HTML dosyasını " +
+                        "veya http://127.0.0.1 / http://localhost adresini açar. JS konsol hataları, yakalanmamış sayfa hataları, " +
+                        "HTTP>=400 ve yatay viewport taşmasını toplar. capture_ocr=true ise ekran görüntüsünde tesseract çalışır. " +
+                        "Playwright/Chromium yoksa açık bir mesajla geri döner; dış ağ yasaktır.",
+                    JSONObject()
+                        .put("target", JSONObject().put("type", "string"))
+                        .put("wait_ms", JSONObject().put("type", "integer"))
+                        .put("capture_ocr", JSONObject().put("type", "boolean")),
+                    listOf("target"),
+                ),
+            )
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
@@ -1301,8 +1381,21 @@ class VpsWheelJobRunner(
                 "{\"tool\":\"run_shell\",\"command\":\"git diff --stat\",\"timeout_sec\":60}," +
                 "{\"tool\":\"list_files\",\"path\":\".\",\"glob\":\"**/*.kt\"}," +
                 "{\"tool\":\"apply_patch\",\"path\":\"...\",\"patches\":[{\"old_block\":\"...\",\"new_block\":\"...\"}]}," +
-                "{\"tool\":\"git_inspect\",\"action\":\"show_stat\"}]}\n" +
+                "{\"tool\":\"git_inspect\",\"action\":\"show_stat\"}," +
+                "{\"tool\":\"verify_web_ui\",\"target\":\"index.html\",\"wait_ms\":1500,\"capture_ocr\":false}]}\n" +
                 "Draft PR öncesi git_inspect ile tam diff'i gözden geçir. " +
+                "Yerel HTML veya http://127.0.0.1 / http://localhost için verify_web_ui kullan; dış URL yasaktır. " +
+                "Push öncesi Gitleaks ve (workflow değiştiyse) Actionlint kapısı çalışır; sızıntı push'u engeller. " +
                 "Tüm değişiklikler bittiğinde done=true yap; Kör Denetçi Gradle doğrulamasını koşacak.\n"
+
+        /**
+         * Kapı bulgusunu işçiye veren kullanıcı mesajı. Şablon sabittir; bulgu metni redakte edilir.
+         * Sistem önekine eklenmez (KV-cache prefix değişmez).
+         */
+        fun securityGateFeedback(findings: String): String {
+            val safe = VpsLocalTools.redactShellOutput(findings).take(4_000)
+            return "PRE-PR SECURITY & LINT GATE push'u engelledi. Sızıntıyı veya workflow sözdizimini düzelt ve done=true yap. " +
+                "Ham sır yazılmaz; secret=***REDACTED***. allowAutoMerge=false.\n$safe"
+        }
     }
 }
