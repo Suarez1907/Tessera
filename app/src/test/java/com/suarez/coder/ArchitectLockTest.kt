@@ -186,15 +186,16 @@ class ArchitectLockTest {
         assertEquals(1, server.requestCount)
     }
 
-    // 5. The prefix stays identical across calls; the architect is called at most twice.
+    // 5. The prefix stays identical across calls; the architect is called at most four times.
 
-    @Test fun architectPrefixIsStaticAndCallsAreCappedAtTwo() = runBlocking {
+    @Test fun architectPrefixIsStaticAndCallsAreCappedAtFour() = runBlocking {
         val agent = Agent(settings)
-        server.enqueue(reply("", listOf("need_more_info" to JSONObject().put("reason", "dosya lazım"))))
-        server.enqueue(reply("", listOf("need_more_info" to JSONObject().put("reason", "yine"))))
+        repeat(4) { i ->
+            server.enqueue(reply("", listOf("need_more_info" to JSONObject().put("reason", "dosya lazım $i"))))
+        }
         val history = mutableListOf<ChatMessage>(ChatMessage.User("Yeni özellik ekle: skor tablosu"))
         agent.run(history, ui)
-        assertEquals(2, server.requestCount)
+        assertEquals(4, server.requestCount)
         val a = take(); val b = take()
         assertEquals(a.system, b.system)
         assertEquals(a.tools, b.tools)

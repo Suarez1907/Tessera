@@ -81,6 +81,39 @@ class VpsWheelJobRunner(
         var count: Int,
     )
 
+    /**
+     * `run_gradle` loop-breaker: son Gradle koşusundan bu yana hiçbir dosya değişmediyse
+     * (write_file/patch_file/delete_file çağrılmadı) Gradle'ı yeniden çalıştırmaz; modele son
+     * hata çıktısını hatırlatıp önce kodu düzeltmesini söyler. Saf/deterministik — birim testlenebilir.
+     */
+    class GradleLoopGuard {
+        private var lastExitCode: Int? = null
+        private var lastOutput: String = ""
+        private var changedSinceLastRun = false
+
+        /** write_file/patch_file/delete_file çağrısı: çalışma ağacı değişti, Gradle yeniden koşabilir. */
+        fun onFilesChanged() {
+            changedSinceLastRun = true
+        }
+
+        /** true → Gradle gerçekten çalıştırılır; false → loop-breaker mesajı döndürülür. */
+        fun shouldRun(): Boolean = lastExitCode == null || changedSinceLastRun
+
+        fun recordResult(result: VpsLocalTools.GradleResult) {
+            lastExitCode = result.exitCode
+            lastOutput = result.output
+            changedSinceLastRun = false
+        }
+
+        fun loopBreakerMessage(): String {
+            val exit = lastExitCode ?: return GRADLE_LOOP_BREAKER_PREFIX
+            return "$GRADLE_LOOP_BREAKER_PREFIX Son run_gradle çağrısından bu yana hiçbir dosya değişmedi " +
+                "(write_file/patch_file/delete_file çağrılmadı); Gradle yeniden çalıştırılmadı.\n" +
+                "Son Gradle çıktısı (exit=$exit):\n${lastOutput.take(1_200)}\n" +
+                "Önce kodu düzelt (write_file/patch_file/delete_file), sonra run_gradle ile doğrula."
+        }
+    }
+
     private class JobTelemetry(val startedAtMs: Long = System.currentTimeMillis()) {
         var innerTurns: Int = 0
         var outerTurns: Int = 0
@@ -122,6 +155,7 @@ class VpsWheelJobRunner(
             ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
+        val gradleGuard = GradleLoopGuard()
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -262,7 +296,7 @@ class VpsWheelJobRunner(
                     for (tc in llmResp.toolCalls) {
                         ctx.checkpoint()
                         val path = tc.args.optString("path").ifBlank { tc.args.optString("query").take(40) }
-                        val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, tc.name, tc.args)
+                        val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args)
                         toolStep++
                         outputs += "[${tc.name}] $out"
                         if (didWrite && path.isNotBlank()) touched += path
@@ -301,7 +335,7 @@ class VpsWheelJobRunner(
                     ctx.checkpoint()
                     val tool = action.optString("tool")
                     val path = action.optString("path").ifBlank { action.optString("query").take(40) }
-                    val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, tool, action)
+                    val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tool, action)
                     toolStep++
                     outputs += "[$tool] $out"
                     if (didWrite && path.isNotBlank()) touched += path
@@ -685,10 +719,26 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         mmu: NpuVirtualMemoryMmu,
         readSearchCounts: MutableMap<Pair<String, String>, ReadSearchEntry>,
+        gradleGuard: GradleLoopGuard,
         toolName: String,
         args: JSONObject,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
+        if (normTool == "run_gradle") {
+            // Dosya değişmeden art arda 2. run_gradle: boşa Gradle koşusu yerine loop-breaker.
+            if (!gradleGuard.shouldRun()) {
+                return gradleGuard.loopBreakerMessage() to false
+            }
+            return try {
+                val g = tools.runGradle(args.optString("task").ifBlank { gradleTask })
+                gradleGuard.recordResult(g)
+                "exit=${g.exitCode}\n${g.output.take(2_000)}" to false
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                "ARAÇ HATASI (run_gradle): ${t.message?.take(300) ?: t.javaClass.simpleName}" to false
+            }
+        }
         if (normTool in READ_SEARCH_TOOLS) {
             val normArgs = normalizeToolArgs(normTool, args)
             val key = normTool to normArgs
@@ -722,6 +772,7 @@ class VpsWheelJobRunner(
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
                 invalidateReadSearchCache(readSearchCounts, path)
+                gradleGuard.onFilesChanged()
             }
             out to didWrite
         } catch (ce: CancellationException) {
@@ -764,10 +815,6 @@ class VpsWheelJobRunner(
         )
         "write_file" -> tools.writeFile(a.optString("path"), a.optString("content"))
         "delete_file" -> tools.deleteFile(a.optString("path"))
-        "run_gradle" -> {
-            val g = tools.runGradle(a.optString("task").ifBlank { gradleTask })
-            "exit=${g.exitCode}\n${g.output.take(2_000)}"
-        }
         else -> "Bilinmeyen araç: $toolName"
     }
 
@@ -825,10 +872,11 @@ class VpsWheelJobRunner(
     }
 
     companion object {
-        const val MAX_WORKER_TURNS = 65
+        const val MAX_WORKER_TURNS = 140
         const val MAX_REPEAT_READ_SEARCH = 2
         const val LOOP_BREAKER_WARNING =
             "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
+        const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")

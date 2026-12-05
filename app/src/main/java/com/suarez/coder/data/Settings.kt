@@ -494,8 +494,8 @@ class Settings(context: Context) {
     /** Architect first tries to plan in one call (map + context, no read tools). */
     /** Executor self-repair attempts per file group before the run pauses for the user (never the architect). */
     var maxExecutorRetries: Int
-        get() = prefs.getInt("max_executor_retries", 5).coerceIn(1, 10)
-        set(v) = prefs.edit().putInt("max_executor_retries", v.coerceIn(1, 10)).apply()
+        get() = prefs.getInt("max_executor_retries", 10).coerceIn(1, 15)
+        set(v) = prefs.edit().putInt("max_executor_retries", v.coerceIn(1, 15)).apply()
 
     var architectSingleShot: Boolean
         get() = bool("architect_single_shot", true)

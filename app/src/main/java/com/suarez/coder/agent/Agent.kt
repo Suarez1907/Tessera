@@ -545,15 +545,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     companion object {
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val SUMMARIZE_AFTER_CHARS = 24_000
-        const val MAX_ARCHITECT_READS = 3
-        /** The architect is called at most this many times per task: plan, or ask for ≤3 files and then plan. */
-        const val MAX_ARCHITECT_CALLS = 2
+        const val MAX_ARCHITECT_READS = 8
+        /** The architect is called at most this many times per task: plan, or ask for ≤8 files and then plan. */
+        const val MAX_ARCHITECT_CALLS = 4
         /**
          * Watchdog Seviye 2 sınırlı cerrahi kurtarma: Kilitli Mimar en fazla bu kadar tur çalışır
          * (veya ilk başarılı yamadan sonra hemen), sonra kontrol ucuz/sabit-planlı Uygulayıcıya geri devredilir.
          * Kilitli Mimar modeli asla değiştirilmez; yalnızca aktif rol geri döner.
          */
-        const val MAX_ARCHITECT_RECOVERY_TURNS = 2
+        const val MAX_ARCHITECT_RECOVERY_TURNS = 4
         const val CLARIFY_MARK = "❓"
         /** Prefix of messages the "until green" controller adds in the user's place. */
         const val AUTO_NUDGE = "[Otomatik denetleyici] "

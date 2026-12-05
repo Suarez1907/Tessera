@@ -3,6 +3,7 @@ package com.suarez.coder
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.agent.Agent
+import com.suarez.coder.agent.ArchitectEditor
 import com.suarez.coder.agent.ArchitectRecoveryWindow
 import com.suarez.coder.data.Settings
 import com.suarez.coder.execution.SandboxHttp
@@ -214,8 +215,8 @@ class HybridVpsParityTest {
     // ---- 3) Sınırlı cerrahi Mimar devri ----
 
     @Test
-    fun architectRecoveryBudgetIsExactlyTwoTurns() {
-        assertEquals(2, Agent.MAX_ARCHITECT_RECOVERY_TURNS)
+    fun architectRecoveryBudgetIsExactlyFourTurns() {
+        assertEquals(4, Agent.MAX_ARCHITECT_RECOVERY_TURNS)
     }
 
     @Test
@@ -227,10 +228,12 @@ class HybridVpsParityTest {
         // Watchdog Seviye 2: Kilitli Mimar devralır.
         w.start()
         assertTrue(w.active)
-        // 1. cerrahi Mimar turu bitti → sonraki tur başında hâlâ Mimar (bütçe 2).
-        assertFalse(w.onTurnStart())
-        assertTrue(w.active)
-        // 2. cerrahi Mimar turu bitti → kontrol Uygulayıcıya geri döner.
+        // İlk 3 cerrahi Mimar turu bitti → sonraki tur başında hâlâ Mimar (bütçe 4).
+        repeat(3) {
+            assertFalse(w.onTurnStart())
+            assertTrue(w.active)
+        }
+        // 4. cerrahi Mimar turu bitti → kontrol Uygulayıcıya geri döner.
         assertTrue(w.onTurnStart())
         assertFalse(w.active)
         // Sonraki turlar artık Uygulayıcıda: pencere tekrar devir istemez.
@@ -248,7 +251,7 @@ class HybridVpsParityTest {
 
     @Test
     fun simulatedHandoffLoopEndsOnWorkerWithLockedArchitectUntouched() {
-        // agentLoop'un sınırlı devir mantığının saf simülasyonu: worker → (watchdog) architect → ≤2 tur → worker.
+        // agentLoop'un sınırlı devir mantığının saf simülasyonu: worker → (watchdog) architect → ≤4 tur → worker.
         val lockedArchitect = "anthropic/claude-opus-locked"
         val worker = "gemini/flash-worker"
         var cur = worker
@@ -269,7 +272,7 @@ class HybridVpsParityTest {
             if (cur == lockedArchitect && architectTurns == 1) w.recordSuccessfulPatch()
         }
         assertEquals("Kilitli Mimar modeli asla değişmez", "anthropic/claude-opus-locked", lockedArchitect)
-        assertTrue("Mimar en fazla 2 cerrahi tur çalışmalı", architectTurns <= Agent.MAX_ARCHITECT_RECOVERY_TURNS)
+        assertTrue("Mimar en fazla 4 cerrahi tur çalışmalı", architectTurns <= Agent.MAX_ARCHITECT_RECOVERY_TURNS)
         assertEquals("Son kontrol Uygulayıcıda olmalı", worker, visited.last())
         assertEquals("İlk başarılı yama sonrası erken dönüş", 1, architectTurns)
     }
@@ -278,14 +281,36 @@ class HybridVpsParityTest {
     fun recoveryWindowCanReopenForANewStagnationEpisode() {
         val w = ArchitectRecoveryWindow()
         w.start()
-        assertFalse(w.onTurnStart())
+        repeat(3) { assertFalse(w.onTurnStart()) }
         assertTrue(w.onTurnStart())
         assertFalse(w.active)
-        // Yeni durgunluk epizodu: pencere yeniden açılabilir ve yine en fazla 2 tur verir.
+        // Yeni durgunluk epizodu: pencere yeniden açılabilir ve yine en fazla 4 tur verir.
         w.start()
         assertTrue(w.active)
-        assertFalse(w.onTurnStart())
+        repeat(3) { assertFalse(w.onTurnStart()) }
         assertTrue(w.onTurnStart())
         assertFalse(w.active)
+    }
+
+    // ---- 4) Çok dosyalı büyük görevler için yükseltilmiş tur/deneme bütçeleri ----
+
+    @Test
+    fun architectBudgetsAreRaisedForLargeMultiFileTasks() {
+        assertEquals(8, Agent.MAX_ARCHITECT_READS)
+        assertEquals(4, Agent.MAX_ARCHITECT_CALLS)
+        assertEquals(4, Agent.MAX_ARCHITECT_RECOVERY_TURNS)
+        assertEquals(10, ArchitectEditor.MAX_EXECUTOR_RETRIES)
+    }
+
+    @Test
+    fun executorRetryDefaultIsTenAndEditableRangeIsOneToFifteen() {
+        val s = freshSettings()
+        assertEquals("Varsayılan 10 olmalı", 10, s.maxExecutorRetries)
+        s.maxExecutorRetries = 99
+        assertEquals("Üst sınır 15", 15, s.maxExecutorRetries)
+        s.maxExecutorRetries = 0
+        assertEquals("Alt sınır 1", 1, s.maxExecutorRetries)
+        s.maxExecutorRetries = 12
+        assertEquals("Aralık içi değer korunmalı", 12, s.maxExecutorRetries)
     }
 }
