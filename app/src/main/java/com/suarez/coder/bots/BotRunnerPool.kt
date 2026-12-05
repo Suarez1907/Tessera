@@ -412,6 +412,22 @@ class BotRunnerPool(
         val ciErrorLog = listOfNotNull(ciFailNotice?.text, ciFailNotice?.detail).joinToString("\n")
             .ifBlank { combined.lines().filter { it.contains("error:", true) || it.contains("FAILED") }.take(6).joinToString("\n") }
 
+        val deliveryCard = notices.lastOrNull { VpsDeliveryReport.isCard(it.text) }
+        if (deliveryCard != null) {
+            val cardPr = VpsDeliveryReport.prUrl(deliveryCard.text) ?: prUrl
+            val testLine = VpsDeliveryReport.field(deliveryCard.text, "Test").ifBlank { "Teslimat tamamlandı" }
+            return BotSupervisorEngine.WorkerTurnSnapshot(
+                workerOutput = deliveryCard.text,
+                isWorkFinished = true,
+                consecutiveFailures = 0,
+                ciFailed = false,
+                ciErrorLog = "",
+                ciGreen = true,
+                prUrl = cardPr,
+                testResult = testLine,
+                learnedFacts = BotVpsJobPlanner.extractLessons(deliveryCard.text),
+            )
+        }
         val finishedCleanly = !hasToolOrCompileFail && !needsMoreSteps && budgetOrFatal == null
         return BotSupervisorEngine.WorkerTurnSnapshot(
             workerOutput = lastAnswer,

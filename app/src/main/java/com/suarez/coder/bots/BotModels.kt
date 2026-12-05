@@ -79,6 +79,12 @@ data class BotProfile(
     val enableShellTool: Boolean = true,
     /** Worker turn ceiling on :vps-runner. Clamped to 10..200. */
     val maxWorkerTurns: Int = DEFAULT_WORKER_TURNS,
+    /** Rebase onto the base branch before push. Forced off when read-only. */
+    val autoRebase: Boolean = true,
+    /** Poll GitHub Actions until green, then repair. Forced off when read-only. */
+    val waitForCi: Boolean = true,
+    /** Red-CI repair pushes. Clamped to 0..5. */
+    val maxCiRepairCycles: Int = DEFAULT_CI_REPAIR_CYCLES,
 ) {
     /** Clamps numeric bounds and enforces immutable safety invariants (allowAutoMerge is ALWAYS false). */
     fun sanitized(): BotProfile {
@@ -129,6 +135,9 @@ data class BotProfile(
             preferVpsPersistent = if (isResearcher) false else preferVpsPersistent,
             enableShellTool = if (isResearcher) false else enableShellTool,
             maxWorkerTurns = maxWorkerTurns.coerceIn(MIN_WORKER_TURNS, MAX_WORKER_TURNS),
+            autoRebase = if (isResearcher) false else autoRebase,
+            waitForCi = if (isResearcher) false else waitForCi,
+            maxCiRepairCycles = maxCiRepairCycles.coerceIn(MIN_CI_REPAIR_CYCLES, MAX_CI_REPAIR_CYCLES),
         )
     }
 
@@ -185,6 +194,9 @@ data class BotProfile(
             .put("preferVpsPersistent", safe.preferVpsPersistent)
             .put("enableShellTool", safe.enableShellTool)
             .put("maxWorkerTurns", safe.maxWorkerTurns)
+            .put("autoRebase", safe.autoRebase)
+            .put("waitForCi", safe.waitForCi)
+            .put("maxCiRepairCycles", safe.maxCiRepairCycles)
     }
 
     companion object {
@@ -204,6 +216,9 @@ data class BotProfile(
         const val MIN_WORKER_TURNS = 10
         const val MAX_WORKER_TURNS = 200
         const val DEFAULT_WORKER_TURNS = 120
+        const val MIN_CI_REPAIR_CYCLES = 0
+        const val MAX_CI_REPAIR_CYCLES = 5
+        const val DEFAULT_CI_REPAIR_CYCLES = 3
 
         fun fromJson(obj: JSONObject): BotProfile {
             val policy = runCatching {
@@ -267,6 +282,9 @@ data class BotProfile(
                 preferVpsPersistent = obj.optBoolean("preferVpsPersistent", true),
                 enableShellTool = obj.optBoolean("enableShellTool", true),
                 maxWorkerTurns = obj.optInt("maxWorkerTurns", DEFAULT_WORKER_TURNS),
+                autoRebase = obj.optBoolean("autoRebase", true),
+                waitForCi = obj.optBoolean("waitForCi", true),
+                maxCiRepairCycles = obj.optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES),
             ).sanitized()
         }
     }

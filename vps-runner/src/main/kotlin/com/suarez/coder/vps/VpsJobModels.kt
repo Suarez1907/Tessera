@@ -39,9 +39,36 @@ data class VpsJobSpec(
     val npuSemanticHints: JSONObject? = null,
     /** Bot/job override. Null keeps the runner's constructor ceiling. */
     val maxWorkerTurns: Int? = null,
+    /**
+     * Fetch the base and rebase before the final push. Forced off for read-only jobs.
+     * Default true keeps coding jobs current without changing older payloads that omit the key.
+     */
+    val autoRebase: Boolean = true,
+    /** After the Draft PR, poll GitHub Actions and repair red CI. Forced off for read-only jobs. */
+    val waitForCi: Boolean = true,
+    /** How many red-CI repair pushes are allowed. Clamped to 0..5. */
+    val maxCiRepairCycles: Int = DEFAULT_CI_REPAIR_CYCLES,
+    /** Conflict feedbacks given back to the worker before a clean stop. */
+    val maxRebaseRetries: Int = DEFAULT_REBASE_RETRIES,
+    val readOnly: Boolean = false,
+    /** Bot branch prefix (`feat/`, `evo/`, `bot/`, …) allowed for `--force-with-lease`. */
+    val branchPrefix: String = "",
+    /**
+     * Paid-endpoint ceiling in USD. `0` disables the cap (FREE_ONLY and older clients).
+     * Zero-marginal-cost endpoints are never stopped by this value.
+     */
+    val maxBudgetUsd: Double = 0.0,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
+
+    fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly
+
+    fun effectiveWaitForCi(): Boolean = waitForCi && !readOnly
+
+    fun clampedCiRepairCycles(): Int = maxCiRepairCycles.coerceIn(0, MAX_CI_REPAIR_CYCLES)
+
+    fun clampedRebaseRetries(): Int = maxRebaseRetries.coerceIn(0, MAX_REBASE_RETRIES)
 
     /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
     fun wipeSecrets() {
@@ -87,6 +114,8 @@ data class VpsJobSpec(
                 .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
             val rawGithubToken = o.optString("githubToken").trim()
                 .ifBlank { o.optString("ghToken").trim() }
+            val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
+            val budget = o.optDouble("maxBudgetUsd", 0.0)
             return VpsJobSpec(
                 repo = o.optString("repo").trim(),
                 baseBranch = base,
@@ -100,6 +129,15 @@ data class VpsJobSpec(
                 lockedArchitectModel = redLines.optString("lockedArchitectModel").trim(),
                 npuSemanticHints = parseNpuSemanticHints(o.opt("npu_semantic_hints")),
                 maxWorkerTurns = o.optInt("maxWorkerTurns", 0).takeIf { it > 0 },
+                autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
+                waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
+                maxCiRepairCycles = o.optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
+                    .coerceIn(0, MAX_CI_REPAIR_CYCLES),
+                maxRebaseRetries = o.optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
+                    .coerceIn(0, MAX_REBASE_RETRIES),
+                readOnly = readOnly,
+                branchPrefix = o.optString("branchPrefix").trim(),
+                maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
             )
         }
 
@@ -152,6 +190,10 @@ data class VpsJobSpec(
         }
 
         const val MAX_NPU_HINT_FILES = 12
+        const val DEFAULT_CI_REPAIR_CYCLES = 3
+        const val MAX_CI_REPAIR_CYCLES = 5
+        const val DEFAULT_REBASE_RETRIES = 2
+        const val MAX_REBASE_RETRIES = 5
 
         const val NPU_HINTS_INSTRUCTION =
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +

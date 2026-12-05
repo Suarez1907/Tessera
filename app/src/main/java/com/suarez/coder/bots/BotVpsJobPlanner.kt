@@ -95,6 +95,11 @@ object BotVpsJobPlanner {
             npuSemanticHints = hints,
             newBranch = branch,
             maxWorkerTurns = safe.maxWorkerTurns,
+            autoRebase = safe.autoRebase,
+            waitForCi = safe.waitForCi,
+            maxCiRepairCycles = safe.maxCiRepairCycles,
+            maxBudgetUsd = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else safe.maxBudgetUsd,
+            branchPrefix = safe.branchPrefix,
         )
         return Plan(useVps = true, fallbackReason = null, request = request, branch = branch)
     }

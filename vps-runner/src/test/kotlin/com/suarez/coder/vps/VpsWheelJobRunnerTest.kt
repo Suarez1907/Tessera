@@ -835,4 +835,266 @@ class VpsWheelJobRunnerTest {
         assertTrue("Maskeli ifade bekleniyordu: $msg", msg.contains("x-access-token:***REDACTED***@github.com/Suarez1907/coder.git/"))
         assertTrue("Tekil token da maskelenmeli: $msg", msg.contains("token=***REDACTED***"))
     }
+
+    @Test
+    fun force_with_lease_main_master_ve_taban_dalinda_engellenir() = runBlocking {
+        assertFalse(VpsLocalTools.isForceWithLeaseAllowed("main", "ccr-cb1cf617-73w6ci", "feat/"))
+        assertFalse(VpsLocalTools.isForceWithLeaseAllowed("master", "ccr-cb1cf617-73w6ci", ""))
+        assertFalse(VpsLocalTools.isForceWithLeaseAllowed("refs/heads/main", "dev", ""))
+        assertFalse(VpsLocalTools.isForceWithLeaseAllowed("ccr-cb1cf617-73w6ci", "ccr-cb1cf617-73w6ci", "feat/"))
+        assertFalse(VpsLocalTools.isForceWithLeaseAllowed("cursor/agent", "ccr-cb1cf617-73w6ci", ""))
+        assertTrue(VpsLocalTools.isForceWithLeaseAllowed("feat/fire-and-forget", "ccr-cb1cf617-73w6ci", ""))
+        assertTrue(VpsLocalTools.isForceWithLeaseAllowed("evo/npu", "ccr-cb1cf617-73w6ci", ""))
+        assertTrue(VpsLocalTools.isForceWithLeaseAllowed("fix/ci", "ccr-cb1cf617-73w6ci", ""))
+        assertTrue(VpsLocalTools.isForceWithLeaseAllowed("bot/ci-fix", "ccr-cb1cf617-73w6ci", "bot/"))
+        assertFalse(VpsWheelJobRunner.shouldStartCiRepair(3, 3))
+        assertTrue(VpsWheelJobRunner.shouldStartCiRepair(2, 3))
+        assertFalse(VpsWheelJobRunner.shouldStartCiRepair(0, 0))
+        assertFalse(VpsWheelJobRunner.shouldRetryRebase(2, 2))
+        assertTrue(VpsWheelJobRunner.shouldRetryRebase(1, 2))
+        assertFalse(VpsWheelJobRunner.shouldStopForBudget("https://dashscope.aliyuncs.com/compatible-mode/v1", 9.0, 1.0))
+        assertFalse(VpsWheelJobRunner.shouldStopForBudget("https://api.openai.com/v1", 3.0, 0.0))
+        assertTrue(VpsWheelJobRunner.shouldStopForBudget("https://api.openai.com/v1", 2.0, 2.0))
+        assertNotNull(VpsLocalTools.shellBlockReason("git push --force-with-lease origin feat/x"))
+
+        val root = File(tempRoot, "lease").apply { mkdirs() }
+        val recorded = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(
+            root = root,
+            commandRunner = { args, _ ->
+                recorded += args
+                VpsLocalTools.CommandResult(0, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+            },
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            envProvider = { null },
+        )
+        for (branch in listOf("main", "master")) {
+            val err = runCatching {
+                tools.commitPushAndDraftPr(
+                    message = "nope",
+                    newBranch = branch,
+                    baseBranch = "ccr-cb1cf617-73w6ci",
+                    repo = "Suarez1907/Tessera",
+                    githubToken = "tok",
+                    proofSummary = "p",
+                    forceWithLease = true,
+                )
+            }.exceptionOrNull()
+            assertNotNull(err)
+            assertTrue(err!!.message.orEmpty().contains("KIRMIZI ÇİZGİ"))
+        }
+        val baseErr = runCatching {
+            tools.commitPushAndDraftPr(
+                message = "nope",
+                newBranch = "ccr-cb1cf617-73w6ci",
+                baseBranch = "ccr-cb1cf617-73w6ci",
+                repo = "Suarez1907/Tessera",
+                githubToken = "tok",
+                proofSummary = "p",
+                forceWithLease = true,
+            )
+        }.exceptionOrNull()
+        assertNotNull(baseErr)
+        assertTrue(baseErr!!.message.orEmpty().contains("taban dalına"))
+        assertFalse(recorded.any { it.getOrNull(1) == "push" })
+
+        tools.writeFile("A.kt", "fun a() = 1\n")
+        tools.commitPushAndDraftPr(
+            message = "feat: lease",
+            newBranch = "feat/lease",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            repo = "Suarez1907/Tessera",
+            githubToken = "token1234567890",
+            proofSummary = "Proof",
+            forceWithLease = true,
+            branchPrefix = "feat/",
+        )
+        val push = recorded.first { it.getOrNull(1) == "push" }
+        assertTrue(push.contains("--force-with-lease"))
+        assertEquals("HEAD:refs/heads/feat/lease", push[3])
+        assertFalse(push.contains("--force"))
+    }
+
+    @Test
+    fun rebase_catismasi_abort_eder_ve_temiz_rebase_kod_dosyasini_isaretler() {
+        var aborted = false
+        var rebaseCalls = 0
+        val conflict = VpsLocalTools(
+            root = File(tempRoot, "rebase-conflict").apply { mkdirs() },
+            commandRunner = { args, _ ->
+                val text = args.joinToString(" ")
+                when {
+                    text.contains("fetch") -> VpsLocalTools.CommandResult(0, "")
+                    text.contains("rev-list") -> VpsLocalTools.CommandResult(0, "2\n")
+                    text.contains("--abort") -> {
+                        aborted = true
+                        VpsLocalTools.CommandResult(0, "")
+                    }
+                    args.getOrNull(1) == "rebase" -> {
+                        rebaseCalls++
+                        VpsLocalTools.CommandResult(1, "CONFLICT (content): Merge conflict in app/src/A.kt\n")
+                    }
+                    text.contains("--diff-filter=U") -> VpsLocalTools.CommandResult(0, "app/src/A.kt\n")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+        )
+        val conflicted = conflict.rebaseOntoBase("ccr-cb1cf617-73w6ci")
+        assertEquals(VpsLocalTools.RebaseResult.Kind.CONFLICT, conflicted.kind)
+        assertTrue(aborted)
+        assertEquals(1, rebaseCalls)
+        assertTrue(conflicted.conflictingFiles.contains("app/src/A.kt"))
+        val feedback = VpsLocalTools.rebaseConflictFeedback(conflicted, 1, 2)
+        assertTrue(feedback.contains("REBASE ÇATIŞMASI (1/2)"))
+        assertTrue(feedback.contains("allowAutoMerge=false"))
+        val mainRebase = conflict.rebaseOntoBase("main")
+        assertEquals(VpsLocalTools.RebaseResult.Kind.ERROR, mainRebase.kind)
+
+        val cleanLog = CopyOnWriteArrayList<List<String>>()
+        val clean = VpsLocalTools(
+            root = File(tempRoot, "rebase-clean").apply { mkdirs() },
+            commandRunner = { args, _ ->
+                cleanLog += args
+                val text = args.joinToString(" ")
+                when {
+                    text.contains("rev-list") -> VpsLocalTools.CommandResult(0, "1\n")
+                    args.getOrNull(1) == "rebase" -> VpsLocalTools.CommandResult(0, "")
+                    text.contains("diff") && text.contains("--name-only") -> VpsLocalTools.CommandResult(0, "Hello.kt\nREADME.md\n")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+        )
+        val cleaned = clean.rebaseOntoBase("ccr-cb1cf617-73w6ci")
+        assertEquals(VpsLocalTools.RebaseResult.Kind.CLEAN, cleaned.kind)
+        assertTrue(cleaned.codeFilesChanged)
+
+        val idle = VpsLocalTools(
+            root = File(tempRoot, "rebase-idle").apply { mkdirs() },
+            commandRunner = { args, _ ->
+                if (args.joinToString(" ").contains("rev-list")) VpsLocalTools.CommandResult(0, "0\n")
+                else VpsLocalTools.CommandResult(0, "")
+            },
+        )
+        assertEquals(VpsLocalTools.RebaseResult.Kind.UP_TO_DATE, idle.rebaseOntoBase("ccr-cb1cf617-73w6ci").kind)
+    }
+
+    @Test
+    fun ci_onarim_dongusu_uc_turda_durur() = runBlocking {
+        var now = 0L
+        val checkHits = AtomicInteger(0)
+        github.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("annotations") -> MockResponse().setResponseCode(200).setBody(
+                        """[{"path":"Hello.kt","message":"unresolved reference","annotation_level":"failure"}]""",
+                    )
+                    path.contains("check-runs") -> {
+                        checkHits.incrementAndGet()
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"check_runs":[{"id":42,"name":"build","status":"completed","conclusion":"failure","details_url":"https://github.com/Suarez1907/Tessera/actions/runs/99/job/7","output":{"title":"build","summary":"e: Hello.kt unresolved reference"}}]}""",
+                        )
+                    }
+                    path.contains("/pulls") -> MockResponse().setResponseCode(201).setBody(
+                        """{"number":7,"html_url":"https://github.com/Suarez1907/Tessera/pull/7","draft":true}""",
+                    )
+                    else -> MockResponse().setResponseCode(404).setBody("{}")
+                }
+            }
+        }
+        val api = github.url("/").toString().trimEnd('/')
+        val watcher = VpsGitHubCiWatcher(
+            githubApiBase = api,
+            envProvider = { key -> if (key == "GITHUB_TOKEN") "ghp_testtokenvalue123456" else null },
+            commandRunner = { args, _ ->
+                when {
+                    args.firstOrNull() == "gh" && args.getOrNull(1) == "--version" ->
+                        VpsLocalTools.CommandResult(0, "gh version 2.62.0\n")
+                    args.contains("--log-failed") ->
+                        VpsLocalTools.CommandResult(0, "x".repeat(9_000) + "\nghp_testtokenvalue123456")
+                    else -> VpsLocalTools.CommandResult(1, "")
+                }
+            },
+            sleeper = { delayMs -> now += delayMs },
+            clock = { now },
+        )
+        llmQueue += "Plan: Hello.kt yaz."
+        llmQueue += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Hello.kt").put("content", "fun hello() = 1\n"),
+            done = true,
+        )
+        llmQueue += workerJson(
+            JSONObject().put("tool", "patch_file").put("path", "Hello.kt")
+                .put("old_block", "fun hello() = 1").put("new_block", "fun hello() = 2"),
+            done = true,
+        )
+        llmQueue += workerJson(
+            JSONObject().put("tool", "patch_file").put("path", "Hello.kt")
+                .put("old_block", "fun hello() = 2").put("new_block", "fun hello() = 3"),
+            done = true,
+        )
+        llmQueue += workerJson(
+            JSONObject().put("tool", "patch_file").put("path", "Hello.kt")
+                .put("old_block", "fun hello() = 3").put("new_block", "fun hello() = 4"),
+            done = true,
+        )
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/Tessera",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            newBranch = "feat/ci-repair",
+            prompt = "Hello.kt düzelt",
+            bindings = listOf(binding("planner", "planner-m"), binding("implementer", "worker-m")),
+            githubToken = "ghp_jobtokenvalue123456",
+            apiKey = "sk-test",
+            baseUrl = llm.url("/v1").toString().trimEnd('/'),
+            model = "worker-m",
+            autoRebase = false,
+            waitForCi = true,
+            maxCiRepairCycles = 3,
+            branchPrefix = "feat/",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 8,
+            githubApiBase = api,
+            toolsFactory = { _, dir ->
+                VpsLocalTools(
+                    root = dir,
+                    commandRunner = { args, _ ->
+                        gitLog += args
+                        if (args.getOrNull(0) == "git" && args.getOrNull(1) == "rev-parse") {
+                            VpsLocalTools.CommandResult(0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+                        } else {
+                            VpsLocalTools.CommandResult(0, "")
+                        }
+                    },
+                    gradleRunner = {
+                        gradleCalls.incrementAndGet()
+                        VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL")
+                    },
+                    githubApiBase = api,
+                    envProvider = { null },
+                )
+            },
+            ciWatcher = watcher,
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-ci-cap")
+        runner.run(VpsJobContext(job, registry))
+        assertTrue(job.terminal)
+        assertEquals("completed", job.status)
+        val payload = JSONObject(job.events.last().data)
+        assertEquals(VpsGitHubCiWatcher.STATUS_FAILED, payload.getString("ciStatus"))
+        assertEquals(3, payload.getInt("ciRepairCycles"))
+        assertEquals(4, checkHits.get())
+        assertEquals("build", payload.getJSONArray("failingChecks").getString(0))
+        assertEquals("https://github.com/Suarez1907/Tessera/pull/7", payload.getString("prUrl"))
+        assertFalse(payload.getBoolean("allowAutoMerge"))
+        assertTrue(payload.getString("summary").startsWith("Teslimat tamamlandı"))
+        assertTrue(payload.getString("summary").contains("GitHub CI: FAILED"))
+        assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
+        assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 4"))
+        assertFalse(gitLog.any { args -> args.any { it == "--force-with-lease" && args.any { a -> a.contains("refs/heads/main") } } })
+    }
 }
