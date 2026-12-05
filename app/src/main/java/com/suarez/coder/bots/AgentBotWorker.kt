@@ -311,6 +311,8 @@ class AgentBotWorker(
                 jobId = created.jobId,
                 onEvent = { evt ->
                     if (evt.isTerminal && evt.json?.has("ciStatus") == true) return@streamEvents
+                    // LLM keepalive heartbeats keep the SSE socket up. They are not chat messages.
+                    if (evt.json?.optBoolean("keepalive") == true) return@streamEvents
                     val text = evt.message.take(800)
                     if (text.isBlank()) return@streamEvents
                     if (evt.type.equals("tool", ignoreCase = true)) {

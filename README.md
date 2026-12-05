@@ -1,93 +1,83 @@
 # Tessera
 
-**Mobile-First Autonomous AI Software Engineering Agent** — Android + Unified Kotlin/JVM Core & Persistent VPS Runner.
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Tessera reads your GitHub repositories, plans and applies multi-file changes, commits, opens branches and draft PRs, watches CI, and searches the web — all driven from your phone, with no desktop required.
+**Kotlin/Android** · **NPU-First** · **VPS Persistent**
+
+[tesseracode.dev](https://tesseracode.dev)
+
+Tessera is a mobile-first autonomous software-engineering agent. The Android app plans and edits repositories on-device, and can hand the same wheel to a persistent JDK 17 runner that keeps working when the phone locks or changes networks. Changes land as GitHub **draft** pull requests. `allowAutoMerge = false` is fixed.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    phone["Android on-device NPU<br/>EmbeddingGemma 2<br/>Live savings telemetry<br/>Multimodal screenshot to code<br/>Episodic fix memory"]
+    vps["Persistent VPS runner<br/>:vps-runner Wheel v3<br/>Isolated git worktrees<br/>run_shell + 34-tool PATH auto-discovery<br/>verify_web_ui Playwright<br/>Gitleaks / Actionlint gate<br/>Auto-rebase + GitHub CI watchdog"]
+    router["Multi-provider LLM router<br/>Gemini · AWS Bedrock · Azure AI Foundry<br/>Qwen · NVIDIA NIM<br/>Claude · DeepSeek · OpenRouter"]
+    pr["GitHub draft PRs<br/>allowAutoMerge = false"]
+    phone --> vps --> router --> pr
+```
+
+The phone NPU (`EmbeddingGemma 2`, ONNX) keeps a local embedding index, live savings telemetry (`NpuImpactTelemetry`), screenshot-to-code matching (`NpuVisualCodeMatcher`), and episodic fix memory (CI `FixMemory` plus failure-chord recall on the wheel). The VPS runner (`:vps-runner`) executes Wheel v3 inside an isolated git worktree. Its worker tools include `run_shell` and `verify_web_ui` (headless Playwright, loopback targets only). Before push, the security gate runs Gitleaks when it is on `PATH`, and Actionlint when workflow files changed. Host binaries are discovered once from `PATH` (`VpsToolkitProbe`, 34 names) and injected as a deterministic toolkit note. After a green local check the runner can rebase onto the base branch and watch GitHub Actions; it never merges.
+
+`:core` routes a turn to the provider bound for that role. Implemented providers are Gemini, AWS Bedrock, Azure AI Foundry, Qwen, NVIDIA NIM, Claude, DeepSeek, and OpenRouter.
 
 ## Screenshots
 
-Clean Tessera Spatial UI captures (390×844dp, fully anonymous demo data — no real keys or personal data), rendered on the JVM via Roborazzi + Robolectric:
+Clean Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on the JVM via Roborazzi + Robolectric:
 
 <table>
   <tr>
-    <td align="center"><b>Chat · Wheel v2</b></td>
+    <td align="center"><b>Chat · Wheel</b></td>
     <td align="center"><b>On-Device NPU</b></td>
     <td align="center"><b>Cockpit · FinOps</b></td>
     <td align="center"><b>Role Routing</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — autonomous neural flow and Wheel v2 telemetry" /></td>
-    <td><img src="docs/screenshots/npu_core.png" width="210" alt="On-device NPU — EmbeddingGemma 2, 768-dim, ONNX NNAPI" /></td>
-    <td><img src="docs/screenshots/cockpit.png" width="210" alt="Cockpit — Wheel v2 and FinOps telemetry" /></td>
-    <td><img src="docs/screenshots/settings_routing.png" width="210" alt="Settings — role-based BYOK routing" /></td>
+    <td><img src="docs/screenshots/chat_wheel.png" width="210" alt="Chat — autonomous wheel telemetry" /></td>
+    <td><img src="docs/screenshots/npu_core.png" width="210" alt="On-device NPU — EmbeddingGemma 2" /></td>
+    <td><img src="docs/screenshots/cockpit.png" width="210" alt="Cockpit — FinOps telemetry" /></td>
+    <td><img src="docs/screenshots/settings_routing.png" width="210" alt="Settings — role-based routing" /></td>
   </tr>
 </table>
 
-## Why Tessera?
+## Modules
 
-- **Full mobile autonomy, no computer needed.** Unlike remote-control apps that tether you to an awake desktop, Tessera runs the entire engineering loop on-device or on a persistent VPS runner. Lock your screen, switch to 5G or Airplane Mode — the job survives.
-- **On-device NPU memory orchestration.** `EmbeddingGemma 2` via ONNX + NNAPI powers a 768-dim semantic vector memory directly on the phone's NPU (e.g. MediaTek Dimensity), keeping context retrieval local, fast, and cheap.
-- **BYOK multi-provider FinOps arbitrage.** Bring your own keys and let the wheel route each turn to the cheapest capable provider/model, with per-model token and USD cost accounting.
-
-## Core Architecture — NPU Semantic Wheel Bus v2 (W5)
-
-- **L1/L2 `NpuVirtualMemoryMmu`** — L1 is a deterministic file-lock and state ledger (exact symbol/interface contracts, changed-file registry, Gradle exit codes); L2 is an on-device 768-dim vector memory with fixed-order semantic recall.
-- **3-Gear Adaptive Wheel (Gear 1/2/3)** — the orchestrator shifts gears per task complexity, with per-turn dynamic `thinking_level` so cheap turns stay cheap and hard turns get deep reasoning.
-- **Concentric Dual-Ring** — an Inner Ring for strategy (router → planner → auditor) and an Outer Ring of parallel workers, built around a stable-prefix KV-cache layout that preserves **87–97% live cache hit rates**.
-- **`FailureChord` & Cross-Model Blind Audit** — failures are recorded as structured chords for recovery, and every completed change is verified by a blind auditor running on a *different* model, backed by real Gradle validation.
-
-## One Codebase — Module Map
-
-| Module | Description |
+| Module | Role |
 | --- | --- |
-| `:core` | Pure Kotlin/JVM shared core: Wheel v2, `ExecutionWatchdog`, `AutoRecovery`, `ProofCarryingPatchGate`, `SecretScanner`, HTTP retry, Gemini 4 protocol compliance. |
-| `:app` | Android Jetpack Compose client: Tessera Spatial UI, MediaTek Dimensity NNAPI NPU acceleration, three execution modes — **Zero-VPS / Hybrid / VPS Persistent**. |
-| `:vps-runner` | Pure JDK 17 SSE server (`/v2/jobs*`) built on `:core`: isolated `git worktree` tooling and a warm Gradle daemon; survives screen lock and 5G/Airplane Mode transitions. |
+| `:core` | Shared Kotlin/JVM wheel, watchdog, secret scanner, proof gate, Gemini protocol. |
+| `:app` | Android Jetpack Compose client. Zero-VPS, Hybrid, or VPS Persistent. |
+| `:vps-runner` | JDK 17 SSE server (`/v2/jobs`) on `:core`. Isolated worktrees, warm Gradle, draft PRs. |
 
-## Supported BYOK Providers
+## Quick start
 
-- **Google Gemini 4** (`neon` / `hydrogen` / `carbon`)
-- **Qwen** (`qwen4-max`)
-- **Azure AI Foundry**
-- **Amazon Bedrock** (Mantle / Anthropic)
-- **NVIDIA NIM**
-- **OpenRouter**
-
-Keys are stored encrypted on-device; Tessera never generates or logs secrets.
-
-## Security Red Lines & Quality
-
-- `allowAutoMerge = false` — always; changes land as **draft PRs**, never auto-merged.
-- `main` branch protection — the agent works only in isolated branches / `git worktree`s.
-- **`ProofCarryingPatchGate`** — patches must carry proof (validation evidence) before they are accepted.
-- **`SecretScanner`** — outbound content is scanned so tokens and credentials never leak into commits or logs.
-- **3-level `ExecutionWatchdog`** — tiered supervision of every execution step.
-- **920+ JVM & Robolectric Compose UI tests** guarding the core and the app.
-
-## Quick Start
+Requires JDK 17. The Android app also needs the Android SDK.
 
 ```bash
-# Shared core tests (pure JVM)
-./gradlew :core:test
-
-# Build the persistent VPS runner distribution (JDK 17)
-./gradlew :vps-runner:installDist
-
-# Android unit + Robolectric Compose UI tests
-./gradlew :app:testDebugUnitTest
+# Unit tests for the shared core, the VPS runner, and the Android app
+./gradlew :core:test :vps-runner:test :app:testDebugUnitTest
 
 # Release APK
 ./gradlew :app:assembleRelease
 ```
 
+The release APK is written under `app/build/outputs/apk/release/`.
+
+Optional persistent runner (no Android SDK):
+
+```bash
+./gradlew :vps-runner:installDist
+VPS_RUNNER_PORT=8788 SANDBOX_TOKEN='<set-a-token>' \
+  ./vps-runner/build/install/vps-runner/bin/vps-runner
+```
+
+`VPS_RUNNER_HOST` defaults to `0.0.0.0`. Leave `SANDBOX_TOKEN` unset only on a trusted local socket. The phone's VPS Persistent mode points at `http://<host>:8788`. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
+
+## Security
+
+`allowAutoMerge = false`. `main` is not a job target. Outbound text is redacted by `SecretScanner` (`***REDACTED***`). See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
-Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE).
-
-Copyright 2026 Suarez1907 / Tessera
-
----
-
-## Türkçe Özet
-
-**Tessera**, bilgisayara ihtiyaç duymadan telefondan tam otonom yazılım mühendisliği yapan bir AI ajanıdır: Android uygulaması, ortak Kotlin/JVM çekirdek (`:core`) ve kalıcı VPS koşucusu (`:vps-runner`) tek kod tabanında birleşir. Cihaz içi NPU (`EmbeddingGemma 2` / ONNX NNAPI) üzerinde 768 boyutlu semantik bellek, 3 vitesli uyarlanabilir Wheel v2, iç/dış çift halka mimarisi ve %87–%97 canlı KV-önbellek isabetiyle düşük maliyetli BYOK çoklu sağlayıcı yönlendirme sunar. Güvenlik kırmızı çizgileri: `allowAutoMerge = false`, `main` dalı koruması, `ProofCarryingPatchGate`, `SecretScanner`, 3 seviyeli `ExecutionWatchdog` ve 920+ test. Değişiklikler yalnızca Draft PR olarak açılır; asla otomatik merge edilmez. Lisans: Apache 2.0.
+[Apache License, Version 2.0](LICENSE). Copyright 2026 Suarez1907 / Tessera.
