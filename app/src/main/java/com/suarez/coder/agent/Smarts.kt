@@ -222,20 +222,68 @@ object SelfReview {
         }
     }.take(maxChars)
 
-    /** Line hunks with 3 lines of context (simple common prefix/suffix per region; enough for a reviewer). */
+    /**
+     * Gerçek satır-bazlı unified hunk diff: yalnızca değişen bölgeler ±ctx bağlamla ayrı `@@ line X`
+     * hunk'ları olarak basılır; aradaki dokunulmamış satırlar asla `-`/`+` diye tekrarlanmaz.
+     * Ortak ön/son ek kırpıldıktan sonra orta bölümde LCS hizalaması yapılır; çok büyük dosyalarda
+     * (LCS matrisi > 4M hücre) güvenli fallback olarak orta bölüm tek silme+ekleme bloğu sayılır.
+     */
     fun hunks(before: String, after: String, ctx: Int = 3): String {
+        if (before == after) return ""
         val a = before.lines(); val b = after.lines()
         var p = 0
         while (p < a.size && p < b.size && a[p] == b[p]) p++
         var s = 0
         while (s < a.size - p && s < b.size - p && a[a.size - 1 - s] == b[b.size - 1 - s]) s++
-        val start = (p - ctx).coerceAtLeast(0)
+
+        // kind: ' ' bağlam, '-' silme, '+' ekleme; ai = before'daki satır indeksi (eklemede sınır konumu).
+        class Op(val kind: Char, val ai: Int, val text: String)
+        val ops = ArrayList<Op>(maxOf(a.size, b.size))
+        for (i in 0 until p) ops.add(Op(' ', i, a[i]))
+        val n = a.size - s - p; val m = b.size - s - p
+        if (n.toLong() * m > 4_000_000L) {
+            // Bellek/süre koruması: dev orta bölümde matris kurma; blok değişim olarak bas.
+            for (i in 0 until n) ops.add(Op('-', p + i, a[p + i]))
+            for (j in 0 until m) ops.add(Op('+', p + n, b[p + j]))
+        } else {
+            val w = m + 1
+            val dp = IntArray((n + 1) * w)
+            for (i in n - 1 downTo 0) for (j in m - 1 downTo 0)
+                dp[i * w + j] = if (a[p + i] == b[p + j]) dp[(i + 1) * w + j + 1] + 1
+                else maxOf(dp[(i + 1) * w + j], dp[i * w + j + 1])
+            var i = 0; var j = 0
+            while (i < n && j < m) {
+                when {
+                    a[p + i] == b[p + j] -> { ops.add(Op(' ', p + i, a[p + i])); i++; j++ }
+                    dp[(i + 1) * w + j] >= dp[i * w + j + 1] -> { ops.add(Op('-', p + i, a[p + i])); i++ }
+                    else -> { ops.add(Op('+', p + i, b[p + j])); j++ }
+                }
+            }
+            while (i < n) { ops.add(Op('-', p + i, a[p + i])); i++ }
+            while (j < m) { ops.add(Op('+', p + i, b[p + j])); j++ }
+        }
+        for (k in 0 until s) ops.add(Op(' ', a.size - s + k, a[a.size - s + k]))
+
+        val changed = ops.indices.filter { ops[it].kind != ' ' }
+        if (changed.isEmpty()) return ""
+        // Değişen bölgeleri ±ctx bağlamla genişlet; aralarında <= 2*ctx değişmeyen satır olanları birleştir.
+        val segs = ArrayList<IntArray>()
+        var cs = (changed[0] - ctx).coerceAtLeast(0)
+        var ce = (changed[0] + ctx).coerceAtMost(ops.size - 1)
+        for (k in 1 until changed.size) {
+            val c = changed[k]
+            if (c - ctx <= ce + 1) ce = (c + ctx).coerceAtMost(ops.size - 1)
+            else { segs.add(intArrayOf(cs, ce)); cs = (c - ctx).coerceAtLeast(0); ce = (c + ctx).coerceAtMost(ops.size - 1) }
+        }
+        segs.add(intArrayOf(cs, ce))
         return buildString {
-            append("@@ line ${start + 1}\n")
-            for (i in start until p) append("  ").append(a[i]).append('\n')
-            for (i in p until a.size - s) append("- ").append(a[i]).append('\n')
-            for (i in p until b.size - s) append("+ ").append(b[i]).append('\n')
-            for (i in (b.size - s) until minOf(b.size, b.size - s + ctx)) append("  ").append(b[i]).append('\n')
+            for ((st, en) in segs.map { it[0] to it[1] }) {
+                append("@@ line ${ops[st].ai + 1}\n")
+                for (idx in st..en) {
+                    val o = ops[idx]
+                    append(if (o.kind == ' ') "  " else "${o.kind} ").append(o.text).append('\n')
+                }
+            }
         }
     }
 }
