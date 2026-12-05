@@ -38,7 +38,8 @@ class ArchitectEditor(private val agent: Agent) {
     data class Outcome(val ok: Boolean, val text: String, val repairable: Boolean = false)
 
     companion object {
-        const val GROUP_CHARS = 100_000
+        const val GROUP_CHARS = 45_000
+        const val MAX_FILES_PER_GROUP = 5
         const val APPLIED_IN_RESULT_CHARS = 4_000
         const val MAX_EXECUTOR_RETRIES = 10
         /** Plan agreement below this asks the user before editing. */
@@ -359,7 +360,7 @@ class ArchitectEditor(private val agent: Agent) {
         var size = 0
         for (f in editable) {
             val len = state[f.path]?.length ?: 0
-            if (groups.isEmpty() || size + len > GROUP_CHARS) { groups += mutableListOf<PlanFile>(); size = 0 }
+            if (groups.isEmpty() || groups.last().size >= MAX_FILES_PER_GROUP || size + len > GROUP_CHARS) { groups += mutableListOf<PlanFile>(); size = 0 }
             groups.last() += f; size += len
         }
         for (group in groups) {

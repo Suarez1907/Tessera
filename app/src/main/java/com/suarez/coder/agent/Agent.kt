@@ -430,7 +430,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui.status("Plan eleştirmeni planı inceliyor")
         val reply = try {
             callModel(history, listOf(ChatMessage.User("PLAN:\n$planText" + (map?.takeIf { it.isNotBlank() }?.let { "\n\nREPO MAP$it" } ?: ""))),
-                verifierRef(routerRef() ?: editorRef()), "critic", PlanCritic.SYSTEM, emptyList(), ui, useCache = false, maxOut = 700, thinking = "low")
+                verifierRef(routerRef() ?: editorRef()), "critic", PlanCritic.SYSTEM, emptyList(), ui, useCache = false, maxOut = 2_048, thinking = "low")
         } catch (e: CancellationException) { throw e } catch (e: Exception) { return plan } finally { ui.status(null) }
         val v = PlanCritic.parse(reply.text) ?: return plan
         if (v.ok) { history += ChatMessage.Notice("Plan eleştirmeni: eksik bulmadı"); ui.update(); return plan }
@@ -1225,7 +1225,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val learned = learnedMaxOut(role, maxOutConfigured, thinking)
         val rawMaxOut = if (settings.outputDietEnabled && learned != null && role in setOf("agent", "editor", "escalation")) {
             val thinkingOn = !thinking.isNullOrBlank() && thinking != "minimal" && thinking != "none"
-            val floor = maxOf(com.suarez.coder.cost.OutputStats.floorFor(role, thinkingOn), sessionFloorByRole[role] ?: 0)
+            val floor = maxOf(com.suarez.coder.cost.OutputStats.floorFor(role, thinkingOn), sessionFloorByRole[role] ?: 0, if (learned >= 16_384) 16_384 else 0)
             val difficulty = when {
                 role == "escalation" -> com.suarez.coder.llm.OutputDietController.Difficulty.MODERATE
                 lastComplexity != null && lastComplexity!! < 1.2 -> com.suarez.coder.llm.OutputDietController.Difficulty.SIMPLE
@@ -2207,11 +2207,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     /** One short, cheap call (the executor model): at most 3 questions, each with a sensible default. */
     private suspend fun askClarification(history: MutableList<ChatMessage>, ui: AgentUi, request: String, clarity: Double) {
-        val system = "The user's request to a coding assistant is too vague to implement well. Ask at most 3 short, numbered questions " +
+        val system = "You are an autonomous coding agent with full read, edit, compile, and PR access to the user's connected GitHub repository. NEVER claim you lack repo access and NEVER ask how to deliver code or diffs. The user's request to a coding assistant is too vague to implement well. Ask at most 3 short, numbered questions " +
             "in the user's language whose answers would change what gets built (what, where, how it should behave). For each, offer a " +
             "sensible default in parentheses so the user can just say \"varsayılanlarla devam\". No preamble."
-        val reply = callModel(history, listOf(ChatMessage.User(request.take(3_000) + (recentContext(history)?.let { "\n\nPrevious exchange:\n$it" } ?: ""))),
-            editorRef(), "agent", system, emptyList(), ui, useCache = false, maxOut = 500, thinking = "low")
+        val reply = callModel(history, listOf(ChatMessage.User(request.take(16_000) + (recentContext(history)?.let { "\n\nPrevious exchange:\n$it" } ?: ""))),
+            editorRef(), "agent", system, emptyList(), ui, useCache = false, maxOut = 1_500, thinking = "low")
         history += ChatMessage.Assistant("$CLARIFY_MARK Başlamadan önce netleştirelim (istek netliği %${(clarity * 100).toInt()}):\n\n" + reply.text.trim(), model = reply.model)
         ui.update()
     }
