@@ -1472,6 +1472,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val text = evt.message
                 when (kind) {
                     "status", "progress", "phase", "step" -> {
+                        // LLM keepalive: refresh the live clock without a chat row or a status rewrite.
+                        if (evt.json?.optBoolean("keepalive") == true) {
+                            agentUi.meaningfulProgress(System.currentTimeMillis())
+                            return@streamEvents
+                        }
                         val clean = text.take(80)
                         if (clean.isNotBlank() && clean != currentStatus) {
                             currentStatus = clean

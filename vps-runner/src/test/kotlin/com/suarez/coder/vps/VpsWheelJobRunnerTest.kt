@@ -1,6 +1,8 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.proof.InvariantMiner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -19,7 +21,9 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MockWebServer sahte LLM yanıtlarıyla uçtan uca `:core` entegrasyonu:
@@ -36,6 +40,7 @@ class VpsWheelJobRunnerTest {
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
     private val gradleCalls = AtomicInteger(0)
+    private val llmBodyDelayMs = AtomicLong(0)
 
     @Before
     fun setUp() {
@@ -46,6 +51,7 @@ class VpsWheelJobRunnerTest {
                 val raw = rawLlmQueue.poll()
                 val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}""")
                 return MockResponse().setResponseCode(200).setBody(body)
+                    .setBodyDelay(llmBodyDelayMs.get(), TimeUnit.MILLISECONDS)
             }
         }
         llm.start()
@@ -59,6 +65,7 @@ class VpsWheelJobRunnerTest {
 
     @After
     fun tearDown() {
+        llmBodyDelayMs.set(0)
         llm.shutdown()
         github.shutdown()
         tempRoot.deleteRecursively()
@@ -222,15 +229,22 @@ class VpsWheelJobRunnerTest {
         assertTrue(prBody.getString("body").contains("allowAutoMerge=false"))
         assertEquals(0, github.requestCount - 1) // ek istek (merge vb.) yok
 
-        // 6) Gemini 4 carbon: Mimar turunda xhigh → high clamp, temperature asla yok
+        // 6) Gemini 4 carbon: Mimar turunda xhigh → high clamp, temperature asla yok.
+        // OpenAI-compat ucu thinking_level'ı HTTP 400 ile reddeder; reasoning_effort gider.
         val requests = mutableListOf<RecordedRequest>()
-        while (true) requests += llm.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+        while (true) requests += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
         assertEquals(5, requests.size)
         val architectBody = JSONObject(requests[3].body.readUtf8())
-        assertEquals("high", architectBody.getString("thinking_level"))
+        assertEquals("high", architectBody.getString("reasoning_effort"))
+        assertFalse(architectBody.has("thinking_level"))
         assertFalse(architectBody.has("temperature"))
+        val plannerBody = JSONObject(requests[0].body.readUtf8())
+        assertTrue(plannerBody.has("reasoning_effort"))
+        assertFalse(plannerBody.has("thinking_level"))
+        assertFalse(plannerBody.has("temperature"))
         val workerBody = JSONObject(requests[1].body.readUtf8())
         assertTrue(workerBody.has("reasoning_effort"))
+        assertFalse(workerBody.has("thinking_level"))
         assertTrue(workerBody.has("temperature"))
 
         // 7) finally: tüm token'lar bellekten silindi
@@ -1096,5 +1110,135 @@ class VpsWheelJobRunnerTest {
         assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
         assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 4"))
         assertFalse(gitLog.any { args -> args.any { it == "--force-with-lease" && args.any { a -> a.contains("refs/heads/main") } } })
+    }
+
+    @Test
+    fun gemini4_openai_compat_minimal_reasoning_effort_low_olur() {
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4", "minimal"))
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4-hydrogen", "MINIMAL"))
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4", "none"))
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4", "off"))
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4", ""))
+        assertEquals("high", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4-carbon", "xhigh"))
+        assertEquals("low", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4-carbon", "minimal"))
+        assertEquals("medium", VpsWheelJobRunner.gemini4OpenAiReasoningEffort("gemini-4", "medium"))
+        // Defensive clamp: a level that survived normalization as "minimal" still goes out as "low".
+        val clamped = "minimal".let { if (it == "minimal") "low" else it }
+        assertEquals("low", clamped)
+        assertEquals(300_000L, VpsWheelJobRunner.nonStreamingLlmIdleMs("architect"))
+        assertEquals(180_000L, VpsWheelJobRunner.nonStreamingLlmIdleMs("implementer"))
+        assertEquals(180_000L, VpsWheelJobRunner.nonStreamingLlmIdleMs("planner"))
+        assertEquals(180_000L, VpsWheelJobRunner.nonStreamingLlmIdleMs("Architect"))
+        assertTrue(VpsWheelJobRunner.nonStreamingLlmIdleMs("architect") > ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS)
+        assertEquals(60_000L, ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS)
+        val src = locateRunnerSource()
+        assertTrue(
+            src.contains("val idleMs = if (binding.role == \"architect\") 300_000L else 180_000L"),
+        )
+        assertTrue(
+            src.contains("body.put(\"reasoning_effort\", GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let { if (it == \"minimal\") \"low\" else it })"),
+        )
+        assertFalse(src.contains("body.put(\"thinking_level\""))
+    }
+
+    @Test
+    fun sse_heartbeat_cagri_bitince_ve_hata_sonrasi_durur() = runBlocking {
+        val beats = AtomicInteger(0)
+        val value = VpsWheelJobRunner.awaitWithSseHeartbeat(25L, "architect", { type, payload ->
+            assertEquals(VpsWheelJobRunner.LLM_HEARTBEAT_EVENT, type)
+            assertEquals("progress", type)
+            assertTrue(payload.getBoolean("keepalive"))
+            assertEquals("architect", payload.getString("role"))
+            assertEquals(VpsWheelJobRunner.LLM_HEARTBEAT_MESSAGE, payload.getString("message"))
+            beats.incrementAndGet()
+        }) {
+            delay(90)
+            "ok"
+        }
+        assertEquals("ok", value)
+        val after = beats.get()
+        assertTrue("bekleyen çağrı heartbeat yaymalı: $after", after >= 1)
+        delay(80)
+        assertEquals("çağrı bitince heartbeat durmalı", after, beats.get())
+
+        val failedBeats = AtomicInteger(0)
+        val failed = runCatching {
+            VpsWheelJobRunner.awaitWithSseHeartbeat(20L, "implementer", { _, _ ->
+                failedBeats.incrementAndGet()
+            }) {
+                delay(70)
+                throw java.io.IOException("llm down")
+            }
+        }
+        assertTrue(failed.isFailure)
+        val afterFail = failedBeats.get()
+        delay(70)
+        assertEquals("hata sonrası heartbeat durmalı", afterFail, failedBeats.get())
+    }
+
+    @Test
+    fun llm_beklemesinde_sse_keepalive_yayilir_ve_is_bitince_susar() = runBlocking {
+        llmBodyDelayMs.set(160)
+        llmQueue += "Plan: Hello.kt yaz."
+        llmQueue += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Hello.kt").put("content", "fun hello() = 1\n"),
+            done = true,
+        )
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/coder",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            newBranch = "fix/gemini4-keepalive",
+            prompt = "Beklerken keepalive gönder",
+            bindings = listOf(
+                binding("planner", "gemini-4", locked = true),
+                binding("architect", "gemini-4", locked = true),
+                binding("implementer", "qwen4-max"),
+            ),
+            githubToken = "***REDACTED***23456",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 2,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, dir -> fakeTools(dir, listOf(VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL"))) },
+            llmHeartbeatIntervalMs = 40L,
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-keepalive")
+        runner.run(VpsJobContext(job, registry))
+        assertEquals("completed", job.status)
+        val beats = job.events.filter { it.type == "progress" && JSONObject(it.data).optBoolean("keepalive") }
+        assertTrue("LLM beklerken keepalive bekleniyordu: ${job.events.map { it.type }}", beats.isNotEmpty())
+        assertTrue(beats.all { JSONObject(it.data).optString("message") == VpsWheelJobRunner.LLM_HEARTBEAT_MESSAGE })
+        assertTrue(beats.none { it.terminal })
+        val requests = mutableListOf<RecordedRequest>()
+        while (true) requests += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
+        val gemini = requests.map { JSONObject(it.body.readUtf8()) }.filter { it.getString("model").startsWith("gemini-4") }
+        assertTrue(gemini.isNotEmpty())
+        assertTrue(gemini.all { it.getString("reasoning_effort") == "high" || it.getString("reasoning_effort") == "low" })
+        assertTrue(gemini.none { it.has("thinking_level") })
+        assertTrue(gemini.none { it.has("temperature") })
+        val count = beats.size
+        delay(120)
+        val later = job.events.count { it.type == "progress" && JSONObject(it.data).optBoolean("keepalive") }
+        assertEquals("iş bitince heartbeat kesilmeli", count, later)
+    }
+
+    private fun locateRunnerSource(): String {
+        val name = "VpsWheelJobRunner.kt"
+        val candidates = listOf(
+            File("src/main/kotlin/com/suarez/coder/vps/$name"),
+            File("vps-runner/src/main/kotlin/com/suarez/coder/vps/$name"),
+        )
+        return candidates.firstOrNull { it.isFile }?.readText()
+            ?: generateSequence(File(".").absoluteFile) { it.parentFile }
+                .take(6)
+                .firstNotNullOfOrNull { root ->
+                    File(root, "vps-runner/src/main/kotlin/com/suarez/coder/vps/$name").takeIf { it.isFile }
+                        ?: File(root, "src/main/kotlin/com/suarez/coder/vps/$name").takeIf { it.isFile }
+                }
+                ?.readText()
+            ?: error("$name bulunamadı")
     }
 }

@@ -19,6 +19,10 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -34,6 +38,7 @@ import java.util.Locale
  *
  * Görev döngüsünde doğrudan `:core` bileşenleri koşar:
  *  - [WheelGearAndThinkingController]: 3 Vites + tur bazlı thinking (Gemini 4 `carbon` clamp / temperature temizliği).
+ *    OpenAI-compat `/v1beta/openai/chat/completions` gövdesi `thinking_level` değil `reasoning_effort` taşır.
  *  - [NpuVirtualMemoryMmu] + [JvmCoreEmbeddingBackend]: L1 deterministik defter/kilitler + L2 768-dim sayfa havuzu.
  *  - [SemanticWheelBus]: çember devri, FailureChord (ardışık 2 Gradle hatasında İç Halkaya cerrahi devir),
  *    [SemanticWheelBus.WheelContextSnapshot] önek yayını.
@@ -51,6 +56,7 @@ class VpsWheelJobRunner(
     private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,
     private val envProvider: (String) -> String? = System::getenv,
     private val ciWatcher: VpsGitHubCiWatcher? = null,
+    private val llmHeartbeatIntervalMs: Long = LLM_HEARTBEAT_INTERVAL_MS,
 ) : VpsJobEngine {
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
@@ -219,7 +225,10 @@ class VpsWheelJobRunner(
                 recordTelemetry = true,
             )
             val planResult = bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                val resp = callLlm(watchdog, roles.inner, effectiveStaticPrefix() + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision)
+                val resp = callLlm(
+                    watchdog, roles.inner, effectiveStaticPrefix() + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision,
+                    sse = { type, payload -> ctx.emit(type, payload) },
+                )
                 telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
                 resp.text
             }
@@ -299,7 +308,10 @@ class VpsWheelJobRunner(
                                 .put("reason", verdict.reason)
                                 .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
                         )
-                        val advice = consultArchitect(watchdog, roles, gearCtl, verdict.reason, spec, telemetry)
+                        val advice = consultArchitect(
+                            watchdog, roles, gearCtl, verdict.reason, spec, telemetry,
+                            sse = { type, payload -> ctx.emit(type, payload) },
+                        )
                         workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
                         hasBackpressure = true
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
@@ -331,6 +343,7 @@ class VpsWheelJobRunner(
                 )
                 val llmResp = callOuterWithInnerFallback(
                     watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
+                    sse = { type, payload -> ctx.emit(type, payload) },
                 )
                 if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
                     throw StopException(
@@ -518,6 +531,7 @@ class VpsWheelJobRunner(
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
                             val advice = consultArchitect(
                                 watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
+                                sse = { type, payload -> ctx.emit(type, payload) },
                             )
                             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
                             gradleStreak = 0
@@ -820,8 +834,9 @@ class VpsWheelJobRunner(
         effort: WheelGearAndThinkingController.TurnEffortDecision,
         telemetry: JobTelemetry,
         includeTools: Boolean = false,
+        sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse = try {
-        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools).also {
+        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, sse).also {
             telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
         }
     } catch (ce: CancellationException) {
@@ -836,7 +851,7 @@ class VpsWheelJobRunner(
             ),
             recordTelemetry = true,
         )
-        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools).also {
+        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, sse).also {
             telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
         }
     }
@@ -848,6 +863,7 @@ class VpsWheelJobRunner(
         errorContext: String,
         spec: VpsJobSpec,
         telemetry: JobTelemetry,
+        sse: ((String, JSONObject) -> Unit)? = null,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
         val decision = gearCtl.resolveTurnEffort(
@@ -865,6 +881,7 @@ class VpsWheelJobRunner(
                 effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
                 "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
                 decision,
+                sse,
             )
             telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage)
             resp.text.take(4_000)
@@ -881,6 +898,7 @@ class VpsWheelJobRunner(
         system: String,
         user: String,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
+        sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse = callLlmMessages(
         watchdog = watchdog,
         binding = binding,
@@ -890,6 +908,7 @@ class VpsWheelJobRunner(
         ),
         decision = decision,
         includeTools = false,
+        sse = sse,
     )
 
     private suspend fun callLlmMessages(
@@ -898,6 +917,7 @@ class VpsWheelJobRunner(
         messages: List<JSONObject>,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         includeTools: Boolean = false,
+        sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -911,10 +931,11 @@ class VpsWheelJobRunner(
         if (includeTools) {
             body.put("tools", WORKER_TOOLS)
         }
-        // Gemini 4: temperature ASLA gönderilmez; thinking_level kullanılır (:core kararı).
+        // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
+        // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
         if (decision.allowTemperature) body.put("temperature", 0.2)
         if (GeminiClient.isGemini4(binding.model)) {
-            body.put("thinking_level", GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue))
+            body.put("reasoning_effort", GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let { if (it == "minimal") "low" else it })
         } else {
             body.put("reasoning_effort", decision.wireValue)
         }
@@ -927,24 +948,27 @@ class VpsWheelJobRunner(
             reqBuilder.header("api-key", binding.apiKey)
         }
         val request = reqBuilder.build()
-        val idleMs = ExecutionWatchdog.STREAM_IDLE_TIMEOUT_MS
-        val res = watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
-            Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
+        // Akışsız derin çıkarım bayt üretmez. 60 sn stream idle bu çağrıları keser.
+        val idleMs = if (binding.role == "architect") 300_000L else 180_000L
+        return awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
+            val res = watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
+                Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
+            }
+            if (res.code !in 200..299) throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
+            val json = JSONObject(res.body)
+            val rawMsg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                ?: throw IOException("LLM message eksik (${binding.role})")
+            val content = rawMsg.opt("content")
+            val text = when (content) {
+                is String -> content
+                is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it)?.optString("text") }.joinToString("\n")
+                else -> ""
+            }
+            val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+            if (text.isBlank() && toolCalls.isEmpty()) throw IOException("LLM boş yanıt (${binding.role})")
+            val usage = parseUsage(json.optJSONObject("usage"))
+            LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage)
         }
-        if (res.code !in 200..299) throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
-        val json = JSONObject(res.body)
-        val rawMsg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            ?: throw IOException("LLM message eksik (${binding.role})")
-        val content = rawMsg.opt("content")
-        val text = when (content) {
-            is String -> content
-            is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it)?.optString("text") }.joinToString("\n")
-            else -> ""
-        }
-        val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
-        if (text.isBlank() && toolCalls.isEmpty()) throw IOException("LLM boş yanıt (${binding.role})")
-        val usage = parseUsage(json.optJSONObject("usage"))
-        return LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage)
     }
 
     // ---------------------------------------------------------------- yardımcılar
@@ -1227,6 +1251,60 @@ class VpsWheelJobRunner(
             "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+        /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
+        const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
+
+        const val LLM_HEARTBEAT_EVENT = "progress"
+        const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"
+
+        /**
+         * Google's OpenAI-compatible chat endpoint rejects `thinking_level` (HTTP 400) and
+         * rejects `reasoning_effort=minimal`. `minimal` / `none` / `off` become `low`.
+         */
+        fun gemini4OpenAiReasoningEffort(model: String, wireValue: String): String =
+            GeminiClient.normalizeGemini4ThinkingLevel(model, wireValue).let { if (it == "minimal") "low" else it }
+
+        /** Architect deep-reasoning waits 300s; every other role waits 180s. The 60s stream idle is too short. */
+        fun nonStreamingLlmIdleMs(role: String): Long =
+            if (role == "architect") 300_000L else 180_000L
+
+        /**
+         * Emits a lightweight `progress` keepalive on [intervalMs] while [block] runs.
+         * The event carries `keepalive=true` so chat surfaces do not append a message.
+         * The child is cancelled when [block] returns or throws.
+         */
+        suspend fun <T> awaitWithSseHeartbeat(
+            intervalMs: Long,
+            role: String,
+            emit: ((String, JSONObject) -> Unit)?,
+            block: suspend () -> T,
+        ): T {
+            if (emit == null || intervalMs <= 0L) return block()
+            return coroutineScope {
+                val beat = launch {
+                    val payload = JSONObject()
+                        .put("keepalive", true)
+                        .put("role", role)
+                        .put("message", LLM_HEARTBEAT_MESSAGE)
+                    while (isActive) {
+                        delay(intervalMs)
+                        if (!isActive) break
+                        try {
+                            emit(LLM_HEARTBEAT_EVENT, payload)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                try {
+                    block()
+                } finally {
+                    beat.cancel()
+                }
+            }
+        }
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
