@@ -32,7 +32,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -68,6 +70,28 @@ import java.util.Locale
 
 // ---- History drawer ----
 
+/** Uzun teknik önekleri ([sched:…], @handle, ccr-…, dal adları, markdown) temizleyip okunabilir başlık üretir. */
+internal fun readableSessionTitle(raw: String): String {
+    var t = raw.trim()
+    t = t.replace(Regex("\\[sched:[^\\]]*\\]", RegexOption.IGNORE_CASE), " ")
+    t = t.replace(Regex("^\\[[^\\]]{1,48}\\]\\s*"), "")
+    t = t.replace(Regex("^@\\S+\\s*"), "")
+    t = t.replace(Regex("^(ccr-[0-9a-f-]{6,}|(feat|evo|research|fix|bot)/[\\w.-]+)\\s*[:·\\-]?\\s*", RegexOption.IGNORE_CASE), "")
+    t = t.replace("**", "").replace(Regex("^#{1,6}\\s*"), "")
+    t = t.replace(Regex("\\s+"), " ").trim()
+    return t.ifBlank { raw.replace("**", "").trim().ifBlank { "Adsız sohbet" } }
+}
+
+@Composable
+private fun DrawerPill(text: String, accent: Color) {
+    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.12f)) {
+        Text(
+            text, style = Mono.tiny, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
 @Composable
 fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> Unit, onDashboard: () -> Unit) {
     var query by remember { mutableStateOf("") }
@@ -81,59 +105,103 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
     val list = results ?: vm.sessions
     val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("tr")) }
 
-    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
+    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.background) {
         SystemBarsEffect()
         Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
             Spacer(Modifier.height(16.dp))
             Text("Sohbetler", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(
+                "${vm.sessions.size} kayıtlı sohbet",
+                style = MaterialTheme.typography.bodySmall, color = coder.muted,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
             Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onNewChat,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Yeni sohbet", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 query, { query = it },
                 placeholder = { Text("Ara: başlık, repo, içerik") },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp)) },
-                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = coder.border),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedBorderColor = coder.border,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onNewChat, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Yeni sohbet")
-            }
-            Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (list.isEmpty()) item {
                     Text(if (query.isBlank()) "Henüz kayıtlı sohbet yok." else "Sonuç yok.", style = MaterialTheme.typography.bodySmall,
                         color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
                 items(list, key = { it.id }) { s ->
                     val active = s.id == vm.currentSessionId
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
-                            .clickable { onOpen(s.id) }
-                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(0.5.dp, if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else coder.border),
+                        shadowElevation = if (active) 0.dp else 1.dp,
+                        modifier = Modifier.fillMaxWidth().clickable { onOpen(s.id) },
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(s.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(s.repo.substringAfterLast('/').ifBlank { null }, fmt.format(Date(s.updatedAt)), Pricing.formatUsd(s.costUsd))
-                                    .joinToString(" · "),
-                                style = Mono.tiny, color = coder.muted, maxLines = 1,
-                            )
+                        Row(
+                            Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    readableSessionTitle(s.title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    s.repo.substringAfterLast('/').ifBlank { null }?.let { DrawerPill(it, coder.architect) }
+                                    if (s.costUsd > 0) DrawerPill(Pricing.formatUsd(s.costUsd), coder.cost)
+                                    Text(fmt.format(Date(s.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1)
+                                }
+                            }
+                            IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
                         }
-                        IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
                     }
                 }
             }
-            HorizontalDivider(color = coder.border)
-            TextButton(onClick = onDashboard, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                Icon(Icons.Outlined.Analytics, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Maliyet Panosu")
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                onClick = onDashboard,
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, coder.border),
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(coder.cost.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Analytics, contentDescription = null, tint = coder.cost, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Maliyet Panosu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Harcama, önbellek ve repo dağılımı", style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }

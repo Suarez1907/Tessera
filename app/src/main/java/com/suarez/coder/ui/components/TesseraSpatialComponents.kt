@@ -693,42 +693,51 @@ fun TesseraScreenHeader(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    Row(
+    // İki satırlı düzen: başlık asla canlı durum hapı / ikonlar tarafından ezilmez ("B..." sorunu).
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (leading != null) {
-            leading()
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (leading != null) {
+                leading()
+            }
             Text(
                 text = title,
                 style = TesseraTypographyTokens.ScreenTitle.copy(fontSize = 27.sp, lineHeight = 32.sp),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (trailing != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    content = trailing,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 text = subtitle,
                 style = Mono.tiny,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-        }
-        TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
-        if (trailing != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                content = trailing,
-            )
+            TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
         }
     }
 }

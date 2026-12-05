@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -247,10 +248,12 @@ class TesseraSpatialUiTest {
         }
         compose.waitForIdle()
 
-        // 1. BotsScreen 2-way Segmented Control
-        compose.onNodeWithText("Paralel Botlar").assertIsDisplayed()
-        compose.onNodeWithText("Evrim Adayları").assertIsDisplayed()
-        compose.onNodeWithText("Evrim Adayları").performClick()
+        // 1. BotsScreen tek katmanlı 4'lü sekme çubuğu (Botlar / Görevler / Raporlar / Evrim)
+        compose.onAllNodesWithText("Botlar")[0].assertIsDisplayed()
+        compose.onNodeWithText("Görevler").assertIsDisplayed()
+        compose.onNodeWithText("Raporlar").assertIsDisplayed()
+        compose.onNodeWithText("Evrim").assertIsDisplayed()
+        compose.onNodeWithText("Evrim").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Evrim Adayları (Pareto & HyperAgent V3)").assertIsDisplayed()
 
