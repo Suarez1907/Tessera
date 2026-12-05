@@ -1712,6 +1712,8 @@ private fun GitHubPage(vm: ChatViewModel) {
         Title("Ajan")
         SwitchSetting("Değişiklikleri otomatik onayla", "Commit, PR, merge için sorma", s.autoApprove) { s.autoApprove = it }
         NumberSetting("Bir istekte en fazla adım", s.maxSteps) { s.maxSteps = it }
+        NumberSetting("Uygulayıcı yeniden deneme", s.maxExecutorRetries,
+            info = "Dosya grubu başına öz-onarım denemesi (1..15, varsayılan 10); tükenirse koşu kullanıcı için duraklar, Mimar otomatik çağrılmaz.") { s.maxExecutorRetries = it }
         NumberSetting("İstek zaman aşımı (sn)", s.requestTimeoutSec,
             info = "Akış sırasında bu süre boyunca hiç veri gelmezse istek takıldı sayılır (Flex hariç).") { s.requestTimeoutSec = it }
         TextSetting("Özel talimatlar", s.customInstructions, singleLine = false) { s.customInstructions = it }

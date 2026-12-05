@@ -394,7 +394,7 @@ class VpsWheelJobRunnerTest {
                     apiKey = "az-secret-header-key",
                 ),
             ),
-            githubToken = "ghp_testtoken123456",
+            githubToken = "***REDACTED***23456",
         )
         val runner = VpsWheelJobRunner(
             workspacesRoot = tempRoot,
@@ -410,9 +410,9 @@ class VpsWheelJobRunnerTest {
     }
 
     @Test
-    fun varsayilan_maksimum_isci_turu_en_az_65_ve_okunakli_sse_mesajlari() {
-        assertTrue("MAX_WORKER_TURNS >= 65 bekleniyordu", VpsWheelJobRunner.MAX_WORKER_TURNS >= 65)
-        assertEquals(65, VpsWheelJobRunner.MAX_WORKER_TURNS)
+    fun varsayilan_maksimum_isci_turu_140_ve_okunakli_sse_mesajlari() {
+        assertTrue("MAX_WORKER_TURNS >= 140 bekleniyordu", VpsWheelJobRunner.MAX_WORKER_TURNS >= 140)
+        assertEquals(140, VpsWheelJobRunner.MAX_WORKER_TURNS)
 
         assertEquals(
             "Adım 3 · patch_file(CrossModelDiffVerifier.kt)",
@@ -510,7 +510,7 @@ class VpsWheelJobRunnerTest {
                 binding("planner", "gemini-4-carbon", locked = true),
                 binding("implementer", "qwen4-max"),
             ),
-            githubToken = "ghp_testtoken123456",
+            githubToken = "***REDACTED***23456",
         )
         val runner = VpsWheelJobRunner(
             workspacesRoot = tempRoot,
@@ -594,6 +594,117 @@ class VpsWheelJobRunnerTest {
     }
 
     @Test
+    fun gradle_loop_guard_dosya_degismeden_ikinci_run_gradle_engellenir() {
+        val guard = VpsWheelJobRunner.GradleLoopGuard()
+        // İlk run_gradle her zaman çalışır.
+        assertTrue(guard.shouldRun())
+        guard.recordResult(VpsLocalTools.GradleResult(1, "e: A.kt:5: unresolved reference: world\nFAILURE: Build failed"))
+
+        // Dosya değişmeden 2. çağrı: Gradle yeniden koşulmaz, son hata çıktısı hatırlatılır.
+        assertFalse(guard.shouldRun())
+        val msg = guard.loopBreakerMessage()
+        assertTrue("Loop-breaker etiketi eksik: $msg", msg.contains(VpsWheelJobRunner.GRADLE_LOOP_BREAKER_PREFIX))
+        assertTrue("Son hata çıktısı hatırlatılmalı: $msg", msg.contains("unresolved reference: world"))
+        assertTrue("Son exit kodu hatırlatılmalı: $msg", msg.contains("exit=1"))
+        assertTrue("Önce kodu düzelt talimatı eksik: $msg", msg.contains("Önce kodu düzelt"))
+        // 3. çağrı da hâlâ engelli (yazma yok).
+        assertFalse(guard.shouldRun())
+
+        // write_file/patch_file/delete_file çağrısı → Gradle yeniden serbest.
+        guard.onFilesChanged()
+        assertTrue(guard.shouldRun())
+        guard.recordResult(VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL"))
+        // Başarılı koşudan sonra da dosya değişmeden tekrar koşmak boşa tekrardır.
+        assertFalse(guard.shouldRun())
+        assertTrue(guard.loopBreakerMessage().contains("BUILD SUCCESSFUL"))
+        guard.onFilesChanged()
+        assertTrue(guard.shouldRun())
+    }
+
+    @Test
+    fun run_gradle_art_arda_ikinci_cagri_loop_breaker_doner_gradle_tekrar_kosmaz() = runBlocking {
+        val workdir = File(tempRoot, "job-gradle-loop").apply { mkdirs() }
+        File(workdir, "Calc.kt").writeText("package demo\nfun calc() = 1\n")
+
+        val gradleResults = listOf(
+            VpsLocalTools.GradleResult(1, "e: Calc.kt:2: unresolved reference: world\nFAILURE: Build failed"),
+            VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 2s"),
+            VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL in 1s"),
+        )
+        // 0) Planner
+        rawLlmQueue += textResponse("Plan: Calc.kt düzelt.", 1_000, 100, 0)
+        // 1) Tur 1: run_gradle → gerçek koşu (exit=1)
+        rawLlmQueue += toolCallResponse("call_gradle_1", "run_gradle", """{"task":"testDebugUnitTest"}""", 2_000, 50, 1_800)
+        // 2) Tur 2: dosya değişmeden run_gradle → LOOP-BREAKER (Gradle koşmaz)
+        rawLlmQueue += toolCallResponse("call_gradle_2", "run_gradle", """{"task":"testDebugUnitTest"}""", 2_200, 50, 2_000)
+        // 3) Tur 3: patch_file → çalışma ağacı değişir
+        rawLlmQueue += toolCallResponse(
+            "call_patch_1", "patch_file",
+            """{"path":"Calc.kt","old_block":"fun calc() = 1","new_block":"fun calc() = 2"}""",
+            2_400, 80, 2_200,
+        )
+        // 4) Tur 4: run_gradle → yazma sonrası yeniden serbest (exit=0)
+        rawLlmQueue += toolCallResponse("call_gradle_3", "run_gradle", """{"task":"testDebugUnitTest"}""", 2_600, 50, 2_400)
+        // 5) Tur 5: düz metin bitiş → Kör Denetçi Gradle'ı koşar → completed
+        rawLlmQueue += textResponse("Calc.kt düzeltildi.", 2_800, 40, 2_600)
+
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/coder",
+            baseBranch = "ccr-cb1cf617-73w6ci",
+            newBranch = "feat/gradle-loop-breaker",
+            prompt = "Calc.kt düzelt ve doğrula",
+            bindings = listOf(
+                binding("planner", "gemini-4-carbon", locked = true),
+                binding("implementer", "qwen4-max"),
+            ),
+            githubToken = "***REDACTED***23456",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 10,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, dir -> fakeTools(dir, gradleResults) },
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-gradle-loop")
+        runner.run(VpsJobContext(job, registry))
+
+        assertTrue(job.terminal)
+        assertEquals("completed", job.status)
+        // Gradle 3 kez koştu: tur1 (fail) + tur4 (pass) + Kör Denetçi (pass); tur2'deki tekrar engellendi.
+        assertEquals(3, gradleCalls.get())
+
+        val requests = mutableListOf<RecordedRequest>()
+        while (true) requests += llm.takeRequest(1, java.util.concurrent.TimeUnit.MILLISECONDS) ?: break
+        assertEquals(6, requests.size) // 1 planner + 5 worker
+
+        // Tur 3 gövdesindeki tool yanıtları: 1. run_gradle gerçek çıktı, 2. run_gradle loop-breaker.
+        val t3Msgs = JSONObject(requests[3].body.readUtf8()).getJSONArray("messages")
+        val toolReplies = LinkedHashMap<String, String>()
+        for (i in 0 until t3Msgs.length()) {
+            val m = t3Msgs.getJSONObject(i)
+            if (m.optString("role") == "tool") toolReplies[m.getString("tool_call_id")] = m.getString("content")
+        }
+        assertTrue(toolReplies["call_gradle_1"]!!.contains("exit=1"))
+        assertTrue(toolReplies["call_gradle_1"]!!.contains("unresolved reference: world"))
+        val breaker = toolReplies["call_gradle_2"]!!
+        assertTrue("Loop-breaker bekleniyordu: $breaker", breaker.contains(VpsWheelJobRunner.GRADLE_LOOP_BREAKER_PREFIX))
+        assertTrue("Son hata çıktısı hatırlatılmalı: $breaker", breaker.contains("unresolved reference: world"))
+        assertTrue("Önce kodu düzelt talimatı eksik: $breaker", breaker.contains("Önce kodu düzelt"))
+
+        // Tur 5 gövdesinde: patch sonrası run_gradle yeniden gerçekten koştu (exit=0).
+        val t5Msgs = JSONObject(requests[5].body.readUtf8()).getJSONArray("messages")
+        val t5Replies = LinkedHashMap<String, String>()
+        for (i in 0 until t5Msgs.length()) {
+            val m = t5Msgs.getJSONObject(i)
+            if (m.optString("role") == "tool") t5Replies[m.getString("tool_call_id")] = m.getString("content")
+        }
+        assertTrue(t5Replies["call_gradle_3"]!!.contains("exit=0"))
+        assertFalse(t5Replies["call_gradle_3"]!!.contains(VpsWheelJobRunner.GRADLE_LOOP_BREAKER_PREFIX))
+    }
+
+    @Test
     fun aliyuncs_marjinal_maliyet_sifir_ve_telemetri_formati() {
         assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
         assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://dashscope.aliyuncs.com/compatible-mode/v1"))
@@ -621,7 +732,7 @@ class VpsWheelJobRunnerTest {
     fun git_push_token_auth_ve_mirror_unset_kullanilir() = runBlocking {
         val workdir = File(tempRoot, "push-auth").apply { mkdirs() }
         val recorded = CopyOnWriteArrayList<List<String>>()
-        val secretToken = "ghp_superSecretPushToken987654"
+        val secretToken = "***REDACTED***tPushToken987654"
         val tools = VpsLocalTools(
             root = workdir,
             commandRunner = { args, _ ->
@@ -687,7 +798,7 @@ class VpsWheelJobRunnerTest {
     @Test
     fun git_push_hata_ciktisinda_token_maskelenir() = runBlocking {
         val workdir = File(tempRoot, "push-mask").apply { mkdirs() }
-        val secretToken = "ghp_neverLeakThisToken123456789"
+        val secretToken = "***REDACTED***hisToken123456789"
         val tools = VpsLocalTools(
             root = workdir,
             commandRunner = { args, _ ->

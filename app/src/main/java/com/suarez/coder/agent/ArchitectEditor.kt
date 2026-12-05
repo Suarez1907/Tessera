@@ -40,7 +40,7 @@ class ArchitectEditor(private val agent: Agent) {
     companion object {
         const val GROUP_CHARS = 100_000
         const val APPLIED_IN_RESULT_CHARS = 4_000
-        const val MAX_EXECUTOR_RETRIES = 5
+        const val MAX_EXECUTOR_RETRIES = 10
         /** Plan agreement below this asks the user before editing. */
         const val UNCERTAIN_BELOW = 0.34
         /** Above this size only the region around the failed SEARCH is re-sent after a failure. */
@@ -208,7 +208,7 @@ class ArchitectEditor(private val agent: Agent) {
 
         history += ChatMessage.Notice("📋 Plan hazır: ${files.size} dosya → $repo@$branch", planText(plan))
         if (files.size > Agent.MAX_ARCHITECT_READS) {
-            history += ChatMessage.Notice("ℹ️ Plan ${files.size} dosyaya dokunuyor (hedef 1-3). Uygulayıcıya giden içerik ve maliyet buna göre artar.")
+            history += ChatMessage.Notice("ℹ️ Plan ${files.size} dosyaya dokunuyor (hedef 1-${Agent.MAX_ARCHITECT_READS}). Uygulayıcıya giden içerik ve maliyet buna göre artar.")
         }
         ui.update()
 
