@@ -42,26 +42,26 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk Coder-${{ github.run_number }}.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Tessera-${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Coder-${{ github.run_number }}
-          path: Coder-${{ github.run_number }}.apk
+          name: Tessera-${{ github.run_number }}
+          path: Tessera-${{ github.run_number }}.apk
 
       # evo/ (self-PR proposals) and coder-exam/ (exam runs) are never published as the latest release.
       # GitHub's release API occasionally returns 500 (service outages); the APK is already
       # uploaded as an artifact, so a release hiccup must not fail the whole build.
       - name: Publish release
-        if: ${{ github.ref == 'refs/heads/main' || inputs.publish == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-cb1cf617-73w6ci' || inputs.publish == 'true' }}
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Coder ${{ github.run_number }}
+          name: Tessera ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           make_latest: true
           body: |
             Otomatik derleme (${{ github.ref_name }} @ ${{ github.sha }}).
             Telefonda bu sayfadan APK dosyasına dokunup indirin ve kurun.
-          files: Coder-${{ github.run_number }}.apk
+          files: Tessera-${{ github.run_number }}.apk
