@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
  * Sözleşme `PersistentVpsRunnerClient` ile birebir uyumludur:
  *  - `GET  /health`, `/v2/health`, `/v2/jobs/health`
  *        → `{"ok":true,"mode":"vps_persistent","engine":"kotlin_core","version":4,"activeJobs":N,"installedTools":[...]}`
- *  - `POST /v2/jobs`                      → `{"jobId":...,"status":"queued","branch":...}` (`baseBranch=main` → 400)
+ *  - `POST /v2/jobs`                      → `{"jobId":...,"status":"queued","branch":...}` (`baseBranch=main` OK; `newBranch=main/master` → 400)
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  */
@@ -150,11 +150,12 @@ class VpsHttpServer(
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
             return
         }
-        // Kırmızı çizgi: main dalına asla dokunma (base ve hedef dal dahil).
-        if (isMain(spec.baseBranch) || isMain(spec.newBranch)) {
+        // Kırmızı çizgi: main'e doğrudan yazılamaz; ancak main'den güvenli feat/evo/fix dalına
+        // branching + Draft PR serbesttir (baseBranch=main kabul). newBranch main/master olamaz.
+        if (isMain(spec.newBranch) || isMaster(spec.newBranch)) {
             sendJson(
                 exchange, 400,
-                JSONObject().put("ok", false).put("error", "KIRMIZI ÇİZGİ: main dalına doğrudan iş açılamaz (blockMain=true, allowAutoMerge=false)"),
+                JSONObject().put("ok", false).put("error", "KIRMIZI ÇİZGİ: main/master dalına doğrudan iş açılamaz (blockMain=true, allowAutoMerge=false)"),
             )
             return
         }
@@ -257,6 +258,11 @@ class VpsHttpServer(
     private fun isMain(branch: String): Boolean {
         val b = branch.trim().removePrefix("refs/heads/")
         return b.equals("main", ignoreCase = true)
+    }
+
+    private fun isMaster(branch: String): Boolean {
+        val b = branch.trim().removePrefix("refs/heads/")
+        return b.equals("master", ignoreCase = true)
     }
 
     companion object {
