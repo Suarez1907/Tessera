@@ -14,6 +14,18 @@ object BotPolicyGateway {
     const val RULE_EVO_BRANCH_PROTECTION = "EVO_BRANCH_PROTECTION"
     const val RULE_DESTRUCTIVE_OP = "DESTRUCTIVE_OP_REQUIRES_USER"
     const val RULE_READ_ONLY_VIOLATION = "RESEARCHER_READ_ONLY_VIOLATION"
+    const val RULE_BRANCH_PREFIX = "BRANCH_PREFIX_REQUIRED"
+
+    /** Tools the persistent VPS coding motor exposes to non-read-only bots. */
+    val CODING_AGENT_TOOLS: Set<String> = setOf(
+        "run_shell",
+        "list_files",
+        "apply_patch",
+        "git_inspect",
+        "run_gradle",
+    )
+
+    private val ALLOWED_BRANCH_PREFIXES = listOf("feat/", "evo/", "fix/")
 
     sealed class BotAction {
         data class ContinueWork(val nextPrompt: String) : BotAction()
@@ -85,20 +97,18 @@ object BotPolicyGateway {
                         pauseUser = false,
                     )
                 }
-                is BotAction.InvokeTool -> {
-                    val toolVerdict = checkToolAccess(safeProfile, action.toolName, action.method, action.isShellWrite)
-                    if (!toolVerdict.allowed) return toolVerdict
-                }
                 else -> Unit
             }
-        } else if (action is BotAction.InvokeTool && safeProfile.allowedTools.isNotEmpty()) {
-            if (action.toolName !in safeProfile.allowedTools) {
-                return PolicyVerdict.deny(
-                    rule = RULE_READ_ONLY_VIOLATION,
-                    reason = "${safeProfile.handle} için '${action.toolName}' aracı izin verilenler listesinde değil.",
-                    pauseUser = false,
-                )
-            }
+        }
+
+        if (action is BotAction.InvokeTool) {
+            val toolVerdict = checkToolAccess(safeProfile, action.toolName, action.method, action.isShellWrite)
+            if (!toolVerdict.allowed) return toolVerdict
+        }
+
+        if (action is BotAction.OpenPullRequest) {
+            val branchVerdict = checkBranchPrefix(safeProfile, action.branch)
+            if (!branchVerdict.allowed) return branchVerdict
         }
 
         // 3. evo/* branch protection: no auto-merge and no ProofCarryingPatchGate bypass.
@@ -204,6 +214,15 @@ object BotPolicyGateway {
         val safe = profile.sanitized()
         val normalizedTool = toolName.trim()
         if (!safe.readOnly && safe.id != ResearcherBotProfile.BOT_ID) {
+            if (normalizedTool == "run_shell" && !safe.enableShellTool) {
+                return PolicyVerdict.deny(
+                    rule = RULE_READ_ONLY_VIOLATION,
+                    reason = "${safe.handle} için run_shell kapalı (enableShellTool=false).",
+                )
+            }
+            if (normalizedTool in CODING_AGENT_TOOLS) {
+                return PolicyVerdict.allow()
+            }
             return if (safe.allowedTools.isEmpty() || normalizedTool in safe.allowedTools) {
                 PolicyVerdict.allow()
             } else {
@@ -230,6 +249,29 @@ object BotPolicyGateway {
             return PolicyVerdict.deny(
                 rule = RULE_READ_ONLY_VIOLATION,
                 reason = "ResearcherBot yalnızca araştırma/okuma araçlarına erişebilir; '$normalizedTool' engellendi.",
+            )
+        }
+        return PolicyVerdict.allow()
+    }
+
+    /** feat/, evo/, fix/, or the bot's own prefix. main/master is never a bot branch. */
+    fun checkBranchPrefix(profile: BotProfile, branch: String): PolicyVerdict {
+        val safe = profile.sanitized()
+        val b = branch.trim()
+        if (b.equals("main", ignoreCase = true) || b.equals("master", ignoreCase = true) ||
+            b.startsWith("refs/heads/main") || b.startsWith("refs/heads/master")
+        ) {
+            return PolicyVerdict.deny(
+                rule = RULE_BRANCH_PREFIX,
+                reason = "main/master dalı hedeflenemez (blockMain=true, allowAutoMerge=false).",
+            )
+        }
+        val own = safe.branchPrefix
+        val allowed = b.startsWith(own) || ALLOWED_BRANCH_PREFIXES.any { b.startsWith(it) }
+        if (!allowed) {
+            return PolicyVerdict.deny(
+                rule = RULE_BRANCH_PREFIX,
+                reason = "Dal '$b' '${own}', feat/, evo/ veya fix/ ön ekiyle başlamalı.",
             )
         }
         return PolicyVerdict.allow()

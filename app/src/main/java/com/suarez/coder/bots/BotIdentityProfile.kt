@@ -148,6 +148,11 @@ object ResearcherBotProfile {
         "parallel_swarm",
         "shell_write",
         "ci_wait",
+        "run_shell",
+        "apply_patch",
+        "run_gradle",
+        "git_inspect",
+        "list_files",
     )
 
     fun create(defaultRepo: String = ""): BotProfile = BotProfile(
@@ -175,6 +180,9 @@ object ResearcherBotProfile {
         allowAutoMerge = false,
         readOnly = true,
         allowedTools = ALLOWED_TOOLS,
+        preferVpsPersistent = false,
+        enableShellTool = false,
+        maxWorkerTurns = BotProfile.MIN_WORKER_TURNS,
         dailyTokenCap = 250_000L,
         dailyUsdCap = 2.00,
     ).sanitized()

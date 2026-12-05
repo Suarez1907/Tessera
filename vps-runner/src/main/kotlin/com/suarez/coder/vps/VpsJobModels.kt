@@ -37,6 +37,8 @@ data class VpsJobSpec(
      * Eski istemciler bu alanı hiç göndermez (null) → davranış %100 geriye uyumlu.
      */
     val npuSemanticHints: JSONObject? = null,
+    /** Bot/job override. Null keeps the runner's constructor ceiling. */
+    val maxWorkerTurns: Int? = null,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -97,6 +99,7 @@ data class VpsJobSpec(
                 model = o.optString("model").trim(),
                 lockedArchitectModel = redLines.optString("lockedArchitectModel").trim(),
                 npuSemanticHints = parseNpuSemanticHints(o.opt("npu_semantic_hints")),
+                maxWorkerTurns = o.optInt("maxWorkerTurns", 0).takeIf { it > 0 },
             )
         }
 
@@ -122,7 +125,7 @@ data class VpsJobSpec(
             return buildString {
                 appendLine("[NPU SEMANTİK İPUÇLARI — Telefon NPU / EmbeddingGemma 2]")
                 appendLine(NPU_HINTS_INSTRUCTION)
-                for (i in 0 until minOf(files.length(), 10)) {
+                for (i in 0 until minOf(files.length(), MAX_NPU_HINT_FILES)) {
                     val f = files.optJSONObject(i) ?: continue
                     val path = f.optString("path").trim()
                     if (path.isBlank()) continue
@@ -147,6 +150,8 @@ data class VpsJobSpec(
                 }
             }.trimEnd()
         }
+
+        const val MAX_NPU_HINT_FILES = 12
 
         const val NPU_HINTS_INSTRUCTION =
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +

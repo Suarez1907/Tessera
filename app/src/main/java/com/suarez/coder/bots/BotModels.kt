@@ -73,6 +73,12 @@ data class BotProfile(
     val tokensSpentToday: Long = 0L,
     val walletDayKey: String = "",
     val endpointBinding: RoleEndpointBinding? = null,
+    /** Coding bots run on the persistent VPS worktree motor when a sandbox URL is configured. */
+    val preferVpsPersistent: Boolean = true,
+    /** `run_shell` inside the isolated worktree. Forced off for read-only bots. */
+    val enableShellTool: Boolean = true,
+    /** Worker turn ceiling on :vps-runner. Clamped to 10..200. */
+    val maxWorkerTurns: Int = DEFAULT_WORKER_TURNS,
 ) {
     /** Clamps numeric bounds and enforces immutable safety invariants (allowAutoMerge is ALWAYS false). */
     fun sanitized(): BotProfile {
@@ -120,6 +126,9 @@ data class BotProfile(
             walletSpentToday = walletSpentToday.coerceAtLeast(0.0),
             tokensSpentToday = tokensSpentToday.coerceAtLeast(0L),
             endpointBinding = endpointBinding?.normalized()?.takeIf { it.modelId.isNotBlank() },
+            preferVpsPersistent = if (isResearcher) false else preferVpsPersistent,
+            enableShellTool = if (isResearcher) false else enableShellTool,
+            maxWorkerTurns = maxWorkerTurns.coerceIn(MIN_WORKER_TURNS, MAX_WORKER_TURNS),
         )
     }
 
@@ -173,6 +182,9 @@ data class BotProfile(
             .apply {
                 safe.endpointBinding?.takeIf { it.modelId.isNotBlank() }?.let { put("endpointBinding", it.toJson()) }
             }
+            .put("preferVpsPersistent", safe.preferVpsPersistent)
+            .put("enableShellTool", safe.enableShellTool)
+            .put("maxWorkerTurns", safe.maxWorkerTurns)
     }
 
     companion object {
@@ -184,11 +196,14 @@ data class BotProfile(
         const val MIN_DAILY_TOKEN_CAP = 5_000L
         const val MAX_DAILY_TOKEN_CAP = 5_000_000L
         const val MIN_SUPERVISOR_TURNS = 4
-        const val MAX_SUPERVISOR_TURNS = 30
+        const val MAX_SUPERVISOR_TURNS = 60
         const val MIN_ARCHITECT_FAILURES = 1
         const val MAX_ARCHITECT_FAILURES = 3
         const val MIN_CI_RETRIES = 0
-        const val MAX_CI_RETRIES = 5
+        const val MAX_CI_RETRIES = 6
+        const val MIN_WORKER_TURNS = 10
+        const val MAX_WORKER_TURNS = 200
+        const val DEFAULT_WORKER_TURNS = 120
 
         fun fromJson(obj: JSONObject): BotProfile {
             val policy = runCatching {
@@ -249,6 +264,9 @@ data class BotProfile(
                 tokensSpentToday = obj.optLong("tokensSpentToday", 0L),
                 walletDayKey = obj.optString("walletDayKey", ""),
                 endpointBinding = RoleEndpointBinding.fromJson(obj.optJSONObject("endpointBinding")),
+                preferVpsPersistent = obj.optBoolean("preferVpsPersistent", true),
+                enableShellTool = obj.optBoolean("enableShellTool", true),
+                maxWorkerTurns = obj.optInt("maxWorkerTurns", DEFAULT_WORKER_TURNS),
             ).sanitized()
         }
     }

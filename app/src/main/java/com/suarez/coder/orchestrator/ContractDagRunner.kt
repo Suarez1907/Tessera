@@ -459,7 +459,9 @@ open class ContractDagRunner(
         } catch (_: Exception) {
             plan.tasks.flatMap { it.ownedFiles }.distinct().sorted().joinToString("\n") { "- $it" }
         }
-        return buildDagSharedPrefixSnapshot(project, repoMap, renderLockedContractSummary(contract))
+        val snap = buildDagSharedPrefixSnapshot(project, repoMap, renderLockedContractSummary(contract))
+        val note = agent.vpsToolkitPrefixLine()
+        return if (note.isBlank()) snap else snap + note + "\n"
     }
 
     private suspend fun editNode(

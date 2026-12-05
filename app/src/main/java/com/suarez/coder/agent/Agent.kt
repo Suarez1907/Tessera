@@ -136,6 +136,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     fun staticWheelPromptPrefix(): String = prompts.header()
 
+    /** Deterministic one-line VPS toolkit note for Hybrid/VPS-aware prompts. Empty when uncached or read-only. */
+    fun vpsToolkitPrefixLine(): String = prompts.vpsToolkitLine()
+
     fun wheelTelemetrySnapshot(): com.suarez.coder.wheel.WheelTelemetrySnapshot {
         val busStats = wheelBus.stats()
         val mmuStats = tools.memoryMmu.stats()

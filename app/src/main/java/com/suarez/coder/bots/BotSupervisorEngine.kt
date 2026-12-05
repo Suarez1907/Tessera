@@ -95,7 +95,17 @@ class BotSupervisorEngine(
                     appendLine(ctxBlock)
                 }
             }
-            appendLine("Güvenlik: ${if (safe.readOnly) "Salt-okunur; dosya yazamaz ve repo değiştiremezsin." else "PR açabilirsin ama merge edemezsin; kilitli Mimar değiştirilemez."}")
+            if (!safe.readOnly) {
+                appendLine(
+                    "VPS kalıcı motor: ${if (safe.preferVpsPersistent) "açık" else "kapalı"} · " +
+                        "run_shell: ${if (safe.enableShellTool) "açık" else "kapalı"} · " +
+                        "maksimum işçi turu: ${safe.maxWorkerTurns}",
+                )
+                if (safe.preferVpsPersistent && safe.enableShellTool) {
+                    appendLine("Araçlar: run_shell, list_files, apply_patch, git_inspect, run_gradle. Draft PR aç, asla merge etme.")
+                }
+            }
+            appendLine("Güvenlik: ${if (safe.readOnly) "Salt-okunur; dosya yazamaz, run_shell kullanamaz ve repo değiştiremezsin." else "PR açabilirsin ama merge edemezsin; kilitli Mimar değiştirilemez."}")
             appendLine()
             appendLine("Kullanıcı Fikri:")
             append(userIdea.trim())

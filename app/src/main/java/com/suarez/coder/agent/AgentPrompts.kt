@@ -24,6 +24,7 @@ internal class AgentPrompts(private val agent: Agent) {
             appendLine("Reply in the user's language (default Turkish). Keep answers short; the screen is small.")
             if (repo != null) appendLine("Default repository: $repo.")
             (context.refOverride ?: settings.defaultBranch).takeIf { it.isNotBlank() }?.let { appendLine("Default branch: $it.") }
+            vpsToolkitLine().takeIf { it.isNotBlank() }?.let { appendLine(it) }
             if (settings.customInstructions.isNotBlank()) appendLine("User instructions: ${settings.customInstructions}")
             appendLine(com.suarez.coder.security.Guard.INJECTION_RULE)
             appendLine(com.suarez.coder.security.UntrustedDataBoundary.TRUST_RULE)
@@ -32,6 +33,18 @@ internal class AgentPrompts(private val agent: Agent) {
             // Progressive disclosure: only one line per skill here; the body comes from load_skill.
             tools.skills?.catalog(tools.activeRepo())?.let { appendLine(it) }
         }
+    }
+
+    /**
+     * One cached line for Hybrid/VPS sessions. Blank until health reports tools, and blank for
+     * read-only ResearcherBot so the note never grants `run_shell`.
+     */
+    internal fun vpsToolkitLine(): String {
+        if (agent.forcedReadOnly) return ""
+        if (agent.botProfile?.sanitized()?.readOnly == true) return ""
+        if (settings.sandboxUrl.isBlank()) return ""
+        if (settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS) return ""
+        return com.suarez.coder.execution.PersistentVpsRunnerClient.installedToolkitNote()
     }
 
     /** An evolved section (adopted after winning an exam), else the default. */

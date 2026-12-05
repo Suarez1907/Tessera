@@ -25,21 +25,31 @@ class VpsGradleErrorExtractionTest {
         assertTrue(lines.any { it.contains("Exception") })
         assertFalse(lines.any { it.startsWith("Downloading") })
         assertFalse(lines.any { it.contains("Post job cleanup") })
-        assertTrue(lines.size <= 25)
+        assertTrue(lines.size <= 35)
     }
 
     @Test
-    fun capsAt25AndFallsBackToNonBlankLinesWhenNothingIsActionable() {
+    fun capsAt35AndFallsBackToNonBlankLinesWhenNothingIsActionable() {
         val many = (1..40).joinToString("\n") { "java.lang.AssertionError: case $it" } +
             "\n" + (1..10).joinToString("\n") { "Post job cleanup." }
         val ranked = VpsWheelJobRunner.actionableGradleLines(many)
-        assertEquals(25, ranked.size)
+        assertEquals(35, ranked.size)
         assertTrue(ranked.all { it.contains("AssertionError") })
 
         val bland = (1..40).joinToString("\n") { "step $it" }
         val fallback = VpsWheelJobRunner.actionableGradleLines(bland)
-        assertEquals(25, fallback.size)
+        assertEquals(35, fallback.size)
         assertEquals("step 1", fallback.first())
-        assertEquals("step 25", fallback.last())
+        assertEquals("step 35", fallback.last())
+    }
+
+    @Test
+    fun capsMeaningfulLinesAt6000Characters() {
+        val huge = (1..40).joinToString("\n") { "java.lang.AssertionError: " + "E".repeat(400) + " case $it" }
+        val lines = VpsWheelJobRunner.actionableGradleLines(huge)
+        assertTrue(lines.isNotEmpty())
+        assertTrue(lines.size <= 35)
+        assertTrue(lines.joinToString("\n").length <= 6_000)
+        assertTrue(lines.all { it.contains("AssertionError") })
     }
 }

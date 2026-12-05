@@ -108,9 +108,9 @@ class VpsWheelJobRunner(
         fun loopBreakerMessage(): String {
             val exit = lastExitCode ?: return GRADLE_LOOP_BREAKER_PREFIX
             return "$GRADLE_LOOP_BREAKER_PREFIX Son run_gradle çağrısından bu yana hiçbir dosya değişmedi " +
-                "(write_file/patch_file/delete_file çağrılmadı); Gradle yeniden çalıştırılmadı.\n" +
+                "(write_file/patch_file/apply_patch/delete_file/run_shell çağrılmadı); Gradle yeniden çalıştırılmadı.\n" +
                 "Son Gradle çıktısı (exit=$exit):\n${lastOutput.take(1_200)}\n" +
-                "Önce kodu düzelt (write_file/patch_file/delete_file), sonra run_gradle ile doğrula."
+                "Önce kodu düzelt (write_file/patch_file/apply_patch/delete_file/run_shell), sonra run_gradle ile doğrula."
         }
     }
 
@@ -207,7 +207,7 @@ class VpsWheelJobRunner(
 
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-            val snapshot = bus.broadcastContextSnapshot(STATIC_PREFIX, mmu, query = spec.prompt)
+            val snapshot = bus.broadcastContextSnapshot(effectiveStaticPrefix(), mmu, query = spec.prompt)
             val planDecision = gearCtl.resolveTurnEffort(
                 WheelGearAndThinkingController.TurnEffortContext(
                     modelId = roles.inner.model,
@@ -218,7 +218,7 @@ class VpsWheelJobRunner(
                 recordTelemetry = true,
             )
             val planResult = bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                val resp = callLlm(watchdog, roles.inner, STATIC_PREFIX + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision)
+                val resp = callLlm(watchdog, roles.inner, effectiveStaticPrefix() + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision)
                 telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
                 resp.text
             }
@@ -246,7 +246,7 @@ class VpsWheelJobRunner(
 
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
             val initialWorkerSnap = bus.broadcastContextSnapshot(
-                STATIC_PREFIX, mmu, query = spec.prompt, explicitRoundId = 0,
+                effectiveStaticPrefix(), mmu, query = spec.prompt, explicitRoundId = 0,
             )
             val workerMessages = mutableListOf(
                 JSONObject().put("role", "system").put(
@@ -262,7 +262,10 @@ class VpsWheelJobRunner(
             var turn = 0
             var toolStep = 0
             var usedNativeToolCalls = false
-            while (turn < maxWorkerTurns && !verified) {
+            var selfReview = ""
+            var gradleSummary = ""
+            val turnBudget = (spec.maxWorkerTurns ?: maxWorkerTurns).coerceIn(1, 200)
+            while (turn < turnBudget && !verified) {
                 turn++
                 ctx.checkpoint()
                 when (val verdict = watchdog.evaluate()) {
@@ -315,6 +318,7 @@ class VpsWheelJobRunner(
 
                 history += ChatMessage.User("tur #$turn")
                 history += ChatMessage.Assistant(llmResp.text.ifBlank { assistantMsg.toString() }, model = roles.outer.model)
+                llmResp.text.trim().takeIf { it.isNotBlank() }?.let { selfReview = it.take(2_000) }
 
                 val outputs = ArrayList<String>()
                 val touched = ArrayList<String>()
@@ -359,6 +363,7 @@ class VpsWheelJobRunner(
 
                 // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
                 val reply = parseWorkerReply(llmResp.text)
+                reply.summary.trim().takeIf { it.isNotBlank() }?.let { selfReview = it.take(2_000) }
                 for (action in reply.actions) {
                     ctx.checkpoint()
                     val tool = action.optString("tool")
@@ -427,6 +432,7 @@ class VpsWheelJobRunner(
                 )
                 if (gradle.exitCode == 0) {
                     verified = true
+                    gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
                     bus.markVerifierPassed()
                     bus.publishToHub(WheelNode.VERIFIER, SemanticWheelBus.HubArtifactKind.AUDIT, "Doğrulama geçti", gradle.output.take(1_500))
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
@@ -437,7 +443,7 @@ class VpsWheelJobRunner(
                     val resolution = bus.routeVerifierFailure(
                         findings = firstErrorLines(gradle.output),
                         affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
-                        fullErrorOrStacktrace = gradle.output.take(4_000),
+                        fullErrorOrStacktrace = gradle.output.take(6_000),
                         consecutiveLocalFailures = gradleStreak,
                         round = turn,
                         queryForIntent = spec.prompt,
@@ -480,7 +486,7 @@ class VpsWheelJobRunner(
                     if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
                 }
             }
-            if (!verified) throw StopException("Maksimum işçi turu ($maxWorkerTurns) aşıldı; Gradle doğrulaması yeşile dönmedi.")
+            if (!verified) throw StopException("Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi.")
 
             // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
             val original = tools.stagedChanges()
@@ -508,6 +514,8 @@ class VpsWheelJobRunner(
                 repo = spec.repo,
                 githubToken = spec.githubToken,
                 proofSummary = proof.prSummary(),
+                gradleSummary = gradleSummary,
+                selfReview = selfReview,
             )
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
@@ -532,6 +540,9 @@ class VpsWheelJobRunner(
                     .put("prUrl", prUrl ?: JSONObject.NULL)
                     .put("draft", true)
                     .put("allowAutoMerge", false)
+                    .put("inputTokens", telemetry.inputTokens)
+                    .put("outputTokens", telemetry.outputTokens)
+                    .put("estimatedUsd", telemetry.estimatedUsd)
                     .put("proof", proof.prSummary())
                     .put("failureChords", stats.failureChordCount)
                     .put("backpressure", stats.backpressureCount)
@@ -616,7 +627,7 @@ class VpsWheelJobRunner(
         return try {
             val resp = callLlm(
                 watchdog, roles.architect,
-                STATIC_PREFIX + ARCHITECT_PROTOCOL,
+                effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
                 "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
                 decision,
             )
@@ -767,6 +778,32 @@ class VpsWheelJobRunner(
                 "ARAÇ HATASI (run_gradle): ${t.message?.take(300) ?: t.javaClass.simpleName}" to false
             }
         }
+        if (normTool == "run_shell" || normTool == "apply_patch") {
+            val path = args.optString("path")
+            return try {
+                val out = if (normTool == "apply_patch" && path.isNotBlank()) {
+                    mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
+                } else {
+                    executeTool(tools, normTool, args)
+                }
+                val mutated = toolMayHaveModifiedFiles(normTool, out)
+                if (mutated) {
+                    notePotentialFileMutation(
+                        tool = normTool,
+                        output = out,
+                        guard = gradleGuard,
+                        path = path,
+                        clearReads = { readSearchCounts.clear() },
+                        invalidatePath = { invalidateReadSearchCache(readSearchCounts, it) },
+                    )
+                }
+                out to mutated
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}" to false
+            }
+        }
         if (normTool in READ_SEARCH_TOOLS) {
             val normArgs = normalizeToolArgs(normTool, args)
             val key = normTool to normArgs
@@ -843,6 +880,20 @@ class VpsWheelJobRunner(
         )
         "write_file" -> tools.writeFile(a.optString("path"), a.optString("content"))
         "delete_file" -> tools.deleteFile(a.optString("path"))
+        "run_shell" -> tools.runShell(
+            a.optString("command").ifBlank { a.optString("cmd") },
+            a.optInt("timeout_sec", a.optInt("timeoutSec", VpsLocalTools.DEFAULT_SHELL_TIMEOUT_SEC)),
+        ).output
+        "list_files" -> tools.listFiles(
+            a.optString("path").ifBlank { "." },
+            a.optString("glob"),
+            a.optInt("max_results", a.optInt("maxResults", VpsLocalTools.DEFAULT_LIST_MAX)),
+        )
+        "apply_patch" -> tools.applyPatch(a.optString("path"), parsePatchHunks(a))
+        "git_inspect" -> tools.gitInspect(
+            a.optString("action").ifBlank { "status" },
+            a.optString("target").ifBlank { a.optString("path") },
+        )
         else -> "Bilinmeyen araç: $toolName"
     }
 
@@ -868,6 +919,22 @@ class VpsWheelJobRunner(
     }
 
     private fun firstErrorLines(output: String): List<String> = actionableGradleLines(output)
+
+    private fun parsePatchHunks(a: JSONObject): List<VpsLocalTools.PatchHunk> {
+        val arr = a.optJSONArray("patches") ?: a.optJSONArray("hunks")
+        if (arr != null && arr.length() > 0) {
+            return (0 until arr.length()).mapNotNull { i ->
+                val h = arr.optJSONObject(i) ?: return@mapNotNull null
+                VpsLocalTools.PatchHunk(
+                    oldBlock = h.optString("old_block").ifBlank { h.optString("oldBlock") },
+                    newBlock = h.optString("new_block").ifBlank { h.optString("newBlock") },
+                )
+            }
+        }
+        val oldBlock = a.optString("old_block").ifBlank { a.optString("oldBlock") }
+        val newBlock = a.optString("new_block").ifBlank { a.optString("newBlock") }
+        return if (oldBlock.isNotEmpty()) listOf(VpsLocalTools.PatchHunk(oldBlock, newBlock)) else emptyList()
+    }
 
     private fun loadInvariants(file: File): List<InvariantMiner.Invariant> {
         if (!file.isFile) return emptyList()
@@ -908,11 +975,11 @@ class VpsWheelJobRunner(
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
 
         /**
-         * Gradle failure fallback: up to 25 lines, preferring AssertionError, FAILED, `e: ` and Exception
-         * over the first blank-trimmed lines of the log (so `Post job cleanup` cannot hide the real error).
+         * Gradle failure fallback: up to 35 meaningful lines and 6,000 characters, preferring
+         * AssertionError, FAILED, `e: ` and Exception so cleanup noise cannot hide the real error.
          */
-        fun actionableGradleLines(output: String, limit: Int = 25): List<String> {
-            val cap = limit.coerceIn(1, 25)
+        fun actionableGradleLines(output: String, limit: Int = 35, maxChars: Int = 6_000): List<String> {
+            val cap = limit.coerceIn(1, 35)
             val lines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
             if (lines.isEmpty()) return emptyList()
             fun priority(line: String): Boolean =
@@ -926,7 +993,59 @@ class VpsWheelJobRunner(
                 line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
             }
             val picked = (ranked + secondary).distinct()
-            return (if (picked.isNotEmpty()) picked else lines).take(cap)
+            val chosen = (if (picked.isNotEmpty()) picked else lines).take(cap)
+            val bounded = ArrayList<String>(chosen.size)
+            var used = 0
+            for (line in chosen) {
+                val next = if (bounded.isEmpty()) line.length else line.length + 1
+                if (used + next > maxChars) {
+                    val room = (maxChars - used - if (bounded.isEmpty()) 0 else 1).coerceAtLeast(0)
+                    if (room > 0) bounded += line.take(room)
+                    break
+                }
+                bounded += line
+                used += next
+            }
+            return bounded
+        }
+
+        /** True when a tool call may have changed files in the worktree. */
+        fun toolMayHaveModifiedFiles(tool: String, output: String): Boolean {
+            if (output.startsWith("ARAÇ HATASI") || output.contains("\nENGELLENDİ") || output.startsWith("ENGELLENDİ")) {
+                return false
+            }
+            return when (tool.trim()) {
+                "write_file", "patch_file", "delete_file" -> !output.startsWith("ARAÇ HATASI")
+                "apply_patch" -> output.startsWith("apply_patch OK")
+                "run_shell" -> true
+                else -> false
+            }
+        }
+
+        /**
+         * Drops read/search cache entries and arms the Gradle loop guard after a mutating tool.
+         * `run_shell` clears the whole cache because the command can touch any path.
+         */
+        fun notePotentialFileMutation(
+            tool: String,
+            output: String,
+            guard: GradleLoopGuard,
+            path: String,
+            clearReads: () -> Unit,
+            invalidatePath: (String) -> Unit,
+        ) {
+            if (!toolMayHaveModifiedFiles(tool, output)) return
+            if (tool.trim() == "run_shell") clearReads() else invalidatePath(path)
+            guard.onFilesChanged()
+        }
+
+        fun effectiveStaticPrefix(): String {
+            val toolkit = VpsToolkitProbe.cachedSummary()
+            return if (STATIC_PREFIX.contains("INSTALLED_TOOLKIT_SUMMARY")) {
+                STATIC_PREFIX
+            } else {
+                STATIC_PREFIX + toolkit + "\n"
+            }
         }
 
         private fun normalizePath(path: String): String =
@@ -1001,12 +1120,22 @@ class VpsWheelJobRunner(
          * İşçi sistem bağlamı: paylaşımlı önek + (varsa) NPU semantik ipuçları + işçi protokolü.
          * İpuçları yoksa eski istemcilerle bayt bazında aynı çıktı üretilir.
          */
-        fun composeWorkerSystemContent(renderedSharedPrefix: String, npuHintsBlock: String): String =
-            if (npuHintsBlock.isBlank()) {
-                renderedSharedPrefix + WORKER_PROTOCOL
+        fun composeWorkerSystemContent(
+            renderedSharedPrefix: String,
+            npuHintsBlock: String,
+            toolkitSummary: String = VpsToolkitProbe.cachedSummary(),
+        ): String {
+            val prefix = if (renderedSharedPrefix.contains("INSTALLED_TOOLKIT_SUMMARY") || toolkitSummary.isBlank()) {
+                renderedSharedPrefix
             } else {
-                renderedSharedPrefix + "\n\n" + npuHintsBlock.trimEnd() + "\n" + WORKER_PROTOCOL
+                renderedSharedPrefix + "\n" + toolkitSummary.trimEnd() + "\n"
             }
+            return if (npuHintsBlock.isBlank()) {
+                prefix + WORKER_PROTOCOL
+            } else {
+                prefix + "\n\n" + npuHintsBlock.trimEnd() + "\n" + WORKER_PROTOCOL
+            }
+        }
 
         /** SSE `tool` olayları için kısa, insan-okunur başlık üretir. */
         fun formatToolMessage(step: Int, tool: String, path: String = ""): String {
@@ -1091,6 +1220,66 @@ class VpsWheelJobRunner(
                     emptyList(),
                 ),
             )
+            .put(
+                toolDef(
+                    "run_shell",
+                    "Worktree içinde bash -lc çalıştırır (git status/diff, rg, gradle, python3, ktlint). " +
+                        "rm -rf /, sudo, systemctl, main/master push ve sır dosyaları yasaktır.",
+                    JSONObject()
+                        .put("command", JSONObject().put("type", "string"))
+                        .put("timeout_sec", JSONObject().put("type", "integer")),
+                    listOf("command"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "list_files",
+                    "Worktree dizinini veya glob'u listeler (.git, build, .gradle, node_modules hariç).",
+                    JSONObject()
+                        .put("path", JSONObject().put("type", "string"))
+                        .put("glob", JSONObject().put("type", "string"))
+                        .put("max_results", JSONObject().put("type", "integer")),
+                    emptyList(),
+                ),
+            )
+            .put(
+                toolDef(
+                    "apply_patch",
+                    "Tek dosyaya birden fazla old_block/new_block hunk'ını atomik uygular. Biri eşleşmezse hepsi geri alınır.",
+                    JSONObject()
+                        .put("path", JSONObject().put("type", "string"))
+                        .put(
+                            "patches",
+                            JSONObject()
+                                .put("type", "array")
+                                .put(
+                                    "items",
+                                    JSONObject()
+                                        .put("type", "object")
+                                        .put(
+                                            "properties",
+                                            JSONObject()
+                                                .put("old_block", JSONObject().put("type", "string"))
+                                                .put("new_block", JSONObject().put("type", "string")),
+                                        ),
+                                ),
+                        ),
+                    listOf("path", "patches"),
+                ),
+            )
+            .put(
+                toolDef(
+                    "git_inspect",
+                    "Commit öncesi self-review: status, diff, log veya show_stat.",
+                    JSONObject()
+                        .put(
+                            "action",
+                            JSONObject().put("type", "string").put("enum", JSONArray().put("status").put("diff").put("log").put("show_stat")),
+                        )
+                        .put("target", JSONObject().put("type", "string")),
+                    listOf("action"),
+                ),
+            )
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
@@ -1108,7 +1297,12 @@ class VpsWheelJobRunner(
                 "{\"summary\":\"...\",\"done\":false,\"actions\":[{\"tool\":\"write_file\",\"path\":\"...\",\"content\":\"...\"}," +
                 "{\"tool\":\"patch_file\",\"path\":\"...\",\"old_block\":\"...\",\"new_block\":\"...\"}," +
                 "{\"tool\":\"delete_file\",\"path\":\"...\"},{\"tool\":\"read_file\",\"path\":\"...\"}," +
-                "{\"tool\":\"rg_search\",\"query\":\"...\"},{\"tool\":\"run_gradle\",\"task\":\"testDebugUnitTest\"}]}\n" +
+                "{\"tool\":\"rg_search\",\"query\":\"...\"},{\"tool\":\"run_gradle\",\"task\":\"testDebugUnitTest\"}," +
+                "{\"tool\":\"run_shell\",\"command\":\"git diff --stat\",\"timeout_sec\":60}," +
+                "{\"tool\":\"list_files\",\"path\":\".\",\"glob\":\"**/*.kt\"}," +
+                "{\"tool\":\"apply_patch\",\"path\":\"...\",\"patches\":[{\"old_block\":\"...\",\"new_block\":\"...\"}]}," +
+                "{\"tool\":\"git_inspect\",\"action\":\"show_stat\"}]}\n" +
+                "Draft PR öncesi git_inspect ile tam diff'i gözden geçir. " +
                 "Tüm değişiklikler bittiğinde done=true yap; Kör Denetçi Gradle doğrulamasını koşacak.\n"
     }
 }

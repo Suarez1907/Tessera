@@ -80,6 +80,10 @@ class PersistentVpsRunnerClient(
          * null ise tel sözleşmesine hiç eklenmez; eski istemcilerle %100 geriye uyumlu.
          */
         val npuSemanticHints: JSONObject? = null,
+        /** Bot branch (`feat/…`, `evo/…`, `fix/…`). Null keeps the server default. */
+        val newBranch: String? = null,
+        /** Worker turn ceiling forwarded to :vps-runner. Null keeps the runner default. */
+        val maxWorkerTurns: Int? = null,
     )
 
     data class CreatedJob(
@@ -149,7 +153,33 @@ class PersistentVpsRunnerClient(
             .put("modelBindings", bindingsArr)
             .put("redLines", redLinesJson)
         req.npuSemanticHints?.let { payload.put("npu_semantic_hints", it) }
+        req.newBranch?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("newBranch", it) }
+        req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
         return payload
+    }
+
+    /**
+     * `GET /v2/jobs/health`. The first non-empty `installedTools` list is cached for the process
+     * so Hybrid/VPS prompt prefixes stay deterministic.
+     */
+    suspend fun refreshInstalledTools(): List<String> {
+        if (cleanBaseUrl.isBlank()) return installedTools()
+        val req = Request.Builder()
+            .url("$cleanBaseUrl/v2/jobs/health")
+            .header("Accept", "application/json")
+            .withAuth()
+            .get()
+            .build()
+        val client = http.newBuilder()
+            .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val res = runCatching { Http.execute(req, client) }.getOrNull() ?: return installedTools()
+        if (res.code !in 200..299) return installedTools()
+        val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return installedTools()
+        rememberInstalledTools(readInstalledTools(obj))
+        return installedTools()
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
@@ -418,6 +448,50 @@ class PersistentVpsRunnerClient(
             "watchdog_stagnation",
             "stalled",
         )
+
+        private val toolkitLock = Any()
+
+        @Volatile private var cachedInstalledTools: List<String>? = null
+
+        /** First non-empty health snapshot. Later probes do not change the prompt line. */
+        fun rememberInstalledTools(tools: List<String>) {
+            val clean = tools.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (clean.isEmpty()) return
+            if (cachedInstalledTools != null) return
+            synchronized(toolkitLock) {
+                if (cachedInstalledTools != null) return
+                cachedInstalledTools = clean
+            }
+        }
+
+        fun installedTools(): List<String> = cachedInstalledTools ?: emptyList()
+
+        /**
+         * One deterministic line for Hybrid/VPS-aware sessions.
+         * Empty until a health response has been cached.
+         */
+        fun installedToolkitNote(): String {
+            val tools = installedTools()
+            if (tools.isEmpty()) return ""
+            val set = tools.toSet()
+            val hints = buildList {
+                if ("ktlint" in set) add("ktlint")
+                if ("sg" in set) add("sg")
+                if ("actionlint" in set || "yamllint" in set) add("actionlint/yamllint")
+                if ("gitleaks" in set) add("gitleaks")
+                if ("playwright" in set) add("playwright")
+                if ("tesseract" in set) add("tesseract")
+                if ("bun" in set || "tsc" in set || "uv" in set || "ruff" in set || "pytest" in set) add("bun/tsc/uv/ruff/pytest")
+                if ("gh" in set) add("gh")
+            }
+            val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
+            return "VPS toolkit: ${tools.joinToString(",")}.$hintPart"
+        }
+
+        fun readInstalledTools(obj: JSONObject?): List<String> {
+            val arr = obj?.optJSONArray("installedTools") ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
 
         /** Her zaman `allowAutoMerge=false` ve `blockMain=true` kırmızı çizgilerini zorlar. */
         fun enforceRedLines(raw: RedLines): RedLines = RedLines(

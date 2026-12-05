@@ -91,6 +91,8 @@ class VpsHttpServerTest {
         assertEquals("kotlin_core", o.getString("engine"))
         assertEquals(4, o.getInt("version"))
         assertEquals(0, o.getInt("activeJobs"))
+        assertTrue(o.has("installedTools"))
+        assertTrue(o.getJSONArray("installedTools").length() >= 0)
     }
 
     @Test
