@@ -49,6 +49,23 @@ class VpsLocalTools(
         val checklist: String,
     )
 
+    data class RebaseResult(
+        val kind: Kind,
+        val conflictingFiles: List<String> = emptyList(),
+        val summary: String = "",
+        val codeFilesChanged: Boolean = false,
+    ) {
+        enum class Kind { UP_TO_DATE, CLEAN, CONFLICT, ERROR }
+    }
+
+    /** `git diff --stat` captured by the latest commit attempt. */
+    var lastDiffStat: String = ""
+        private set
+
+    /** `git rev-parse HEAD` after a successful push. Blank when the push did not happen. */
+    var lastHeadSha: String = ""
+        private set
+
     fun interface CommandRunner {
         fun run(args: List<String>, workdir: File): CommandResult
     }
@@ -444,6 +461,63 @@ class VpsLocalTools(
         return file.canonicalFile.toURI().toASCIIString()
     }
 
+    internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
+
+    /**
+     * `git fetch origin <base>` and, when the base has commits not in HEAD, `git rebase origin/<base>`.
+     * Conflicts abort the rebase and return the conflicting paths. main/master are refused.
+     */
+    fun rebaseOntoBase(baseBranch: String): RebaseResult {
+        val base = baseBranch.trim()
+        if (base.isBlank() || base.equals("main", ignoreCase = true) || base.equals("master", ignoreCase = true)) {
+            return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: main/master üzerine rebase yasak")
+        }
+        val fetch = commandRunner.run(listOf("git", "fetch", "origin", base), root)
+        if (fetch.exitCode != 0) {
+            return RebaseResult(
+                RebaseResult.Kind.ERROR,
+                summary = "git fetch origin $base başarısız (exit=${fetch.exitCode}): ${fetch.output.take(500)}",
+            )
+        }
+        val listed = commandRunner.run(listOf("git", "rev-list", "--count", "HEAD..origin/$base"), root)
+        if (listed.exitCode != 0) {
+            return RebaseResult(
+                RebaseResult.Kind.ERROR,
+                summary = "git rev-list başarısız (exit=${listed.exitCode}): ${listed.output.take(400)}",
+            )
+        }
+        if (parseAheadCount(listed.output) <= 0) {
+            return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "origin/$base HEAD içinde; rebase gerekmedi")
+        }
+        val rebase = commandRunner.run(listOf("git", "rebase", "origin/$base"), root)
+        if (rebase.exitCode != 0) {
+            val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
+            commandRunner.run(listOf("git", "rebase", "--abort"), root)
+            val files = parseConflictPaths(rebase.output, unmerged.output)
+            val summary = buildString {
+                append("git rebase origin/$base çatıştı (exit=${rebase.exitCode}); git rebase --abort uygulandı.")
+                if (files.isNotEmpty()) {
+                    append("\nÇatışan dosyalar: ")
+                    append(files.joinToString(", "))
+                }
+                val tail = rebase.output.trim()
+                if (tail.isNotBlank()) {
+                    append("\n")
+                    append(tail.take(1_500))
+                }
+            }
+            return RebaseResult(RebaseResult.Kind.CONFLICT, files, summary)
+        }
+        val names = commandRunner.run(listOf("git", "diff", "--name-only", "ORIG_HEAD", "HEAD"), root)
+        val paths = names.output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        val codeChanged = names.exitCode != 0 || paths.any { isCodePath(it) }
+        return RebaseResult(
+            RebaseResult.Kind.CLEAN,
+            summary = "rebase origin/$base temiz",
+            codeFilesChanged = codeChanged,
+        )
+    }
+
     // ---------------------------------------------------------------- commit + push + draft PR
 
     fun changedPaths(): List<String> {
@@ -472,6 +546,8 @@ class VpsLocalTools(
         selfReview: String = "",
         securityChecklist: String = "",
         securityGate: SecurityLintGateResult? = null,
+        forceWithLease: Boolean = false,
+        branchPrefix: String = "",
     ): String? {
         if (securityGate != null && securityGate.blocked) {
             val safe = redactShellOutput(securityGate.feedback)
@@ -481,6 +557,17 @@ class VpsLocalTools(
         require(!newBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master dalına push yasak" }
         require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main tabanlı PR açılamaz" }
         require(!baseBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master tabanlı PR açılamaz" }
+        require(!newBranch.equals(baseBranch, ignoreCase = true)) {
+            "KIRMIZI ÇİZGİ: taban dalına force-push yasak ($baseBranch)"
+        }
+        val pushFlag = if (forceWithLease) {
+            require(isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
+                "KIRMIZI ÇİZGİ: --force-with-lease yalnızca feat/, evo/, fix/ veya bot dalında kullanılabilir ($newBranch)"
+            }
+            "--force-with-lease"
+        } else {
+            "--force"
+        }
         if (changedPaths().isEmpty()) return null
         val unstagedStat = runCatching {
             commandRunner.run(listOf("git", "diff", "--stat"), root).output
@@ -495,6 +582,7 @@ class VpsLocalTools(
             .distinct()
             .joinToString("\n")
             .ifBlank { "(git diff --stat boş)" }
+        lastDiffStat = diffStat
         checked(
             listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
             root, "git commit",
@@ -508,7 +596,8 @@ class VpsLocalTools(
         } else {
             "https://x-access-token:$effectiveToken@github.com/$repo.git"
         }
-        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", "--force"), root, "git push", effectiveToken)
+        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag), root, "git push", effectiveToken)
+        lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
         if (effectiveToken.isBlank()) return null
         val prBody = JSONObject()
             .put("title", message.lineSequence().first().take(120))
@@ -1159,6 +1248,64 @@ class VpsLocalTools(
                     add("--build-cache")
                 }
             }
+        }
+
+        fun parseAheadCount(output: String): Int =
+            output.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.toIntOrNull() ?: 0
+
+        fun parseConflictPaths(rebaseOutput: String, unmergedOutput: String): List<String> {
+            val fromUnmerged = unmergedOutput.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            val fromText = Regex("""Merge conflict in (\S+)""").findAll(rebaseOutput).map { it.groupValues[1].trim() }.toList()
+            return (fromUnmerged + fromText).filter { it.isNotBlank() }.distinct()
+        }
+
+        fun isCodePath(path: String): Boolean {
+            val p = path.trim().lowercase().substringBefore(' ').substringAfterLast("->").trim()
+            return p.endsWith(".kt") || p.endsWith(".kts") || p.endsWith(".java") ||
+                p.endsWith(".xml") || p.endsWith(".gradle") || p.endsWith(".toml")
+        }
+
+        fun normalizeHeadSha(raw: String): String {
+            val line = raw.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+            return if (line.matches(Regex("[0-9a-fA-F]{7,64}"))) line else ""
+        }
+
+        /**
+         * --force-with-lease is allowed only on an isolated working branch:
+         * feat/, evo/, fix/, or the bot's own branchPrefix.
+         * main, master, and the job base branch are always rejected.
+         */
+        fun isForceWithLeaseAllowed(branch: String, baseBranch: String, branchPrefix: String = ""): Boolean {
+            val b = branch.trim()
+            if (b.isBlank()) return false
+            if (b.equals("main", ignoreCase = true) || b.equals("master", ignoreCase = true)) return false
+            if (b.equals("refs/heads/main", ignoreCase = true) || b.equals("refs/heads/master", ignoreCase = true)) {
+                return false
+            }
+            val base = baseBranch.trim()
+            if (base.isNotBlank() && (b.equals(base, ignoreCase = true) || b.equals("refs/heads/$base", ignoreCase = true))) {
+                return false
+            }
+            val prefixes = ArrayList<String>(4)
+            prefixes += "feat/"
+            prefixes += "evo/"
+            prefixes += "fix/"
+            val custom = branchPrefix.trim()
+            if (custom.isNotBlank()) {
+                val normalized = if (custom.endsWith("/")) custom else "$custom/"
+                if (!normalized.equals("main/", ignoreCase = true) && !normalized.equals("master/", ignoreCase = true)) {
+                    prefixes += normalized
+                }
+            }
+            return prefixes.any { b.startsWith(it, ignoreCase = true) }
+        }
+
+        fun rebaseConflictFeedback(result: RebaseResult, attempt: Int, maxRetries: Int): String {
+            val files = result.conflictingFiles.joinToString("\n") { "- $it" }.ifBlank { "- (dosya yolu çıkarılamadı)" }
+            return "REBASE ÇATIŞMASI ($attempt/$maxRetries): ${result.summary}\n" +
+                "Çatışan dosyalar:\n$files\n" +
+                "Bu çatışmayı çöz ve değişiklikleri origin tabanına uyarla. Ardından run_gradle ile doğrula.\n" +
+                "main, master ve taban dalına force-push yasaktır. allowAutoMerge=false."
         }
 
         fun maskSecret(text: String, secret: String = ""): String {

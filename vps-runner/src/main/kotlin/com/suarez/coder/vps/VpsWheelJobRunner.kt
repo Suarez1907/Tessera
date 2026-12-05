@@ -50,6 +50,7 @@ class VpsWheelJobRunner(
     private val githubApiBase: String = "https://api.github.com",
     private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,
     private val envProvider: (String) -> String? = System::getenv,
+    private val ciWatcher: VpsGitHubCiWatcher? = null,
 ) : VpsJobEngine {
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
@@ -266,6 +267,26 @@ class VpsWheelJobRunner(
             var gradleSummary = ""
             var gateBlockFeedback: String? = null
             val turnBudget = (spec.maxWorkerTurns ?: maxWorkerTurns).coerceIn(1, 200)
+            var deliveryPass = true
+            var rebaseAttempts = 0
+            var ciRepairs = 0
+            var heldPrUrl: String? = null
+            var heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+            var heldFailingChecks = emptyList<String>()
+            var heldSha = ""
+            var heldDiff = ""
+            var heldSecurity = ""
+            var heldProof = ""
+            var heldStopNote = ""
+            var forceWithLeasePush = false
+            val ciWatch = ciWatcher ?: VpsGitHubCiWatcher(
+                httpClient = httpClient,
+                githubApiBase = githubApiBase,
+                envProvider = envProvider,
+                commandRunner = VpsLocalTools.CommandRunner { args, _ -> tools.runCommand(args) },
+            )
+            delivery@ while (deliveryPass) {
+            deliveryPass = false
             while (turn < turnBudget && !verified) {
                 turn++
                 ctx.checkpoint()
@@ -311,6 +332,11 @@ class VpsWheelJobRunner(
                 val llmResp = callOuterWithInnerFallback(
                     watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
                 )
+                if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
+                    throw StopException(
+                        "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd),
+                    )
+                }
 
                 // Her turda choices[0].message (role="assistant", content, tool_calls) eksiksiz korunarak eklenir.
                 val assistantMsg = JSONObject(llmResp.rawMessage.toString())
@@ -518,6 +544,89 @@ class VpsWheelJobRunner(
                 )
             }
 
+            if (spec.effectiveAutoRebase()) {
+                val rebase = tools.rebaseOntoBase(spec.baseBranch)
+                ctx.emit(
+                    "rebase",
+                    JSONObject()
+                        .put("kind", rebase.kind.name)
+                        .put(
+                            "message",
+                            when (rebase.kind) {
+                                VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
+                                VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
+                                VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
+                                VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
+                            },
+                        ),
+                )
+                when (rebase.kind) {
+                    VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> forceWithLeasePush = false
+                    VpsLocalTools.RebaseResult.Kind.CLEAN -> {
+                        if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
+                            heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
+                            break@delivery
+                        }
+                        forceWithLeasePush = true
+                        if (rebase.codeFilesChanged) {
+                            ctx.emit(
+                                "verify",
+                                JSONObject()
+                                    .put("task", gradleTask)
+                                    .put("message", "Rebase sonrası doğrulama · $gradleTask"),
+                            )
+                            val gradle = tools.runGradle(gradleTask)
+                            mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
+                            if (gradle.exitCode != 0) {
+                                verified = false
+                                gradleGuard.onFilesChanged()
+                                workerMessages += JSONObject()
+                                    .put("role", "user")
+                                    .put(
+                                        "content",
+                                        "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($gradleTask). Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n${gradle.output.take(4_000)}",
+                                    )
+                                deliveryPass = true
+                                continue@delivery
+                            }
+                            gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                            val gate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+                            if (gate.blocked) {
+                                verified = false
+                                gradleGuard.onFilesChanged()
+                                heldSecurity = gate.checklist
+                                workerMessages += JSONObject()
+                                    .put("role", "user")
+                                    .put("content", securityGateFeedback(gate.feedback))
+                                deliveryPass = true
+                                continue@delivery
+                            }
+                            heldSecurity = gate.checklist
+                        }
+                    }
+                    VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
+                        if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
+                            heldStopNote = rebase.summary
+                            break@delivery
+                        }
+                        rebaseAttempts++
+                        verified = false
+                        workerMessages += JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "content",
+                                VpsLocalTools.rebaseConflictFeedback(
+                                    rebase,
+                                    rebaseAttempts,
+                                    spec.clampedRebaseRetries(),
+                                ),
+                            )
+                        deliveryPass = true
+                        continue@delivery
+                    }
+                }
+            }
+
             // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
             val original = tools.stagedChanges()
             val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
@@ -549,7 +658,8 @@ class VpsWheelJobRunner(
                 )
                 throw StopException(securityGateFeedback(finalGate.feedback))
             }
-            val prUrl = tools.commitPushAndDraftPr(
+            heldSecurity = finalGate.checklist
+            val pushedUrl = tools.commitPushAndDraftPr(
                 message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
                 newBranch = spec.newBranch,
                 baseBranch = spec.baseBranch,
@@ -560,7 +670,55 @@ class VpsWheelJobRunner(
                 selfReview = selfReview,
                 securityChecklist = finalGate.checklist,
                 securityGate = finalGate,
+                forceWithLease = forceWithLeasePush,
+                branchPrefix = spec.branchPrefix,
             )
+            if (pushedUrl != null) heldPrUrl = pushedUrl
+            if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
+            if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
+            heldProof = proof.prSummary()
+
+            if (spec.effectiveWaitForCi() && spec.githubToken.isNotBlank() && heldSha.isNotBlank()) {
+                val watched = ciWatch.watch(spec.repo, heldSha, spec.githubToken) { msg ->
+                    ctx.emit(
+                        "ci",
+                        JSONObject()
+                            .put("status", "PENDING")
+                            .put("message", msg),
+                    )
+                }
+                heldCiStatus = watched.status
+                heldFailingChecks = watched.failingChecks
+                when (watched.status) {
+                    VpsGitHubCiWatcher.STATUS_GREEN -> break@delivery
+                    VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
+                        heldStopNote = watched.detail
+                        break@delivery
+                    }
+                    else -> {
+                        if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
+                            heldStopNote = watched.detail
+                            break@delivery
+                        }
+                        ciRepairs++
+                        verified = false
+                        workerMessages += JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "content",
+                                VpsGitHubCiWatcher.ciRepairFeedback(
+                                    watched.detail,
+                                    ciRepairs,
+                                    spec.clampedCiRepairCycles(),
+                                ),
+                            )
+                        deliveryPass = true
+                        continue@delivery
+                    }
+                }
+            }
+            break@delivery
+            }
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
             val telemetryLine = formatCompletionTelemetry(
@@ -575,19 +733,52 @@ class VpsWheelJobRunner(
                 cachedTokens = telemetry.cachedTokens,
                 estimatedUsd = telemetry.estimatedUsd,
             )
+            val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
+            val summaryText = VpsGitHubCiWatcher.renderDeliverySummary(
+                prUrl = heldPrUrl,
+                branch = spec.newBranch,
+                headSha = heldSha,
+                ciStatus = heldCiStatus,
+                localTest = gradleSummary,
+                securityGate = heldSecurity,
+                npuSavings = npuSavings,
+                telemetry = telemetryLine,
+                failingChecks = heldFailingChecks,
+                stopNote = heldStopNote,
+            )
+            val failingArr = JSONArray()
+            heldFailingChecks.forEach { failingArr.put(it) }
+            ctx.emit(
+                "delivery",
+                JSONObject()
+                    .put("message", "Teslimat tamamlandı")
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("ciStatus", heldCiStatus)
+                    .put("branch", spec.newBranch),
+            )
             ctx.complete(
                 "completed",
                 JSONObject()
-                    .put("summary", "İş tamamlandı: ${tools.changedPaths().size} dosya, ${gearCtl.currentGear.shortLabel}.\n$telemetryLine")
+                    .put("summary", summaryText)
                     .put("telemetry", telemetryLine)
                     .put("branch", spec.newBranch)
-                    .put("prUrl", prUrl ?: JSONObject.NULL)
+                    .put("headSha", heldSha)
+                    .put("diffStat", heldDiff.ifBlank { "(git diff --stat boş)" })
+                    .put("localTest", gradleSummary)
+                    .put("securityGate", heldSecurity)
+                    .put("ciStatus", heldCiStatus)
+                    .put("failingChecks", failingArr)
+                    .put("ciRepairCycles", ciRepairs)
+                    .put("rebaseAttempts", rebaseAttempts)
+                    .put("npuSavings", npuSavings)
+                    .put("durationMs", System.currentTimeMillis() - telemetry.startedAtMs)
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("draft", true)
                     .put("allowAutoMerge", false)
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
                     .put("estimatedUsd", telemetry.estimatedUsd)
-                    .put("proof", proof.prSummary())
+                    .put("proof", heldProof.ifBlank { "proof beklenmedi" })
                     .put("failureChords", stats.failureChordCount)
                     .put("backpressure", stats.backpressureCount)
                     .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
@@ -1135,6 +1326,21 @@ class VpsWheelJobRunner(
         /** `aliyuncs.com` (Alibaba DashScope) istekleri marjinal USD maliyetinde 0 sayılır. */
         fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean =
             baseUrl.lowercase().contains("aliyuncs.com")
+
+        /** Paid endpoints stop at [maxBudgetUsd]. FREE_ONLY (`0`) and zero-marginal hosts never do. */
+        fun shouldStopForBudget(baseUrl: String, spentUsd: Double, maxBudgetUsd: Double): Boolean {
+            if (maxBudgetUsd <= 0.0) return false
+            if (isZeroMarginalCostEndpoint(baseUrl)) return false
+            return spentUsd >= maxBudgetUsd
+        }
+
+        /** True while another red-CI repair push is still inside the cap (default 3, max 5). */
+        fun shouldStartCiRepair(repairsAlreadyStarted: Int, maxCycles: Int): Boolean =
+            repairsAlreadyStarted < maxCycles.coerceIn(0, VpsJobSpec.MAX_CI_REPAIR_CYCLES)
+
+        /** True while another rebase conflict can be handed back to the worker (default 2). */
+        fun shouldRetryRebase(attemptsUsed: Int, maxRetries: Int): Boolean =
+            attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
 
         /** Görev tamamlandığında `completed` özetine eklenen tek satırlık Wheel v4 telemetrisi. */
         fun formatCompletionTelemetry(

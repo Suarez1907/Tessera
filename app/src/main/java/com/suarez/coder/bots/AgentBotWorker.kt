@@ -11,6 +11,8 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.memory.MemoryRuntime
+import com.suarez.coder.notifications.CoderMissionNotification
+import com.suarez.coder.notifications.TaskNotificationOutcome
 import com.suarez.coder.ui.VpsBaseBranchResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -125,7 +127,16 @@ class AgentBotWorker(
             }
             val usesExplicitPaidLock = freeOnly && safe.endpointBinding?.locked == true &&
                 !com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, activeProvider, activeModelId)
-            if (!freeOnly && !usesExplicitPaidLock && spent >= safe.maxBudgetUsd) {
+            val budgetBaseUrl = resolvedBot?.baseUrl
+                ?: com.suarez.coder.llm.RoleBindingResolver.defaultBaseUrl(activeProvider)
+            if (BotBudgetGate.enforceMaxBudgetUsd(
+                    policy = safe.workerModelPolicy,
+                    baseUrl = budgetBaseUrl,
+                    providerName = activeProvider.name,
+                    modelId = activeModelId,
+                    explicitPaidLock = usesExplicitPaidLock,
+                ) && spent >= safe.maxBudgetUsd
+            ) {
                 throw StopException("Bot bütçesi (\$%.2f) doldu.".format(safe.maxBudgetUsd))
             }
             walletGuard?.check(safe)?.let { wVerdict ->
@@ -141,8 +152,10 @@ class AgentBotWorker(
             override fun update() {
                 runCatching { chat.syncFrom(history.toList()) }
             }
-            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean =
-                !safe.readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean {
+                if (title.startsWith("Bütçe")) return true
+                return !safe.readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
+            }
         }
 
         val outcome = try {
@@ -297,6 +310,7 @@ class AgentBotWorker(
             val terminal = client.streamEvents(
                 jobId = created.jobId,
                 onEvent = { evt ->
+                    if (evt.isTerminal && evt.json?.has("ciStatus") == true) return@streamEvents
                     val text = evt.message.take(800)
                     if (text.isBlank()) return@streamEvents
                     if (evt.type.equals("tool", ignoreCase = true)) {
@@ -337,7 +351,18 @@ class AgentBotWorker(
                 profileStore?.addMemoryFact(safe.id, fact)
             }
             val pr = json?.optString("prUrl")?.takeIf { it.isNotBlank() && it != "null" }
-            if (pr != null) chat.append(ChatMessage.Notice("PR açıldı: $pr"))
+            if (json?.has("ciStatus") == true) {
+                val card = VpsDeliveryReport.render(json)
+                chat.append(ChatMessage.Notice(card))
+                CoderMissionNotification.notifyTaskOutcome(
+                    context,
+                    TaskNotificationOutcome.COMPLETED,
+                    safe.name,
+                    card,
+                )
+            } else if (pr != null) {
+                chat.append(ChatMessage.Notice("PR açıldı: $pr"))
+            }
             true
         } catch (ce: CancellationException) {
             throw ce

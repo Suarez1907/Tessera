@@ -92,6 +92,8 @@ fun BotEditorSheet(
     var preferVpsPersistent by remember(initial.id) { mutableStateOf(initial.preferVpsPersistent && !initial.readOnly) }
     var enableShellTool by remember(initial.id) { mutableStateOf(initial.enableShellTool && !initial.readOnly) }
     var maxWorkerTurns by remember(initial.id) { mutableIntStateOf(initial.maxWorkerTurns) }
+    var autoRebase by remember(initial.id) { mutableStateOf(initial.autoRebase && !initial.readOnly) }
+    var waitForCi by remember(initial.id) { mutableStateOf(initial.waitForCi && !initial.readOnly) }
     var memoryFacts by remember(initial.id) { mutableStateOf(initial.persistentMemory) }
     val codingControlsEnabled = !initial.readOnly
 
@@ -333,6 +335,40 @@ fun BotEditorSheet(
                 contentDescription = "Sandbox Shell (run_shell)",
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Otomatik Rebase", style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text("Push öncesi taban dalının üstüne rebase", style = Mono.tiny, color = dim)
+            }
+            TesseraFacetSwitch(
+                checked = autoRebase && codingControlsEnabled,
+                onCheckedChange = { if (codingControlsEnabled) autoRebase = it },
+                enabled = codingControlsEnabled,
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "Otomatik Rebase",
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("GitHub CI Yeşil Olana Kadar Takip Et", style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text("Kırmızı CI en fazla 3 tur onarılır", style = Mono.tiny, color = dim)
+            }
+            TesseraFacetSwitch(
+                checked = waitForCi && codingControlsEnabled,
+                onCheckedChange = { if (codingControlsEnabled) waitForCi = it },
+                enabled = codingControlsEnabled,
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "GitHub CI Yeşil Olana Kadar Takip Et",
+            )
+        }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Maksimum İşçi Turu", style = MaterialTheme.typography.labelMedium, color = dim)
@@ -483,6 +519,8 @@ fun BotEditorSheet(
                         preferVpsPersistent = preferVpsPersistent,
                         enableShellTool = enableShellTool,
                         maxWorkerTurns = maxWorkerTurns,
+                        autoRebase = autoRebase,
+                        waitForCi = waitForCi,
                     ).sanitized()
                     onSave(saved)
                 },

@@ -99,6 +99,16 @@ class PersistentVpsRunnerClient(
         val newBranch: String? = null,
         /** Worker turn ceiling forwarded to :vps-runner. Null keeps the runner default. */
         val maxWorkerTurns: Int? = null,
+        /** Rebase onto [baseBranch] before push. Read-only bots never send a job. */
+        val autoRebase: Boolean = true,
+        /** Poll GitHub Actions after the Draft PR. */
+        val waitForCi: Boolean = true,
+        /** Red-CI repair cap forwarded to :vps-runner (clamped 0..5 on the wire). */
+        val maxCiRepairCycles: Int = 3,
+        /** Paid-endpoint USD ceiling. 0 leaves the runner uncapped. */
+        val maxBudgetUsd: Double = 0.0,
+        /** Bot branch prefix allowed for `--force-with-lease`. */
+        val branchPrefix: String = "",
     )
 
     data class CreatedJob(
@@ -173,6 +183,11 @@ class PersistentVpsRunnerClient(
         req.npuSemanticHints?.let { payload.put("npu_semantic_hints", it) }
         req.newBranch?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("newBranch", it) }
         req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
+        payload.put("autoRebase", req.autoRebase)
+        payload.put("waitForCi", req.waitForCi)
+        payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))
+        if (req.maxBudgetUsd > 0.0) payload.put("maxBudgetUsd", req.maxBudgetUsd)
+        req.branchPrefix.trim().takeIf { it.isNotBlank() }?.let { payload.put("branchPrefix", it) }
         return payload
     }
 

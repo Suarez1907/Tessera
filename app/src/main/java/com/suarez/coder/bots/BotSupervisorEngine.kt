@@ -99,7 +99,9 @@ class BotSupervisorEngine(
                 appendLine(
                     "VPS kalıcı motor: ${if (safe.preferVpsPersistent) "açık" else "kapalı"} · " +
                         "run_shell: ${if (safe.enableShellTool) "açık" else "kapalı"} · " +
-                        "maksimum işçi turu: ${safe.maxWorkerTurns}",
+                        "maksimum işçi turu: ${safe.maxWorkerTurns} · " +
+                        "otomatik rebase: ${if (safe.autoRebase) "açık" else "kapalı"} · " +
+                        "GitHub CI takibi: ${if (safe.waitForCi) "açık" else "kapalı"}",
                 )
                 if (safe.preferVpsPersistent && safe.enableShellTool) {
                     appendLine("Araçlar: run_shell, list_files, apply_patch, git_inspect, run_gradle. Draft PR aç, asla merge etme.")
