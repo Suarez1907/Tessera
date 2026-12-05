@@ -97,11 +97,25 @@ import kotlinx.coroutines.withContext
 internal fun cleanBotText(raw: String): String {
     var t = raw.trim()
     t = t.replace(Regex("\\[sched:[^\\]]*\\]", RegexOption.IGNORE_CASE), " ")
-    t = t.replace(Regex("^\\[[^\\]]{1,48}\\]\\s*"), "")
-    t = t.replace("**", "")
+    t = t.replace(Regex("^\\[[^\\]]{1,80}\\]\\s*"), "")
+    t = t.replace("**", "").replace("__", "")
     t = t.replace(Regex("^#{1,6}\\s*"), "")
     t = t.replace(Regex("\\s+"), " ").trim()
     return t.ifBlank { raw.replace("**", "").trim() }
+}
+
+/** Liste kartı için URL'siz, markdown'suz, düz cümle özeti. Tam metin makale okuyucuda kalır. */
+internal fun researchArticlePreview(summary: String, findingsMarkdown: String): String {
+    val source = summary.trim().ifBlank { findingsMarkdown }
+    var t = source
+    t = t.replace(Regex("\\[[^\\]]+\\]\\((https?://[^)]+)\\)"), " ")
+    t = t.replace(Regex("https?://\\S+"), " ")
+    t = t.replace(Regex("\\[sched:[^\\]]*\\]", RegexOption.IGNORE_CASE), " ")
+    t = t.replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+    t = t.replace("**", "").replace("__", "").replace("`", "")
+    t = t.replace(Regex("^\\s*[-*+]\\s+", RegexOption.MULTILINE), "")
+    t = t.replace(Regex("\\s+"), " ").trim()
+    return t.ifBlank { "Özet henüz yok. Tam raporu açarak okuyabilirsiniz." }
 }
 
 @Composable
@@ -200,6 +214,93 @@ fun ProactiveBriefingCard(
     }
 }
 
+@Composable
+private fun JudgeVerdictBanner(
+    proposal: EvolutionProposalStore.UnifiedEvolutionProposal,
+    darkSapphireSurface: Boolean,
+    dim: Color,
+) {
+    val judge = proposal.judgeRecommendation
+    val isApprove = judge?.verdict == "ONAYLA"
+    val verdictLabel = when {
+        judge == null -> "Hakem bekleniyor"
+        isApprove -> "Onayla"
+        else -> "Reddet"
+    }
+    val accent = when {
+        judge == null -> TesseraSpatialPalette.AccentAzure
+        isApprove -> TesseraSpatialPalette.SuccessEmerald
+        else -> Color(0xFFE11D48)
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = if (darkSapphireSurface) 0.22f else 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(shape = RoundedCornerShape(10.dp), color = accent) {
+                Text(
+                    verdictLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Katman 2 Hakem",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (darkSapphireSurface) Color.White.copy(alpha = 0.84f) else dim,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    judge?.formattedHeader() ?: "Karar henüz yazılmadı",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (darkSapphireSurface) Color.White else accent,
+                )
+            }
+        }
+    }
+}
+
+private fun prettyReportDate(iso: String): String {
+    val parsed = runCatching { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(iso) }.getOrNull()
+        ?: return iso
+    return java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("tr")).format(parsed)
+}
+
+@Composable
+private fun ConfidenceBadge(confidence: String) {
+    val key = confidence.trim().uppercase(java.util.Locale("tr"))
+    val (label, accent) = when {
+        key.startsWith("YÜKSEK") || key.startsWith("YUKSEK") || key == "HIGH" -> "Yüksek güven" to TesseraSpatialPalette.SuccessEmerald
+        key.startsWith("DÜŞÜK") || key.startsWith("DUSUK") || key == "LOW" -> "Düşük güven" to TesseraSpatialPalette.AlertCoral
+        else -> "Orta güven" to TesseraSpatialPalette.WarningAmber
+    }
+    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.14f)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EvolutionProposalCard(
@@ -248,52 +349,7 @@ fun EvolutionProposalCard(
                 color = ink,
             )
 
-            // Katman 2 Hakem değerlendirmesi: her aday kartında belirgin tam genişlik rozet.
-            proposal.judgeRecommendation?.let { judge ->
-                val isApprove = judge.verdict == "ONAYLA"
-                val judgeBg = if (isApprove) {
-                    TesseraSpatialPalette.SuccessEmerald.copy(alpha = if (darkSapphireSurface) 0.25f else 0.12f)
-                } else {
-                    Color(0xFFFB7185).copy(alpha = if (darkSapphireSurface) 0.25f else 0.12f)
-                }
-                val judgeFg = if (isApprove) {
-                    if (darkSapphireSurface) Color(0xFF6EE7B7) else TesseraSpatialPalette.SuccessEmerald
-                } else {
-                    if (darkSapphireSurface) Color(0xFFFDA4AF) else Color(0xFFBE123C)
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = judgeBg,
-                    border = BorderStroke(0.8.dp, judgeFg.copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            if (isApprove) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
-                            contentDescription = null,
-                            tint = judgeFg,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "Katman 2 Hakem Değerlendirmesi",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (darkSapphireSurface) Color.White.copy(alpha = 0.74f) else dim,
-                            )
-                            Text(
-                                judge.formattedHeader(),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = judgeFg,
-                            )
-                        }
-                    }
-                }
-            }
+            JudgeVerdictBanner(proposal = proposal, darkSapphireSurface = darkSapphireSurface, dim = dim)
 
             if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
                 Text(
@@ -313,11 +369,16 @@ fun EvolutionProposalCard(
 
             proposal.judgeRecommendation?.let { judge ->
                 Text(
-                    "Gerekçe: ${judge.reasonTr}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (darkSapphireSurface) Color.White.copy(alpha = 0.88f) else ink.copy(alpha = 0.86f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+                    "Gerekçe",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (darkSapphireSurface) Color.White else ink,
+                )
+                Text(
+                    judge.reasonTr,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (darkSapphireSurface) Color.White.copy(alpha = 0.92f) else ink,
+                    lineHeight = 22.sp,
                 )
             }
 
@@ -866,7 +927,15 @@ fun TransparentPlaybooksSection(
                     FilterChip(
                         selected = bot.id == selectedBot?.id,
                         onClick = { selectedBotId = bot.id },
-                        label = { Text("${bot.handle} (${bot.name})", style = Mono.tiny) },
+                        label = {
+                            Text(
+                                "${bot.handle} (${bot.name})",
+                                style = Mono.tiny,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -994,8 +1063,8 @@ fun TransparentResearchReportsSection(
                     modifier = Modifier.clickable { readingReport = report },
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     cleanBotText(report.title),
                                     style = MaterialTheme.typography.titleSmall,
@@ -1004,7 +1073,10 @@ fun TransparentResearchReportsSection(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text("${report.dateIso} · Güven: ${report.confidence}", style = Mono.micro, color = SapphirePalette.SapphireAccent)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(prettyReportDate(report.dateIso), style = MaterialTheme.typography.labelMedium, color = dim, maxLines = 1, softWrap = false)
+                                    ConfidenceBadge(report.confidence)
+                                }
                             }
                             IconButton(
                                 onClick = {
@@ -1019,29 +1091,27 @@ fun TransparentResearchReportsSection(
                             }
                         }
                         Text(
-                            cleanBotText(report.summary),
-                            style = MaterialTheme.typography.bodySmall,
+                            researchArticlePreview(report.summary, report.findingsMarkdown),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = ink,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
+                            lineHeight = 20.sp,
                         )
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            if (report.sourceUrls.isNotEmpty()) {
-                                Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
-                                    Text(
-                                        "${report.sourceUrls.size} kaynak",
-                                        style = Mono.micro,
-                                        color = TesseraSpatialPalette.SuccessEmerald,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
-                            } else {
-                                Spacer(Modifier.width(1.dp))
+                            Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
+                                Text(
+                                    "${report.sourceUrls.size} kaynak",
+                                    style = Mono.micro,
+                                    color = TesseraSpatialPalette.SuccessEmerald,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
                             FilledTonalButton(
                                 onClick = { readingReport = report },
@@ -1086,7 +1156,10 @@ private fun ResearchArticleReader(report: ResearchReport, onDismiss: () -> Unit)
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text("${report.dateIso} · Güven: ${report.confidence}", style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(prettyReportDate(report.dateIso), style = Mono.tiny, color = dim, maxLines = 1, softWrap = false)
+                            ConfidenceBadge(report.confidence)
+                        }
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1094,7 +1167,10 @@ private fun ResearchArticleReader(report: ResearchReport, onDismiss: () -> Unit)
                     Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    MarkdownText(report.findingsMarkdown.ifBlank { report.summary })
+                    MarkdownText(
+                        report.findingsMarkdown.ifBlank { report.summary },
+                        prose = true,
+                    )
                     if (report.sourceUrls.isNotEmpty()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text(

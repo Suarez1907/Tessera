@@ -69,7 +69,11 @@ private fun splitBlocks(md: String): List<Block> {
     return out
 }
 
-private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {
+private fun inline(
+    text: String,
+    codeColor: androidx.compose.ui.graphics.Color,
+    headingSize: androidx.compose.ui.unit.TextUnit,
+): AnnotatedString = buildAnnotatedString {
     val lines = text.split("\n")
     lines.forEachIndexed { li, raw ->
         var line = raw
@@ -77,7 +81,7 @@ private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color):
         val h = Regex("^#{1,6}\\s+").find(line)
         if (h != null) { heading = true; line = line.substring(h.value.length) }
         if (Regex("^\\s*[-*]\\s+").containsMatchIn(line)) line = line.replaceFirst(Regex("^(\\s*)[-*]\\s+"), "$1• ")
-        if (heading) pushStyle(SpanStyle(fontFamily = TesseraFonts.Display, fontWeight = FontWeight.SemiBold, fontSize = 17.5.sp))
+        if (heading) pushStyle(SpanStyle(fontFamily = TesseraFonts.Display, fontWeight = FontWeight.SemiBold, fontSize = headingSize))
         var i = 0
         while (i < line.length) {
             when {
@@ -102,21 +106,27 @@ private fun inline(text: String, codeColor: androidx.compose.ui.graphics.Color):
 }
 
 @Composable
-fun MarkdownText(md: String, modifier: Modifier = Modifier) {
+fun MarkdownText(md: String, modifier: Modifier = Modifier, prose: Boolean = false) {
     val clipboard = LocalClipboardManager.current
     val isDark = LocalIsDark.current
     val codeColor = MaterialTheme.colorScheme.primary
     val blocks = remember(md) { splitBlocks(md) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val body = if (prose) {
+        MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp, lineHeight = 27.sp)
+    } else {
+        MaterialTheme.typography.bodyLarge
+    }
+    val headingSize = if (prose) 20.sp else 17.5.sp
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (prose) 14.dp else 10.dp)) {
         for (b in blocks) {
             when (b) {
                 is Block.Text -> {
                     val textColor = MaterialTheme.colorScheme.onSurface
-                    val annotated = remember(b.text, codeColor) { inline(b.text, codeColor) }
+                    val annotated = remember(b.text, codeColor, headingSize) { inline(b.text, codeColor, headingSize) }
                     SelectionContainer {
                         Text(
                             annotated,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = body,
                             color = textColor,
                         )
                     }
