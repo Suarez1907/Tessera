@@ -69,6 +69,8 @@ class BotSupervisorEngine(
             appendLine("Öncelikli Skill Kategorileri: $skillsLine")
             if (safe.readOnly) {
                 appendLine("Salt-Okunur Kuralı: YALNIZCA araştırma ve okuma araçları (fetch_md, web_search, research_load_skill, research_save_report, GitHub read). Kod yazma/PR/merge kesinlikle yasak.")
+                appendLine("Rapor Formatı: Türkçe, makale tadında ve bölümlü yaz — \"## Özet\", \"## Öne Çıkan Gelişmeler ve Neden Önemli?\", \"## Projemize Etkisi\", \"## Önerilen Aksiyonlar\".")
+                appendLine("Her bölümde anlaşılır cümleler kur; önemli iddiaları kaynak URL + tarih + güven derecesiyle destekle. Ham URL listesi yığma; kaynakları research_save_report alanına ayrı gir.")
             }
             if (safe.roleInstruction.isNotBlank()) {
                 appendLine("Rol Talimatı: ${safe.roleInstruction}")

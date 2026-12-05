@@ -11,13 +11,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -30,9 +34,11 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +66,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.suarez.coder.bots.BoardTask
 import com.suarez.coder.bots.BotPlaybookStore
 import com.suarez.coder.bots.BotProfile
@@ -84,6 +92,17 @@ import com.suarez.coder.ui.theme.TesseraTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Ham `[sched:…]` öneklerini ve `**markdown**` vurgularını temizleyip okunabilir başlık üretir. */
+internal fun cleanBotText(raw: String): String {
+    var t = raw.trim()
+    t = t.replace(Regex("\\[sched:[^\\]]*\\]", RegexOption.IGNORE_CASE), " ")
+    t = t.replace(Regex("^\\[[^\\]]{1,48}\\]\\s*"), "")
+    t = t.replace("**", "")
+    t = t.replace(Regex("^#{1,6}\\s*"), "")
+    t = t.replace(Regex("\\s+"), " ").trim()
+    return t.ifBlank { raw.replace("**", "").trim() }
+}
 
 @Composable
 fun ProactiveBriefingCard(
@@ -151,7 +170,7 @@ fun ProactiveBriefingCard(
             )
             briefing.highlights.take(3).forEach { line ->
                 Text(
-                    "• $line",
+                    "• ${cleanBotText(line)}",
                     style = Mono.micro,
                     color = Color.White.copy(alpha = 0.80f),
                     maxLines = 2,
@@ -220,40 +239,61 @@ fun EvolutionProposalCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
-                proposal.judgeRecommendation?.let { judge ->
-                    val isApprove = judge.verdict == "ONAYLA"
-                    val judgeBg = if (isApprove) {
-                        TesseraSpatialPalette.SuccessEmerald.copy(alpha = if (darkSapphireSurface) 0.25f else 0.14f)
-                    } else {
-                        Color(0xFFFB7185).copy(alpha = if (darkSapphireSurface) 0.25f else 0.14f)
-                    }
-                    val judgeFg = if (isApprove) {
-                        if (darkSapphireSurface) Color(0xFF6EE7B7) else TesseraSpatialPalette.SuccessEmerald
-                    } else {
-                        Color(0xFFFB7185)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = judgeBg,
-                        border = BorderStroke(0.6.dp, judgeFg.copy(alpha = 0.55f)),
-                    ) {
-                        Text(
-                            judge.formattedHeader(),
-                            style = Mono.micro,
-                            fontWeight = FontWeight.SemiBold,
-                            color = judgeFg,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
             }
 
             Text(
-                proposal.summaryLine,
-                style = Mono.small,
+                cleanBotText(proposal.summaryLine),
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = ink,
             )
+
+            // Katman 2 Hakem değerlendirmesi: her aday kartında belirgin tam genişlik rozet.
+            proposal.judgeRecommendation?.let { judge ->
+                val isApprove = judge.verdict == "ONAYLA"
+                val judgeBg = if (isApprove) {
+                    TesseraSpatialPalette.SuccessEmerald.copy(alpha = if (darkSapphireSurface) 0.25f else 0.12f)
+                } else {
+                    Color(0xFFFB7185).copy(alpha = if (darkSapphireSurface) 0.25f else 0.12f)
+                }
+                val judgeFg = if (isApprove) {
+                    if (darkSapphireSurface) Color(0xFF6EE7B7) else TesseraSpatialPalette.SuccessEmerald
+                } else {
+                    if (darkSapphireSurface) Color(0xFFFDA4AF) else Color(0xFFBE123C)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = judgeBg,
+                    border = BorderStroke(0.8.dp, judgeFg.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            if (isApprove) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = judgeFg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Katman 2 Hakem Değerlendirmesi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (darkSapphireSurface) Color.White.copy(alpha = 0.74f) else dim,
+                            )
+                            Text(
+                                judge.formattedHeader(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = judgeFg,
+                            )
+                        }
+                    }
+                }
+            }
 
             if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
                 Text(
@@ -274,9 +314,9 @@ fun EvolutionProposalCard(
             proposal.judgeRecommendation?.let { judge ->
                 Text(
                     "Gerekçe: ${judge.reasonTr}",
-                    style = Mono.micro,
+                    style = MaterialTheme.typography.bodySmall,
                     color = if (darkSapphireSurface) Color.White.copy(alpha = 0.88f) else ink.copy(alpha = 0.86f),
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -656,12 +696,17 @@ fun TransparentTasksAndDotsSection(
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(job.title, style = Mono.small, fontWeight = FontWeight.SemiBold, color = ink)
-                                    Text(
-                                        String.format(java.util.Locale.US, "Saat %02d:%02d · Her %dsa · %s", job.hourOfDay, job.minute, job.intervalHours, job.targetBotId),
-                                        style = Mono.micro,
-                                        color = dim,
-                                    )
+                                    Text(cleanBotText(job.title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(4.dp))
+                                    Surface(shape = RoundedCornerShape(50), color = SapphirePalette.SapphireAccent.copy(alpha = 0.12f)) {
+                                        Text(
+                                            String.format(java.util.Locale.US, "Saat %02d:%02d · Her %dsa", job.hourOfDay, job.minute, job.intervalHours),
+                                            style = Mono.micro,
+                                            color = SapphirePalette.SapphireAccent,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
                                 TesseraFacetSwitch(
                                     checked = job.enabled,
@@ -676,7 +721,7 @@ fun TransparentTasksAndDotsSection(
                                     contentDescription = job.title,
                                 )
                             }
-                            Text(job.prompt, style = Mono.tiny, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(cleanBotText(job.prompt), style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (job.lastSummary.isNotBlank()) {
                                 Text("Son çalışma: ${job.lastSummary}", style = Mono.micro, color = SapphirePalette.SapphireAccent, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
@@ -748,7 +793,30 @@ fun TransparentTasksAndDotsSection(
                 } else {
                     boardTasks.sortedByDescending { it.updatedAt }.forEach { task ->
                         val ownerName = bots.firstOrNull { it.id == task.ownerBotId }?.handle ?: task.ownerBotId ?: "atanmadı"
-                        Text("[${task.status.name}] $ownerName · ${task.title}", style = Mono.micro, color = ink)
+                        val statusLabel = when (task.status) {
+                            com.suarez.coder.bots.BoardTaskStatus.OPEN -> "Açık"
+                            com.suarez.coder.bots.BoardTaskStatus.CLAIMED -> "Alındı"
+                            com.suarez.coder.bots.BoardTaskStatus.IN_PROGRESS -> "Çalışıyor"
+                            com.suarez.coder.bots.BoardTaskStatus.DONE -> "Bitti"
+                            com.suarez.coder.bots.BoardTaskStatus.BLOCKED -> "Blokeli"
+                        }
+                        val statusColor = when (task.status) {
+                            com.suarez.coder.bots.BoardTaskStatus.DONE -> TesseraSpatialPalette.SuccessEmerald
+                            com.suarez.coder.bots.BoardTaskStatus.BLOCKED -> Color(0xFFFB7185)
+                            com.suarez.coder.bots.BoardTaskStatus.IN_PROGRESS, com.suarez.coder.bots.BoardTaskStatus.CLAIMED -> SapphirePalette.SapphireAccent
+                            else -> dim
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(shape = RoundedCornerShape(50), color = statusColor.copy(alpha = 0.14f)) {
+                                Text(statusLabel, style = Mono.micro, color = statusColor, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                            }
+                            Text(
+                                "$ownerName · ${cleanBotText(task.title)}",
+                                style = MaterialTheme.typography.bodySmall, color = ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -854,12 +922,12 @@ fun TransparentResearchReportsSection(
     onRefresh: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
     var syncStatus by remember { mutableStateOf("") }
     var indexCount by remember { mutableStateOf(0) }
+    var readingReport by remember { mutableStateOf<ResearchReport?>(null) }
 
     LaunchedEffect(Unit) {
         indexCount = withContext(Dispatchers.IO) { skillLoader.index().size }
@@ -921,16 +989,21 @@ fun TransparentResearchReportsSection(
             }
         } else {
             validReports.forEach { report ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, rule),
-                    modifier = Modifier.fillMaxWidth(),
+                // Temiz 3 satırlık özet kartı: ham markdown / URL listesi yok; tam makale okuyucuda açılır.
+                TesseraSurfaceCard(
+                    modifier = Modifier.clickable { readingReport = report },
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(report.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                                Text(
+                                    cleanBotText(report.title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Text("${report.dateIso} · Güven: ${report.confidence}", style = Mono.micro, color = SapphirePalette.SapphireAccent)
                             }
                             IconButton(
@@ -945,23 +1018,122 @@ fun TransparentResearchReportsSection(
                                 Icon(Icons.Outlined.Delete, contentDescription = "Raporu sil", tint = dim, modifier = Modifier.size(16.dp))
                             }
                         }
-                        Text(report.summary, style = MaterialTheme.typography.bodySmall, color = ink)
-                        if (report.findingsMarkdown.isNotBlank() && report.findingsMarkdown != report.summary) {
-                            Text(report.findingsMarkdown, style = Mono.micro, color = dim, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            cleanBotText(report.summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ink,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (report.sourceUrls.isNotEmpty()) {
+                                Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
+                                    Text(
+                                        "${report.sourceUrls.size} kaynak",
+                                        style = Mono.micro,
+                                        color = TesseraSpatialPalette.SuccessEmerald,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            FilledTonalButton(
+                                onClick = { readingReport = report },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Raporu Oku", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                        if (report.sourceUrls.isNotEmpty()) {
-                            HorizontalDivider(color = rule)
-                            Text("Doğrulanmış Kaynaklar:", style = Mono.micro, fontWeight = FontWeight.SemiBold, color = ink)
-                            report.sourceUrls.forEach { url ->
-                                TextButton(
+                    }
+                }
+            }
+        }
+    }
+    readingReport?.let { report ->
+        ResearchArticleReader(report = report, onDismiss = { readingReport = null })
+    }
+}
+
+/** Tam ekran Markdown render'lı makale okuyucu + altta kompakt tıklanabilir kaynak çipleri. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ResearchArticleReader(report: ResearchReport, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    val ink = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        SystemBarsEffect()
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Kapat") }
+                    Spacer(Modifier.width(4.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            cleanBotText(report.title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("${report.dateIso} · Güven: ${report.confidence}", style = Mono.tiny, color = SapphirePalette.SapphireAccent)
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    MarkdownText(report.findingsMarkdown.ifBlank { report.summary })
+                    if (report.sourceUrls.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            "Kaynaklar (${report.sourceUrls.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ink,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            report.sourceUrls.forEachIndexed { i, url ->
+                                val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()
+                                    ?.removePrefix("www.")?.ifBlank { null } ?: "kaynak"
+                                Surface(
                                     onClick = { runCatching { uriHandler.openUri(url) } },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    shape = RoundedCornerShape(50),
+                                    color = SapphirePalette.SapphireAccent.copy(alpha = 0.10f),
+                                    border = BorderStroke(0.7.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.35f)),
                                 ) {
-                                    Text(url, style = Mono.micro, color = SapphirePalette.SapphireAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.OpenInNew,
+                                            contentDescription = null,
+                                            tint = SapphirePalette.SapphireAccent,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text("${i + 1} · $host", style = Mono.tiny, color = SapphirePalette.SapphireAccent, maxLines = 1)
+                                    }
                                 }
                             }
                         }
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }

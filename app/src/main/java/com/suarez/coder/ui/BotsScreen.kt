@@ -161,8 +161,7 @@ fun BotsScreen(
     var bindingBot by remember { mutableStateOf<BotProfile?>(null) }
     var reassignMission by remember { mutableStateOf<BotMission?>(null) }
     var manualRefresh by remember { mutableStateOf(0) }
-    var primarySegment by remember { mutableStateOf("BOTS") }
-    var activeTab by remember { mutableStateOf("ODA") }
+    var activeTab by remember { mutableStateOf("BOTS") }
 
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -299,22 +298,25 @@ fun BotsScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Tek katmanlı sekme çubuğu: her sekme yalnızca kendi içeriğini gösterir.
             item(key = "bots-primary-segmented") {
                 TesseraSegmentedControl(
                     options = listOf(
-                        "BOTS" to "Paralel Botlar",
-                        "EVO" to "Evrim Adayları",
+                        "BOTS" to "Botlar",
+                        "GOREVLER" to "Görevler",
+                        "RAPORLAR" to "Raporlar",
+                        "EVO" to "Evrim",
                     ),
-                    selectedKey = primarySegment,
-                    onSelect = { primarySegment = it },
+                    selectedKey = activeTab,
+                    onSelect = { activeTab = it },
                     accentColor = TesseraSpatialPalette.BotsFg,
                 )
             }
 
-            if (primarySegment == "EVO") {
+            if (activeTab == "EVO") {
                 item(key = "evo-briefing") {
                     ProactiveBriefingCard(
                         briefing = briefingCard,
@@ -333,7 +335,7 @@ fun BotsScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Ciddi Evrim Adayları (${vm.evoActiveProposals.size})",
+                                "Evrim Adayları (${vm.evoActiveProposals.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ink,
@@ -432,41 +434,7 @@ fun BotsScreen(
                         AutoRejectedProposalsSection(items = vm.evoAutoRejectedProposals)
                     }
                 }
-            } else {
-            // Secondary Data Tabs
-            item(key = "data-tabs") {
-                val tabs = listOf(
-                    "ODA" to "Oda & Botlar",
-                    "GOREVLER" to "Görevler (${boardTasks.size + dotJobs.size})",
-                    "PLAYBOOK" to "Playbook'lar",
-                    "RAPORLAR" to "Raporlar (${researchReports.size})",
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    tabs.forEach { (key, label) ->
-                        val selected = activeTab == key
-                        Surface(
-                            onClick = { activeTab = key },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) TesseraTone.BOTS.containerColor(isDark) else (if (isDark) SapphirePalette.Panel else TesseraSpatialPalette.CardSurface),
-                            border = BorderStroke(0.5.dp, if (selected) TesseraSpatialPalette.BotsFg.copy(alpha = 0.35f) else coder.border),
-                            modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                                color = if (selected) TesseraSpatialPalette.BotsFg else dim,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (activeTab == "GOREVLER") {
+            } else if (activeTab == "GOREVLER") {
                 item(key = "tab-tasks") {
                     TransparentTasksAndDotsSection(
                         boardTasks = boardTasks,
@@ -477,7 +445,6 @@ fun BotsScreen(
                         onRefresh = { refreshAll() },
                     )
                 }
-            } else if (activeTab == "PLAYBOOK") {
                 item(key = "tab-playbooks") {
                     TransparentPlaybooksSection(
                         bots = bots,
@@ -795,8 +762,7 @@ fun BotsScreen(
                     )
                 }
             }
-            }
-            } // primarySegment == "BOTS"
+            } // activeTab == "BOTS"
         }
     }
     } // Background Spatial Box
@@ -896,6 +862,7 @@ fun BotsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotProfileCard(
     bot: BotProfile,
@@ -926,12 +893,35 @@ private fun BotProfileCard(
                     icon = Icons.Outlined.SmartToy,
                     tone = TesseraTone.BOTS,
                 )
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(bot.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-                        Text(bot.handle, style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        bot.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // Handle ve salt-okunur rozeti whole-pill olarak sarar; kelime ortasından kırılmaz.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f)) {
+                            Text(
+                                bot.handle, style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue,
+                                maxLines = 1, softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
                         if (bot.readOnly) {
-                            Text("Salt-Okunur", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
+                            Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
+                                Text(
+                                    "Salt-Okunur", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald,
+                                    maxLines = 1, softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                     Text(
@@ -946,6 +936,8 @@ private fun BotProfileCard(
                         ),
                         style = Mono.tiny,
                         color = dim,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 TesseraFacetSwitch(
@@ -1357,7 +1349,7 @@ private fun ParallelSlotsTelemetryStrip(
                         shape = SapphireShapes.ChipShape,
                         color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier
-                            .width(114.dp)
+                            .width(132.dp)
                             .let {
                                 if (slotAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
                                     it.conicAura(state = slotAura, cornerRadius = SapphireShapes.SmallCorner, borderWidth = 1.dp)
@@ -1374,17 +1366,26 @@ private fun ParallelSlotsTelemetryStrip(
                                             .clip(CircleShape)
                                             .background(if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA),
                                     )
-                                    Text("Slot ${slot + 1}", style = SapphireType.numericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+                                    Text(
+                                        "Slot ${slot + 1}",
+                                        style = SapphireType.numericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
                                     color = slotAura.colorA.copy(alpha = 0.16f),
                                 ) {
-                                    Text(roleBadge, style = Mono.micro, color = if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                    Text(
+                                        roleBadge, style = Mono.micro,
+                                        color = if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
                                 }
                             }
                             Text(
-                                m?.userIdea ?: "Hazır",
+                                cleanBotText(m?.userIdea ?: "Hazır"),
                                 style = Mono.micro,
                                 color = if (m == null) coder.muted else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -1587,6 +1588,7 @@ private fun BotGroupRoomCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LiveMissionCard(
     mission: BotMission,
@@ -1647,7 +1649,7 @@ private fun LiveMissionCard(
                     color = ink,
                 )
             }
-            Text(mission.userIdea, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(cleanBotText(mission.userIdea), style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             mission.decisionLog.lastOrNull()?.let { last ->
                 Text(
                     "Son karar [${last.type.name}]: ${last.summary}",
@@ -1718,11 +1720,11 @@ private fun LiveMissionCard(
                     }
                 }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            // Aksiyonlar taşmak yerine alt satıra sarar; "Sohbeti Aç" asla kesilmez.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (isPausedForUser) {
                     ActionChipButton(Icons.Outlined.PlayArrow, "Devam", onClick = onResume)
@@ -1761,7 +1763,7 @@ private fun CompletedMissionCard(
                 Text(bot?.name ?: mission.botId, style = Mono.tiny, fontWeight = FontWeight.SemiBold, color = ink, modifier = Modifier.weight(1f))
                 Text(String.format(Locale.US, "$%.2f", report?.spentUsd ?: mission.spentUsd), style = Mono.tiny, color = dim)
             }
-            Text(report?.summary ?: mission.userIdea, style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(cleanBotText(report?.summary ?: mission.userIdea), style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
             report?.prUrl?.let { pr ->
                 Text("PR: $pr", style = Mono.micro, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

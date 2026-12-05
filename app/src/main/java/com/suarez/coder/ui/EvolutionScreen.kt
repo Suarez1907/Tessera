@@ -159,11 +159,53 @@ fun EvolutionPage(vm: ChatViewModel) {
     }
 }
 
+/** Özet metriklerini üstte 2x2 temiz KPI ızgarasında, kalanları sade satırlarda gösterir. */
+@Composable
+private fun EvoKpiGrid(summary: Map<String, String>) {
+    val entries = summary.entries.toList()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        entries.take(4).chunked(2).forEach { rowEntries ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowEntries.forEach { (k, v) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(0.5.dp, Mono2.line),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(k, style = MaterialTheme.typography.labelMedium, color = Mono2.weak, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                v,
+                                style = Mono.body.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize, fontFeatureSettings = "tnum"),
+                                color = Mono2.strong,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (rowEntries.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        entries.drop(4).forEach { (k, v) ->
+            Row {
+                Text(k, style = MaterialTheme.typography.bodyMedium, color = Mono2.weak, modifier = Modifier.weight(1f))
+                Text(v, style = Mono.small, color = Mono2.strong)
+            }
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryTab(vm: ChatViewModel) {
     val s = vm.settings
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        EvoCard {
+            CardTitle("Özet")
+            EvoKpiGrid(vm.evoSummary())
+        }
         vm.evoPending?.let { PendingPrCard(vm, it) }
         ManagerSection(vm)
 
@@ -274,21 +316,21 @@ private fun SummaryTab(vm: ChatViewModel) {
         }
 
         EvoCard {
-            CardTitle("Evrim v2 (\$0 Deterministik)")
+            CardTitle("Evrim v2 — Ücretsiz Otomatik Kontroller")
             var v2 by remember { mutableStateOf(s.evoV2Enabled) }
             var cg by remember { mutableStateOf(s.compiledGuardsEnabled) }
             var ah by remember { mutableStateOf(s.adaptiveHarnessEnabled) }
-            MonoSwitch("Evrim v2 motoru", "Hata genomu izleme, \$0 derlenmiş pre-commit kurallar ve adaptif model önayar uyarlaması.", v2) {
+            MonoSwitch("Evrim v2 motoru", "Tekrarlanan hataları izler; ücretsiz commit öncesi kontroller ve akıllı model ayarı üretir.", v2) {
                 v2 = it; s.evoV2Enabled = it
             }
-            MonoSwitch("Derlenmiş pre-commit kurallar (\$0)", "Dersleri ve tekrarlayan CI/diff hatalarını commit öncesi deterministik kontrole çevirir.", cg, v2) {
+            MonoSwitch("Commit öncesi otomatik kontroller (ücretsiz)", "Öğrenilen dersleri ve tekrarlayan CI/diff hatalarını commit öncesi otomatik kontrole çevirir.", cg, v2) {
                 cg = it; s.compiledGuardsEnabled = it
             }
-            MonoSwitch("Adaptif model koşum ayarı (\$0)", "Watchdog kesimi ve diff salınımlarına göre model önayarlarını sınırlar içinde iyileştirir.", ah, v2) {
+            MonoSwitch("Akıllı model ayarı (ücretsiz)", "Kesinti ve kararsız diff'lere göre model ayarlarını güvenli sınırlar içinde iyileştirir.", ah, v2) {
                 ah = it; s.adaptiveHarnessEnabled = it
             }
             OutlinedButton(onClick = { vm.evoRunDeterministicNow() }, border = BorderStroke(1.dp, Mono2.line)) {
-                Text("\$0 Sentez & Geri Oynatma Tezgahı", color = Mono2.strong)
+                Text("Ücretsiz Kural Üret & Geçmiş Seanslarda Test Et", color = Mono2.strong)
             }
             vm.evoReplayReport?.let { rep ->
                 Text(
@@ -301,7 +343,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             }
             if (vm.evoGenomes.isNotEmpty()) {
                 HorizontalDivider(color = Mono2.line)
-                Text("Hata Genom Sıcak Noktaları (${vm.evoGenomes.size})", style = Mono.small, color = Mono2.strong)
+                Text("Sık Tekrarlanan Hatalar (${vm.evoGenomes.size})", style = Mono.small, color = Mono2.strong)
                 vm.evoGenomes.take(5).forEach { g ->
                     Text(
                         "• [${g.axis.label}] ${g.family} (${g.occurrences}x, ${Pricing.formatUsd(g.wastedUsd)}) — ${g.signature.take(80)}",
@@ -312,7 +354,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             }
             if (vm.evoCompiledGuards.isNotEmpty()) {
                 HorizontalDivider(color = Mono2.line)
-                Text("Derlenmiş Kurallar (${vm.evoCompiledGuards.size})", style = Mono.small, color = Mono2.strong)
+                Text("Otomatik Commit Kontrolleri (${vm.evoCompiledGuards.size})", style = Mono.small, color = Mono2.strong)
                 vm.evoCompiledGuards.take(8).forEach { g ->
                     MonoSwitch("${g.id} (${g.hits} yakalama)", g.message, g.enabled, v2 && cg) { on ->
                         vm.evoToggleCompiledGuard(g.id, on)
@@ -322,7 +364,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             val pendingTunes = vm.evoHarnessTunes.filter { !it.applied }
             if (pendingTunes.isNotEmpty()) {
                 HorizontalDivider(color = Mono2.line)
-                Text("Bekleyen Koşum Önerileri (${pendingTunes.size})", style = Mono.small, color = Mono2.strong)
+                Text("Bekleyen Model Ayarı Önerileri (${pendingTunes.size})", style = Mono.small, color = Mono2.strong)
                 pendingTunes.take(5).forEach { tp ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -335,16 +377,6 @@ private fun SummaryTab(vm: ChatViewModel) {
                             Text("Uygula", color = Mono2.strong)
                         }
                     }
-                }
-            }
-        }
-
-        EvoCard {
-            CardTitle("Özet")
-            vm.evoSummary().forEach { (k, v) ->
-                Row {
-                    Text(k, style = MaterialTheme.typography.bodyMedium, color = Mono2.weak, modifier = Modifier.weight(1f))
-                    Text(v, style = Mono.small, color = Mono2.strong)
                 }
             }
         }
