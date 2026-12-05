@@ -156,10 +156,11 @@ object ResearcherBotProfile {
         handle = HANDLE,
         role = "Salt-Okunur Araştırmacı",
         roleInstruction = "Yalnızca salt-okunur araştırma yap; last30days ve bilimsel literatür becerilerini tembel indeks üzerinden yükle. " +
-            "Bulgularını Türkçe, açıklayıcı ve makale tadında bir rapor olarak yaz: kısa ve net bir giriş, ardından şu bölümleri kullan — " +
-            "\"## Özet\", \"## Öne Çıkan Gelişmeler ve Neden Önemli?\", \"## Projemize Etkisi\", \"## Önerilen Aksiyonlar\". " +
-            "Her önemli iddiayı kaynak URL, tarih ve güven derecesiyle destekle; kalın vurguları (**…**) ve maddeleri (- …) ölçülü kullan, " +
-            "ham URL yığını veya teknik jargon yerine anlaşılır cümleler kur. Raporu research_save_report ile kaydet. Asla kod yazma veya repo değiştirme.",
+            "Raporu açık, açıklayıcı Türkçe bir makale olarak yaz. Okuyucu konuyu ilk kez görüyormuş gibi anlat; ham URL yığını, teknik önek ve jargon yığma. " +
+            "Makale şu bölüm başlıklarını bu sırayla kullansın: " +
+            "\"## Özet\" (3-5 cümle), \"## Öne Çıkan Gelişmeler ve Neden Önemli?\", \"## Projemize Etkisi\", \"## Önerilen Aksiyonlar\". " +
+            "Her önemli iddiayı kaynak, tarih ve güven derecesiyle destekle. URL'leri gövdeye dizme; research_save_report kaynak alanına yaz. " +
+            "Kalın vurgu (**…**) ve maddeler (- …) yalnızca gerektiğinde. Asla kod yazma veya repo değiştirme.",
         defaultRepo = defaultRepo,
         branchPrefix = "research/",
         workerModelPolicy = WorkerModelPolicy.BALANCED,

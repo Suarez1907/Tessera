@@ -413,6 +413,7 @@ fun TesseraSegmentedControl(
                         text = label,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = if (options.size >= 4) 12.sp else MaterialTheme.typography.labelMedium.fontSize,
                         ),
                         color = if (selected) {
                             if (isDark) SapphirePalette.TextPrimary else accentColor
@@ -422,7 +423,7 @@ fun TesseraSegmentedControl(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .padding(horizontal = if (options.size >= 4) 2.dp else 10.dp, vertical = 8.dp)
                             .align(Alignment.CenterVertically),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )

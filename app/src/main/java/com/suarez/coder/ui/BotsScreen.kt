@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -105,7 +107,7 @@ import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.components.TesseraScreenHeader
+import com.suarez.coder.ui.components.TesseraLiveStatusPill
 import com.suarez.coder.ui.components.TesseraSegmentedControl
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
@@ -114,6 +116,7 @@ import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.conicAura
+import com.suarez.coder.ui.shader.ShaderTelemetryState
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
@@ -260,39 +263,20 @@ fun BotsScreen(
             .fillMaxSize()
             .statusBarsPadding(),
     ) {
-        TesseraScreenHeader(
-            title = "Botlar",
-            subtitle = "5 Paralel Slot · Otonom Supervisor Kuyruğu",
-            vm = vm,
+        BotsReadableHeader(
             telemetry = telemetryState,
-            leading = {
-                TesseraDuotoneIcon(
-                    icon = Icons.Outlined.SmartToy,
-                    tone = TesseraTone.BOTS,
+            vm = vm,
+            onNewBot = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val fresh = BotProfile(
+                    name = "Yeni Bot",
+                    roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
+                    defaultRepo = vm.settings.defaultRepo,
                 )
+                editingBot = fresh to true
             },
-            trailing = {
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val fresh = BotProfile(
-                            name = "Yeni Bot",
-                            roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
-                            defaultRepo = vm.settings.defaultRepo,
-                        )
-                        editingBot = fresh to true
-                    },
-                    modifier = Modifier.pressScale(hapticOnPress = false),
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Yeni Bot", tint = TesseraSpatialPalette.BotsFg)
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.pressScale(hapticOnPress = false),
-                ) {
-                    Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = dim)
-                }
-            },
+            onOpenSettings = onOpenSettings,
+            settingsTint = dim,
         )
 
         LazyColumn(
@@ -492,28 +476,30 @@ fun BotsScreen(
                     "APPROVAL" to "Onay (${activeMissions.count { it.status == BotMissionStatus.PAUSED_FOR_USER }})",
                     "DONE" to "Tamamlanan (${completedMissions.size})",
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     filterOptions.forEach { (key, label) ->
                         val selected = filterMode == key
-                        val accent = if (selected) SapphirePalette.SapphireAccent else dim
+                        val accent = if (selected) TesseraSpatialPalette.BotsFg else MaterialTheme.colorScheme.onSurface
                         Surface(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 filterMode = key
                             },
                             shape = CircleShape,
-                            color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.16f) else (if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface),
+                            color = if (selected) TesseraTone.BOTS.containerColor(isDark) else (if (isDark) SapphirePalette.Panel else Color.White.copy(alpha = 0.86f)),
+                            border = BorderStroke(0.6.dp, if (selected) TesseraSpatialPalette.BotsFg.copy(alpha = 0.35f) else coder.border),
                             modifier = Modifier.pressScale(hapticOnPress = false),
                         ) {
                             Text(
                                 label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                                 color = accent,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             )
                         }
                     }
@@ -907,21 +893,9 @@ private fun BotProfileCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f)) {
-                            Text(
-                                bot.handle, style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue,
-                                maxLines = 1, softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
+                        WholeWordPill(bot.handle, TesseraSpatialPalette.PrimaryBlue)
                         if (bot.readOnly) {
-                            Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
-                                Text(
-                                    "Salt-Okunur", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald,
-                                    maxLines = 1, softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
-                            }
+                            WholeWordPill("Salt-Okunur", TesseraSpatialPalette.SuccessEmerald)
                         }
                     }
                     Text(
@@ -1008,9 +982,10 @@ private fun BotProfileCard(
             if (bot.roleInstruction.isNotBlank()) {
                 Text(bot.roleInstruction, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedButton(
                     onClick = onLockApi,
@@ -1295,6 +1270,96 @@ private fun BotEndpointBindingSheet(
 }
 
 @Composable
+private fun WholeWordPill(text: String, accent: Color) {
+    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.14f)) {
+        Text(
+            text,
+            style = Mono.micro,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun MissionStatusPill(status: BotMissionStatus) {
+    val (label, accent) = when (status) {
+        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> status.label to TesseraSpatialPalette.SuccessEmerald
+        BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> status.label to TesseraSpatialPalette.WarningAmber
+        BotMissionStatus.FAILED -> status.label to TesseraSpatialPalette.AlertCoral
+        BotMissionStatus.COMPLETED -> status.label to TesseraSpatialPalette.PrimaryBlue
+        BotMissionStatus.CANCELLED -> status.label to MaterialTheme.colorScheme.onSurfaceVariant
+        BotMissionStatus.QUEUED -> status.label to TesseraSpatialPalette.AccentAzure
+    }
+    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.16f)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun BotsReadableHeader(
+    vm: ChatViewModel,
+    telemetry: ShaderTelemetryState,
+    onNewBot: () -> Unit,
+    onOpenSettings: () -> Unit,
+    settingsTint: Color,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TesseraDuotoneIcon(icon = Icons.Outlined.SmartToy, tone = TesseraTone.BOTS)
+            Text(
+                "Botlar",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                modifier = Modifier.widthIn(min = 84.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            TesseraLiveStatusPill(
+                vm = vm,
+                telemetry = telemetry,
+                modifier = Modifier.widthIn(max = 112.dp),
+            )
+            IconButton(onClick = onNewBot, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+                Icon(Icons.Outlined.Add, contentDescription = "Yeni Bot", tint = TesseraSpatialPalette.BotsFg, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+                Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = settingsTint, modifier = Modifier.size(20.dp))
+            }
+        }
+        Text(
+            "5 Paralel Slot · Otonom Supervisor Kuyruğu",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun ParallelSlotsTelemetryStrip(
     activeMissions: List<BotMission>,
     bots: List<BotProfile>,
@@ -1347,48 +1412,60 @@ private fun ParallelSlotsTelemetryStrip(
 
                     Surface(
                         shape = SapphireShapes.ChipShape,
-                        color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        color = if (isDark) SapphirePalette.Interactive else Color.White,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (slotAura == AuraState.IDLE) {
+                                if (isDark) Color.White.copy(alpha = 0.16f) else TesseraSpatialPalette.TextPrimary.copy(alpha = 0.12f)
+                            } else {
+                                slotAura.colorA.copy(alpha = 0.55f)
+                            },
+                        ),
                         modifier = Modifier
-                            .width(132.dp)
+                            .width(148.dp)
                             .let {
                                 if (slotAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
                                     it.conicAura(state = slotAura, cornerRadius = SapphireShapes.SmallCorner, borderWidth = 1.dp)
                                 } else it
                             },
                     ) {
-                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        Modifier
-                                            .size(6.dp)
-                                            .alpha(if (slotAura != AuraState.IDLE) pulseAlpha else 0.45f)
-                                            .clip(CircleShape)
-                                            .background(if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA),
-                                    )
-                                    Text(
-                                        "Slot ${slot + 1}",
-                                        style = SapphireType.numericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = slotAura.colorA.copy(alpha = 0.16f),
-                                ) {
-                                    Text(
-                                        roleBadge, style = Mono.micro,
-                                        color = if (slotAura == AuraState.IDLE) coder.muted else slotAura.colorA,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                    )
-                                }
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .alpha(if (slotAura != AuraState.IDLE) pulseAlpha else 1f)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (slotAura == AuraState.IDLE) {
+                                                if (isDark) Color.White.copy(alpha = 0.72f) else TesseraSpatialPalette.TextPrimary.copy(alpha = 0.55f)
+                                            } else {
+                                                slotAura.colorA
+                                            },
+                                        ),
+                                )
+                                Text(
+                                    "Slot ${slot + 1}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                             Text(
-                                cleanBotText(m?.userIdea ?: "Hazır"),
-                                style = Mono.micro,
-                                color = if (m == null) coder.muted else MaterialTheme.colorScheme.onSurface,
+                                roleBadge,
+                                style = Mono.tiny,
+                                color = if (slotAura == AuraState.IDLE) MaterialTheme.colorScheme.onSurface else slotAura.colorA,
                                 maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                cleanBotText(m?.userIdea ?: "Hazır"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (m == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             LinearProgressIndicator(
@@ -1519,7 +1596,7 @@ private fun BotGroupRoomCard(
                             val rest = mentionDraft.replaceFirst(Regex("^@\\S+\\s*"), "")
                             mentionDraft = "${b.handle} $rest"
                         },
-                        label = { Text(b.handle, style = Mono.micro) },
+                        label = { Text(b.handle, style = Mono.micro, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -1636,19 +1713,25 @@ private fun LiveMissionCard(
             },
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "${bot?.name ?: mission.botId} · ${mission.status.label}",
-                    style = Mono.tiny,
+                    bot?.name ?: mission.botId,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Text(
                     String.format(Locale.US, "$%.2f / $%.2f", mission.spentUsd, maxBudget),
                     style = SapphireType.numericStyle.copy(fontSize = 12.sp),
                     color = ink,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
+            MissionStatusPill(mission.status)
             Text(cleanBotText(mission.userIdea), style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             mission.decisionLog.lastOrNull()?.let { last ->
                 Text(
@@ -1793,16 +1876,16 @@ private fun ActionChipButton(
             accent.copy(alpha = 0.14f)
         },
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .pressScale(hapticOnPress = false),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(5.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = accent)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = accent, maxLines = 1, softWrap = false)
         }
     }
 }
