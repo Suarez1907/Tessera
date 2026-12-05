@@ -357,7 +357,9 @@ class VpsWheelJobRunnerTest {
         val runner = VpsWheelJobRunner(workspacesRoot = tempRoot)
         val registry = VpsJobRegistry()
         val job = registry.create(spec, "job-main-base")
-        val error = runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+        val error = runBlocking {
+            runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+        }
         assertTrue(error?.message?.contains("main dalına iş koşulamaz") != true)
     }
 
