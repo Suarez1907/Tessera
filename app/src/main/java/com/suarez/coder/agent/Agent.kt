@@ -302,6 +302,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     /** The conversation of the current run (hooks called from tools write their notices and costs here). */
     internal var liveHistory: MutableList<ChatMessage>? = null
+
+    /**
+     * Byte-stable prefix for one contract-DAG run: project context + repo map + locked contract.
+     * Editor (`sharedPrefixSnapshot`) and blind-verifier calls reuse it so t2..tN hit t1's KV cache.
+     * Cleared when the run finishes. Never includes a timestamp.
+     */
+    @Volatile var dagSharedPrefixSnapshot: String? = null
     internal var liveUi: AgentUi? = null
     @Volatile var activeWatchdog: ExecutionWatchdog? = null
         internal set

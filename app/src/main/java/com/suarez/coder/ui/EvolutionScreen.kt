@@ -159,6 +159,18 @@ fun EvolutionPage(vm: ChatViewModel) {
     }
 }
 
+/** Teknik özet anahtarlarını kısa, düz Türkçeye çevirir. Değerler olduğu gibi kalır. */
+internal fun friendlyEvolutionKpiLabel(raw: String): String = when (raw) {
+    "İncelenen seans" -> "İncelenen oturum"
+    "Öğrenilen kural" -> "Öğrenilen kural"
+    "Yönlendirme ayarı" -> "Yönlendirme"
+    "Derlenmiş kural (\$0) / Genom" -> "Kural / kalıp"
+    "Açılan / merge edilen PR" -> "Açılan PR"
+    "Toplam evrim maliyeti" -> "Toplam maliyet"
+    "Bugün" -> "Bugünkü harcama"
+    else -> raw
+}
+
 /** Özet metriklerini üstte 2x2 temiz KPI ızgarasında, kalanları sade satırlarda gösterir. */
 @Composable
 private fun EvoKpiGrid(summary: Map<String, String>) {
@@ -168,18 +180,26 @@ private fun EvoKpiGrid(summary: Map<String, String>) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowEntries.forEach { (k, v) ->
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = BorderStroke(0.5.dp, Mono2.line),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        border = BorderStroke(0.6.dp, Mono2.line),
+                        shadowElevation = 1.dp,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(k, style = MaterialTheme.typography.labelMedium, color = Mono2.weak, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                friendlyEvolutionKpiLabel(k),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Mono2.weak,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 v,
-                                style = Mono.body.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize, fontFeatureSettings = "tnum"),
+                                style = Mono.body.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize, fontFeatureSettings = "tnum"),
                                 color = Mono2.strong,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -189,9 +209,9 @@ private fun EvoKpiGrid(summary: Map<String, String>) {
             }
         }
         entries.drop(4).forEach { (k, v) ->
-            Row {
-                Text(k, style = MaterialTheme.typography.bodyMedium, color = Mono2.weak, modifier = Modifier.weight(1f))
-                Text(v, style = Mono.small, color = Mono2.strong)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(friendlyEvolutionKpiLabel(k), style = MaterialTheme.typography.bodyMedium, color = Mono2.weak, modifier = Modifier.weight(1f))
+                Text(v, style = Mono.small, color = Mono2.strong, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -201,10 +221,23 @@ private fun EvoKpiGrid(summary: Map<String, String>) {
 @Composable
 private fun SummaryTab(vm: ChatViewModel) {
     val s = vm.settings
+    val uri = LocalUriHandler.current
+    var inspecting by remember { mutableStateOf<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         EvoCard {
             CardTitle("Özet")
             EvoKpiGrid(vm.evoSummary())
+        }
+        if (vm.evoActiveProposals.isNotEmpty()) {
+            CardTitle("Evrim adayları")
+            vm.evoActiveProposals.forEach { proposal ->
+                EvolutionProposalCard(
+                    proposal = proposal,
+                    onInspectDiff = { inspecting = proposal },
+                    onApprovePr = { vm.approveEvolutionCandidate(proposal.proposalId) },
+                    onReject = { vm.rejectEvolutionCandidate(proposal.proposalId) },
+                )
+            }
         }
         vm.evoPending?.let { PendingPrCard(vm, it) }
         ManagerSection(vm)
@@ -402,6 +435,13 @@ private fun SummaryTab(vm: ChatViewModel) {
             if (vm.evoLog.isEmpty()) Text("Henüz kayıt yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
             vm.evoLog.take(60).forEach { e -> LogRow(vm, e) }
         }
+    }
+    inspecting?.let { proposal ->
+        EvolutionDiffInspectDialog(
+            proposal = proposal,
+            onOpenUrl = { url -> uri.openUri(url) },
+            onDismiss = { inspecting = null },
+        )
     }
 }
 
