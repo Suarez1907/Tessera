@@ -3666,7 +3666,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun activateProfile(id: String) {
         settings.activateProfile(id)
+        // Yeni profil/repo: eski projeden kalan dal/commit referansı taşınamaz.
+        settings.contextRef = ""
         afterProfileChange()
+    }
+
+    /**
+     * Repo + dal seçimi (ProfileSheet): eşleşen profil varsa dalı güncellenir, yoksa yeni profil
+     * oluşturulur; profil etkinleştirilir ve eski projeden kalan `contextRef` mutlaka sıfırlanır.
+     */
+    fun selectRepoAndBranch(repo: String, branch: String) {
+        val cleanRepo = repo.trim()
+        if (cleanRepo.isBlank()) return
+        val cleanBranch = branch.trim()
+        val existing = settings.profiles().firstOrNull { it.repo.equals(cleanRepo, ignoreCase = true) }
+        val profile = existing?.copy(branch = cleanBranch) ?: ProjectProfile(repo = cleanRepo, branch = cleanBranch)
+        settings.upsertProfile(profile)
+        settings.contextRef = ""
+        activateProfile(profile.id)
+        // activateProfile sonrası da garanti: bağlam referansı boş kalmalı.
+        settings.contextRef = ""
+        agent.context.invalidate()
+        agent.invalidateSnapshot()
+        refreshSettings()
     }
 
     fun saveProfile(p: ProjectProfile) {

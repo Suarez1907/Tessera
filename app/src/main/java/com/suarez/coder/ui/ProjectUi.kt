@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +64,7 @@ import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionMeta
+import com.suarez.coder.tools.GitHub
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -222,10 +224,140 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
 fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
     SystemBarsEffect()
     var editing by remember { mutableStateOf<ProjectProfile?>(null) }
+    var tab by remember { mutableStateOf(0) }
+    var filter by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("Suarez1907") }
+    var mine by remember { mutableStateOf<List<RepoPick>?>(null) }
+    var mineLoading by remember { mutableStateOf(false) }
+    var mineError by remember { mutableStateOf<String?>(null) }
+    var mineRetry by remember { mutableStateOf(0) }
+    var found by remember { mutableStateOf<List<RepoPick>?>(null) }
+    var foundLoading by remember { mutableStateOf(false) }
+    var foundError by remember { mutableStateOf<String?>(null) }
+    var searchRun by remember { mutableStateOf(0) }
+    var selected by remember { mutableStateOf<RepoPick?>(null) }
+    var branches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var branch by remember { mutableStateOf("") }
+    var branchLoading by remember { mutableStateOf(false) }
+    var branchError by remember { mutableStateOf<String?>(null) }
+    val token = vm.settings.githubToken
     val activeId = vm.settings.activeProfileId
+
+    LaunchedEffect(token, mineRetry) {
+        mineLoading = true
+        mineError = null
+        try {
+            mine = GitHub { token }.listUserRepos().map { RepoPick(it.fullName, it.description.orEmpty(), it.defaultBranch) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mine = emptyList()
+            mineError = e.message ?: "Repolar yüklenemedi."
+        }
+        mineLoading = false
+    }
+    LaunchedEffect(tab, query, token, searchRun) {
+        if (tab != 1) return@LaunchedEffect
+        val q = query.trim()
+        if (q.isBlank()) {
+            found = emptyList(); foundError = null; foundLoading = false
+            return@LaunchedEffect
+        }
+        foundLoading = true
+        foundError = null
+        delay(350)
+        try {
+            found = GitHub { token }.searchRepositories(q).map { RepoPick(it.fullName, it.description.orEmpty(), it.defaultBranch) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            found = emptyList()
+            foundError = e.message ?: "Arama başarısız."
+        }
+        foundLoading = false
+    }
+    val sel = selected
+    LaunchedEffect(sel?.fullName, token) {
+        if (sel == null) {
+            branches = emptyList(); branch = ""; branchError = null; branchLoading = false
+            return@LaunchedEffect
+        }
+        val preferred = vm.profiles.firstOrNull { it.repo == sel.fullName }?.branch?.ifBlank { null }
+            ?: sel.defaultBranch.ifBlank { "main" }
+        branch = preferred
+        branchLoading = true
+        branchError = null
+        try {
+            val list = GitHub { token }.listBranches(sel.fullName)
+            branches = (listOf(preferred) + list).distinct()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            branches = listOf(preferred)
+            branchError = e.message ?: "Dallar yüklenemedi."
+        }
+        branchLoading = false
+    }
+
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Projeler", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PickerTab("Repolarım", tab == 0, Modifier.weight(1f)) { tab = 0 }
+            PickerTab("GitHub'da Ara", tab == 1, Modifier.weight(1f)) { tab = 1 }
+        }
+        OutlinedTextField(
+            if (tab == 0) filter else query,
+            { if (tab == 0) filter = it else query = it },
+            placeholder = { Text(if (tab == 0) "Repolarımda filtrele" else "GitHub'da ara: Suarez1907") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp)) },
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = coder.border,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val loading = if (tab == 0) mineLoading else foundLoading
+        val error = if (tab == 0) mineError else foundError
+        val source = (if (tab == 0) mine else found) ?: emptyList()
+        val f = filter.trim()
+        val list = if (tab == 0 && f.isNotBlank())
+            source.filter { it.fullName.contains(f, true) || it.description.contains(f, true) }
+        else source
+        if (error != null) {
+            RepoHint(error, false)
+            OutlinedButton(onClick = { if (tab == 0) mineRetry++ else searchRun++ }, modifier = Modifier.fillMaxWidth()) {
+                Text("Tekrar dene")
+            }
+        } else if (loading && list.isEmpty()) {
+            RepoHint("Yükleniyor…", true)
+        } else if (list.isEmpty()) {
+            RepoHint(if (tab == 1 && query.isBlank()) "Aramak için bir kullanıcı ya da repo adı yaz." else "Repo bulunamadı.", false)
+        } else {
+            list.take(40).forEach { r -> RepoRow(r, r.fullName == sel?.fullName) { selected = r } }
+        }
+        if (sel != null) {
+            Text("Dal · ${sel.fullName}", style = Mono.small, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (branchLoading) RepoHint("Dallar yükleniyor…", true)
+            branchError?.let { Text(it, style = Mono.tiny, color = coder.warn) }
+            branches.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { b -> BranchChip(b, b == branch, Modifier.weight(1f)) { branch = b } }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            Button(
+                onClick = { vm.selectRepoAndBranch(sel.fullName, branch.ifBlank { sel.defaultBranch }); onDone() },
+                enabled = branch.isNotBlank() || sel.defaultBranch.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Seç ve Etkinleştir", fontWeight = FontWeight.SemiBold) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Kayıtlı Profiller", style = MaterialTheme.typography.titleSmall, color = coder.muted)
         vm.profiles.forEach { p ->
             val active = p.id == activeId
             Surface(
@@ -259,7 +391,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
         OutlinedButton(onClick = { editing = ProjectProfile() }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Rounded.Add, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Yeni profil")
+            Text("Manuel yeni profil")
         }
     }
     editing?.let { p ->
@@ -267,6 +399,80 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
             onSave = { vm.saveProfile(it); editing = null },
             onDelete = { vm.deleteProfile(p.id); editing = null },
             onDismiss = { editing = null })
+    }
+}
+
+private data class RepoPick(val fullName: String, val description: String, val defaultBranch: String)
+
+@Composable
+private fun PickerTab(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (active) coder.architect.copy(alpha = 0.6f) else coder.border),
+        modifier = modifier,
+    ) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label, style = Mono.small,
+                color = if (active) coder.architect else coder.muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepoHint(text: String, busy: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (busy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = coder.architect)
+        Text(text, style = Mono.small, color = coder.muted)
+    }
+}
+
+@Composable
+private fun RepoRow(r: RepoPick, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (selected) coder.architect.copy(alpha = 0.6f) else coder.border),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Folder, contentDescription = null, tint = if (selected) coder.architect else coder.muted, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(r.fullName, style = Mono.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    r.description.ifBlank { r.defaultBranch.ifBlank { "GitHub" } },
+                    style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BranchChip(name: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (active) coder.architect.copy(alpha = 0.6f) else coder.border),
+        modifier = modifier,
+    ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+            Text(
+                name, style = Mono.tiny,
+                color = if (active) coder.architect else coder.muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
