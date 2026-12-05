@@ -325,22 +325,7 @@ class OngoingDotWorker(
                     lastSummary = summary,
                 ),
             )
-            if (job.targetBotId == ResearcherBotProfile.BOT_ID) {
-                val rep = ResearchReport(
-                    title = "${job.title} Raporu",
-                    query = job.prompt,
-                    summary = summary,
-                    findingsMarkdown = "Zamanlı görev çalıştırıldı ($vpsNote). Görev ID: ${result.mission?.missionId ?: "-"}",
-                    sourceUrls = listOf(ResearchSkillLoader.REPO_LAST30DAYS, ResearchSkillLoader.REPO_SCIENTIFIC),
-                    confidence = if (vpsAwake) "YÜKSEK" else "ORTA",
-                )
-                reportStore.save(rep)
-                val bridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
-                    queueFile = com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(File(ctx.filesDir, "evolution")),
-                    semanticHub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(ctx),
-                )
-                runCatching { bridge.enqueueFromReport(rep) }
-            }
+            // Gerçek araştırma raporu yalnızca ResearcherBot görevi tamamladığında kaydedilir; boş tetikleyici/kuyruk mesajları rapor olarak yazılmaz.
         }
 
         // Gece zamanlı görevinde bileşik öz-gelişim döngüsünü izole evo/* dalında ücretsiz/ucuz havuzla koştur

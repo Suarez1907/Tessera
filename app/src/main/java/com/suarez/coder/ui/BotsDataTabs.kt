@@ -899,7 +899,13 @@ fun TransparentResearchReportsSection(
             }
         }
 
-        if (reports.isEmpty()) {
+        val validReports = remember(reports) {
+            reports.filterNot { r ->
+                r.findingsMarkdown.startsWith("Zamanlı görev çalıştırıldı") ||
+                    r.summary.contains("Aynı olay zaten kuyrukta")
+            }
+        }
+        if (validReports.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -914,7 +920,7 @@ fun TransparentResearchReportsSection(
                 )
             }
         } else {
-            reports.forEach { report ->
+            validReports.forEach { report ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
