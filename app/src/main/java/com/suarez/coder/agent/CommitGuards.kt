@@ -305,11 +305,13 @@ internal class CommitGuards(private val agent: Agent) {
         val prevPlanOrAudit = agent.wheelPlanOrAuditTurn
         agent.wheelController.enterInnerStrategyRing(com.suarez.coder.wheel.WheelNode.VERIFIER)
         agent.wheelPlanOrAuditTurn = true
-        val snap = agent.wheelBus.consumeBroadcastSnapshot("cross-verifier")
+        val dagPrefix = agent.dagSharedPrefixSnapshot?.takeIf { it.isNotBlank() }
+        val snap = if (dagPrefix == null) agent.wheelBus.consumeBroadcastSnapshot("cross-verifier") else null
+        val stablePrefix = dagPrefix ?: snap?.renderedSharedPrefix
         val reply = try {
             agent.callModel(history, listOf(ChatMessage.User(prompt)), reviewer, "reviewer",
                 "Yalnızca diff ve HandoffPacket inceleyen bağımsız denetçisin.", emptyList(), Agent.NoUi,
-                useCache = snap != null, maxOut = 2_048, thinking = "auto", stable = snap?.renderedSharedPrefix)
+                useCache = stablePrefix != null, maxOut = 2_048, thinking = "auto", stable = stablePrefix)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

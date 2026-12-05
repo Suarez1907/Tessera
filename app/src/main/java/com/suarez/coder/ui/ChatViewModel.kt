@@ -192,7 +192,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 toolSpecs = emptyList(),
                 ui = silentUi,
                 useCache = false,
-                maxOut = 400,
+                maxOut = 1_500,
                 thinking = "low",
             )
             reply.text
@@ -992,6 +992,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Uses the configured ref when it is a real branch name. A blank ref asks GitHub for
+     * `default_branch` instead of assuming `main` (repos whose default is `develop` or `trunk`).
+     */
+    private suspend fun resolveVpsBaseBranch(a: Agent, repo: String): String {
+        VpsBaseBranchResolver.configured(settings.contextRef, settings.defaultBranch)?.let { return it }
+        if (repo.isBlank() || settings.githubToken.isBlank()) return "main"
+        val remote = runCatching { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+        return VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, remote)
+    }
+
     private suspend fun runVpsPersistentOrFallback(
         sid: String,
         a: Agent,
@@ -1023,7 +1034,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
-        val baseBranch = listOf(settings.contextRef, settings.defaultBranch).map { it.trim() }.firstOrNull { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) } ?: "main"
+        val baseBranch = resolveVpsBaseBranch(a, repo)
         val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
             ?.text.orEmpty()
         a.wheelController.selectGear(
@@ -1109,7 +1120,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
-        val baseBranch = listOf(settings.contextRef, settings.defaultBranch).map { it.trim() }.firstOrNull { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) } ?: "main"
+        val baseBranch = resolveVpsBaseBranch(a, repo)
         val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
         val promptText = lastUser?.text.orEmpty()
         val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
@@ -1755,7 +1766,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val recent = messages.takeLast(6).joinToString("\n") { m -> when (m) { is ChatMessage.User -> "User: " + m.text.take(300); is ChatMessage.Assistant -> "Assistant: " + m.text.take(300); else -> "" } }.trim()
             val r = runCatching {
                 a.callModel(tmp, listOf(ChatMessage.User(text.take(4_000) + (if (recent.isNotBlank()) "\n\nRecent chat:\n$recent" else ""))),
-                    a.routerRef() ?: a.editorRef(), "agent", system, emptyList(), ui, useCache = false, maxOut = 700, thinking = "low")
+                    a.routerRef() ?: a.editorRef(), "agent", system, emptyList(), ui, useCache = false, maxOut = 2_048, thinking = "low")
             }
             enhancing = false
             r.onSuccess { reply ->
@@ -1874,7 +1885,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     "{\"items\":[{\"title\":\"...\"}],\"files\":[\"yol\"],\"costLow\":0.02,\"costHigh\":0.08,\"risk\":\"Düşük\"}. " +
                     "risk yalnızca Düşük, Orta veya Yüksek. Model kimliğini değiştirme."
                 agent.callModel(tmp, listOf(ChatMessage.User(body.take(4_000))), agent.architectRef(), "architect", system,
-                    emptyList(), ui, useCache = false, maxOut = 700, thinking = "low").text
+                    emptyList(), ui, useCache = false, maxOut = 2_048, thinking = "low").text
             }.getOrNull() ?: return@launch
             val parsed = com.suarez.coder.session.SpecApprovalGate.parse(json, locked) ?: return@launch
             if (pendingSpec != null && settings.architectModel == locked) {
@@ -3483,7 +3494,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         toolSpecs = emptyList(),
                         ui = silentUi,
                         useCache = false,
-                        maxOut = 320,
+                        maxOut = 1_500,
                         thinking = "low",
                     )
                     r.text.ifBlank { "Kilitli Mimar yanıt döndürmedi." }
@@ -4095,19 +4106,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return com.suarez.coder.llm.NvidiaNimProvider.fetchModels(settings, forceRefresh = true)
         }
         if (provider == Provider.AWS_BEDROCK) {
+            val baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }
             val mantleClient = OpenAiCompatClient(
                 name = "AWS Bedrock",
-                baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL },
+                baseUrl = baseUrl,
                 apiKey = com.suarez.coder.llm.CredentialPoolManager.pickKey(Provider.AWS_BEDROCK, settings.awsBedrockKey),
                 model = settings.awsBedrockModel,
                 provider = Provider.AWS_BEDROCK,
                 keyPoolRaw = settings.awsBedrockKey,
             )
-            val live = runCatching { mantleClient.listModels() }.getOrElse {
+            val mantle = runCatching { mantleClient.listModels() }.getOrElse {
                 runCatching { agent.client(agent.singleRef(Provider.AWS_BEDROCK)).listModels() }.getOrDefault(emptyList())
             }
-            return (live + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
-                .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val region = com.suarez.coder.llm.BedrockModelCatalog.resolveRegion(settings.awsBedrockBaseUrl)
+            val discovered = runCatching {
+                com.suarez.coder.llm.BedrockModelCatalog.fetch(
+                    region = region,
+                    apiKey = settings.awsBedrockKey,
+                )
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                com.suarez.coder.llm.BedrockModelCatalog.Discovery(emptyList(), emptyList())
+            }
+            return com.suarez.coder.llm.BedrockModelCatalog.merge(
+                mantle,
+                discovered.foundationModelIds,
+                discovered.inferenceProfileIds,
+                com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS,
+            )
         }
         val client = agent.client(agent.singleRef(provider))
         if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()

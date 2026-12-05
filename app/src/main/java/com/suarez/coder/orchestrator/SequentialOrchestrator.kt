@@ -38,13 +38,19 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
         suspend fun settle(): Boolean {
             val (id, d) = pending ?: return true
             pending = null
-            val (failed, report) = d.await()
+            var (failed, report) = d.await()
             history += ChatMessage.Notice(if (failed) "❌ $id: CI başarısız" else "🟢 $id: CI", report, isError = failed)
             ui.update()
             if (!failed) return true
+            val taskFiles = plan.task(id)?.let { planFiles(it) }.orEmpty()
+            val (still, after) = runCiRepairRounds(history, ui, plan, report, taskFiles)
+            failed = still
+            report = after
+            if (!failed) return true
+            val actionable = extractActionableCiError(report)
             val sig = AutoHealer.signature(report).takeIf { it.isNotBlank() }?.let { "[$it]\n" } ?: ""
-            plan.task(id)?.let { pt -> plan = save(plan.withTask(pt.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig" + report.takeLast(1_500))), ui) }
-            plan = save(plan.copy(state = PlanState.PAUSED, note = "$id başarısız oldu (CI); Devam Et aynı alt görevi hatasıyla birlikte yeniden dener."), ui)
+            plan.task(id)?.let { pt -> plan = save(plan.withTask(pt.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig$actionable")), ui) }
+            plan = save(plan.copy(state = PlanState.PAUSED, note = "$id CI $MAX_CI_REPAIR_ROUNDS onarım turundan sonra başarısız.\n${actionable.take(2_500)}"), ui)
             return false
         }
         for (id in Scheduler.sequentialOrder(plan.tasks).map { it.id }) {
@@ -60,7 +66,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
             ui.update()
             val from = history.size
             val taskT0 = System.currentTimeMillis()
-            val baseHandoffs = plan.tasks.mapNotNull { it.handoff } + listOfNotNull(t.error?.let { "Önceki deneme başarısız oldu: ${it.take(400)}" })
+            val baseHandoffs = plan.tasks.mapNotNull { it.handoff } + listOfNotNull(t.error?.let { "Önceki deneme başarısız oldu: ${extractActionableCiError(it, 2_500)}" })
             val maxRetries = if (settings.autoRetryFailedSubtask) settings.maxSubtaskAutoRetries.coerceAtLeast(0) else 0
             var result: SubTask = t
             var lastError: String? = null
@@ -101,7 +107,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                     agent.budgetDeferred = true
                     val out = StringBuilder()
                     val o = work(history, ui, plan, t, extraHandoffs, originals, state, out)
-                    if (!o.ok) t.copy(status = TaskStatus.FAILED, error = o.text.take(600))
+                    if (!o.ok) t.copy(status = TaskStatus.FAILED, error = extractActionableCiError(o.text, 2_500))
                     else {
                         // The previous subtask's CI must be green before this commit (and before it could be cancelled).
                         if (!settle()) {
@@ -113,18 +119,23 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    t.copy(status = TaskStatus.FAILED, error = (e.message ?: "alt görev hatası").take(600))
+                    t.copy(status = TaskStatus.FAILED, error = extractActionableCiError(e.message ?: "alt görev hatası", 2_500))
                 } finally {
                     agent.budgetDeferred = false
                 }
                 if (result.status == TaskStatus.DONE && t.requiresCi) {
                     if (settings.pipelining) pending = t.id to scope.async { waitCi(plan) }
                     else {
-                        val (failed, report) = waitCi(plan)
+                        var (failed, report) = waitCi(plan)
                         history += ChatMessage.Notice(if (failed) "❌ ${t.id}: CI başarısız" else "🟢 ${t.id}: CI", report, isError = failed)
                         if (failed) {
+                            val (still, after) = runCiRepairRounds(history, ui, plan, report, planFiles(t))
+                            failed = still
+                            report = after
+                        }
+                        if (failed) {
                             val sig = AutoHealer.signature(report).takeIf { it.isNotBlank() }?.let { "[$it]\n" } ?: ""
-                            result = result.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig" + report.takeLast(1_500))
+                            result = result.copy(status = TaskStatus.FAILED, error = "CI başarısız: $sig" + extractActionableCiError(report))
                         }
                     }
                 }
@@ -167,9 +178,11 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
         }
         if (!settle()) return plan
         emitRecoveryReport(history, plan.repo)
-        history += ChatMessage.Assistant("✅ Sıralı plan tamamlandı: ${plan.tasks.size} alt görev.\n\n" +
-            plan.tasks.joinToString("\n") { "${it.status.icon} ${it.id} ${it.title}" }, model = "coder")
-        return save(plan.copy(state = PlanState.DONE, note = null), ui)
+        val summary = "✅ Sıralı plan tamamlandı: ${plan.tasks.size} alt görev.\n\n" +
+            plan.tasks.joinToString("\n") { "${it.status.icon} ${it.id} ${it.title}" }
+        val (text, prUrl) = draftPrSummary(plan, summary)
+        history += ChatMessage.Assistant(text, model = "coder")
+        return save(plan.copy(state = PlanState.DONE, note = prUrl), ui)
     }
 
     private suspend fun commit(history: MutableList<ChatMessage>, plan: OrchestratorPlan, t: SubTask,

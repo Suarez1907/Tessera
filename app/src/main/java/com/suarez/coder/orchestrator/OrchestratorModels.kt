@@ -60,6 +60,9 @@ data class OrchestratorPlan(
     /** A normal (non-orchestrator) plan the executor could not apply, waiting for the user's decision. */
     val repair: Boolean = false,
 ) {
+    /** Branch this feature branch was cut from. Draft PRs are not opened when [branch] equals this or `main`. */
+    val baseBranch: String? get() = base
+
     fun task(id: String) = tasks.firstOrNull { it.id == id }
     fun withTask(t: SubTask) = copy(tasks = tasks.map { if (it.id == t.id) t else it })
     fun addCost(agent: String, usd: Double) =

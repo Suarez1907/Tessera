@@ -54,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +67,9 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionMeta
 import com.suarez.coder.tools.GitHub
+import com.suarez.coder.ui.theme.SapphirePalette
+import com.suarez.coder.ui.theme.TesseraSpatialPalette
+import com.suarez.coder.ui.theme.TesseraSpatialShapes
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,25 +77,84 @@ import java.util.Locale
 
 // ---- History drawer ----
 
-/** Uzun teknik önekleri ([sched:…], @handle, ccr-…, dal adları, markdown) temizleyip okunabilir başlık üretir. */
+private val TECHNICAL_TITLE_PREFIX = Regex(
+    """^(?:hedef\s+dal|hedef\s+repo|hedef\s+branch|target\s+branch)\s*[:：]\s*\S+(?:\s*[:·\-–—]\s*)?""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Uzun teknik önekleri (Hedef dal:, [sched:…], @handle, ccr-…, markdown) görsel olarak ayıklar. */
 internal fun readableSessionTitle(raw: String): String {
     var t = raw.trim()
     t = t.replace(Regex("\\[sched:[^\\]]*\\]", RegexOption.IGNORE_CASE), " ")
-    t = t.replace(Regex("^\\[[^\\]]{1,48}\\]\\s*"), "")
+    t = t.replace(Regex("^\\[[^\\]]{1,80}\\]\\s*"), "")
     t = t.replace(Regex("^@\\S+\\s*"), "")
-    t = t.replace(Regex("^(ccr-[0-9a-f-]{6,}|(feat|evo|research|fix|bot)/[\\w.-]+)\\s*[:·\\-]?\\s*", RegexOption.IGNORE_CASE), "")
-    t = t.replace("**", "").replace(Regex("^#{1,6}\\s*"), "")
+    repeat(3) {
+        val next = TECHNICAL_TITLE_PREFIX.replace(t, "")
+        if (next == t) return@repeat
+        t = next.trim()
+    }
+    t = t.replace(Regex("^(ccr-[0-9a-f-]{6,}|(feat|evo|research|fix|bot)/[\\w./-]+)\\s*[:·\\-–—]?\\s*", RegexOption.IGNORE_CASE), "")
+    t = t.replace("**", "").replace("__", "").replace(Regex("^#{1,6}\\s*"), "")
     t = t.replace(Regex("\\s+"), " ").trim()
-    return t.ifBlank { raw.replace("**", "").trim().ifBlank { "Adsız sohbet" } }
+    return t.ifBlank { "Adsız sohbet" }
 }
 
 @Composable
 private fun DrawerPill(text: String, accent: Color) {
-    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.12f)) {
+    Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.14f)) {
         Text(
-            text, style = Mono.tiny, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            text,
+            style = Mono.tiny,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
+    }
+}
+
+@Composable
+private fun DrawerSessionCard(
+    active: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val shape = TesseraSpatialShapes.CardShape
+    val wash = if (active) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.16f),
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.10f else 0.05f),
+            ),
+        )
+    } else if (isDark) {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.08f), SapphirePalette.Panel.copy(alpha = 0.92f)),
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.94f), TesseraSpatialPalette.ChatBg.copy(alpha = 0.78f)),
+        )
+    }
+    val rim = if (active) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else if (isDark) {
+        SapphirePalette.SpecularRim
+    } else {
+        Color.White.copy(alpha = 0.95f)
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .shadow(if (active) 0.dp else 4.dp, shape, clip = false)
+            .clip(shape)
+            .background(wash)
+            .border(BorderStroke(0.7.dp, rim), shape)
+            .clickable(onClick = onClick),
+    ) {
+        content()
     }
 }
 
@@ -107,9 +171,12 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
     val list = results ?: vm.sessions
     val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("tr")) }
 
-    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.background) {
+    val isDark = LocalIsDark.current
+    ModalDrawerSheet(
+        drawerContainerColor = if (isDark) MaterialTheme.colorScheme.background else TesseraSpatialPalette.CanvasGrouped,
+    ) {
         SystemBarsEffect()
-        Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+        Column(Modifier.fillMaxHeight().statusBarsPadding().padding(horizontal = 14.dp)) {
             Spacer(Modifier.height(16.dp))
             Text("Sohbetler", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
             Text(
@@ -120,28 +187,29 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onNewChat,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Yeni sohbet", fontWeight = FontWeight.SemiBold)
+                Text("Yeni sohbet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 query, { query = it },
                 placeholder = { Text("Ara: başlık, repo, içerik") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp)) },
                 colors = OutlinedTextFieldDefaults.colors(
                     unfocusedBorderColor = coder.border,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = if (isDark) SapphirePalette.Panel.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.82f),
+                    focusedContainerColor = if (isDark) SapphirePalette.Panel.copy(alpha = 0.86f) else Color.White.copy(alpha = 0.94f),
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -153,18 +221,13 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                 }
                 items(list, key = { it.id }) { s ->
                     val active = s.id == vm.currentSessionId
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.5.dp, if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else coder.border),
-                        shadowElevation = if (active) 0.dp else 1.dp,
-                        modifier = Modifier.fillMaxWidth().clickable { onOpen(s.id) },
-                    ) {
+                    val repoLabel = s.repo.substringAfterLast('/').ifBlank { s.repo }.ifBlank { null }
+                    DrawerSessionCard(active = active, isDark = isDark, onClick = { onOpen(s.id) }) {
                         Row(
-                            Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+                            Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     readableSessionTitle(s.title),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -172,9 +235,9 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    s.repo.substringAfterLast('/').ifBlank { null }?.let { DrawerPill(it, coder.architect) }
-                                    if (s.costUsd > 0) DrawerPill(Pricing.formatUsd(s.costUsd), coder.cost)
-                                    Text(fmt.format(Date(s.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1)
+                                    repoLabel?.let { DrawerPill(it, coder.architect) }
+                                    DrawerPill(Pricing.formatUsd(s.costUsd), coder.cost)
+                                    Text(fmt.format(Date(s.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
                                 }
                             }
                             IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
@@ -185,20 +248,43 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
             Spacer(Modifier.height(10.dp))
             Surface(
                 onClick = onDashboard,
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(0.5.dp, coder.border),
-                shadowElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                shape = TesseraSpatialShapes.CardShape,
+                color = Color.Transparent,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 8.dp),
             ) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier
+                        .clip(TesseraSpatialShapes.CardShape)
+                        .background(
+                            Brush.linearGradient(
+                                if (isDark) {
+                                    listOf(SapphirePalette.Interactive, SapphirePalette.Panel)
+                                } else {
+                                    listOf(TesseraSpatialPalette.ChatBg, Color.White)
+                                },
+                            ),
+                        )
+                        .border(
+                            BorderStroke(
+                                0.6.dp,
+                                if (isDark) SapphirePalette.SpecularRim else Color.White.copy(alpha = 0.9f),
+                            ),
+                            TesseraSpatialShapes.CardShape,
+                        )
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Box(
-                        Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(coder.cost.copy(alpha = 0.12f)),
+                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(coder.cost.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Outlined.Analytics, contentDescription = null, tint = coder.cost, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Analytics, contentDescription = null, tint = if (isDark) Color.White else TesseraSpatialPalette.PrimaryBlue, modifier = Modifier.size(20.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Maliyet Panosu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("Harcama, önbellek ve repo dağılımı", style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

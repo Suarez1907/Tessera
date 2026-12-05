@@ -120,6 +120,7 @@ open class ContractDagRunner(
         } finally {
             withContext(NonCancellable) {
                 runningLock.set(false)
+                agent.dagSharedPrefixSnapshot = null
                 agent.budgetDeferred = false
                 agent.wheelOuterParallelWorker = false
                 agent.wheelPlanOrAuditTurn = false
@@ -187,6 +188,7 @@ open class ContractDagRunner(
             .map { it.id }
             .toSet()
         var plan = save(start.copy(state = PlanState.RUNNING, note = "Kontrat kilitli. Mimar: $architectId"), ui)
+        agent.dagSharedPrefixSnapshot = assembleDagSharedPrefix(history, ui, plan, contract)
         val run = try {
             agent.budgetDeferred = true
             orch.execute(nodes, validate = { tx ->
@@ -372,7 +374,7 @@ open class ContractDagRunner(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                history += ChatMessage.Notice("Atomik commit başarısız, sıralı moda geçildi: ${e.message?.take(200)}")
+                history += ChatMessage.Notice("Atomik commit başarısız, sıralı moda geçildi: ${e.message?.let { extractActionableCiError(it, 2_500) }}")
                 ui.update()
                 onSequentialFallback()
                 return SequentialOrchestrator(agent, hooks).run(history, ui, plan.copy(tasks = plan.tasks.map {
@@ -380,19 +382,84 @@ open class ContractDagRunner(
                 }))
             }
         }
+        var ciFailed = false
+        var ciReport = ""
         if (plan.tasks.any { it.requiresCi }) {
             val (failed, report) = waitCi(plan)
+            ciFailed = failed
+            ciReport = report
             history += ChatMessage.Notice(if (failed) "CI başarısız" else "CI yeşil", report, isError = failed)
+            if (failed) {
+                val files = plan.tasks.flatMap { planFiles(it) }
+                val (still, after) = runCiRepairRounds(history, ui, plan, report, files, agent.dagSharedPrefixSnapshot)
+                ciFailed = still
+                ciReport = after
+            }
         }
         emitRecoveryReport(history, recoveryLedger, plan.repo)
+        if (ciFailed) {
+            val summary = extractActionableCiError(ciReport)
+            val note = "CI $MAX_CI_REPAIR_ROUNDS cerrahi onarım turundan sonra başarısız. Plan duraklatıldı.\n$summary"
+            val paused = save(plan.copy(
+                tasks = plan.tasks.map { t ->
+                    when {
+                        t.status == TaskStatus.SKIPPED -> t
+                        t.requiresCi -> t.copy(status = TaskStatus.FAILED, error = summary)
+                        else -> t.copy(status = TaskStatus.DONE, error = null)
+                    }
+                },
+                state = PlanState.PAUSED,
+                note = note,
+            ), ui)
+            history += ChatMessage.Assistant(
+                "CI başarısız kaldı; kontratlı DAG tamamlanmış sayılmadı.\n\n$summary",
+                model = "coder",
+            )
+            ui.update()
+            return paused
+        }
+        val summary = "Kontratlı DAG tamamlandı: ${plan.tasks.size} alt görev, tek commit."
+        val (text, prUrl) = draftPrSummary(plan, summary)
         plan = save(plan.copy(
             tasks = plan.tasks.map { if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.DONE) },
             state = PlanState.DONE,
-            note = null,
+            note = prUrl,
         ), ui)
-        history += ChatMessage.Assistant("Kontratlı DAG tamamlandı: ${plan.tasks.size} alt görev, tek commit.", model = "coder")
+        history += ChatMessage.Assistant(text, model = "coder")
         ui.update()
         return plan
+    }
+
+    /**
+     * Built once, before any DAG node runs. Project context + repo map + locked contract, with no clock.
+     * Passed through [agent.dagSharedPrefixSnapshot] into every editFiles and blind-verifier call.
+     */
+    private suspend fun assembleDagSharedPrefix(
+        history: MutableList<ChatMessage>,
+        ui: AgentUi,
+        plan: OrchestratorPlan,
+        contract: TaskContract,
+    ): String {
+        val project = try {
+            agent.stableContext("dag", history, ui).orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        val repoMap = try {
+            val peeked = agent.repoMaps.peek(plan.repo).orEmpty()
+            when {
+                peeked.isNotBlank() -> peeked
+                !settings.repoMapForArchitect -> ""
+                else -> agent.repoMaps.get(plan.repo, plan.base ?: plan.branch).map
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            plan.tasks.flatMap { it.ownedFiles }.distinct().sorted().joinToString("\n") { "- $it" }
+        }
+        return buildDagSharedPrefixSnapshot(project, repoMap, renderLockedContractSummary(contract))
     }
 
     private suspend fun editNode(
