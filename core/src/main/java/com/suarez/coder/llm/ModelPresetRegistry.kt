@@ -1329,6 +1329,8 @@ object ModelPresetRegistry {
         "anthropic.claude-sonnet-4-6",
         "anthropic.claude-opus-4-6",
         "anthropic.claude-haiku-4-5",
+        "us.anthropic.claude-sonnet-4-6-v1:0",
+        "us.anthropic.claude-opus-4-6-v1:0",
         "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "us.anthropic.claude-opus-4-5-20251101-v1:0",
         "deepseek.r1-v1:0",
@@ -1337,6 +1339,9 @@ object ModelPresetRegistry {
         "mistral.mistral-large-2407-v1:0",
         "openai.gpt-oss-120b-1:0",
         "amazon.nova-pro-v1:0",
+        "amazon.nova-2-lite-v1:0",
+        "global.amazon.ergo-1.0",
+        "us.amazon.ergo-1.0",
     )
 
     val AZURE_AI_CURATED_MODELS: List<String> = listOf(
