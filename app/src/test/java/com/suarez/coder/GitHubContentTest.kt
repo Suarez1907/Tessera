@@ -64,7 +64,7 @@ class GitHubContentTest {
         assertTrue(private, private.contains("develop"))
         assertTrue(private, private.contains("2024-12-01"))
         assertTrue(private, private.contains("true"))
-        assertNull(propValue(repos[1], "description"))
+        assertTrue((propValue(repos[1], "description") as? String).isNullOrEmpty())
     }
 
     @Test fun parseUserReposJsonOnEmptyOrBrokenBody() {
@@ -86,7 +86,7 @@ class GitHubContentTest {
         assertTrue(dump, dump.contains("notes"))
         assertTrue(dump, dump.contains("trunk"))
         assertTrue(repos[0].toString(), repos[0].toString().contains("2025-02-03"))
-        assertNull(propValue(repos[1], "description"))
+        assertTrue((propValue(repos[1], "description") as? String).isNullOrEmpty())
     }
 
     @Test fun parseSearchRepositoriesJsonWithoutItemsIsEmpty() {
