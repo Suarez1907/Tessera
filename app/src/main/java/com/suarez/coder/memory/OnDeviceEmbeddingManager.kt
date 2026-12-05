@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import com.suarez.coder.llm.Http
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -814,7 +815,10 @@ class OnDeviceEmbeddingManager(
     ): CoreEmbeddingBackend.CoreVector? =
         embedText(text, role, documentTitle)?.let { CoreEmbeddingBackend.CoreVector(it.vector) }
 
-    suspend fun embedImage(imageBytes: ByteArray): EmbeddingResult? = withContext(Dispatchers.IO) {
+    suspend fun embedImage(
+        imageBytes: ByteArray,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): EmbeddingResult? = withContext(dispatcher) {
         val file = resolveVisionModelFile()
         if (imageBytes.isEmpty() || file == null) return@withContext null
         attachedVisionDelegate?.let { delegate ->

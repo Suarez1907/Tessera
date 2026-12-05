@@ -495,6 +495,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         a.hybridCodeRetriever = com.suarez.coder.memory.MemoryRuntime.codeRetriever(getApplication())
         a.semanticRouter = com.suarez.coder.memory.MemoryRuntime.semanticRouter(getApplication())
         a.visionEmbedder = com.suarez.coder.memory.MemoryRuntime.visionEmbedder(getApplication())
+        a.npuVisualCodeMatcher = com.suarez.coder.context.NpuVisualCodeMatcher(
+            embeddingManager = com.suarez.coder.memory.MemoryRuntime.embeddingManager(getApplication()),
+            retrieverProvider = { a.hybridCodeRetriever },
+        )
         a.semanticMemoryHub = com.suarez.coder.memory.MemoryRuntime.semanticMemoryHub(getApplication())
         val sharedEmb = com.suarez.coder.memory.MemoryRuntime.embeddingManager(getApplication())
         a.wheelBus = com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = sharedEmb)
@@ -1106,9 +1110,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
         val baseBranch = listOf(settings.contextRef, settings.defaultBranch).map { it.trim() }.firstOrNull { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) } ?: "main"
-        val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
-            ?.text.orEmpty()
-        val hints = buildNpuSemanticHintsForVps(a, repo, promptText)
+        val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
+        val promptText = lastUser?.text.orEmpty()
+        val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
         val client = buildPersistentRunnerClient(targetUrl)
         val req = PersistentVpsRunnerClient.CreateJobRequest(
             repo = repo,
@@ -1145,16 +1149,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         a: Agent,
         repo: String,
         prompt: String,
+        imagePaths: List<String> = emptyList(),
     ): com.suarez.coder.context.NpuSemanticBriefBuilder.NpuSemanticHints? {
         testNpuSemanticHintsOverride?.let { return runCatching { it(repo, prompt) }.getOrNull() }
-        if (prompt.isBlank()) return null
+        val images = withContext(Dispatchers.IO) {
+            imagePaths.mapNotNull { path ->
+                runCatching { java.io.File(path).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            }
+        }
+        val visual = if (images.isEmpty()) {
+            emptyList()
+        } else {
+            val matcher = a.npuVisualCodeMatcher ?: com.suarez.coder.context.NpuVisualCodeMatcher(
+                embeddingManager = embeddingManager,
+                retrieverProvider = { a.hybridCodeRetriever },
+            )
+            try {
+                matcher.match(repo, images, prompt).matches
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        if (prompt.isBlank() && visual.isEmpty()) return null
         return withContext(Dispatchers.IO) {
             runCatching {
                 com.suarez.coder.context.NpuSemanticBriefBuilder(
                     retriever = a.hybridCodeRetriever,
                     wheelBus = a.wheelBus,
                     similarTasksHint = { a.similarFor?.invoke(repo, prompt) },
-                ).build(repoKey = repo, request = prompt)
+                ).build(repoKey = repo, request = prompt, visualMatches = visual)
             }.getOrNull()
         }
     }

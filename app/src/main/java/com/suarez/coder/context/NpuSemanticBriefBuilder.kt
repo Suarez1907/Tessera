@@ -95,39 +95,98 @@ class NpuSemanticBriefBuilder(
 
     /**
      * Verilen kullanıcı isteği için kompakt NPU semantik ipucu paketi üretir.
-     * İndeks boşsa, sorgu boşsa veya herhangi bir bileşen hata verirse `null` döner.
+     * [visualMatches] ekran görüntüsünden gelen UI dosyalarını `topFiles` önüne ekler.
+     * İndeks boşsa, sorgu boşsa ve görsel eşleşme yoksa `null` döner.
      */
-    suspend fun build(repoKey: String, request: String): NpuSemanticHints? {
-        val r = retriever ?: return null
-        if (request.isBlank()) return null
+    suspend fun build(
+        repoKey: String,
+        request: String,
+        visualMatches: List<NpuVisualCodeMatcher.UiMatch> = emptyList(),
+    ): NpuSemanticHints? {
+        val visualHints = visualFileHints(visualMatches)
+        if (request.isBlank()) {
+            if (visualHints.isEmpty()) return null
+            return visualOnly(visualHints)
+        }
+        val r = retriever ?: return visualOnly(visualHints).takeIf { visualHints.isNotEmpty() }
         val t0 = System.nanoTime()
         val result = try {
             r.retrieveTopCodeMap(repoKey = repoKey, query = request, topK = MAX_TOP_FILES)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            return null
+            return visualOnly(visualHints).takeIf { visualHints.isNotEmpty() }
         }
-        if (result.hits.isEmpty()) return null
-        val topFiles = result.hits.take(MAX_TOP_FILES).map { hit ->
+        if (result.hits.isEmpty() && visualHints.isEmpty()) return null
+        val semantic = result.hits.take(MAX_TOP_FILES).map { hit ->
             NpuFileHint(
                 path = hit.path,
                 score = hit.rrfScore,
                 matchedLineRanges = hit.matchedLineRanges.take(HybridCodeRetriever.MAX_MATCHED_LINE_RANGES),
             )
         }
-        val capsule = buildCapsule(request, result)
+        val topFiles = mergeVisual(visualHints, semantic)
+        if (topFiles.isEmpty()) return null
+        val capsule = buildCapsule(request, result, visualMatches)
         val latencyMs = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+        val textBackend = result.backendUsed.ifBlank { "BM25" }
+        val backend = when {
+            visualHints.isEmpty() -> textBackend
+            result.hits.isEmpty() -> "EmbeddingGemma 2 vision"
+            else -> "$textBackend + vision"
+        }
         return NpuSemanticHints(
             topFiles = topFiles,
             semanticCapsule = capsule.take(MAX_CAPSULE_CHARS),
-            npuBackend = result.backendUsed.ifBlank { "BM25" },
+            npuBackend = backend,
             latencyMs = latencyMs,
         )
     }
 
-    private suspend fun buildCapsule(request: String, result: HybridCodeRetriever.RetrievalResult): String {
+    private fun visualOnly(visualHints: List<NpuFileHint>): NpuSemanticHints? {
+        if (visualHints.isEmpty()) return null
+        val notice = NpuVisualCodeMatcher.formatNotice(visualHints.map {
+            NpuVisualCodeMatcher.UiMatch(it.path, it.score, it.matchedLineRanges)
+        })
+        return NpuSemanticHints(
+            topFiles = visualHints.take(MAX_TOP_FILES),
+            semanticCapsule = notice.take(MAX_CAPSULE_CHARS),
+            npuBackend = "EmbeddingGemma 2 vision",
+            latencyMs = 1L,
+        )
+    }
+
+    private fun visualFileHints(matches: List<NpuVisualCodeMatcher.UiMatch>): List<NpuFileHint> =
+        matches.take(NpuVisualCodeMatcher.TOP_MATCHES).map { m ->
+            NpuFileHint(
+                path = m.path,
+                score = m.cosineScore,
+                matchedLineRanges = m.matchedLineRanges.take(HybridCodeRetriever.MAX_MATCHED_LINE_RANGES),
+            )
+        }
+
+    /**
+     * Görsel kosinüs ve metin RRF skorları aynı ölçekte değildir. Görsel eşleşmeler listenin
+     * başında tutulur; aynı yol metin sonucunda da varsa görsel satır aralığı kazanır.
+     * Kalan metin dosyaları kendi azalan skor sırasını korur.
+     */
+    private fun mergeVisual(visual: List<NpuFileHint>, semantic: List<NpuFileHint>): List<NpuFileHint> {
+        if (visual.isEmpty()) return semantic.take(MAX_TOP_FILES)
+        val visualPaths = visual.map { it.path }.toSet()
+        val rest = semantic.filter { it.path !in visualPaths }
+        return (visual + rest).take(MAX_TOP_FILES)
+    }
+
+    private suspend fun buildCapsule(
+        request: String,
+        result: HybridCodeRetriever.RetrievalResult,
+        visualMatches: List<NpuVisualCodeMatcher.UiMatch> = emptyList(),
+    ): String {
         val sb = StringBuilder()
+        val visualNotice = NpuVisualCodeMatcher.formatNotice(visualMatches)
+        if (visualNotice.isNotBlank()) {
+            sb.append(visualNotice).append('\n')
+        }
         sb.append("NPU-seçimli mimari özet (EmbeddingGemma 2 · ").append(result.backendUsed).append("):\n")
         for (hit in result.hits.take(MAX_TOP_FILES)) {
             if (hit.summary.isBlank()) continue
