@@ -245,6 +245,40 @@ class GitHub(private val token: () -> String) {
         }.ifBlank { "(Hiç repo yok)" }
     }
 
+    /** ProfileSheet repo/branch picker model. */
+    data class UserRepo(
+        val fullName: String,
+        val defaultBranch: String,
+        val isPrivate: Boolean,
+        val description: String,
+        val updatedAt: String
+    )
+
+    /** Repos the token can see (owner/collaborator/org member), most recently updated first. */
+    suspend fun listUserRepos(perPage: Int = 100): List<UserRepo> {
+        val r = call("GET", "/user/repos?per_page=$perPage&sort=updated&affiliation=owner,collaborator,organization_member")
+        if (r.code !in 200..299) throw ToolException("Repolar alınamadı: HTTP ${r.code}: ${r.body.take(300)}")
+        return parseUserReposJson(r.body)
+    }
+
+    /** Repository search for the picker; most recently updated first. Blank query -> empty list. */
+    suspend fun searchRepositories(query: String, perPage: Int = 20): List<UserRepo> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val r = call("GET", "/search/repositories?q=${enc(q)}&sort=updated&order=desc&per_page=$perPage")
+        if (r.code !in 200..299) throw ToolException("Repo araması başarısız: HTTP ${r.code}")
+        return parseSearchRepositoriesJson(r.body)
+    }
+
+    /** Branch names of [repo] (owner/name). */
+    suspend fun listBranches(repo: String, perPage: Int = 100): List<String> {
+        val name = repo.trim().trim('/')
+        if (name.isBlank()) throw ToolException("Repo adı boş.")
+        val r = call("GET", "/repos/$name/branches?per_page=$perPage")
+        if (r.code !in 200..299) throw ToolException("Dallar alınamadı ($name): HTTP ${r.code}")
+        return parseBranchesJson(r.body)
+    }
+
     data class TreeEntry(val path: String, val size: Long, val sha: String = "")
 
     /** Returns (branch, blobs) or null if the repository is empty. */
@@ -342,6 +376,33 @@ class GitHub(private val token: () -> String) {
             }
             return sb.toString().trimEnd()
         }
+
+        /** GET /user/repos body -> picker models (bad JSON -> empty list). */
+        fun parseUserReposJson(body: String): List<UserRepo> = runCatching {
+            val arr = JSONArray(body)
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { userRepo(it) }
+        }.getOrDefault(emptyList())
+
+        /** GET /search/repositories body -> picker models (bad JSON -> empty list). */
+        fun parseSearchRepositoriesJson(body: String): List<UserRepo> = runCatching {
+            val arr = JSONObject(body).optJSONArray("items") ?: return emptyList()
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { userRepo(it) }
+        }.getOrDefault(emptyList())
+
+        /** GET /repos/{repo}/branches body -> branch names. */
+        fun parseBranchesJson(body: String): List<String> = runCatching {
+            val arr = JSONArray(body)
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name") }
+                .filter { !it.isNullOrBlank() && it != "null" }
+        }.getOrDefault(emptyList())
+
+        private fun userRepo(o: JSONObject): UserRepo = UserRepo(
+            fullName = o.optString("full_name"),
+            defaultBranch = o.optString("default_branch"),
+            isPrivate = o.optBoolean("private"),
+            description = o.optString("description").takeIf { !o.isNull("description") && it != "null" }.orEmpty(),
+            updatedAt = o.optString("updated_at").takeIf { it != "null" }.orEmpty()
+        )
 
         private fun sizeText(bytes: Long): String = when {
             bytes >= 1_048_576 -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0)
