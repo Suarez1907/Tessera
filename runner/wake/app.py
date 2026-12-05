@@ -4,7 +4,7 @@
 Endpoints:
   GET  /health         -> Cloud Run health probe
   GET  /               -> Phone web console (Wake/Sleep)
-  POST /               -> Starts/resumes VM and returns {"status":"started","url":"https://<ip>.sslip.io"}
+  POST /               -> Starts/resumes VM and returns {"status":"started","url":"https://<ip>.sslip.io","sandbox_url":"...","sandboxUrl":"...","ip":"..."}
   POST /wake           -> Alias of POST /
   POST /sleep          -> Stops VM cleanly (Compute Engine stop)
   POST /webhook/github -> GitHub Actions / Issue webhook: wakes VM, queues repair event, optional notify
@@ -159,6 +159,8 @@ def _wake_and_wait() -> dict:
         "vm_status": status,
         "ip": ip,
         "url": url,
+        "sandbox_url": url,
+        "sandboxUrl": url,
         "ssh": f"gcloud compute ssh {INSTANCE} --zone={ZONE} --project={project}",
     }
 

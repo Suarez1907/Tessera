@@ -73,7 +73,7 @@ class HotSandboxBackendWakeTest {
         assertEquals(HotSandboxBackend.WAKE_TIMEOUT_MS, wakeCall.timeoutMs)
 
         val secondHealth = calls.filter { it.url.endsWith("/health") }[1]
-        assertEquals("$newBaseUrl/health", secondHealth.url)
+        assertEquals("$newBaseUrl/v2/health", secondHealth.url)
 
         val jobCall = calls.first { it.url.endsWith("/v1/jobs") }
         assertEquals("$newBaseUrl/v1/jobs", jobCall.url)
