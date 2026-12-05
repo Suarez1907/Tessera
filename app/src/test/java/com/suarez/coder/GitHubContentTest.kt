@@ -94,6 +94,19 @@ class GitHubContentTest {
         assertTrue(GitHub.parseSearchRepositoriesJson("{\"message\":\"Bad credentials\"}").isEmpty())
     }
 
+    @Test fun parseSearchRepositoriesJsonUsesItemsNotTotalCount() {
+        // /search/repositories caps a page at 30 items even when total_count is much larger.
+        val body = """{"total_count":137,"incomplete_results":true,"items":[
+            {"name":"solo","full_name":"suarez/solo","private":false,"default_branch":"main",
+             "updated_at":"2025-03-04T00:00:00Z","description":"Tek sonuç"}
+        ]}"""
+        val repos = GitHub.parseSearchRepositoriesJson(body)
+        assertEquals(1, repos.size)
+        val dump = repos[0].toString()
+        assertTrue(dump, dump.contains("solo"))
+        assertTrue(dump, dump.contains("main"))
+    }
+
     @Test fun parseBranchesJsonReadsBranchNames() {
         val body = """[
             {"name":"main","commit":{"sha":"abc123"},"protected":true},
@@ -131,6 +144,37 @@ class GitHubContentTest {
         val before = RepoSettings(repo = "suarez/coder", branch = "main", contextRef = "owner/coder@abc123")
         val after = selectRepoAndBranch(before, repo = "suarez/coder", branch = "main")
         assertEquals("owner/coder@abc123", after.contextRef)
+    }
+
+    @Test fun sameRepoNameUnderAnotherOwnerClearsContextRef() {
+        val before = RepoSettings(repo = "suarez/coder", branch = "main", contextRef = "suarez/coder@abc123")
+        val after = selectRepoAndBranch(before, repo = "work/coder", branch = "main")
+        assertEquals("work/coder", after.repo)
+        assertEquals("main", after.branch)
+        assertNull(after.contextRef)
+    }
+
+    @Test fun clearingRepoSelectionClearsContextRef() {
+        val before = RepoSettings(repo = "suarez/coder", branch = "main", contextRef = "suarez/coder@abc123")
+        val after = selectRepoAndBranch(before, repo = "", branch = "")
+        assertEquals("", after.repo)
+        assertEquals("", after.branch)
+        assertNull(after.contextRef)
+    }
+
+    @Test fun reactivatingProfileWithSameRepoStillClearsContextRef() {
+        val before = RepoSettings(repo = "suarez/coder", branch = "main", contextRef = "suarez/coder@abc123")
+        val after = activateProfile(before, profile = "work", repo = "suarez/coder", branch = "main")
+        assertEquals("suarez/coder", after.repo)
+        assertEquals("main", after.branch)
+        assertNull(after.contextRef)
+    }
+
+    @Test fun selectingRepoOnEmptySettingsLeavesContextRefNull() {
+        val after = selectRepoAndBranch(RepoSettings(), repo = "suarez/coder", branch = "main")
+        assertEquals("suarez/coder", after.repo)
+        assertEquals("main", after.branch)
+        assertNull(after.contextRef)
     }
 
     /** Mirrors the repo/branch selection state carried by settings in ChatViewModel. */
