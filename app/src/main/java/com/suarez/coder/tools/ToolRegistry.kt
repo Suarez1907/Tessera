@@ -95,6 +95,8 @@ class ToolRegistry(private val settings: Settings) {
 
     /** L1/L2 Semantik Sanal Bellek yöneticisi (`read_memory_page` / `search_memory_pages`). */
     var memoryMmu: com.suarez.coder.wheel.NpuVirtualMemoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu()
+    /** Açık turda `list_files` / `rg_search` görüldüğünde NPU tasarruf tahminini düşürür. */
+    @Volatile var npuImpact: com.suarez.coder.wheel.NpuImpactTelemetry? = null
 
     /**
      * May append `.coder/NOTES.md` to a commit the caller is already making.
@@ -704,6 +706,7 @@ class ToolRegistry(private val settings: Settings) {
         antiLoop.observe(call.name, a.toString()).let { d ->
             if (d.blocked) throw ToolException(antiLoop.blockMessage(call.name, d.repeats))
         }
+        npuImpact?.noteToolCall(call.name)
         if (call.name == "github_read_file") readGate.markRead(s("path") ?: "")
         if (call.name == "github_read_files") Args.stringList(a, "paths")?.forEach { readGate.markRead(it) }
 

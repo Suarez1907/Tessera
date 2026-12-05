@@ -41,6 +41,7 @@ import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.decision.Route
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.wheel.NpuImpactTelemetry
 import com.suarez.coder.llm.MessageJson
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.evolution.AdaptiveRouting
@@ -329,6 +330,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var wheelTelemetry by mutableStateOf(com.suarez.coder.wheel.WheelTelemetrySnapshot())
         private set
+    /** Kümülatif NPU tasarruf kartı. Açık tur tahmini [NpuImpactTelemetry.Snapshot.liveInputTokensSaved] içindedir. */
+    var npuImpact by mutableStateOf(NpuImpactTelemetry.Snapshot())
+        private set
     var preview by mutableStateOf<String?>(null)
         private set
     /** What the agent is waiting for and since when (for the live timer). */
@@ -504,6 +508,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         a.wheelBus = com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = sharedEmb)
         a.tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(embeddingManager = sharedEmb)
         a.wheelBus.memoryMmu = a.tools.memoryMmu
+        a.attachNpuImpact()
+        a.npuImpact.onChanged = { snap ->
+            viewModelScope.launch(Dispatchers.Main.immediate) { npuImpact = snap }
+        }
+        if (a === agent) npuImpact = a.npuImpact.liveSnapshot()
         a.onWheelTelemetry = { snap ->
             val sid = runs.values.firstOrNull { it.agent === a }?.sid ?: currentSessionId
             viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -583,6 +592,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun releaseForegroundAgent() {
         if (runs.values.any { it.agent === agent }) agent = wire(Agent(settings, getApplication<Application>().filesDir))
         else agent.resetSession()
+    }
+
+    fun refreshNpuImpact() {
+        npuImpact = agent.npuImpact.liveSnapshot()
     }
 
     fun refreshSettings() {
@@ -1117,42 +1130,58 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             withCompactionLock(sid) { a.run(work, agentUi, override) }
             return
         }
-        val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
-            settings.contextRepo.ifBlank { settings.defaultRepo }
+        val npuMark = work.size
+        a.npuImpact.beginRun()
+        try {
+            val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
+                settings.contextRepo.ifBlank { settings.defaultRepo }
+            }
+            val baseBranch = resolveVpsBaseBranch(a, repo)
+            val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
+            val promptText = lastUser?.text.orEmpty()
+            val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
+            val client = buildPersistentRunnerClient(targetUrl)
+            val req = PersistentVpsRunnerClient.CreateJobRequest(
+                repo = repo,
+                baseBranch = baseBranch,
+                prompt = promptText,
+                modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings),
+                redLines = PersistentVpsRunnerClient.RedLines(
+                    allowAutoMerge = false,
+                    blockMain = true,
+                    lockedArchitectModel = settings.architectModel,
+                ),
+                npuSemanticHints = hints?.toJson(),
+            )
+            val created = try {
+                withContext(Dispatchers.IO) { client.createJob(req) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                // VPS ulaşılamadı: sessizce telefon-içi Hibrit akışına geri düş.
+                withCompactionLock(sid) { a.run(work, agentUi, override) }
+                return
+            }
+            val hintCount = hints?.topFiles?.size ?: 0
+            work += ChatMessage.Notice(
+                "NPU-guided VPS görev başlatıldı (${created.jobId})" +
+                    if (hintCount > 0) " · $hintCount dosya NPU ipucu" else "",
+            )
+            agentUi.update()
+            streamCreatedVpsJob(sid, a, work, agentUi, repo, client, created)
+        } finally {
+            val seal = a.npuImpact.endRun(
+                NpuImpactTelemetry.kvCachePercent(
+                    work.drop(npuMark).filterIsInstance<ChatMessage.UsageRecord>(),
+                ),
+            )
+            if (seal.freshlySealed) {
+                seal.run?.badgeLine?.let { line ->
+                    work += ChatMessage.Notice(NpuImpactTelemetry.badgeNotice(line))
+                    agentUi.update()
+                }
+            }
         }
-        val baseBranch = resolveVpsBaseBranch(a, repo)
-        val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
-        val promptText = lastUser?.text.orEmpty()
-        val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
-        val client = buildPersistentRunnerClient(targetUrl)
-        val req = PersistentVpsRunnerClient.CreateJobRequest(
-            repo = repo,
-            baseBranch = baseBranch,
-            prompt = promptText,
-            modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings),
-            redLines = PersistentVpsRunnerClient.RedLines(
-                allowAutoMerge = false,
-                blockMain = true,
-                lockedArchitectModel = settings.architectModel,
-            ),
-            npuSemanticHints = hints?.toJson(),
-        )
-        val created = try {
-            withContext(Dispatchers.IO) { client.createJob(req) }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            // VPS ulaşılamadı: sessizce telefon-içi Hibrit akışına geri düş.
-            withCompactionLock(sid) { a.run(work, agentUi, override) }
-            return
-        }
-        val hintCount = hints?.topFiles?.size ?: 0
-        work += ChatMessage.Notice(
-            "NPU-guided VPS görev başlatıldı (${created.jobId})" +
-                if (hintCount > 0) " · $hintCount dosya NPU ipucu" else "",
-        )
-        agentUi.update()
-        streamCreatedVpsJob(sid, a, work, agentUi, repo, client, created)
     }
 
     /** Telefon NPU'sundan VPS görevi için kompakt semantik ipucu paketi üretir; hazır değilse null. */
@@ -1190,6 +1219,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     retriever = a.hybridCodeRetriever,
                     wheelBus = a.wheelBus,
                     similarTasksHint = { a.similarFor?.invoke(repo, prompt) },
+                    impactTelemetry = a.npuImpact,
                 ).build(repoKey = repo, request = prompt, visualMatches = visual)
             }.getOrNull()
         }
@@ -1231,6 +1261,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 work = work,
                 agentUi = agentUi,
                 repo = repo,
+                onObservedTool = { name -> a.npuImpact.noteToolCall(name) },
             )
             applyVpsTerminalOutcome(sid, terminal, work)
             if (terminal != null) {
@@ -1332,6 +1363,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     work = work,
                     agentUi = agentUi,
                     repo = repo,
+                    onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                 )
                 applyVpsTerminalOutcome(sid, terminal, work)
                 if (terminal != null) {
@@ -1388,6 +1420,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         work: MutableList<ChatMessage>,
         agentUi: AgentUi,
         repo: String,
+        onObservedTool: ((String) -> Unit)? = null,
     ): PersistentVpsRunnerClient.JobEvent? {
         val streamBuf = StringBuilder()
         var currentStatus = ""
@@ -1395,6 +1428,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             jobId = jobId,
             initialLastEventId = initialLastEventId,
             onEvent = { evt ->
+                evt.json?.optString("tool")?.takeIf { it.isNotBlank() }?.let { onObservedTool?.invoke(it) }
                 if (!evt.id.isNullOrBlank()) {
                     sessionStore.updateVpsJob(sid, jobId, evt.id, repo)
                 }

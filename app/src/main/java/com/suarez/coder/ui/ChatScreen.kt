@@ -159,6 +159,7 @@ import com.suarez.coder.ui.theme.SapphireShapes
 import com.suarez.coder.ui.theme.SapphireType
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
+import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
@@ -179,6 +180,7 @@ private data class TurnImpact(
     val costUsd: Double,
     val kvCachePercent: Int? = null,
     val hasDiff: Boolean,
+    val npuBadge: String? = null,
 )
 
 private sealed class DItem {
@@ -281,6 +283,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
         val assistantEntries = ArrayList<Pair<Int, ChatMessage.Assistant>>()
         val errorNotices = ArrayList<Pair<Int, ChatMessage.Notice>>()
         var firstTraceIdx = -1
+        var npuBadge: String? = null
 
         for ((idx, m) in body) {
             when (m) {
@@ -299,7 +302,10 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
                     steps += TraceStep.Notice("Eski mesajlar özetlendi", m.text)
                 }
                 is ChatMessage.Notice -> {
-                    if (m.isError) {
+                    val npuLine = NpuImpactTelemetry.parseBadgeNotice(m.text)
+                    if (npuLine != null) {
+                        npuBadge = npuLine
+                    } else if (m.isError) {
                         errorNotices += idx to m
                     } else {
                         if (firstTraceIdx < 0) firstTraceIdx = idx
@@ -331,7 +337,7 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
         }
 
         var turnImpact: TurnImpact? = null
-        if (steps.isNotEmpty()) {
+        if (steps.isNotEmpty() || !npuBadge.isNullOrBlank()) {
             val usageCost = if (usages.isNotEmpty()) agent.sessionCost(usages) else 0.0
             val costUsd = if (usageCost > 0.0) usageCost else extractCostFromText(steps)
             val durationLabel = extractDurationLabel(steps)
@@ -346,18 +352,21 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
                 costUsd = costUsd,
                 kvCachePercent = kvCachePercent,
                 hasDiff = hasDiff,
+                npuBadge = npuBadge,
             )
             val apkText = toolSteps
                 .mapNotNull { it.result?.content }
                 .joinToString("\n")
-            out += DItem.TraceCapsule(
-                key = "trace-${firstTraceIdx}-${steps.size}",
-                steps = steps,
-                durationLabel = durationLabel,
-                costUsd = costUsd,
-                kvCachePercent = kvCachePercent,
-                apkText = apkText,
-            )
+            if (steps.isNotEmpty()) {
+                out += DItem.TraceCapsule(
+                    key = "trace-${firstTraceIdx}-${steps.size}",
+                    steps = steps,
+                    durationLabel = durationLabel,
+                    costUsd = costUsd,
+                    kvCachePercent = kvCachePercent,
+                    apkText = apkText,
+                )
+            }
         }
 
         errorNotices.forEach { (idx, n) ->
@@ -1095,6 +1104,15 @@ private fun AutonomousImpactReportBlock(impact: TurnImpact) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                impact.npuBadge?.let { badge ->
+                    Text(
+                        badge,
+                        style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+                        color = TesseraSpatialPalette.NpuFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

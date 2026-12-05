@@ -169,6 +169,7 @@ fun OnDeviceNpuScreen(
 
     val telemetry = rememberShaderTelemetryState(s)
     LaunchedEffect(vm.settingsVersion) { telemetry.qualityMode = s.agslQualityMode }
+    LaunchedEffect(Unit) { vm.refreshNpuImpact() }
 
     val isReady = unified.status == OnDeviceEmbeddingManager.DownloadStatus.READY
     val isOrbitActive = embState.isBenchmarking || isReady
@@ -647,6 +648,10 @@ fun OnDeviceNpuScreen(
                             }
                         }
                     }
+                }
+
+                item(key = "npu-impact-savings") {
+                    NpuImpactSavingsCard(snapshot = vm.npuImpact)
                 }
 
                 // 3b. NPU Wheel v2 Telemetri Kartı (Çift Merkezli L1 + FailureChord + Hiperçark Önek)

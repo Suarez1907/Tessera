@@ -23,6 +23,7 @@ class NpuSemanticBriefBuilder(
     private val retriever: HybridCodeRetriever?,
     private val wheelBus: SemanticWheelBus? = null,
     private val similarTasksHint: (suspend () -> String?)? = null,
+    private val impactTelemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = null,
 ) {
 
     data class NpuFileHint(
@@ -110,8 +111,15 @@ class NpuSemanticBriefBuilder(
         }
         val r = retriever ?: return visualOnly(visualHints).takeIf { visualHints.isNotEmpty() }
         val t0 = System.nanoTime()
+        val tel = impactTelemetry ?: r.impactTelemetry
         val result = try {
-            r.retrieveTopCodeMap(repoKey = repoKey, query = request, topK = MAX_TOP_FILES)
+            r.retrieveTopCodeMap(
+                repoKey = repoKey,
+                query = request,
+                topK = MAX_TOP_FILES,
+                attributeToTurnZero = tel != null,
+                impactTelemetry = tel,
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -129,6 +137,13 @@ class NpuSemanticBriefBuilder(
         if (topFiles.isEmpty()) return null
         val capsule = buildCapsule(request, result, visualMatches)
         val latencyMs = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+        tel?.recordTurn0PreFetch(
+            fileCount = topFiles.size,
+            lineRangeCount = topFiles.sumOf { it.matchedLineRanges.size },
+            paths = topFiles.map { it.path },
+            latencyMs = latencyMs,
+            recordLatencySample = false,
+        )
         val textBackend = result.backendUsed.ifBlank { "BM25" }
         val backend = when {
             visualHints.isEmpty() -> textBackend
@@ -148,8 +163,16 @@ class NpuSemanticBriefBuilder(
         val notice = NpuVisualCodeMatcher.formatNotice(visualHints.map {
             NpuVisualCodeMatcher.UiMatch(it.path, it.score, it.matchedLineRanges)
         })
+        val hints = visualHints.take(MAX_TOP_FILES)
+        impactTelemetry?.recordTurn0PreFetch(
+            fileCount = hints.size,
+            lineRangeCount = hints.sumOf { it.matchedLineRanges.size },
+            paths = hints.map { it.path },
+            latencyMs = 1L,
+            recordLatencySample = true,
+        )
         return NpuSemanticHints(
-            topFiles = visualHints.take(MAX_TOP_FILES),
+            topFiles = hints,
             semanticCapsule = notice.take(MAX_CAPSULE_CHARS),
             npuBackend = "EmbeddingGemma 2 vision",
             latencyMs = 1L,

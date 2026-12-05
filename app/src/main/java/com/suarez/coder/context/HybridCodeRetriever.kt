@@ -34,6 +34,8 @@ class HybridCodeRetriever(
     private val embedderOverride: (suspend (text: String, role: com.suarez.coder.memory.EmbeddingRole, title: String?) -> FloatArray?)? = null,
     private val signatureOverride: (() -> OnDeviceEmbeddingManager.IndexSignature)? = null,
 ) {
+    /** Turn-0 ön-getirme ve embedding sayacı. Paylaşılan retriever'da ajan açıkça da geçirebilir. */
+    @Volatile var impactTelemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = null
 
     data class CodeFile(
         val path: String,
@@ -272,7 +274,10 @@ class HybridCodeRetriever(
         query: String,
         topK: Int = DEFAULT_TOP_K,
         extraImageVectors: List<FloatArray> = emptyList(),
+        attributeToTurnZero: Boolean = false,
+        impactTelemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = null,
     ): RetrievalResult = withContext(Dispatchers.IO) {
+        val tel = impactTelemetry ?: this@HybridCodeRetriever.impactTelemetry
         val t0 = System.nanoTime()
         val normRepo = HybridMemoryStore.normRepo(repoKey)
         val sig = currentSignature()
@@ -292,7 +297,7 @@ class HybridCodeRetriever(
 
         var backendUsed = "BM25"
         val queryVec = if (query.isNotBlank()) {
-            embedTextInternal(query, com.suarez.coder.memory.EmbeddingRole.QUERY, null)?.also {
+            embedTextInternal(query, com.suarez.coder.memory.EmbeddingRole.QUERY, null, telemetry = tel)?.also {
                 val accel = embeddingManager?.state?.value?.activeAccelerator?.shortLabel ?: "NPU"
                 backendUsed = "BM25 + $accel (${it.size}-dim RRF)"
             }
@@ -384,12 +389,25 @@ class HybridCodeRetriever(
                 )
             }
 
-        RetrievalResult(
+        val result = RetrievalResult(
             hits = hits,
             indexedFiles = scope.size,
             backendUsed = backendUsed,
             latencyMs = max(1L, (System.nanoTime() - t0) / 1_000_000L),
         )
+        if (tel != null && (query.isNotBlank() || attributeToTurnZero)) {
+            tel.recordOperationLatency(result.latencyMs)
+            if (attributeToTurnZero && result.hits.isNotEmpty()) {
+                tel.recordTurn0PreFetch(
+                    fileCount = result.hits.size,
+                    lineRangeCount = result.hits.sumOf { it.matchedLineRanges.size },
+                    paths = result.hits.map { it.path },
+                    latencyMs = result.latencyMs,
+                    recordLatencySample = false,
+                )
+            }
+        }
+        result
     }
 
     /** Verilen yoğun sorgu vektörüyle (ör. Vision Tower ekran görüntüsü vektörü) kod dosyalarını arar. */
@@ -443,14 +461,18 @@ class HybridCodeRetriever(
         text: String,
         role: com.suarez.coder.memory.EmbeddingRole,
         title: String?,
+        telemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = impactTelemetry,
     ): FloatArray? {
         val overrideFn = embedderOverride
-        if (overrideFn != null) {
-            return runCatching { overrideFn(text, role, title) }.getOrNull()
+        val vec = if (overrideFn != null) {
+            runCatching { overrideFn(text, role, title) }.getOrNull()
+        } else {
+            runCatching {
+                embeddingManager?.embedText(text, role, documentTitle = title)?.vector
+            }.getOrNull()
         }
-        return runCatching {
-            embeddingManager?.embedText(text, role, documentTitle = title)?.vector
-        }.getOrNull()
+        if (vec != null && vec.isNotEmpty()) telemetry?.recordEmbeddings(1)
+        return vec
     }
 
     private fun enforceRepoCapLocked(normRepo: String) {

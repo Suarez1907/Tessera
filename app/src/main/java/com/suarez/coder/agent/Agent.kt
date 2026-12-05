@@ -36,6 +36,7 @@ import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.llm.ToolSpec
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.tools.ToolRegistry
+import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -114,6 +115,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         get() = tools.memoryMmu
     /** 3-Vites + Tur Bazlı Dinamik `thinking_level` Denetleyicisi. */
     val wheelController = com.suarez.coder.wheel.WheelGearAndThinkingController()
+    /**
+     * Cihaz genelinde tek NPU etki sayacı. Paralel ajanlar aynı JSON dosyasını paylaşır;
+     * böylece NPU sekmesindeki tasarruf kartı bölünmez.
+     */
+    val npuImpact: NpuImpactTelemetry = NpuImpactTelemetry.shared(
+        filesDir?.let { java.io.File(it, "npu_impact_telemetry.json") },
+    )
     /** Canlı Tekerlek telemetrisi dinleyicisi (UI / ChatViewModel). */
     var onWheelTelemetry: ((com.suarez.coder.wheel.WheelTelemetrySnapshot) -> Unit)? = null
 
@@ -159,6 +167,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         )
     }
 
+    internal fun attachNpuImpact() {
+        hybridCodeRetriever?.impactTelemetry = npuImpact
+        wheelBus.impactTelemetry = npuImpact
+        tools.memoryMmu.impactTelemetry = npuImpact
+        tools.npuImpact = npuImpact
+    }
+
     internal fun notifyWheelTelemetry() {
         val snap = wheelTelemetrySnapshot()
         runCatching { onWheelTelemetry?.invoke(snap) }
@@ -187,6 +202,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             )
         }
         wheelBus.memoryMmu = tools.memoryMmu
+        attachNpuImpact()
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
         tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
     }
@@ -1619,6 +1635,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         wheelArchitectRecoveryActive = false
         wheelPlanOrAuditTurn = false
         wheelOuterParallelWorker = false
+        npuImpact.beginRun()
         tools.memoryMmu.ledger.configureBudget(
             maxTokens = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_TOKEN_BUDGET,
             maxCostUsd = if (settings.budgetUsd > 0.0) settings.budgetUsd else com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_COST_BUDGET_USD,
@@ -2055,6 +2072,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             tools.onToolHeartbeat = null
             val totalDurationMs = (System.currentTimeMillis() - runStartMs).coerceAtLeast(0L)
             usageSummary(history, start, totalDurationMs)?.let { history += it }
+            val npuKv = NpuImpactTelemetry.kvCachePercent(
+                history.drop(start).filterIsInstance<ChatMessage.UsageRecord>(),
+            )
+            val npuSeal = npuImpact.endRun(npuKv)
+            if (npuSeal.freshlySealed) {
+                npuSeal.run?.badgeLine?.let { line ->
+                    history += ChatMessage.Notice(NpuImpactTelemetry.badgeNotice(line))
+                }
+            }
             architectOverride = null
             architectThinkingOverride = null
             roleOverrides = emptyMap()
@@ -2148,9 +2174,23 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     repoKey = repo,
                     query = request.text,
                     topK = com.suarez.coder.context.HybridCodeRetriever.DEFAULT_TOP_K,
+                    attributeToTurnZero = true,
+                    impactTelemetry = npuImpact,
                 )
             }.getOrNull()
         } else null
+        val visualPaths = npuVisual?.matches?.map { it.path }.orEmpty()
+        if (visualPaths.isNotEmpty()) {
+            val combined = (visualPaths + hybridCodeMap?.hits?.map { it.path }.orEmpty()).distinct()
+            npuImpact.recordTurn0PreFetch(
+                fileCount = combined.size,
+                lineRangeCount = npuVisual?.matches.orEmpty().sumOf { it.matchedLineRanges.size } +
+                    hybridCodeMap?.hits.orEmpty().sumOf { it.matchedLineRanges.size },
+                paths = combined,
+                latencyMs = hybridCodeMap?.latencyMs ?: 0L,
+                recordLatencySample = hybridCodeMap == null,
+            )
+        }
         val offlineHubHits = if (semanticMemoryHub != null && request.text.isNotBlank()) {
             runCatching {
                 semanticMemoryHub!!.searchOffline(request.text, repoKey = repo, topK = 3)
