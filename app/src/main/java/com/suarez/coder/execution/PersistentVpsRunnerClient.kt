@@ -75,6 +75,11 @@ class PersistentVpsRunnerClient(
         val prompt: String,
         val modelBindings: List<ModelBindingPayload> = emptyList(),
         val redLines: RedLines = RedLines(),
+        /**
+         * İsteğe bağlı NPU-Guided Hybrid Bridge ipuçları (`NpuSemanticBriefBuilder` çıktısı).
+         * null ise tel sözleşmesine hiç eklenmez; eski istemcilerle %100 geriye uyumlu.
+         */
+        val npuSemanticHints: JSONObject? = null,
     )
 
     data class CreatedJob(
@@ -137,12 +142,14 @@ class PersistentVpsRunnerClient(
         val bindingsArr = JSONArray().apply {
             req.modelBindings.forEach { put(it.toJson()) }
         }
-        return JSONObject()
+        val payload = JSONObject()
             .put("repo", req.repo.trim())
             .put("baseBranch", req.baseBranch.trim())
             .put("prompt", req.prompt)
             .put("modelBindings", bindingsArr)
             .put("redLines", redLinesJson)
+        req.npuSemanticHints?.let { payload.put("npu_semantic_hints", it) }
+        return payload
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */

@@ -91,6 +91,7 @@ class NpuVirtualMemoryMmu(
         private val lockConflictCounter = AtomicInteger(0)
 
         private var gradleExitCodeState: Int? = null
+        private var npuSemanticHintsSummary: String = ""
         private var maxTokenBudget: Long = defaultTokenBudget.coerceAtLeast(0L)
         private var spentTokens: Long = 0L
         private var maxCostBudgetUsd: Double = defaultCostBudgetUsd.coerceAtLeast(0.0)
@@ -119,6 +120,18 @@ class NpuVirtualMemoryMmu(
 
         val lockConflictCount: Int
             get() = lockConflictCounter.get()
+
+        /**
+         * NPU-Guided Hybrid Bridge: telefon NPU'sunun (EmbeddingGemma 2) önceden çıkardığı
+         * semantik ipuçlarının deterministik özetini L1 defterine yazar. Boş özet kaydı temizler.
+         */
+        fun recordNpuSemanticHints(summary: String) {
+            val clean = summary.trim().take(MAX_NPU_HINTS_CHARS)
+            synchronized(lock) { npuSemanticHintsSummary = clean }
+        }
+
+        val npuSemanticHints: String
+            get() = synchronized(lock) { npuSemanticHintsSummary }
 
         fun recordModifiedFiles(paths: Collection<String>) {
             synchronized(lock) {
@@ -476,6 +489,12 @@ class NpuVirtualMemoryMmu(
                 append(snap.remainingTokenBudget)
                 append(" · maliyetUsd=")
                 append(String.format(Locale.US, "%.4f", snap.remainingCostUsd))
+                val npuHints = synchronized(lock) { npuSemanticHintsSummary }
+                if (npuHints.isNotBlank()) {
+                    append('\n')
+                    append("NPU Semantik İpuçları (EmbeddingGemma 2): ")
+                    append(npuHints)
+                }
             }
         }
 
@@ -487,6 +506,7 @@ class NpuVirtualMemoryMmu(
                 failedTestsSet.clear()
                 fileLocksMap.clear()
                 gradleExitCodeState = null
+                npuSemanticHintsSummary = ""
                 maxTokenBudget = DEFAULT_TOKEN_BUDGET
                 spentTokens = 0L
                 maxCostBudgetUsd = DEFAULT_COST_BUDGET_USD
@@ -930,6 +950,7 @@ class NpuVirtualMemoryMmu(
         const val DEFAULT_EVICT_MIN_CHARS = 1_200
         const val DEFAULT_TOKEN_BUDGET = 200_000L
         const val DEFAULT_COST_BUDGET_USD = 5.0
+        const val MAX_NPU_HINTS_CHARS = 4_000
         const val POINTER_PREFIX = "[SAYFA #"
         private const val MAX_LABEL_CHARS = 44
         private const val RRF_K = 60

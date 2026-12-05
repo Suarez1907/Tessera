@@ -180,6 +180,31 @@ class VpsWheelJobRunner(
             )
             bus.publishToHub(WheelNode.ROUTER, SemanticWheelBus.HubArtifactKind.INTENT, "Görev niyeti", spec.prompt)
 
+            // ---- NPU-Guided Hybrid Bridge: telefon NPU ipuçları (isteğe bağlı, geriye uyumlu) ----
+            val npuHintsBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
+            if (npuHintsBlock.isNotBlank()) {
+                val hintFiles = spec.npuSemanticHints?.optJSONArray("topFiles") ?: JSONArray()
+                val hintPaths = (0 until hintFiles.length()).mapNotNull {
+                    hintFiles.optJSONObject(it)?.optString("path")?.trim()?.takeIf { p -> p.isNotBlank() }
+                }
+                val hintLatencyMs = spec.npuSemanticHints?.optLong("latencyMs", 0L) ?: 0L
+                mmu.ledger.recordNpuSemanticHints(
+                    "EmbeddingGemma 2 · ${hintPaths.size} dosya · $hintLatencyMs ms · " +
+                        "önce windowed read_file ile incele: ${hintPaths.take(10).joinToString(", ")}",
+                )
+                bus.publishToHub(
+                    WheelNode.ROUTER, SemanticWheelBus.HubArtifactKind.INTENT,
+                    "NPU semantik ipuçları", npuHintsBlock.take(2_400), hintPaths,
+                )
+                ctx.emit(
+                    "npu_hints",
+                    JSONObject()
+                        .put("files", hintPaths.size)
+                        .put("latencyMs", hintLatencyMs)
+                        .put("message", "NPU semantik ipuçları yüklendi: ${hintPaths.size} dosya · $hintLatencyMs ms"),
+                )
+            }
+
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
             val snapshot = bus.broadcastContextSnapshot(STATIC_PREFIX, mmu, query = spec.prompt)
@@ -224,7 +249,10 @@ class VpsWheelJobRunner(
                 STATIC_PREFIX, mmu, query = spec.prompt, explicitRoundId = 0,
             )
             val workerMessages = mutableListOf(
-                JSONObject().put("role", "system").put("content", initialWorkerSnap.renderedSharedPrefix + WORKER_PROTOCOL),
+                JSONObject().put("role", "system").put(
+                    "content",
+                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock),
+                ),
                 JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
             )
 
@@ -860,6 +888,10 @@ class VpsWheelJobRunner(
     private fun planUser(spec: VpsJobSpec, snapshot: SemanticWheelBus.WheelContextSnapshot): String = buildString {
         appendLine(snapshot.renderedSharedPrefix.take(6_000))
         appendLine("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}")
+        val npuBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
+        if (npuBlock.isNotBlank()) {
+            appendLine(npuBlock.take(3_000))
+        }
         appendLine("Görev:")
         append(spec.prompt.take(6_000))
     }
@@ -949,6 +981,17 @@ class VpsWheelJobRunner(
             val p = provider.trim().lowercase()
             return u.contains("azure.com") || u.contains("services.ai.azure.com") || p == "azure_ai" || p == "azure"
         }
+
+        /**
+         * İşçi sistem bağlamı: paylaşımlı önek + (varsa) NPU semantik ipuçları + işçi protokolü.
+         * İpuçları yoksa eski istemcilerle bayt bazında aynı çıktı üretilir.
+         */
+        fun composeWorkerSystemContent(renderedSharedPrefix: String, npuHintsBlock: String): String =
+            if (npuHintsBlock.isBlank()) {
+                renderedSharedPrefix + WORKER_PROTOCOL
+            } else {
+                renderedSharedPrefix + "\n\n" + npuHintsBlock.trimEnd() + "\n" + WORKER_PROTOCOL
+            }
 
         /** SSE `tool` olayları için kısa, insan-okunur başlık üretir. */
         fun formatToolMessage(step: Int, tool: String, path: String = ""): String {
