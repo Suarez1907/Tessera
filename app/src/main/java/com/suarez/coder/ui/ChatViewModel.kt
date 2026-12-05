@@ -62,6 +62,9 @@ import com.suarez.coder.bots.AgentBotWorker
 import com.suarez.coder.bots.BotProfileStore
 import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotRunnerPool
+import com.suarez.coder.bots.CiRadarMission
+import com.suarez.coder.github.OpenPullRequestWithChecks
+import com.suarez.coder.github.PullRequestCiStatus
 import com.suarez.coder.bots.FreeModelRateLimiter
 import com.suarez.coder.llm.OpenAiCompatClient
 import com.suarez.coder.llm.OpenRouterCatalog
@@ -147,6 +150,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val researchReportStore = com.suarez.coder.bots.ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
     val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
     var botsVersion by mutableStateOf(0)
+        private set
+
+    /** Live open-PR snapshot for the Kokpit / Botlar CI radar. Read-only; never merged from here. */
+    var openPrRadar by mutableStateOf<List<OpenPullRequestWithChecks>>(emptyList())
+        private set
+    var openPrRadarLoading by mutableStateOf(false)
+        private set
+    var openPrRadarMessage by mutableStateOf("")
         private set
 
     /** Parallel bot pool; normal chat keeps running independently of it. */
@@ -3665,6 +3676,77 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         preview = null
         activePlan = null
         pauseRequested = false
+    }
+
+    /** Reloads open PRs and their GitHub Actions check status for the active repo. */
+    fun refreshOpenPullRequestRadar() {
+        val repo = repoNow().trim()
+        if (repo.isBlank() || settings.githubToken.isBlank()) {
+            openPrRadar = emptyList()
+            openPrRadarLoading = false
+            openPrRadarMessage = if (settings.githubToken.isBlank()) {
+                "GitHub token'ı Ayarlar'dan ekle."
+            } else {
+                "Aktif repo seçili değil."
+            }
+            return
+        }
+        openPrRadarLoading = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var next: List<OpenPullRequestWithChecks>? = null
+            val message = try {
+                val list = agent.tools.github.listOpenPullRequestsWithChecks(repo, limit = 8)
+                next = list
+                if (list.isEmpty()) "Açık PR yok." else ""
+            } catch (ce: CancellationException) {
+                withContext(Dispatchers.Main) { openPrRadarLoading = false }
+                throw ce
+            } catch (t: Throwable) {
+                "PR radarı alınamadı: ${(t.message ?: "hata").take(160)}"
+            }
+            val published = next
+            withContext(Dispatchers.Main) {
+                if (published != null) openPrRadar = published
+                openPrRadarMessage = message
+                openPrRadarLoading = false
+            }
+        }
+    }
+
+    /**
+     * Queues @kodcu on the PR head branch with the failing check summary.
+     * Does not merge. allowAutoMerge stays false; the human opens the PR in GitHub.
+     */
+    fun dispatchKodcuCiFix(pr: OpenPullRequestWithChecks) {
+        if (pr.ciStatus != PullRequestCiStatus.FAILURE) {
+            openPrRadarMessage = "Yalnızca kırmızı CI için @kodcu kuyruğa alınır."
+            return
+        }
+        val repo = repoNow().trim()
+        if (repo.isBlank()) {
+            openPrRadarMessage = "Aktif repo seçili değil."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = CiRadarMission.queue(repo, pr, botProfileStore.all(), botQueueStore)
+            val mission = result.mission
+            if (result.dispatched && mission != null) {
+                botMailbox.post(
+                    toBotId = mission.botId,
+                    fromBotId = "user",
+                    body = "CI radarı: PR #${pr.number} ${pr.headBranch} · ${pr.failingChecks.joinToString(", ")}",
+                    missionId = mission.missionId,
+                )
+                withContext(Dispatchers.Main) {
+                    createBotChatSession(mission.linkedChatId, mission.userIdea, mission.userIdea, repo)
+                    botsVersion++
+                    openPrRadarMessage = result.reason
+                }
+                botPool.kick()
+            } else {
+                withContext(Dispatchers.Main) { openPrRadarMessage = result.reason }
+            }
+        }
     }
 
     /** Seeds (or reuses) the linked chat session of a bot mission; safe to call repeatedly. */
