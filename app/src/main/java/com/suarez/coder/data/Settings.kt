@@ -1118,6 +1118,10 @@ class Settings(context: Context) {
         get() = prefs.getInt("free_best_of_n", 2).coerceIn(1, 3)
         set(v) = prefs.edit().putInt("free_best_of_n", v.coerceIn(1, 3)).apply()
 
+    /**
+     * Sıcak VPS adresi (`https://<ip>.sslip.io`).
+     * Cloud Run wake yanıtındaki yeni IP buraya yazılır. Ayrı bir `vpsUrl` alanı yoktur.
+     */
     var sandboxUrl: String
         get() = str("sandbox_url")
         set(v) = put("sandbox_url", v.trim())

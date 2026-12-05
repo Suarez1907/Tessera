@@ -56,6 +56,8 @@ data class ExecutionModeResolution(
     val notice: String? = null,
     val resolvedSandboxUrl: String = "",
     val healthElapsedMs: Long? = null,
+    /** Wake JSON'u kayıtlı `settings.sandboxUrl` değerinden farklı bir sslip.io adresi döndürdüyse. */
+    val urlUpdateNotice: String? = null,
 )
 
 /**
@@ -106,10 +108,14 @@ object ExecutionModeResolver {
         }
 
         val (health, woke) = if (sandboxWakeUrl.isNotBlank()) {
-            hotBackend.healthOrWake(healthTimeoutMs)
+            hotBackend.healthOrWake(
+                healthTimeoutMs,
+                requirePersistentRunner = requested == ExecutionMode.VPS_PERSISTENT,
+            )
         } else {
             hotBackend.health(healthTimeoutMs) to false
         }
+        val urlNotice = hotBackend.urlUpdateNotice()
 
         if (!health.ok) {
             val chain = if (requested == ExecutionMode.VPS_PERSISTENT) {
@@ -129,6 +135,7 @@ object ExecutionModeResolver {
                 wokeVps = woke,
                 fallbackChain = chain,
                 notice = msg,
+                urlUpdateNotice = urlNotice,
             )
         }
 
@@ -143,6 +150,7 @@ object ExecutionModeResolver {
                 notice = "VPS Persistent (/v2/jobs) desteklenmiyor; Hibrit moda düşüldü.",
                 resolvedSandboxUrl = activeUrl,
                 healthElapsedMs = health.elapsedMs,
+                urlUpdateNotice = urlNotice,
             )
         }
 
@@ -154,6 +162,7 @@ object ExecutionModeResolver {
             fallbackChain = listOf(requested),
             resolvedSandboxUrl = activeUrl,
             healthElapsedMs = health.elapsedMs,
+            urlUpdateNotice = urlNotice,
         )
     }
 }
@@ -209,11 +218,13 @@ class HotSandboxBackend(
     private val wakeUrl: String = "",
     private val wakePollIntervalMs: Long = WAKE_POLL_INTERVAL_MS,
     private val wakeMaxWaitMs: Long = WAKE_MAX_WAIT_MS,
+    private val postWakeHealthBackoffMs: Long = POST_WAKE_HEALTH_BACKOFF_MS,
     private val onUrlUpdated: (String) -> Unit = {},
     private val onProgress: (String) -> Unit = {},
 ) : ExecutionBackend {
     override val id = "sandbox"
     private var activeBaseUrl: String = baseUrl
+    private var latestUrlUpdateNotice: String? = null
 
     data class Health(
         val ok: Boolean,
@@ -233,8 +244,12 @@ class HotSandboxBackend(
 
     fun currentBaseUrl(): String = activeBaseUrl
 
-    suspend fun health(timeoutMs: Long = HEALTH_TIMEOUT_MS): Health = runCatching {
-        val res = http.request("GET", endpoint("/health"), token, null, timeoutMs)
+    fun urlUpdateNotice(): String? = latestUrlUpdateNotice
+
+    suspend fun health(timeoutMs: Long = HEALTH_TIMEOUT_MS): Health = requestHealth("/health", timeoutMs)
+
+    private suspend fun requestHealth(path: String, timeoutMs: Long): Health = runCatching {
+        val res = http.request("GET", endpoint(path), token, null, timeoutMs)
         if (res.code !in 200..299) {
             return@runCatching Health(ok = false, elapsedMs = res.elapsedMs, persistentRunnerSupported = false)
         }
@@ -261,10 +276,13 @@ class HotSandboxBackend(
         Health(ok = ok, elapsedMs = res.elapsedMs, persistentRunnerSupported = persistent)
     }.getOrDefault(Health(ok = false, elapsedMs = timeoutMs, persistentRunnerSupported = false))
 
-    suspend fun healthOrWake(healthTimeoutMs: Long = RESOLVER_HEALTH_TIMEOUT_MS): Pair<Health, Boolean> {
+    suspend fun healthOrWake(
+        healthTimeoutMs: Long = RESOLVER_HEALTH_TIMEOUT_MS,
+        requirePersistentRunner: Boolean = false,
+    ): Pair<Health, Boolean> {
         val initial = health(healthTimeoutMs)
         if (initial.ok || wakeUrl.isBlank()) return initial to false
-        return wakeAndPollHealth(healthTimeoutMs) to true
+        return wakeAndPollHealth(healthTimeoutMs, requirePersistentRunner) to true
     }
 
     /** `/health` ucundan canlı VPS/LSP/iş/webhook telemetrisini okur. */
@@ -989,27 +1007,66 @@ class HotSandboxBackend(
     private suspend fun ensureAwakeAndHealthy(healthTimeoutMs: Long = HEALTH_TIMEOUT_MS): Health {
         val h = health(healthTimeoutMs)
         if (h.ok || wakeUrl.isBlank()) return h
-        return wakeAndPollHealth(healthTimeoutMs)
+        return wakeAndPollHealth(healthTimeoutMs, requirePersistent = false)
     }
 
-    private suspend fun wakeAndPollHealth(healthTimeoutMs: Long): Health {
-        var h = Health(ok = false, elapsedMs = healthTimeoutMs, persistentRunnerSupported = false)
+    private suspend fun wakeAndPollHealth(healthTimeoutMs: Long, requirePersistent: Boolean): Health {
+        val previous = activeBaseUrl.trim().trimEnd('/')
         val wakeRes = runCatching {
             http.request("POST", wakeUrl.trim(), token, "{}", WAKE_TIMEOUT_MS)
         }.getOrNull()
-        wakeRes?.body?.let(::parseWakeUrl)?.let {
-            activeBaseUrl = it
-            onUrlUpdated(it)
+        PersistentVpsRunnerClient.describeWakeUrlChange(wakeRes?.body.orEmpty(), previous)?.let { update ->
+            activeBaseUrl = update.url
+            onUrlUpdated(update.url)
+            update.notice?.let { notice ->
+                latestUrlUpdateNotice = notice
+                onProgress(notice)
+            }
         }
-        val deadline = System.currentTimeMillis() + wakeMaxWaitMs
-        while (!h.ok) {
-            h = health(healthTimeoutMs)
-            if (h.ok) break
+        return probeHealthAfterWake(healthTimeoutMs, requirePersistent)
+    }
+
+    /**
+     * Wake dönüşünden sonra en fazla 3 deneme: `GET /v2/health`, kalıcı modda `GET /v2/jobs/health`,
+     * sonra `GET /health`. Hazır değilse kısa üstel geri çekilme uygulanır; Hibrit'e düşüş bundan sonradır.
+     * Kalıcı modda ilk denemelerde yalnızca legacy `/health` ayakta ise v2 hâlâ kalkıyor olabilir, bu yüzden
+     * son denemeye kadar `persistentRunnerSupported` false sayılır.
+     */
+    private suspend fun probeHealthAfterWake(healthTimeoutMs: Long, requirePersistent: Boolean): Health {
+        var last = Health(ok = false, elapsedMs = healthTimeoutMs, persistentRunnerSupported = false)
+        val deadline = System.currentTimeMillis() + wakeMaxWaitMs.coerceAtLeast(0L)
+        repeat(POST_WAKE_HEALTH_ATTEMPTS) { attempt ->
+            val lastAttempt = attempt == POST_WAKE_HEALTH_ATTEMPTS - 1
+            last = probePreferredHealth(healthTimeoutMs, requirePersistent, acceptLegacyOnly = !requirePersistent || lastAttempt)
+            val ready = last.ok && (!requirePersistent || last.persistentRunnerSupported)
+            if (ready || lastAttempt) return last
             val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0L) break
-            delay(minOf(wakePollIntervalMs, remaining))
+            if (remaining <= 0L) return last
+            val sleepFor = postWakeBackoffDelayMs(attempt + 1, postWakeHealthBackoffMs, wakePollIntervalMs)
+            val sleep = minOf(sleepFor, remaining)
+            if (sleep > 0L) delay(sleep)
         }
-        return h
+        return last
+    }
+
+    private suspend fun probePreferredHealth(
+        timeoutMs: Long,
+        requirePersistent: Boolean,
+        acceptLegacyOnly: Boolean,
+    ): Health {
+        val v2 = requestHealth("/v2/health", timeoutMs)
+        if (v2.ok && (!requirePersistent || v2.persistentRunnerSupported)) return v2
+        var jobsOk = false
+        if (requirePersistent) {
+            val jobs = requestHealth("/v2/jobs/health", timeoutMs)
+            jobsOk = jobs.ok && jobs.persistentRunnerSupported
+            if (jobsOk) return jobs
+        }
+        val legacy = requestHealth("/health", timeoutMs)
+        if (requirePersistent && !acceptLegacyOnly && legacy.ok && !v2.ok && !jobsOk) {
+            return legacy.copy(persistentRunnerSupported = false)
+        }
+        return legacy
     }
 
     private suspend fun remote(kind: String, payload: String, fallbackCall: suspend () -> ExecResult): ExecResult {
@@ -1033,10 +1090,6 @@ class HotSandboxBackend(
 
     private fun endpoint(path: String) = activeBaseUrl.trimEnd('/') + path
 
-    private fun parseWakeUrl(body: String): String? = runCatching {
-        JSONObject(body).optString("url", "").trim().takeIf { it.isNotBlank() }
-    }.getOrNull()
-
     private fun json(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     companion object {
@@ -1052,6 +1105,22 @@ class HotSandboxBackend(
         const val WAKE_TIMEOUT_MS = 60_000L
         const val WAKE_POLL_INTERVAL_MS = 3_000L
         const val WAKE_MAX_WAIT_MS = 50_000L
+        const val POST_WAKE_HEALTH_ATTEMPTS = 3
+        const val POST_WAKE_HEALTH_BACKOFF_MS = 500L
+        const val POST_WAKE_HEALTH_BACKOFF_CAP_MS = 4_000L
+
+        /**
+         * Wake sonrası sağlık denemeleri arasındaki bekleme: `base`, `2*base`, … ve en fazla
+         * [POST_WAKE_HEALTH_BACKOFF_CAP_MS]. [pollIntervalCapMs] testlerin kısa aralığını ve eski
+         * yoklama tavanını korur.
+         */
+        fun postWakeBackoffDelayMs(failedAttempt: Int, baseMs: Long, pollIntervalCapMs: Long = Long.MAX_VALUE): Long {
+            if (baseMs <= 0L || failedAttempt <= 0) return 0L
+            val shift = (failedAttempt - 1).coerceIn(0, 8)
+            val grown = baseMs.coerceAtMost(POST_WAKE_HEALTH_BACKOFF_CAP_MS) * (1L shl shift)
+            val capped = minOf(grown, POST_WAKE_HEALTH_BACKOFF_CAP_MS)
+            return if (pollIntervalCapMs > 0L) minOf(capped, pollIntervalCapMs) else capped
+        }
     }
 }
 

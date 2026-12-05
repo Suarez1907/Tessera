@@ -38,7 +38,22 @@ class PersistentVpsRunnerClient(
     private val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECTS,
     private val reconnectBackoffMs: Long = DEFAULT_RECONNECT_BACKOFF_MS,
 ) {
-    private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+    /** Aktif VPS adresi. Wake JSON'u yeni bir sslip.io URL'si döndürürse bekleyen istekler bunu kullanır. */
+    private var cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+
+    fun currentBaseUrl(): String = cleanBaseUrl
+
+    /**
+     * Cloud Run wake gövdesindeki `sandbox_url` / `sandboxUrl` / `url` / `ip` alanını okur.
+     * Geçerli ve kayıtlı adresten farklıysa hemen aktif taban URL'yi değiştirir.
+     * `https://<ip>.sslip.io` değişiminde bildirim metnini de döner. Ayrı bir `vpsUrl` alanı yoktur;
+     * kalıcılık çağıranın `settings.sandboxUrl` yazmasıyla olur.
+     */
+    fun applyWakeResponse(body: String): WakeUrlUpdate? {
+        val update = describeWakeUrlChange(body, cleanBaseUrl) ?: return null
+        cleanBaseUrl = update.url
+        return update
+    }
 
     enum class JobControlAction(val wire: String) {
         PAUSE("pause"),
@@ -134,6 +149,9 @@ class PersistentVpsRunnerClient(
     )
 
     class PersistentRunnerException(val code: Int, message: String) : IOException(message)
+
+    /** Wake sonrası benimsenen adres. [notice] yalnızca sslip.io IP değişiminde doludur. */
+    data class WakeUrlUpdate(val url: String, val notice: String?)
 
     fun buildCreateJobPayload(req: CreateJobRequest): JSONObject {
         val safeRedLines = enforceRedLines(req.redLines)
@@ -491,6 +509,69 @@ class PersistentVpsRunnerClient(
         fun readInstalledTools(obj: JSONObject?): List<String> {
             val arr = obj?.optJSONArray("installedTools") ?: return emptyList()
             return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }
+
+        const val URL_UPDATED_NOTICE_PREFIX = "VPS yeni IP'ye güncellendi: "
+
+        private val SSLIP_HOST = Regex(
+            "^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.sslip\\.io$",
+        )
+
+        /**
+         * Wake JSON alan önceliği: `sandbox_url`, `sandboxUrl`, `url`, sonra `ip`
+         * (`https://<ip>.sslip.io`). http(s) olmayan metinler yok sayılır.
+         */
+        fun parseWakeSandboxUrl(body: String): String? {
+            val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+            sequenceOf("sandbox_url", "sandboxUrl", "url")
+                .map { key -> obj.optString(key, "").trim() }
+                .firstOrNull { isAcceptableSandboxUrl(it) }
+                ?.let { return it.trim().trimEnd('/') }
+            val ip = obj.optString("ip", "").trim()
+            if (isIpv4(ip)) return "https://$ip.sslip.io"
+            return null
+        }
+
+        /**
+         * Kayıtlı adresten farklı bir wake URL'si varsa onu döner.
+         * Bildirim yalnızca yeni adres `https://<ipv4>.sslip.io` biçimindeyse üretilir.
+         */
+        fun describeWakeUrlChange(body: String, storedUrl: String): WakeUrlUpdate? {
+            val parsed = parseWakeSandboxUrl(body) ?: return null
+            val normalized = parsed.trim().trimEnd('/')
+            val previous = storedUrl.trim().trimEnd('/')
+            if (normalized.isBlank() || normalized == previous) return null
+            val notice = if (isSslipSandboxUrl(normalized)) URL_UPDATED_NOTICE_PREFIX + normalized else null
+            return WakeUrlUpdate(url = normalized, notice = notice)
+        }
+
+        fun isAcceptableSandboxUrl(raw: String): Boolean {
+            val value = raw.trim()
+            if (!(value.startsWith("https://") || value.startsWith("http://"))) return false
+            val rest = value.substringAfter("://", "")
+            return rest.isNotBlank() && !rest.startsWith("/")
+        }
+
+        fun isIpv4(raw: String): Boolean {
+            val parts = raw.trim().split('.')
+            if (parts.size != 4) return false
+            return parts.all { part ->
+                if (part.isEmpty() || (part.length > 1 && part.startsWith('0'))) return@all false
+                val n = part.toIntOrNull() ?: return@all false
+                n in 0..255
+            }
+        }
+
+        fun isSslipSandboxUrl(raw: String): Boolean {
+            val value = raw.trim().trimEnd('/')
+            if (!value.startsWith("https://")) return false
+            val host = value.removePrefix("https://")
+            if (host.contains('/')) return false
+            val match = SSLIP_HOST.matchEntire(host) ?: return false
+            return match.groupValues.drop(1).all { octet ->
+                octet.toIntOrNull()?.let { it in 0..255 } == true &&
+                    !(octet.length > 1 && octet.startsWith('0'))
+            }
         }
 
         /** Her zaman `allowAutoMerge=false` ve `blockMain=true` kırmızı çizgilerini zorlar. */

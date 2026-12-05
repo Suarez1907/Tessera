@@ -1036,7 +1036,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 hotBackend = a.tools.hotBackend(),
             )
         }
-        updateEffectiveModeUi(resolution.effective, resolution.notice, resolution.fellBack)
+        val banner = listOfNotNull(resolution.urlUpdateNotice, resolution.notice)
+            .joinToString("\n")
+            .ifBlank { null }
+        updateEffectiveModeUi(resolution.effective, banner, resolution.fellBack)
+        resolution.urlUpdateNotice?.let {
+            work += ChatMessage.Notice(it)
+            agentUi.update()
+        }
         if (resolution.effective != ExecutionMode.VPS_PERSISTENT) {
             resolution.notice?.let { work += ChatMessage.Notice(it) }
             agentUi.update()
@@ -1044,7 +1051,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        val targetUrl = resolution.resolvedSandboxUrl.ifBlank { settings.sandboxUrl }
+        val targetUrl = resolution.resolvedSandboxUrl.trim().trimEnd('/').ifBlank {
+            settings.sandboxUrl.trim().trimEnd('/')
+        }
+        if (targetUrl.isNotBlank() && targetUrl != settings.sandboxUrl.trim().trimEnd('/')) {
+            settings.sandboxUrl = targetUrl
+        }
         val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
             settings.contextRepo.ifBlank { settings.defaultRepo }
         }
