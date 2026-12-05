@@ -98,7 +98,7 @@ internal class CommitGuards(private val agent: Agent) {
         if (changes.isEmpty()) return true
         val reply = runCatching {
             agent.callModel(agent.liveHistory ?: ArrayList(), listOf(ChatMessage.User("Change:\n\n" + SelfReview.view(changes))),
-                agent.verifierRef(agent.routerRef() ?: agent.editorRef()), "review", SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 300, thinking = "low")
+                agent.verifierRef(agent.routerRef() ?: agent.editorRef()), "review", SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 1_500, thinking = "low")
         }.getOrNull() ?: return null
         return SelfReview.parse(reply.text)?.let { it.ok || it.problems.isEmpty() }
     }
@@ -309,7 +309,7 @@ internal class CommitGuards(private val agent: Agent) {
         val reply = try {
             agent.callModel(history, listOf(ChatMessage.User(prompt)), reviewer, "reviewer",
                 "Yalnızca diff ve HandoffPacket inceleyen bağımsız denetçisin.", emptyList(), Agent.NoUi,
-                useCache = snap != null, maxOut = 320, thinking = "auto", stable = snap?.renderedSharedPrefix)
+                useCache = snap != null, maxOut = 2_048, thinking = "auto", stable = snap?.renderedSharedPrefix)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -407,7 +407,7 @@ internal class CommitGuards(private val agent: Agent) {
         agent.liveUi?.status("Öz-denetim: değişiklik commit'ten önce kontrol ediliyor")
         val reply = try {
             agent.callModel(history, listOf(ChatMessage.User("Change to $repo ($branch):\n\n" + SelfReview.view(code))), ref, "review",
-                SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 400, thinking = "low")
+                SelfReview.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 1_500, thinking = "low")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

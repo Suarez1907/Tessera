@@ -235,7 +235,7 @@ class Settings(context: Context) {
         set(v) { put("custom_instructions", v); updateActive { it.copy(instructions = v) } }
 
     var maxSteps: Int
-        get() = prefs.getInt("max_steps", 40)
+        get() = prefs.getInt("max_steps", 120)
         set(v) = prefs.edit().putInt("max_steps", v.coerceIn(1, 200)).apply()
 
     /** Paralel otonom bot yuvası sayısı (1-8). Varsayılan 5. */
@@ -552,15 +552,15 @@ class Settings(context: Context) {
         set(v) = putBool("terse_mode", v)
 
     var maxOutArchitect: Int
-        get() = prefs.getInt("max_out_architect", 1500)
+        get() = prefs.getInt("max_out_architect", 32_768)
         set(v) = prefs.edit().putInt("max_out_architect", v.coerceIn(256, MAX_OUTPUT)).apply()
 
     var maxOutEditor: Int
-        get() = prefs.getInt("max_out_editor", 4096)
+        get() = prefs.getInt("max_out_editor", 32_768)
         set(v) = prefs.edit().putInt("max_out_editor", v.coerceIn(256, MAX_OUTPUT)).apply()
 
     var maxOutAgent: Int
-        get() = prefs.getInt("max_out_agent", 4096)
+        get() = prefs.getInt("max_out_agent", 32_768)
         set(v) = prefs.edit().putInt("max_out_agent", v.coerceIn(256, MAX_OUTPUT)).apply()
 
     // ---- Cache threshold, repo map ----

@@ -100,8 +100,8 @@ internal class Foresight(private val agent: Agent) {
                 listOf(0.7, 1.0).map { t ->
                     async {
                         runCatching {
-                            agent.callModel(history, listOf(ChatMessage.User("REQUEST:\n${request.take(3_000)}\n\nREPO MAP$map")), ref, "critic",
-                                PlanUncertainty.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 300, thinking = "low", jsonMode = true, temperature = t)
+                            agent.callModel(history, listOf(ChatMessage.User("REQUEST:\n${request.take(8_000)}\n\nREPO MAP$map")), ref, "critic",
+                                PlanUncertainty.SYSTEM, emptyList(), Agent.NoUi, useCache = false, maxOut = 1_500, thinking = "low", jsonMode = true, temperature = t)
                         }.getOrNull()?.let { PlanUncertainty.parse(it.text) }
                     }
                 }.map { it.await() }
