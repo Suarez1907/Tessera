@@ -34,6 +34,7 @@ class NpuVirtualMemoryMmu(
     private val embedderOverride: (suspend (text: String, role: EmbeddingRole, title: String?) -> FloatArray?)? = null,
     private val targetDim: Int = CoreEmbeddingBackend.DEFAULT_TARGET_DIMS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    @Volatile var impactTelemetry: NpuImpactTelemetry? = null,
 ) {
 
     data class SymbolContractEntry(
@@ -635,6 +636,7 @@ class NpuVirtualMemoryMmu(
             ids += pageId
         }
         if (saved > 0) savedCharsTotal.addAndGet(saved.toLong())
+        if (saved > 0) impactTelemetry?.recordL2Paging(saved)
         return EvictionReport(pagedCount = paged, savedChars = saved, pageIds = ids)
     }
 
@@ -686,9 +688,13 @@ class NpuVirtualMemoryMmu(
 
     /** `search_memory_pages(query, top_k)` — `768-dim` vektör + BM25 RRF ile L2 sayfalarını arar. */
     suspend fun searchMemoryPages(query: String, topK: Int = 3): List<PageSearchHit> {
+        val t0 = System.nanoTime()
         searchCallsCounter.incrementAndGet()
         val snapshot = pages.values.sortedBy { it.pageId }
-        if (snapshot.isEmpty() || topK <= 0) return emptyList()
+        if (snapshot.isEmpty() || topK <= 0) {
+            impactTelemetry?.recordOperationLatency((System.nanoTime() - t0) / 1_000_000L)
+            return emptyList()
+        }
 
         val cleanQuery = query.trim()
         val qVec = if (cleanQuery.isNotBlank()) {
@@ -765,6 +771,8 @@ class NpuVirtualMemoryMmu(
                     snippet = buildSnippet(page.fullContent, qTokens),
                     signals = signals,
                 )
+            }.also {
+                impactTelemetry?.recordOperationLatency((System.nanoTime() - t0) / 1_000_000L)
             }
     }
 
@@ -931,18 +939,26 @@ class NpuVirtualMemoryMmu(
     ): FloatArray? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
-        embedderOverride?.let { fn ->
-            return runCatching { fn(clean, role, title) }.getOrNull()?.takeIf { it.isNotEmpty() }
-        }
-        val mgr = embeddingManager ?: return null
-        return runCatching {
-            val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
-            if (res.vector.size >= targetDim && targetDim > 0) {
-                CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
+        val overrideFn = embedderOverride
+        val vec: FloatArray? = if (overrideFn != null) {
+            runCatching { overrideFn(clean, role, title) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } else {
+            val mgr = embeddingManager
+            if (mgr == null) {
+                null
             } else {
-                res.vector
+                runCatching {
+                    val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
+                    if (res.vector.size >= targetDim && targetDim > 0) {
+                        CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
+                    } else {
+                        res.vector
+                    }
+                }.getOrNull()
             }
-        }.getOrNull()
+        }
+        if (vec != null && vec.isNotEmpty()) impactTelemetry?.recordEmbeddings(1)
+        return vec
     }
 
     companion object {

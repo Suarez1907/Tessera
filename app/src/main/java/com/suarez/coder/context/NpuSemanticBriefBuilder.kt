@@ -23,6 +23,7 @@ class NpuSemanticBriefBuilder(
     private val retriever: HybridCodeRetriever?,
     private val wheelBus: SemanticWheelBus? = null,
     private val similarTasksHint: (suspend () -> String?)? = null,
+    private val impactTelemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = null,
 ) {
 
     data class NpuFileHint(
@@ -101,8 +102,15 @@ class NpuSemanticBriefBuilder(
         val r = retriever ?: return null
         if (request.isBlank()) return null
         val t0 = System.nanoTime()
+        val tel = impactTelemetry ?: r.impactTelemetry
         val result = try {
-            r.retrieveTopCodeMap(repoKey = repoKey, query = request, topK = MAX_TOP_FILES)
+            r.retrieveTopCodeMap(
+                repoKey = repoKey,
+                query = request,
+                topK = MAX_TOP_FILES,
+                attributeToTurnZero = tel != null,
+                impactTelemetry = tel,
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -118,6 +126,13 @@ class NpuSemanticBriefBuilder(
         }
         val capsule = buildCapsule(request, result)
         val latencyMs = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+        tel?.recordTurn0PreFetch(
+            fileCount = topFiles.size,
+            lineRangeCount = topFiles.sumOf { it.matchedLineRanges.size },
+            paths = topFiles.map { it.path },
+            latencyMs = latencyMs,
+            recordLatencySample = false,
+        )
         return NpuSemanticHints(
             topFiles = topFiles,
             semanticCapsule = capsule.take(MAX_CAPSULE_CHARS),

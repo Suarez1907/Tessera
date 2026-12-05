@@ -36,6 +36,7 @@ class SemanticWheelBus(
     private val targetDim: Int = CoreEmbeddingBackend.DEFAULT_TARGET_DIMS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     @Volatile var memoryMmu: NpuVirtualMemoryMmu? = null,
+    @Volatile var impactTelemetry: NpuImpactTelemetry? = null,
 ) {
 
     enum class VerifierDefectClass {
@@ -374,6 +375,7 @@ class SemanticWheelBus(
         }
         if (snapshot.isEmpty() || topK <= 0) {
             val latencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            impactTelemetry?.recordOperationLatency(latencyMs)
             return HubRecallResult(emptyList(), "", usedVectorBackend = false, latencyMs = latencyMs, estimatedTokens = 0)
         }
 
@@ -458,6 +460,7 @@ class SemanticWheelBus(
         hubRecallCounter.incrementAndGet()
         val rendered = if (hits.isEmpty()) "" else sb.toString().take(maxChars)
         val latencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        impactTelemetry?.recordOperationLatency(latencyMs)
         return HubRecallResult(
             hits = hits,
             renderedContext = rendered,
@@ -643,6 +646,10 @@ class SemanticWheelBus(
             .filter { it.isNotBlank() }
             .distinct()
             .take(24)
+        recordEpisodicFailureMatch(
+            query = (cleanFindings + listOf(fullErrorOrStacktrace, brokenContract, queryForIntent))
+                .joinToString("\n"),
+        )
         val effectiveStreak = consecutiveLocalFailures ?: consecutiveLocalFailureCounter.get()
         val defectClass = classifyVerifierDefect(
             findings = cleanFindings,
@@ -904,6 +911,45 @@ class SemanticWheelBus(
         snapshotReuseCounter.set(0)
     }
 
+    /**
+     * Yeni hata metnini, kara tahtadaki geçmiş PATCH/ERROR vektörleriyle karşılaştırır.
+     * Eşleşme yalnızca kosinüs [NpuImpactTelemetry.EPISODIC_COSINE_MIN] eşiğini geçerse sayılır.
+     * Mevcut hub sayaçlarını artırmaz.
+     */
+    private suspend fun recordEpisodicFailureMatch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank() || impactTelemetry == null) return
+        try {
+            val t0 = System.nanoTime()
+            val qVec = embedTextInternal(clean, EmbeddingRole.QUERY, null)
+            val best = if (qVec == null || qVec.isEmpty()) {
+                0.0
+            } else {
+                synchronized(lock) {
+                    hubEntries.asSequence()
+                        .filter {
+                            it.kind == HubArtifactKind.PATCH || it.kind == HubArtifactKind.ERROR
+                        }
+                        .mapNotNull { entry ->
+                            val vec = entry.vector ?: return@mapNotNull null
+                            if (vec.size != qVec.size) return@mapNotNull null
+                            CoreEmbeddingBackend.cosine(qVec, vec)
+                        }
+                        .maxOrNull() ?: 0.0
+                }
+            }
+            val latencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
+            impactTelemetry?.recordOperationLatency(latencyMs)
+            if (best >= NpuImpactTelemetry.EPISODIC_COSINE_MIN) {
+                impactTelemetry?.recordFailureChordEpisodicHit()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Telemetri tekerleği durdurmaz.
+        }
+    }
+
     private suspend fun embedTextInternal(
         text: String,
         role: EmbeddingRole,
@@ -911,18 +957,26 @@ class SemanticWheelBus(
     ): FloatArray? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
-        embedderOverride?.let { fn ->
-            return runCatching { fn(clean, role, title) }.getOrNull()?.takeIf { it.isNotEmpty() }
-        }
-        val mgr = embeddingManager ?: return null
-        return runCatching {
-            val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
-            if (res.vector.size >= targetDim && targetDim > 0) {
-                CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
+        val overrideFn = embedderOverride
+        val vec: FloatArray? = if (overrideFn != null) {
+            runCatching { overrideFn(clean, role, title) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } else {
+            val mgr = embeddingManager
+            if (mgr == null) {
+                null
             } else {
-                res.vector
+                runCatching {
+                    val res = mgr.embedCoreText(clean, role = role, documentTitle = title) ?: return@runCatching null
+                    if (res.vector.size >= targetDim && targetDim > 0) {
+                        CoreEmbeddingBackend.normalizeMatryoshka(res.vector, targetDim)
+                    } else {
+                        res.vector
+                    }
+                }.getOrNull()
             }
-        }.getOrNull()
+        }
+        if (vec != null && vec.isNotEmpty()) impactTelemetry?.recordEmbeddings(1)
+        return vec
     }
 
     companion object {

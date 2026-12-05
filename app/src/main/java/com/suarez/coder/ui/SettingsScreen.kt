@@ -2096,6 +2096,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
         }
     }
 
+    NpuImpactSavingsCard(snapshot = vm.npuImpact)
     // Live VPS, LSP & Advanced Tools Cockpit Card (shared Sapphire component)
     SapphireVpsCockpitCard(
         vm = vm,
