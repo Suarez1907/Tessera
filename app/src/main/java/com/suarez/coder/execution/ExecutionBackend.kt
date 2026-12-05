@@ -239,6 +239,7 @@ class HotSandboxBackend(
             return@runCatching Health(ok = false, elapsedMs = res.elapsedMs, persistentRunnerSupported = false)
         }
         val obj = runCatching { JSONObject(res.body) }.getOrNull()
+        PersistentVpsRunnerClient.rememberInstalledTools(PersistentVpsRunnerClient.readInstalledTools(obj))
         val ok = obj?.optBoolean("ok", true) ?: true
         val persistent = obj?.let {
             val hasExplicitFlag = it.has("persistent_runner") || it.has("v2_jobs")

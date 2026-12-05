@@ -89,7 +89,11 @@ fun BotEditorSheet(
     var maxCiRetries by remember(initial.id) { mutableIntStateOf(initial.maxCiRetries) }
     var categories by remember(initial.id) { mutableStateOf(initial.preferredSkillCategories) }
     var notifyOnlyFinal by remember(initial.id) { mutableStateOf(initial.notifyOnlyOnFinalOrPause) }
+    var preferVpsPersistent by remember(initial.id) { mutableStateOf(initial.preferVpsPersistent && !initial.readOnly) }
+    var enableShellTool by remember(initial.id) { mutableStateOf(initial.enableShellTool && !initial.readOnly) }
+    var maxWorkerTurns by remember(initial.id) { mutableIntStateOf(initial.maxWorkerTurns) }
     var memoryFacts by remember(initial.id) { mutableStateOf(initial.persistentMemory) }
+    val codingControlsEnabled = !initial.readOnly
 
     Column(
         modifier = Modifier
@@ -290,8 +294,57 @@ fun BotEditorSheet(
             value = maxCiRetries.toFloat(),
             onValueChange = { maxCiRetries = it.roundToInt() },
             valueRange = BotProfile.MIN_CI_RETRIES.toFloat()..BotProfile.MAX_CI_RETRIES.toFloat(),
-            steps = 4,
+            steps = (BotProfile.MAX_CI_RETRIES - BotProfile.MIN_CI_RETRIES - 1).coerceAtLeast(0),
         )
+
+        HorizontalDivider(color = rule)
+        Text("VPS Kalıcı Motor", style = MaterialTheme.typography.labelLarge, color = ink)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("VPS Persistent Motoru (Tam Shell + Worktree)", style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text("Ekran kapalıyken izole worktree üzerinde koşar", style = Mono.tiny, color = dim)
+            }
+            TesseraFacetSwitch(
+                checked = preferVpsPersistent && codingControlsEnabled,
+                onCheckedChange = { if (codingControlsEnabled) preferVpsPersistent = it },
+                enabled = codingControlsEnabled,
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "VPS Persistent Motoru (Tam Shell + Worktree)",
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Sandbox Shell (run_shell)", style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text("Worktree içinde bash; yıkıcı konak komutları engelli", style = Mono.tiny, color = dim)
+            }
+            TesseraFacetSwitch(
+                checked = enableShellTool && codingControlsEnabled,
+                onCheckedChange = { if (codingControlsEnabled) enableShellTool = it },
+                enabled = codingControlsEnabled,
+                activeColor = TesseraSpatialPalette.BotsFg,
+                contentDescription = "Sandbox Shell (run_shell)",
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Maksimum İşçi Turu", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text("$maxWorkerTurns tur", style = Mono.small, color = ink)
+            }
+            Slider(
+                value = maxWorkerTurns.toFloat().coerceIn(20f, 200f),
+                onValueChange = { if (codingControlsEnabled) maxWorkerTurns = it.roundToInt().coerceIn(20, 200) },
+                valueRange = 20f..200f,
+                enabled = codingControlsEnabled,
+            )
+        }
 
         // Skill Categories
         Text("Öncelikli Skill Kategorileri", style = MaterialTheme.typography.labelMedium, color = dim)
@@ -427,6 +480,9 @@ fun BotEditorSheet(
                         notifyOnlyOnFinalOrPause = notifyOnlyFinal,
                         allowAutoMerge = false,
                         persistentMemory = memoryFacts,
+                        preferVpsPersistent = preferVpsPersistent,
+                        enableShellTool = enableShellTool,
+                        maxWorkerTurns = maxWorkerTurns,
                     ).sanitized()
                     onSave(saved)
                 },

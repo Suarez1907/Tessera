@@ -29,16 +29,23 @@ class BotProfileStoreTest {
         assertEquals("@kodcu", feature.handle)
         assertEquals(WorkerModelPolicy.BALANCED, feature.workerModelPolicy)
         assertEquals(2.0, feature.maxBudgetUsd, 0.001)
-        assertEquals(15, feature.maxSupervisorTurns)
+        assertEquals(60, feature.maxSupervisorTurns)
+        assertEquals(120, feature.maxWorkerTurns)
+        assertTrue(feature.preferVpsPersistent)
+        assertTrue(feature.enableShellTool)
         assertEquals(2, feature.architectEscalationFailures)
-        assertEquals(3, feature.maxCiRetries)
+        assertEquals(6, feature.maxCiRetries)
         assertFalse(feature.allowAutoMerge)
 
         val evo = bots.first { it.name == "Self-Evo Free Bot" }
         assertEquals("@evrim", evo.handle)
         assertEquals(WorkerModelPolicy.FREE_ONLY, evo.workerModelPolicy)
         assertEquals(0.0, evo.maxBudgetUsd, 0.001)
-        assertEquals(20, evo.maxSupervisorTurns)
+        assertEquals(60, evo.maxSupervisorTurns)
+        assertEquals(120, evo.maxWorkerTurns)
+        assertTrue(evo.preferVpsPersistent)
+        assertTrue(evo.enableShellTool)
+        assertEquals(6, evo.maxCiRetries)
         assertEquals("evo/", evo.branchPrefix)
 
         val ci = bots.first { it.name == "CI & Bug Fixer Bot" }
@@ -56,6 +63,8 @@ class BotProfileStoreTest {
         val researcher = bots.first { it.id == com.suarez.coder.bots.ResearcherBotProfile.BOT_ID }
         assertEquals("@arastirmaci", researcher.handle)
         assertTrue(researcher.readOnly)
+        assertFalse(researcher.preferVpsPersistent)
+        assertFalse(researcher.enableShellTool)
         assertFalse(researcher.allowAutoMerge)
     }
 

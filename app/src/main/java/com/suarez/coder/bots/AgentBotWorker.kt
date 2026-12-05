@@ -6,9 +6,15 @@ import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
+import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
+import com.suarez.coder.llm.Usage
 import com.suarez.coder.memory.MemoryRuntime
+import com.suarez.coder.ui.VpsBaseBranchResolver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -22,11 +28,17 @@ class AgentBotWorker(
     private val walletGuard: BotWalletGuard? = null,
     private val researchSkillLoader: ResearchSkillLoader? = null,
     private val researchReportStore: ResearchReportStore? = null,
+    private val profileStore: BotProfileStore? = null,
+    private val vpsClientFactory: ((String, String) -> PersistentVpsRunnerClient)? = null,
 ) {
     suspend fun run(mission: BotMission, profile: BotProfile, chat: MissionChat) {
         val settings = Settings(context)
         val safe = profile.sanitized()
         val repo = mission.repo.ifBlank { safe.defaultRepo }
+        if (!safe.readOnly && safe.preferVpsPersistent) {
+            val handled = tryPersistentVps(settings, safe, mission, repo, chat)
+            if (handled) return
+        }
         val agent = Agent(settings, context.filesDir)
         agent.unattended = true
         agent.forcedReadOnly = safe.readOnly
@@ -177,6 +189,210 @@ class AgentBotWorker(
         if (!safe.readOnly && pr != null && history.none { it is ChatMessage.Notice && it.text.contains(pr) }) {
             chat.append(ChatMessage.Notice("PR açıldı: $pr"))
         }
+    }
+
+    /**
+     * Submits a non-read-only coding mission to :vps-runner.
+     * Returns true when the VPS job was accepted (local GitHub loop must not also run).
+     * Returns false after a Notice when VPS is unconfigured or still unreachable after wake.
+     */
+    private suspend fun tryPersistentVps(
+        settings: Settings,
+        safe: BotProfile,
+        mission: BotMission,
+        repo: String,
+        chat: MissionChat,
+    ): Boolean {
+        if (safe.readOnly || !safe.preferVpsPersistent) return false
+        val vpsUrl = settings.sandboxUrl.trim().trimEnd('/')
+        if (vpsUrl.isBlank()) {
+            chat.append(
+                ChatMessage.Notice(
+                    "VPS kalıcı motoru seçili ancak sandboxUrl boş; yerel GitHub API ajan döngüsüne düşüldü.",
+                ),
+            )
+            return false
+        }
+        val probe = Agent(settings, context.filesDir)
+        val health = try {
+            withContext(Dispatchers.IO) { probe.tools.hotBackend().healthOrWake().first }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            null
+        }
+        if (health == null || !health.ok) {
+            chat.append(
+                ChatMessage.Notice(
+                    "VPS kalıcı motoru uyandırma sonrası erişilemedi; yerel GitHub API ajan döngüsüne düşüldü.",
+                ),
+            )
+            return false
+        }
+        val remoteDefault = if (VpsBaseBranchResolver.configured(settings.contextRef, settings.defaultBranch) == null &&
+            repo.isNotBlank() && settings.githubToken.isNotBlank()
+        ) {
+            runCatching { withContext(Dispatchers.IO) { probe.tools.github.defaultBranch(repo) } }.getOrNull()
+        } else {
+            null
+        }
+        val baseBranch = VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, remoteDefault)
+        val freeCands = probe.freeCandidates()
+        val workerResolved = com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, safe, freeCands)
+        val architectResolved = runCatching {
+            com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
+        }.getOrNull()
+        if (workerResolved == null || architectResolved == null) {
+            chat.append(
+                ChatMessage.Notice(
+                    "VPS kalıcı motoru için worker veya kilitli Mimar bağlamı çözülemedi; yerel GitHub API ajan döngüsüne düşüldü.",
+                ),
+            )
+            return false
+        }
+        val hints = buildNpuHints(probe, safe, mission, repo)
+        val plan = BotVpsJobPlanner.plan(
+            profile = safe,
+            mission = mission.copy(repo = repo),
+            vpsUrl = vpsUrl,
+            baseBranch = baseBranch,
+            worker = PersistentVpsRunnerClient.ModelBindingPayload(
+                role = "implementer",
+                provider = workerResolved.ref.provider.name,
+                model = workerResolved.ref.model,
+                baseUrl = workerResolved.baseUrl,
+                apiKey = workerResolved.apiKey,
+                locked = workerResolved.locked,
+            ),
+            architect = PersistentVpsRunnerClient.ModelBindingPayload(
+                role = "architect",
+                provider = architectResolved.ref.provider.name,
+                model = architectResolved.ref.model,
+                baseUrl = architectResolved.baseUrl,
+                apiKey = architectResolved.apiKey,
+                locked = true,
+            ),
+            npuHints = hints,
+            lessons = safe.persistentMemory.takeLast(8).map { it.text },
+        )
+        if (!plan.useVps || plan.request == null) {
+            plan.fallbackReason?.let { chat.append(ChatMessage.Notice(it)) }
+            return false
+        }
+        val client = vpsClientFactory?.invoke(vpsUrl, settings.sandboxToken)
+            ?: PersistentVpsRunnerClient(baseUrl = vpsUrl, token = settings.sandboxToken)
+        return try {
+            try {
+                withContext(Dispatchers.IO) { client.refreshInstalledTools() }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
+            val created = client.createJob(plan.request)
+            chat.append(
+                ChatMessage.Notice(
+                    "VPS Persistent görev başladı (${created.jobId}) · dal ${created.branch ?: plan.branch}",
+                ),
+            )
+            val terminal = client.streamEvents(
+                jobId = created.jobId,
+                onEvent = { evt ->
+                    val text = evt.message.take(800)
+                    if (text.isBlank()) return@streamEvents
+                    if (evt.type.equals("tool", ignoreCase = true)) {
+                        chat.append(
+                            ChatMessage.ToolResult(
+                                callId = evt.id ?: "vps-${evt.type}",
+                                name = evt.json?.optString("tool").orEmpty().ifBlank { "vps" },
+                                content = text,
+                                isError = evt.isFailed,
+                            ),
+                        )
+                    } else {
+                        chat.append(ChatMessage.Notice(text, isError = evt.isFailed))
+                    }
+                },
+                onReconnect = { attempt, _, reason ->
+                    chat.append(ChatMessage.Notice("VPS bağlantısı koptu, yeniden bağlanılıyor ($attempt): $reason"))
+                },
+            )
+            val json = terminal?.json
+            val input = json?.optLong("inputTokens", 0L) ?: 0L
+            val output = json?.optLong("outputTokens", 0L) ?: 0L
+            val usd = json?.optDouble("estimatedUsd", 0.0) ?: 0.0
+            if (input > 0L || output > 0L || usd > 0.0) {
+                chat.append(
+                    ChatMessage.UsageRecord(
+                        model = workerResolved.ref.model,
+                        role = "vps",
+                        usage = Usage(input = input, output = output),
+                        extraCostUsd = usd.coerceAtLeast(0.0),
+                        label = "VPS Persistent",
+                    ),
+                )
+                walletGuard?.recordSpend(safe, input + output, usd.coerceAtLeast(0.0))
+            }
+            val summary = json?.optString("summary").orEmpty().ifBlank { terminal?.message.orEmpty() }
+            BotVpsJobPlanner.extractLessons(summary).forEach { fact ->
+                profileStore?.addMemoryFact(safe.id, fact)
+            }
+            val pr = json?.optString("prUrl")?.takeIf { it.isNotBlank() && it != "null" }
+            if (pr != null) chat.append(ChatMessage.Notice("PR açıldı: $pr"))
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            chat.append(
+                ChatMessage.Notice(
+                    "VPS kalıcı motoru erişilemedi (${t.message?.take(160) ?: "hata"}); yerel GitHub API ajan döngüsüne düşüldü.",
+                    isError = true,
+                ),
+            )
+            false
+        }
+    }
+
+    private suspend fun buildNpuHints(
+        probe: Agent,
+        safe: BotProfile,
+        mission: BotMission,
+        repo: String,
+    ): org.json.JSONObject? {
+        val query = mission.userIdea
+        val codeFiles = try {
+            val brief = com.suarez.coder.context.NpuSemanticBriefBuilder(
+                retriever = probe.hybridCodeRetriever,
+                wheelBus = probe.wheelBus,
+            ).build(repoKey = repo, request = query)
+            brief?.topFiles?.map { it.path to it.score }.orEmpty()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val memory = try {
+            MemoryRuntime.semanticMemoryHub(context).searchOffline(query, repoKey = repo, topK = 8)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val memoryFiles = memory.flatMap { hit ->
+            val score = hit.cosineScore ?: hit.score
+            hit.record.relatedFiles.map { it to score }
+        }
+        val lessons = (safe.persistentMemory.takeLast(6).map { it.text } + memory.take(4).map { it.record.summary })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val capsule = memory.take(3).joinToString("\n") { hit ->
+            "${hit.record.title}: ${hit.record.summary}".take(240)
+        }
+        return BotVpsJobPlanner.hintsJson(
+            files = codeFiles + memoryFiles,
+            semanticCapsule = capsule,
+            lessons = lessons,
+        )
     }
 
     companion object {

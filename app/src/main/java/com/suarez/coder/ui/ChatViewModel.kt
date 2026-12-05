@@ -215,6 +215,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 walletGuard = botWalletGuard,
                 researchSkillLoader = researchSkillLoader,
                 researchReportStore = researchReportStore,
+                profileStore = botProfileStore,
             ).run(mission, profile, chat)
         },
     )
@@ -1068,6 +1069,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         a.notifyWheelTelemetry()
         val client = buildPersistentRunnerClient(targetUrl)
+        try {
+            withContext(Dispatchers.IO) { client.refreshInstalledTools() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+        }
         val req = PersistentVpsRunnerClient.CreateJobRequest(
             repo = repo,
             baseBranch = baseBranch,
@@ -1141,6 +1148,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val promptText = lastUser?.text.orEmpty()
             val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
             val client = buildPersistentRunnerClient(targetUrl)
+            try {
+                withContext(Dispatchers.IO) { client.refreshInstalledTools() }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
             val req = PersistentVpsRunnerClient.CreateJobRequest(
                 repo = repo,
                 baseBranch = baseBranch,
@@ -2178,12 +2191,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val snap = messages.toList()
         val turns = snap.count { it is ChatMessage.User }
         val repo = repoNow()
-        val branch = settings.defaultBranch.ifBlank { "main" }
+        val contextRef = settings.contextRef
+        val defaultBranch = settings.defaultBranch
+        val token = settings.githubToken
         val msgCount = snap.size
         val cost = agent.sessionCost(snap)
         val at = System.currentTimeMillis()
         val dir = getApplication<Application>().filesDir
+        val github = agent.tools.github
         viewModelScope.launch(Dispatchers.IO) {
+            val remote = if (VpsBaseBranchResolver.configured(contextRef, defaultBranch) == null &&
+                repo.isNotBlank() && token.isNotBlank()
+            ) {
+                runCatching { github.defaultBranch(repo) }.getOrNull()
+            } else {
+                null
+            }
+            val branch = VpsBaseBranchResolver.resolve(contextRef, defaultBranch, remote)
             com.suarez.coder.session.CheckpointManager(java.io.File(dir, "checkpoints/$sid.json"))
                 .record(sid, turns, repo, branch, null, msgCount, cost, at)
         }

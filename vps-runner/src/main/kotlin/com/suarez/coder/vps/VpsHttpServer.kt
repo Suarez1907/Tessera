@@ -20,7 +20,8 @@ import java.util.concurrent.Executors
  * Ağır framework (Ktor/Spring/Netty) yok; iş motoru coroutine/thread pool üzerinde koşar.
  *
  * Sözleşme `PersistentVpsRunnerClient` ile birebir uyumludur:
- *  - `GET  /v2/jobs/health`               → `{"ok":true,"mode":"vps_persistent","engine":"kotlin_core","version":4,"activeJobs":N}`
+ *  - `GET  /health`, `/v2/health`, `/v2/jobs/health`
+ *        → `{"ok":true,"mode":"vps_persistent","engine":"kotlin_core","version":4,"activeJobs":N,"installedTools":[...]}`
  *  - `POST /v2/jobs`                      → `{"jobId":...,"status":"queued","branch":...}` (`baseBranch=main` → 400)
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
@@ -45,7 +46,10 @@ class VpsHttpServer(
     val port: Int get() = server?.address?.port ?: requestedPort
 
     fun start() {
+        VpsToolkitProbe.installedTools()
         val s = HttpServer.create(InetSocketAddress(host, requestedPort), 0)
+        s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
+        s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
         s.executor = executor
         s.start()
@@ -99,7 +103,28 @@ class VpsHttpServer(
         return exchange.requestHeaders.getFirst("Authorization") == "Bearer $token"
     }
 
+    private fun handleHealthAlias(exchange: HttpExchange) {
+        try {
+            if (!authorized(exchange)) {
+                sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
+                return
+            }
+            if (exchange.requestMethod != "GET") {
+                sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta"))
+                return
+            }
+            health(exchange)
+        } catch (_: IOException) {
+        } catch (t: Throwable) {
+            runCatching { sendJson(exchange, 500, JSONObject().put("ok", false).put("error", t.message ?: t.javaClass.simpleName)) }
+        } finally {
+            exchange.close()
+        }
+    }
+
     private fun health(exchange: HttpExchange) {
+        val tools = org.json.JSONArray()
+        VpsToolkitProbe.installedTools().forEach { tools.put(it) }
         sendJson(
             exchange, 200,
             JSONObject()
@@ -107,7 +132,8 @@ class VpsHttpServer(
                 .put("mode", "vps_persistent")
                 .put("engine", "kotlin_core")
                 .put("version", 4)
-                .put("activeJobs", registry.activeJobCount()),
+                .put("activeJobs", registry.activeJobCount())
+                .put("installedTools", tools),
         )
     }
 
