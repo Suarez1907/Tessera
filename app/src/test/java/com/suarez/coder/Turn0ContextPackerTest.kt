@@ -1,5 +1,7 @@
 package com.suarez.coder
 
+import com.suarez.coder.context.HybridCodeRetriever
+import com.suarez.coder.context.NpuVisualCodeMatcher
 import com.suarez.coder.context.RepoDependencyGraph
 import com.suarez.coder.context.Turn0ContextPacker
 import com.suarez.coder.evolution.SessionTraceRecorder
@@ -155,5 +157,54 @@ class Turn0ContextPackerTest {
         assertTrue(kept in 1..5)
         assertFalse(pack.block.contains("kural-6"))
         assertTrue(pack.charsPacked <= 14_000)
+    }
+
+    @Test fun visualMatchesStayInTheUserBlockAndOffTheSystemPrefix() {
+        val files = mapOf("app/Score.kt" to "package app\nfun saveScore() = 1\n")
+        val matches = listOf(
+            NpuVisualCodeMatcher.UiMatch(
+                path = "app/src/ui/BotsScreen.kt",
+                cosineScore = 0.71,
+                matchedLineRanges = listOf(HybridCodeRetriever.LineRange(4, 18)),
+            ),
+            NpuVisualCodeMatcher.UiMatch(
+                path = "app/src/ui/ProjectUi.kt",
+                cosineScore = 0.64,
+                matchedLineRanges = listOf(HybridCodeRetriever.LineRange(1, 12)),
+            ),
+        )
+        val pack = Turn0ContextPacker.pack(
+            Turn0ContextPacker.Request(
+                task = "ekrandaki padding bozuk",
+                taskKind = Turn0ContextPacker.TaskKind.WRITE,
+                sources = files.map { Turn0ContextPacker.Source(it.key, it.value) },
+                graph = graph(files),
+                visualMatches = matches,
+            ),
+        )
+        assertTrue(pack.used)
+        assertTrue(pack.block.contains("NPU Görsel Eşleşme: BotsScreen.kt (0.71), ProjectUi.kt (0.64)"))
+        assertTrue(pack.block.contains("4-18"))
+        assertTrue(pack.paths.contains("app/src/ui/BotsScreen.kt"))
+        val system = "SABİT SİSTEM ÖNEKİ"
+        val (same, user) = Turn0ContextPacker.attach(system, "ekrandaki padding bozuk", pack)
+        assertSame(system, same)
+        assertFalse(same.contains("NPU Görsel"))
+        assertFalse(same.contains("BotsScreen"))
+        assertTrue(user.contains("[TURN-0 BAĞLAM PAKETİ]"))
+        assertTrue(user.contains("NPU Görsel Eşleşme: BotsScreen.kt (0.71), ProjectUi.kt (0.64)"))
+
+        val shotOnly = Turn0ContextPacker.pack(
+            Turn0ContextPacker.Request(
+                task = "ekran",
+                taskKind = Turn0ContextPacker.TaskKind.WRITE,
+                sources = emptyList(),
+                visualMatches = matches,
+                charCap = 400,
+            ),
+        )
+        assertTrue(shotOnly.used)
+        assertTrue(shotOnly.charsPacked <= 400)
+        assertTrue(shotOnly.block.contains("BotsScreen.kt"))
     }
 }

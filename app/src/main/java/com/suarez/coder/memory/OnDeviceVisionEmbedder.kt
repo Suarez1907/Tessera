@@ -73,9 +73,11 @@ class OnDeviceVisionEmbedder(
     override suspend fun embedImage(
         imageBytes: ByteArray,
         targetDim: Int,
-    ): OnDeviceEmbeddingManager.EmbeddingResult? = withContext(Dispatchers.IO) {
-        if (imageBytes.isEmpty()) return@withContext null
-        val visionFile = embeddingManager.resolveVisionModelFile() ?: return@withContext null
+    ): OnDeviceEmbeddingManager.EmbeddingResult? {
+        // Çağıranın dağıtıcısında kalır (NpuVisualCodeMatcher → Dispatchers.Default).
+        // ONNX oturumu OrtVisionBackend içinde kendi çıkarım dağıtıcısına geçer.
+        if (imageBytes.isEmpty()) return null
+        val visionFile = embeddingManager.resolveVisionModelFile() ?: return null
         val pair = runCatching {
             backend.embedVision(
                 visionModelFile = visionFile,
@@ -83,17 +85,17 @@ class OnDeviceVisionEmbedder(
                 imageBytes = imageBytes,
                 targetDim = targetDim,
             )
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull() ?: return null
 
         val rawVec = pair.first
-        if (rawVec.isEmpty()) return@withContext null
+        if (rawVec.isEmpty()) return null
         val outDim = if (rawVec.size >= OnnxEmbeddingEngine.NATIVE_DIMS && targetDim in 1 until rawVec.size) {
             targetDim
         } else {
             rawVec.size
         }
         val normalized = OnnxEmbeddingEngine.normalizeL2(rawVec, outDim)
-        OnDeviceEmbeddingManager.EmbeddingResult(
+        return OnDeviceEmbeddingManager.EmbeddingResult(
             vector = normalized,
             accelerator = pair.second.legacyAccelerator,
             dim = normalized.size,

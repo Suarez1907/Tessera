@@ -34,6 +34,11 @@ object Turn0ContextPacker {
         val rules: List<String> = emptyList(),
         /** Render edilmiş repo hafızası satırları (bkz. MemoryInjector.recall). Yalnızca ilk kullanıcı turuna girer. */
         val memories: List<String> = emptyList(),
+        /**
+         * Ekran görüntüsünden NPU görsel eşleşme. Yalnızca dinamik Turn-0 bloğuna yazılır;
+         * [attach] sistem önekini aynı örnek olarak geri verir.
+         */
+        val visualMatches: List<NpuVisualCodeMatcher.UiMatch> = emptyList(),
         val charCap: Int = DEFAULT_CHAR_CAP,
     )
 
@@ -51,18 +56,22 @@ object Turn0ContextPacker {
             val key = s.path.trim().removePrefix("./")
             if (key.isNotBlank() && s.text.isNotEmpty()) byPath.putIfAbsent(key, s.copy(path = key))
         }
+        val visualSection = NpuVisualCodeMatcher.formatContextSection(req.visualMatches)
+        val visualPaths = req.visualMatches.map { it.path }.distinct()
         if (byPath.isEmpty()) {
             val memoryOnly = MemoryInjector.block(req.memories, minOf(MEMORY_CHAR_CAP, req.charCap))
-            if (memoryOnly.isBlank()) return Pack(false, "", 0, emptyList())
-            val only = "$HEADER\n$NOTE\n\n$memoryOnly"
-            return Pack(true, only, only.length, emptyList())
+            if (memoryOnly.isBlank() && visualSection.isBlank()) return Pack(false, "", 0, emptyList())
+            val body = listOf(memoryOnly, visualSection).filter { it.isNotBlank() }.joinToString("\n\n")
+            val only = fit("$HEADER\n$NOTE\n\n$body", req.charCap)
+            return Pack(true, only, only.length, visualPaths)
         }
         val selected = select(req.task, byPath.keys.toList(), req.ranked)
         if (selected.isEmpty()) {
             val memoryOnly = MemoryInjector.block(req.memories, minOf(MEMORY_CHAR_CAP, req.charCap))
-            if (memoryOnly.isBlank()) return Pack(false, "", 0, emptyList())
-            val only = "$HEADER\n$NOTE\n\n$memoryOnly"
-            return Pack(true, only, only.length, emptyList())
+            if (memoryOnly.isBlank() && visualSection.isBlank()) return Pack(false, "", 0, emptyList())
+            val body = listOf(memoryOnly, visualSection).filter { it.isNotBlank() }.joinToString("\n\n")
+            val only = fit("$HEADER\n$NOTE\n\n$body", req.charCap)
+            return Pack(true, only, only.length, visualPaths)
         }
         val targets = selected.mapNotNull { byPath[it] }
         val symbols = StringBuilder()
@@ -92,12 +101,35 @@ object Turn0ContextPacker {
             tests.toString().trimEnd(),
             rules,
         )
-        if (block.isBlank()) return Pack(false, "", 0, emptyList())
+        if (block.isBlank()) {
+            if (visualSection.isBlank()) return Pack(false, "", 0, emptyList())
+            val only = fit("$HEADER\n$NOTE\n\n$visualSection", req.charCap)
+            return Pack(only.isNotEmpty(), only, only.length, visualPaths)
+        }
         // Hafıza yalnızca dinamik görev bloğuna eklenir; statik sistem öneki bayt bazında sabit kalır.
         val memoryCap = minOf(MEMORY_CHAR_CAP, req.charCap - block.length - 2)
         val memory = if (req.memories.isEmpty() || memoryCap < 80) "" else MemoryInjector.block(req.memories, memoryCap)
-        val full = if (memory.isBlank()) block else block.trimEnd() + "\n\n" + memory
-        return Pack(true, full, full.length, usedPaths.distinct())
+        val withMemory = if (memory.isBlank()) block else block.trimEnd() + "\n\n" + memory
+        val full = appendVisual(withMemory, visualSection, req.charCap)
+        return Pack(true, full, full.length, (usedPaths + visualPaths).distinct())
+    }
+
+    /** Görsel bölümü karakter tavanının içinde tutar; sığmazsa bloğun kuyruğunu keser. */
+    private fun appendVisual(block: String, visual: String, cap: Int): String {
+        if (visual.isBlank()) return block
+        val limit = cap.coerceAtLeast(0)
+        if (limit == 0) return ""
+        val addition = "\n\n$visual"
+        if (block.length + addition.length <= limit) return block + addition
+        val room = limit - addition.length
+        if (room <= 0) return visual.take(limit)
+        return block.take(room).trimEnd() + addition
+    }
+
+    private fun fit(text: String, cap: Int): String {
+        val limit = cap.coerceAtLeast(0)
+        if (text.length <= limit) return text
+        return text.take(limit)
     }
 
     /**

@@ -349,6 +349,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
     internal var semanticRouter: com.suarez.coder.decision.OnDeviceSemanticRouter? = null
     internal var visionEmbedder: com.suarez.coder.memory.OnDeviceVisionEmbedder? = null
+    /** Ekran görüntüsü → Compose dosyası eşleştiricisi. Sistem önekine yazılmaz. */
+    internal var npuVisualCodeMatcher: com.suarez.coder.context.NpuVisualCodeMatcher? = null
     internal var semanticMemoryHub: com.suarez.coder.memory.SemanticMemoryHub? =
         filesDir?.let { dir ->
             com.suarez.coder.memory.SemanticMemoryHub(
@@ -2126,7 +2128,16 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 }
             }
         } else emptyList()
-        val visualMatch = if (imageBytesList.isNotEmpty() && visionEmbedder != null && retriever != null) {
+        val npuVisual = if (imageBytesList.isNotEmpty() && npuVisualCodeMatcher != null) {
+            try {
+                npuVisualCodeMatcher!!.match(repo, imageBytesList, request.text)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+        val visualMatch = if (npuVisual == null && imageBytesList.isNotEmpty() && visionEmbedder != null && retriever != null) {
             runCatching {
                 visionEmbedder!!.matchUiFilesForImages(repo, imageBytesList, retriever)
             }.getOrNull()
@@ -2165,7 +2176,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val combinedMemories = (memories + offlineMemories).distinct()
             .take(com.suarez.coder.memory.MemoryInjector.MAX_ITEMS)
         val effectiveRanked = (
-            visualMatch?.matchedFiles?.map { it.path }.orEmpty() +
+            npuVisual?.matches?.map { it.path }.orEmpty() +
+                visualMatch?.matchedFiles?.map { it.path }.orEmpty() +
                 hybridCodeMap?.hits?.map { it.path }.orEmpty() +
                 crossModalPaths +
                 ranked
@@ -2174,7 +2186,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             com.suarez.coder.context.HybridCodeRetriever.formatStartingMapBlock(it)
         }.orEmpty()
         val visualBlock = visualMatch?.hintBlock.orEmpty()
-        if (sources.isEmpty() && combinedMemories.isEmpty() && hybridBlock.isBlank() && visualBlock.isBlank()) return false
+        val npuVisualSection = com.suarez.coder.context.NpuVisualCodeMatcher.formatContextSection(
+            npuVisual?.matches.orEmpty(),
+        )
+        if (sources.isEmpty() && combinedMemories.isEmpty() && hybridBlock.isBlank() && visualBlock.isBlank() && npuVisualSection.isBlank()) return false
         val ruleLines = rules?.lines()?.map { it.removePrefix("-").trim() }?.filter { line ->
             line.isNotBlank() && !line.startsWith("[")
         }.orEmpty()
@@ -2187,6 +2202,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 ranked = effectiveRanked,
                 rules = ruleLines,
                 memories = combinedMemories,
+                visualMatches = npuVisual?.matches.orEmpty(),
                 charCap = settings.turn0CharCap,
             ),
         )
@@ -2199,6 +2215,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         val at = (requestIndex + 1 until history.size).lastOrNull { history[it] is ChatMessage.ContextBlock } ?: requestIndex
         history.add(at + 1, ChatMessage.ContextBlock(finalBlock, "TURN-0 BAĞLAM PAKETİ"))
+        val visualNotice = npuVisual?.noticeLine().orEmpty()
+        if (visualNotice.isNotBlank()) {
+            history.add(at + 2, ChatMessage.Notice(visualNotice))
+        }
         return true
     }
 

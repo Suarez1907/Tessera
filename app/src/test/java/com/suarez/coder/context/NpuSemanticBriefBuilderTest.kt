@@ -176,4 +176,40 @@ class NpuSemanticBriefBuilderTest {
         val safe = NpuSemanticBriefBuilder(retriever = throwingRetriever).build("Suarez1907/coder", "Http retry")
         assertNotNull("Embedder hatası güvenli fallback üretmeli", safe)
     }
+
+    @Test
+    fun gorselEslesmelerNpuSemanticHintsIcindeOneAlinir() = runBlocking {
+        val r = indexedRetriever(files = 2)
+        val visual = listOf(
+            NpuVisualCodeMatcher.UiMatch(
+                path = "app/src/ui/BotsScreen.kt",
+                cosineScore = 0.71,
+                matchedLineRanges = listOf(HybridCodeRetriever.LineRange(10, 40)),
+            ),
+            NpuVisualCodeMatcher.UiMatch(
+                path = "app/src/ui/ProjectUi.kt",
+                cosineScore = 0.64,
+                matchedLineRanges = listOf(HybridCodeRetriever.LineRange(1, 20)),
+            ),
+        )
+        val hints = NpuSemanticBriefBuilder(retriever = r).build("Suarez1907/coder", "Http retry", visual)
+        assertNotNull(hints)
+        assertEquals("app/src/ui/BotsScreen.kt", hints!!.topFiles.first().path)
+        assertEquals(0.71, hints.topFiles.first().score, 0.0001)
+        assertEquals(10, hints.topFiles.first().matchedLineRanges.first().startLine)
+        assertEquals(40, hints.topFiles.first().matchedLineRanges.first().endLine)
+        assertEquals("app/src/ui/ProjectUi.kt", hints.topFiles[1].path)
+        assertTrue(hints.topFiles.any { it.path.contains("Http") })
+        assertTrue(
+            hints.semanticCapsule.contains("NPU Görsel Eşleşme: BotsScreen.kt (0.71), ProjectUi.kt (0.64)"),
+        )
+        assertTrue(hints.npuBackend.contains("vision"))
+        assertTrue(hints.semanticCapsule.length <= NpuSemanticBriefBuilder.MAX_CAPSULE_CHARS)
+
+        val shotOnly = NpuSemanticBriefBuilder(retriever = null).build("Suarez1907/coder", "   ", visual)
+        assertNotNull(shotOnly)
+        assertEquals(listOf("app/src/ui/BotsScreen.kt", "app/src/ui/ProjectUi.kt"), shotOnly!!.topFiles.map { it.path })
+        assertEquals("EmbeddingGemma 2 vision", shotOnly.npuBackend)
+        assertTrue(shotOnly.toJson().getJSONArray("topFiles").length() == 2)
+    }
 }
