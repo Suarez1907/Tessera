@@ -246,13 +246,14 @@ fun SettingsScreen(
                             bottomDockSpace = dockBottomSpace,
                         )
                     } else {
+                        val pageScroll = rememberScrollState()
                         Column(
                             Modifier
                                 .padding(pad)
                                 .consumeWindowInsets(pad)
                                 .fillMaxSize()
                                 .imePadding()
-                                .verticalScroll(vScroll)
+                                .verticalScroll(pageScroll)
                                 .testTag("settings_scroll_column")
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -270,7 +271,8 @@ fun SettingsScreen(
                                 Page.MCP -> McpPage(vm)
                                 Page.EXECUTION -> ExecutionPage(vm)
                             }
-                            Spacer(Modifier.navigationBarsPadding().height(dockBottomSpace))
+                            Spacer(Modifier.height(dockBottomSpace + 40.dp))
+                            Spacer(Modifier.navigationBarsPadding())
                         }
                     }
                 }

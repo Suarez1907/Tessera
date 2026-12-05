@@ -2977,7 +2977,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             toolSpecs = emptyList(),
                             ui = silentUi,
                             useCache = false,
-                            maxOut = 1024,
+                            maxOut = 4_096,
+                            thinking = "low",
                         )
                         resp.text.takeIf { it.isNotBlank() }?.let {
                             com.suarez.coder.evolution.EvolutionCompletion(
