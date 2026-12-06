@@ -106,10 +106,12 @@ class VpsLocalTools(
      * `--mirror` refs'leri birebir eşler) üzerinden yeni dal açılır.
      */
     fun prepareWorktree(repo: String, baseBranch: String, githubToken: String, targetBranch: String = baseBranch) {
-        require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main worktree'si açılamaz" }
+        // baseBranch=main güvenli: worktree detached main üzerinden açılır; newBranch ayrı bir
+        // feat/evo/fix dalıdır. targetBranch (newBranch) main/master olamaz.
         require(!targetBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main worktree'si açılamaz" }
-        root.parentFile?.mkdirs()
-        if (File(root, ".git").exists()) return
+        require(!targetBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master worktree'si açılamaz" }
+        require(baseBranch.isNotBlank()) { "baseBranch boş olamaz" }
+        require(targetBranch.isNotBlank()) { "targetBranch boş olamaz" }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val auth = if (effectiveToken.isBlank()) "" else "x-access-token:$effectiveToken@"
         val url = "https://${auth}github.com/$repo.git"

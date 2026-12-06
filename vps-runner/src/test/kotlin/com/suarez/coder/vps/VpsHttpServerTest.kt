@@ -98,12 +98,19 @@ class VpsHttpServerTest {
     @Test
     fun main_dali_engellenir() {
         val s = start(idleEngine)
-        val (code, body) = post(s, "/v2/jobs", jobBody(baseBranch = "main"))
-        assertEquals(400, code)
-        assertTrue(JSONObject(body).getString("error").contains("main"))
+        // baseBranch=main serbest: main'den feat/vps-* dalına Draft PR açılabilir.
+        val (baseCode, baseBody) = post(
+            s, "/v2/jobs",
+            JSONObject(jobBody(baseBranch = "main")).put("newBranch", "feat/vps-test").toString(),
+        )
+        assertEquals(200, baseCode)
+        assertEquals("feat/vps-test", JSONObject(baseBody).getString("branch"))
+        // newBranch=main/master hâlâ engellenir.
         val (code2, _) = post(s, "/v2/jobs", JSONObject(jobBody()).put("newBranch", "main").toString())
         assertEquals(400, code2)
-        assertEquals(0, s.registry.jobs.size)
+        val (code3, _) = post(s, "/v2/jobs", JSONObject(jobBody()).put("newBranch", "master").toString())
+        assertEquals(400, code3)
+        assertEquals(1, s.registry.jobs.size)
     }
 
     @Test

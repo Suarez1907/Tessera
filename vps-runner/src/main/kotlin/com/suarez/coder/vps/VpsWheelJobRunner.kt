@@ -146,8 +146,14 @@ class VpsWheelJobRunner(
         if (spec.githubToken.isBlank() && effectiveGithubToken.isNotBlank()) {
             spec.githubToken = effectiveGithubToken
         }
-        require(!spec.baseBranch.equals("main", ignoreCase = true) && !spec.newBranch.equals("main", ignoreCase = true)) {
+        require(!spec.newBranch.equals("main", ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: main dalına iş koşulamaz"
+        }
+        require(!spec.newBranch.equals("master", ignoreCase = true)) {
+            "KIRMIZI ÇİZGİ: master dalına iş koşulamaz"
+        }
+        require(!spec.newBranch.equals(spec.baseBranch, ignoreCase = true)) {
+            "KIRMIZI ÇİZGİ: hedef dal taban dalla aynı olamaz (${spec.baseBranch})"
         }
         val telemetry = JobTelemetry()
         val roles = resolveRoles(spec)

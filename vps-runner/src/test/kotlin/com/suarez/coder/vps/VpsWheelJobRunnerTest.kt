@@ -330,8 +330,37 @@ class VpsWheelJobRunnerTest {
             runCatching { tools.prepareWorktree("r/x", "dev", "", targetBranch = "main") }.isFailure,
         )
         assertTrue(
-            runCatching { tools.prepareWorktree("r/x", "main", "") }.isFailure,
+            runCatching { tools.prepareWorktree("r/x", "dev", "", targetBranch = "master") }.isFailure,
         )
+    }
+
+    @Test
+    fun worktree_base_main_uzerinden_feat_dali_acilir() {
+        val root = File(tempRoot, "wt-base-main").apply { mkdirs() }
+        val log = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(root, commandRunner = { args, _ ->
+            log += args
+            VpsLocalTools.CommandResult(0, "")
+        })
+        tools.prepareWorktree("r/x", "main", "", targetBranch = "feat/vps-test")
+        val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
+        assertTrue(worktreeAdd.contains("main"))
+        assertFalse(worktreeAdd.contains("feat/vps-test") && worktreeAdd.last() == "feat/vps-test")
+    }
+
+    @Test
+    fun main_base_uzerinden_feat_dali_kabul_edilir() {
+        val spec = VpsJobSpec(
+            repo = "r", baseBranch = "main", newBranch = "feat/vps-test", prompt = "p",
+            bindings = listOf(binding("planner", "m", locked = true)),
+        )
+        val runner = VpsWheelJobRunner(workspacesRoot = tempRoot)
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-main-base")
+        val error = runBlocking {
+            runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+        }
+        assertTrue(error?.message?.contains("main dalına iş koşulamaz") != true)
     }
 
     @Test
