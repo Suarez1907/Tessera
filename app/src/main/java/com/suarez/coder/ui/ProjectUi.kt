@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,6 +65,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.suarez.coder.cost.CostBreakdown
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.bots.BotMission
+import com.suarez.coder.bots.BotMissionStatus
+import com.suarez.coder.bots.BotProfile
 import com.suarez.coder.data.ProjectProfile
 import com.suarez.coder.data.SessionMeta
 import com.suarez.coder.tools.GitHub
@@ -121,37 +125,12 @@ private fun DrawerSessionCard(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val shape = TesseraSpatialShapes.CardShape
-    val wash = if (active) {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.28f else 0.16f),
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.10f else 0.05f),
-            ),
-        )
-    } else if (isDark) {
-        Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.08f), SapphirePalette.Panel.copy(alpha = 0.92f)),
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.94f), TesseraSpatialPalette.ChatBg.copy(alpha = 0.78f)),
-        )
-    }
-    val rim = if (active) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-    } else if (isDark) {
-        SapphirePalette.SpecularRim
-    } else {
-        Color.White.copy(alpha = 0.95f)
-    }
+    val shape = RoundedCornerShape(12.dp)
     Box(
         Modifier
             .fillMaxWidth()
-            .shadow(if (active) 0.dp else 4.dp, shape, clip = false)
             .clip(shape)
-            .background(wash)
-            .border(BorderStroke(0.7.dp, rim), shape)
+            .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent)
             .clickable(onClick = onClick),
     ) {
         content()
@@ -159,8 +138,15 @@ private fun DrawerSessionCard(
 }
 
 @Composable
-fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> Unit, onDashboard: () -> Unit) {
+fun HistoryDrawer(
+    vm: ChatViewModel,
+    onOpen: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onDashboard: () -> Unit,
+    onOpenBot: ((BotProfile, BotMission?) -> Unit)? = null,
+) {
     var query by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(0) }
     var results by remember { mutableStateOf<List<SessionMeta>?>(null) }
     var confirmDelete by remember { mutableStateOf<SessionMeta?>(null) }
     LaunchedEffect(query, vm.sessions) {
@@ -169,11 +155,13 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
         results = vm.searchSessions(query)
     }
     val list = results ?: vm.sessions
+    val profiles = remember(vm.botsVersion) { vm.botProfileStore.all() }
+    val missions = remember(vm.botsVersion) { vm.botQueueStore.all().sortedByDescending { it.updatedAt } }
     val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("tr")) }
 
     val isDark = LocalIsDark.current
     ModalDrawerSheet(
-        drawerContainerColor = if (isDark) MaterialTheme.colorScheme.background else TesseraSpatialPalette.CanvasGrouped,
+        drawerContainerColor = if (isDark) MaterialTheme.colorScheme.background else Color.White,
     ) {
         SystemBarsEffect()
         Column(Modifier.fillMaxHeight().statusBarsPadding().padding(horizontal = 14.dp)) {
@@ -184,6 +172,14 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                 style = MaterialTheme.typography.bodySmall, color = coder.muted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(if (isDark) SapphirePalette.Panel else Color(0xFFF0F2F5)).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DrawerTabPill("Sohbetler", tab == 0, Modifier.weight(1f)) { tab = 0 }
+                DrawerTabPill("Botlar", tab == 1, Modifier.weight(1f)) { tab = 1 }
+            }
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onNewChat,
@@ -214,12 +210,12 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (list.isEmpty()) item {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (tab == 0 && list.isEmpty()) item {
                     Text(if (query.isBlank()) "Henüz kayıtlı sohbet yok." else "Sonuç yok.", style = MaterialTheme.typography.bodySmall,
                         color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
-                items(list, key = { it.id }) { s ->
+                if (tab == 0) items(list, key = { it.id }) { s ->
                     val active = s.id == vm.currentSessionId
                     val repoLabel = s.repo.substringAfterLast('/').ifBlank { s.repo }.ifBlank { null }
                     DrawerSessionCard(active = active, isDark = isDark, onClick = { onOpen(s.id) }) {
@@ -227,6 +223,8 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                             Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            DrawerAvatar(repoLabel ?: s.title, s.repo.ifBlank { s.id })
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     readableSessionTitle(s.title),
@@ -242,6 +240,22 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
                             }
                             IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
                         }
+                    }
+                }
+                if (tab == 1 && profiles.isEmpty()) item {
+                    Text("Bot profili bulunamadı.", style = MaterialTheme.typography.bodySmall, color = coder.muted, modifier = Modifier.padding(8.dp))
+                }
+                if (tab == 1) items(profiles, key = { "bot-${it.id}" }) { profile ->
+                    val botMissions = missions.filter { it.botId == profile.id }
+                    BotProfileDrawerRow(profile, botMissions, onClick = {
+                        val latest = botMissions.firstOrNull()
+                        if (onOpenBot != null) onOpenBot(profile, latest)
+                        else latest?.let { onOpen(it.linkedChatId) }
+                    })
+                    botMissions.forEach { mission ->
+                        BotMissionDrawerRow(mission, onClick = {
+                            if (onOpenBot != null) onOpenBot(profile, mission) else onOpen(mission.linkedChatId)
+                        })
                     }
                 }
             }
@@ -301,6 +315,98 @@ fun HistoryDrawer(vm: ChatViewModel, onOpen: (String) -> Unit, onNewChat: () -> 
             confirmButton = { TextButton(onClick = { vm.deleteSession(s.id); confirmDelete = null }) { Text("Sil", color = coder.warn) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Vazgeç") } },
         )
+    }
+}
+
+@Composable
+private fun DrawerTabPill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (selected && !LocalIsDark.current) 1.dp else 0.dp,
+        modifier = modifier,
+    ) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else coder.muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerAvatar(label: String, seed: String, modifier: Modifier = Modifier) {
+    val colors = listOf(Color(0xFF1D6BFF), Color(0xFF7357E8), Color(0xFF0F9D76), Color(0xFFE57936), Color(0xFFD34E73))
+    val accent = remember(seed) { colors[Math.floorMod(seed.hashCode(), colors.size)] }
+    Box(
+        modifier.size(46.dp).clip(RoundedCornerShape(16.dp)).background(accent.copy(alpha = 0.13f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label.trim().take(1).uppercase().ifBlank { "•" }, color = accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(5.dp).size(7.dp).clip(CircleShape).background(accent),
+        )
+    }
+}
+
+@Composable
+private fun BotProfileDrawerRow(profile: BotProfile, missions: List<BotMission>, onClick: () -> Unit) {
+    val activeCount = missions.count {
+        it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING || it.status == BotMissionStatus.QUEUED
+    }
+    val attentionCount = missions.count {
+        it.status == BotMissionStatus.PAUSED_FOR_USER || it.status == BotMissionStatus.WAITING_ARCHITECT
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DrawerAvatar(profile.name, profile.id)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(profile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(profile.role.ifBlank { if (profile.readOnly) "Salt-okunur bot" else "Bot profili" }, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (activeCount > 0) DrawerPill("$activeCount canlı", TesseraSpatialPalette.SuccessEmerald)
+        if (attentionCount > 0) {
+            Spacer(Modifier.width(5.dp))
+            DrawerPill("$attentionCount yeni", coder.warn)
+        }
+    }
+}
+
+@Composable
+private fun BotMissionDrawerRow(mission: BotMission, onClick: () -> Unit) {
+    val statusColor = when (mission.status) {
+        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING, BotMissionStatus.QUEUED -> TesseraSpatialPalette.SuccessEmerald
+        BotMissionStatus.PAUSED_FOR_USER, BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.FAILED -> coder.warn
+        else -> coder.muted
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
+            .padding(start = 54.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(statusColor))
+        Column(Modifier.weight(1f)) {
+            Text(readableSessionTitle(mission.userIdea), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(mission.status.label, mission.repo.substringAfterLast('/').ifBlank { null }).filterNotNull().joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = coder.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (mission.status == BotMissionStatus.PAUSED_FOR_USER || mission.status == BotMissionStatus.WAITING_ARCHITECT) {
+            DrawerPill("Yanıt", coder.warn)
+        }
     }
 }
 

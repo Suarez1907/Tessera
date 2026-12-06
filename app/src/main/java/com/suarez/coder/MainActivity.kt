@@ -117,6 +117,11 @@ class MainActivity : ComponentActivity() {
                                     showDashboard = true
                                     scope.launch { drawer.close() }
                                 },
+                                onOpenBot = { profile, mission ->
+                                    vm.openBotChat(profile, mission)
+                                    selectedTab = 0
+                                    scope.launch { drawer.close() }
+                                },
                             )
                         },
                     ) {
@@ -144,6 +149,7 @@ class MainActivity : ComponentActivity() {
                                                 onOpenDrawer = { scope.launch { drawer.open() } },
                                                 dockVisible = showDock,
                                                 onOpenSettings = { selectedTab = 4 },
+                                                onOpenBotSettings = { selectedTab = 1 },
                                             )
                                             1 -> BotsScreen(
                                                 vm = vm,

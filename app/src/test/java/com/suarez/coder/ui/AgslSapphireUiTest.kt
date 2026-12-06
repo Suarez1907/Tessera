@@ -118,7 +118,7 @@ class AgslSapphireUiTest {
             }
         }
         compose.waitForIdle()
-        compose.onNode(hasText("Tessera · coder ▾", substring = true)).assertIsDisplayed()
+        compose.onNode(hasText("coder", substring = true)).assertIsDisplayed()
         compose.onNode(hasText("✦ 4 adımda çözüldü", substring = true)).assertIsDisplayed()
         compose.onNodeWithText("Ana dosya temiz.").assertIsDisplayed()
         compose.onNode(hasText("✦ 4 adımda çözüldü", substring = true)).performClick()

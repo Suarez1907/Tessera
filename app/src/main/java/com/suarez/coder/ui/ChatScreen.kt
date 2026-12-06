@@ -46,7 +46,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.History
@@ -388,7 +389,8 @@ fun ChatScreen(
     vm: ChatViewModel,
     onOpenDrawer: (() -> Unit)? = null,
     dockVisible: Boolean = false,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenBotSettings: () -> Unit = {},
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var showContext by remember { mutableStateOf(false) }
@@ -459,7 +461,7 @@ fun ChatScreen(
         val canvasModifier = if (isDark) {
             Modifier.obsidianNebula(telemetry, scrollOffset = scrollOffset, aura = activeAura)
         } else {
-            Modifier.tesseraSpatialCanvas(isDark = false, telemetry = telemetry, scrollOffset = scrollOffset, aura = activeAura)
+            Modifier.background(Color.White)
         }
         Box(
             Modifier
@@ -474,6 +476,7 @@ fun ChatScreen(
                         vm = vm,
                         telemetry = telemetry,
                         onOpenSettings = onOpenSettings,
+                        onOpenBotSettings = onOpenBotSettings,
                         onMenu = openMenu,
                         onRepo = { showProfiles = true },
                     )
@@ -528,15 +531,18 @@ fun ChatScreen(
                                         val turn = userTurnByMsg[m] ?: 0
                                         UserBubble(m.text, m.images, { vm.rewindToTurn(turn) }, { vm.forkFromTurn(turn) })
                                     }
-                                    is ChatMessage.Assistant -> TesseraMulticolorBorderCard(
-                                        phaseSec = telemetry.frameTimeSec.toFloat(),
-                                        animate = telemetry.clockRunning && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                    is ChatMessage.Assistant -> Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (isDark) SapphirePalette.Panel else Color(0xFFF3F5F8),
+                                        border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else Color(0xFFE9EDF2)),
                                     ) {
+                                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                                         MarkdownText(m.text)
                                         ApkActions(vm, m.text)
                                         item.impact?.let { imp ->
                                             AutonomousImpactReportBlock(imp)
+                                        }
                                         }
                                     }
                                     is ChatMessage.Notice -> NoticeItem(m.text, m.detail, m.isError)
@@ -729,11 +735,15 @@ private fun ChatTopBar(
     vm: ChatViewModel,
     telemetry: ShaderTelemetryState,
     onOpenSettings: () -> Unit,
+    onOpenBotSettings: () -> Unit,
     onMenu: () -> Unit = {},
     onRepo: () -> Unit = {},
 ) {
+    var overflowMenu by remember { mutableStateOf(false) }
     val s = vm.settings
-    val repo = s.contextRepo.ifBlank { s.defaultRepo }.substringAfterLast('/').ifBlank { "coder" }
+    val isDark = LocalIsDark.current
+    val repo = vm.headerRepo.substringAfterLast('/').ifBlank { "coder" }
+    val branch = vm.headerBranch
     val isVps = s.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS && s.sandboxUrl.isNotBlank()
     val vpsOk = vm.vpsTelemetry?.ok == true
     val dotColor = when {
@@ -761,50 +771,83 @@ private fun ChatTopBar(
         ) {
             IconButton(
                 onClick = onMenu,
-                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+                modifier = Modifier.size(38.dp)
+                    .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
+                    .pressScale(hapticOnPress = false),
             ) {
-                Icon(Icons.Default.Menu, "Sohbetler", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Sohbetler", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
             }
 
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier
-                        .clip(CircleShape)
-                        .pressScale(targetScale = 0.96f, hapticOnPress = false)
-                        .clickable(onClick = onRepo)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                val avatarColors = listOf(Color(0xFF1D6BFF), Color(0xFF7357E8), Color(0xFF0F9D76), Color(0xFFE57936))
+                val avatarColor = remember(vm.currentSessionId) {
+                    avatarColors[Math.floorMod(vm.currentSessionId.hashCode(), avatarColors.size)]
+                }
+                Surface(
+                    onClick = onRepo,
+                    shape = RoundedCornerShape(50),
+                    color = if (isDark) SapphirePalette.Panel else Color.White,
+                    border = BorderStroke(0.7.dp, if (isDark) SapphirePalette.SpecularRim else Color(0xFFE5E7EB)),
+                    shadowElevation = if (isDark) 0.dp else 1.dp,
+                    modifier = Modifier.fillMaxWidth(0.96f),
                 ) {
-                    Text(
-                        "Tessera · $repo ▾",
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .alpha(ledPulse)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
+                    Row(
+                        Modifier.padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(avatarColor.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(vm.headerTitle.take(1).uppercase(), color = avatarColor, fontWeight = FontWeight.Bold)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                vm.headerTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "$repo${branch.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = coder.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text("›", style = MaterialTheme.typography.titleLarge, color = coder.muted)
+                    }
                 }
             }
 
             IconButton(
                 onClick = { vm.newChat() },
-                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+                modifier = Modifier.size(38.dp)
+                    .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
+                    .pressScale(hapticOnPress = false),
             ) {
                 Icon(Icons.Rounded.Add, "Yeni sohbet", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
             }
             IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(38.dp).pressScale(hapticOnPress = false),
+                onClick = { overflowMenu = true },
+                modifier = Modifier.size(38.dp)
+                    .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
+                    .pressScale(hapticOnPress = false),
             ) {
-                Icon(Icons.Outlined.Settings, "Ayarlar", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(19.dp))
+                Icon(Icons.Filled.MoreVert, "Daha fazla", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+            }
+            DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Bot profillerini yönet") },
+                    onClick = { overflowMenu = false; onOpenBotSettings() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Ayarlar") },
+                    onClick = { overflowMenu = false; onOpenSettings() },
+                )
             }
         }
         Row(
@@ -1064,58 +1107,21 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
 
 @Composable
 private fun AutonomousImpactReportBlock(impact: TurnImpact) {
-    val isDark = LocalIsDark.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.BotsBg.copy(alpha = 0.72f),
-        border = BorderStroke(0.5.dp, TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.25f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TesseraDuotoneIcon(
-                icon = Icons.Rounded.CheckCircleOutline,
-                tone = TesseraTone.BOTS,
-                boxSize = 26.dp,
-                iconSize = 15.dp,
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    "Otonom Çözüm ve Etki Raporu",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
-                val summary = buildList {
-                    add("${impact.stepCount} adım")
-                    if (impact.toolCount > 0) add("${impact.toolCount} araç")
-                    if (impact.hasDiff) add("Diff doğrulandı")
-                    impact.durationLabel?.let { add(it) }
-                    if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
-                    impact.kvCachePercent?.let { add("KV %$it") }
-                }.joinToString(" · ")
-                Text(
-                    summary,
-                    style = Mono.micro,
-                    color = coder.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                impact.npuBadge?.let { badge ->
-                    Text(
-                        badge,
-                        style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
-                        color = TesseraSpatialPalette.NpuFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+    val metadata = buildList {
+        add("${impact.stepCount} adım")
+        if (impact.toolCount > 0) add("${impact.toolCount} araç")
+        if (impact.hasDiff) add("Diff doğrulandı")
+        impact.durationLabel?.let { add(it) }
+        if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
+        impact.kvCachePercent?.let { add("KV %$it") }
     }
+    MessengerReportCard(
+        title = "Otonom Çözüm ve Etki Raporu",
+        icon = Icons.Rounded.CheckCircleOutline,
+        metadata = metadata,
+        summary = if (impact.hasDiff) "Kod değişikliği ve çalışma özeti doğrulandı." else "Asistanın bu turdaki işlem ve etki özeti.",
+        findings = impact.npuBadge?.let { listOf(it) }.orEmpty(),
+    )
 }
 
 @Composable
@@ -1951,7 +1957,10 @@ private fun WebhookEventsBanner(events: List<String>, onFix: (String) -> Unit, o
 @Composable
 private fun UserBubble(text: String, images: List<String> = emptyList(), onRewind: () -> Unit = {}, onFork: () -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
     val isDark = LocalIsDark.current
+    val isLongPaste = text.length > 600
+    val sizeKb = text.toByteArray(Charsets.UTF_8).size / 1024.0
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         if (images.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
@@ -1961,20 +1970,49 @@ private fun UserBubble(text: String, images: List<String> = emptyList(), onRewin
         Box {
             Surface(
                 shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                color = if (isDark) SapphirePalette.UserBubble else MaterialTheme.colorScheme.primaryContainer,
+                color = if (isDark) SapphirePalette.UserBubble else Color(0xFF1684F8),
                 modifier = Modifier
                     .padding(start = 42.dp)
                     .pointerInput(text) {
                         detectTapGestures(onLongPress = { menu = true })
                     },
             ) {
-                SelectionContainer {
-                    Text(
-                        text,
-                        Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (isDark) SapphirePalette.TextPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                if (isLongPaste && !expanded) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(15.dp))
+                            .clickable { expanded = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Layers, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("pasted_content.txt · ${String.format(Locale.US, "%.1f", sizeKb)} KB", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("Açmak için dokun", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                        }
+                    }
+                } else {
+                    Column {
+                        if (isLongPaste) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { expanded = false }.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Outlined.Layers, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
+                                Text("pasted_content.txt · ${String.format(Locale.US, "%.1f", sizeKb)} KB", style = MaterialTheme.typography.labelMedium, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text,
+                                Modifier.padding(horizontal = 16.dp, vertical = if (isLongPaste) 2.dp else 11.dp).padding(bottom = if (isLongPaste) 12.dp else 0.dp),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isDark) SapphirePalette.TextPrimary else Color.White,
+                            )
+                        }
+                    }
                 }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

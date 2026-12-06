@@ -106,6 +106,85 @@ class VpsPersistentSessionReconnectTest {
     }
 
     @Test
+    fun sessionStore_roundTripsTargetMetadata_andPreservesItOnOrdinaryUpdates() {
+        val chatsDir = tmp.newFolder("chats-target-meta")
+        val store = SessionStore(chatsDir)
+        val firstMessages = listOf(ChatMessage.User("First session"))
+        val secondMessages = listOf(ChatMessage.User("Second session"))
+
+        store.save("sess-a", firstMessages, "org/repo-a", 0.01, branch = "feature/a", projectId = "project-a")
+        store.save("sess-b", secondMessages, "org/repo-b", 0.02, branch = "feature/b", projectId = "project-b")
+
+        // Null optional arguments leave the stored target intact during a normal message save.
+        store.save("sess-a", firstMessages + ChatMessage.Assistant("Reply"), "org/repo-a", 0.03)
+        store.updateVpsJob("sess-a", "job-a", "event-a", "org/repo-a")
+        val preserved = store.getMeta("sess-a")!!
+        assertEquals("org/repo-a", preserved.repo)
+        assertEquals("feature/a", preserved.branch)
+        assertEquals("project-a", preserved.projectId)
+
+        // Explicit empty values clear optional target fields; non-empty values can then be updated per-session.
+        store.save(
+            "sess-a",
+            firstMessages + ChatMessage.Assistant("Reply") + ChatMessage.Notice("Target cleared"),
+            "org/repo-a",
+            0.04,
+            branch = "",
+            projectId = "",
+        )
+        store.updateTarget("sess-a", "org/repo-a-renamed", "release/a", "project-a2")
+
+        val isolated = store.getMeta("sess-b")!!
+        assertEquals("org/repo-b", isolated.repo)
+        assertEquals("feature/b", isolated.branch)
+        assertEquals("project-b", isolated.projectId)
+
+        val reloaded = SessionStore(chatsDir)
+        val savedTarget = reloaded.getMeta("sess-a")!!
+        assertEquals("org/repo-a-renamed", savedTarget.repo)
+        assertEquals("release/a", savedTarget.branch)
+        assertEquals("project-a2", savedTarget.projectId)
+        assertEquals("job-a", savedTarget.vpsJobId)
+        assertEquals("event-a", savedTarget.lastVpsEventId)
+        assertEquals("feature/b", reloaded.getMeta("sess-b")?.branch)
+        assertEquals("project-b", reloaded.getMeta("sess-b")?.projectId)
+    }
+
+    @Test
+    fun sessionStore_legacyIndexMissingTargetKeys_defaultsThemToBlank() {
+        val chatsDir = tmp.newFolder("chats-legacy-meta")
+        File(chatsDir, "index.json").writeText(
+            """[{"id":"legacy","title":"Old chat","repo":"org/old","created":1,"updated":2,"cost":0.0}]""",
+        )
+
+        val store = SessionStore(chatsDir)
+        val legacyMeta = store.getMeta("legacy")!!
+        assertEquals("org/old", legacyMeta.repo)
+        assertEquals("", legacyMeta.branch)
+        assertEquals("", legacyMeta.projectId)
+
+        store.updateTarget("legacy", "org/new", "main", "project-new")
+        val reloaded = SessionStore(chatsDir).getMeta("legacy")!!
+        assertEquals("org/new", reloaded.repo)
+        assertEquals("main", reloaded.branch)
+        assertEquals("project-new", reloaded.projectId)
+    }
+
+    @Test
+    fun sessionStore_saveCanPersistTargetForAnEmptySession() {
+        val chatsDir = tmp.newFolder("chats-empty-target")
+        val store = SessionStore(chatsDir)
+
+        store.save("empty", emptyList(), "org/empty", 0.0, branch = "main", projectId = "project-empty")
+
+        val reloaded = SessionStore(chatsDir).getMeta("empty")!!
+        assertEquals("org/empty", reloaded.repo)
+        assertEquals("main", reloaded.branch)
+        assertEquals("project-empty", reloaded.projectId)
+        assertTrue(store.load("empty").isEmpty())
+    }
+
+    @Test
     fun chatViewModel_relaunchesActiveVpsJob_reconnectsWithLastEventId_andNotifiesOnCompleteAndStall() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val chatsDir = File(app.filesDir, "chats").apply { deleteRecursively(); mkdirs() }

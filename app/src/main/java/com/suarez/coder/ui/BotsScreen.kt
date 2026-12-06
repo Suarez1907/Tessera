@@ -748,6 +748,7 @@ fun BotsScreen(
                         mission = mission,
                         bot = bot,
                         onOpenChat = { onOpenChatSession(mission.linkedChatId) },
+                        onOpenUrl = { url -> uriHandler.openUri(url) },
                     )
                 }
             }
@@ -1830,37 +1831,37 @@ private fun CompletedMissionCard(
     mission: BotMission,
     bot: BotProfile?,
     onOpenChat: () -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
-    val ink = MaterialTheme.colorScheme.onSurface
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    val rule = MaterialTheme.colorScheme.outlineVariant
     val report = mission.finalReport
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, rule),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(bot?.name ?: mission.botId, style = Mono.tiny, fontWeight = FontWeight.SemiBold, color = ink, modifier = Modifier.weight(1f))
-                Text(String.format(Locale.US, "$%.2f", report?.spentUsd ?: mission.spentUsd), style = Mono.tiny, color = dim)
-            }
-            Text(cleanBotText(report?.summary ?: mission.userIdea), style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            report?.prUrl?.let { pr ->
-                Text("PR: $pr", style = Mono.micro, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            report?.artifactInfo?.let { art ->
-                Text("Artifact: $art", style = Mono.micro, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                ActionChipButton(Icons.Outlined.ChatBubbleOutline, "Sohbeti Aç", onClick = onOpenChat)
-            }
-        }
+    val metadata = buildList {
+        add(bot?.name ?: mission.botId)
+        add(String.format(Locale.US, "$%.2f", report?.spentUsd ?: mission.spentUsd))
+        mission.repo.takeIf { it.isNotBlank() }?.let { add(it) }
+        report?.artifactInfo?.takeIf { it.isNotBlank() }?.let { add("Artifact: $it") }
     }
+    val findings = buildList {
+        report?.testResult?.takeIf { it.isNotBlank() }?.let { add("Test: ${cleanBotText(it)}") }
+        report?.learnedFacts?.take(2)?.forEach { add(cleanBotText(it)) }
+    }
+    MessengerReportCard(
+        title = "Görev tamamlandı",
+        icon = Icons.Rounded.CheckCircle,
+        metadata = metadata,
+        summary = cleanBotText(report?.summary ?: mission.userIdea),
+        findings = findings,
+        links = report?.prUrl?.takeIf { it.isNotBlank() }?.let { pr ->
+            listOf(MessengerReportLink("PR bağlantısı", onClick = { onOpenUrl(pr) }))
+        }.orEmpty(),
+        actions = listOf(
+            MessengerReportAction(
+                label = "Sohbeti Aç",
+                icon = Icons.Outlined.ChatBubbleOutline,
+                onClick = onOpenChat,
+                primary = true,
+            ),
+        ),
+    )
 }
 
 @Composable
