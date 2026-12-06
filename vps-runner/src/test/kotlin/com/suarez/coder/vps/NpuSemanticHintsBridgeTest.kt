@@ -203,9 +203,10 @@ class NpuSemanticHintsBridgeTest {
         val spec = VpsJobSpec.fromJson(
             JSONObject()
                 .put("repo", "Suarez1907/coder")
-                .put("baseBranch", "ccr-cb1cf617-73w6ci")
+                .put("baseBranch", "main")
                 .put("newBranch", "feat/npu-guided-hybrid-vps-bridge")
                 .put("prompt", "Http retry düzelt")
+                .put("enableCriticReview", false)
                 .put(
                     "modelBindings",
                     JSONArray().put(
@@ -290,9 +291,10 @@ class NpuSemanticHintsBridgeTest {
         val spec = VpsJobSpec.fromJson(
             JSONObject()
                 .put("repo", "Suarez1907/coder")
-                .put("baseBranch", "ccr-cb1cf617-73w6ci")
+                .put("baseBranch", "main")
                 .put("newBranch", "feat/legacy-no-hints")
                 .put("prompt", "Http retry düzelt")
+                .put("enableCriticReview", false)
                 .put(
                     "modelBindings",
                     JSONArray().put(

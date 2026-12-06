@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit
  * - Tüm yollar kök dizine göre çözülür; path traversal (`..`, mutlak yol, symlink kaçışı) engellenir.
  * - `run_shell` yalnızca worktree dizininde `bash -lc` çalıştırır. Engelleme listesi yalnızca
  *   konak kaçışı / yıkıcı komutlardır (`rm -rf /`, `sudo`, `main`'e push, …).
- * - İş sonunda `git commit` + `git push origin HEAD:refs/heads/{newBr} --force` + GitHub **Draft** PR
- *   (`draft=true`; `allowAutoMerge=false` sabit, merge asla çağrılmaz, `main` hedeflenemez).
+ * - İş sonunda `git commit` + feature dalına push + GitHub **Draft** PR
+ *   (`draft=true`; `allowAutoMerge=false` sabit, merge asla çağrılmaz, `main` hedef dal olamaz).
  */
 class VpsLocalTools(
     val root: File,
@@ -39,6 +39,7 @@ class VpsLocalTools(
     data class CommandResult(val exitCode: Int, val output: String)
     data class GradleResult(val exitCode: Int, val output: String)
     data class PatchHunk(val oldBlock: String, val newBlock: String)
+    class AdversarialDiffUnavailableException(message: String) : IOException(message)
 
     /**
      * Pre-PR Security & Lint Gate sonucu.
@@ -214,19 +215,28 @@ class VpsLocalTools(
         if (!base.exists()) return "Dizin bulunamadı: $subPath"
         val regex = runCatching { Regex(query) }.getOrElse { Regex(Regex.escape(query)) }
         val hits = ArrayList<String>()
+        var truncated = false
         val files = if (base.isFile) listOf(base) else base.walkTopDown()
             .filter { it.isFile && !it.path.contains("${File.separator}.git${File.separator}") && it.length() <= 512_000 }
             .toList()
         for (f in files.sortedBy { it.path }) {
-            val text = runCatching { f.readText() }.getOrNull() ?: continue
-            text.lineSequence().forEachIndexed { idx, line ->
-                if (hits.size < 200 && regex.containsMatchIn(line)) {
-                    hits += "${relative(f)}:${idx + 1}: ${line.trim().take(240)}"
-                }
+            val text = try {
+                f.readText()
+            } catch (t: Throwable) {
+                throw IOException("rg_search could not read ${relative(f)}", t)
             }
-            if (hits.size >= 200) break
+            for ((idx, line) in text.lineSequence().withIndex()) {
+                if (!regex.containsMatchIn(line)) continue
+                if (hits.size >= MAX_RG_SEARCH_HITS) {
+                    truncated = true
+                    break
+                }
+                hits += "${relative(f)}:${idx + 1}: ${line.trim().take(240)}"
+            }
+            if (truncated) break
         }
-        return if (hits.isEmpty()) "Eşleşme bulunamadı: $query" else hits.joinToString("\n")
+        val result = if (hits.isEmpty()) "Eşleşme bulunamadı: $query" else hits.joinToString("\n")
+        return if (truncated) "$result\n$RG_SEARCH_TRUNCATED_MARKER" else result
     }
 
     fun readFile(path: String, startLine: Int? = null, endLine: Int? = null): String {
@@ -236,6 +246,24 @@ class VpsLocalTools(
         val from = ((startLine ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val to = ((endLine ?: lines.size) - 1).coerceIn(from, (lines.size - 1).coerceAtLeast(0))
         return lines.subList(from, to + 1).mapIndexed { i, l -> "${from + i + 1}: $l" }.joinToString("\n")
+    }
+
+    /** Full current touched-file contents; deleted files fall back to their main/base version. */
+    fun adversarialFileContents(path: String, baseBranch: String): String {
+        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val file = resolve(path)
+        if (file.exists()) {
+            if (!file.isFile) throw AdversarialDiffUnavailableException("Required Critic context file is not readable: $path")
+            return try {
+                readFile(path)
+            } catch (t: Throwable) {
+                throw AdversarialDiffUnavailableException("Required Critic context file could not be read: $path")
+            }
+        }
+        val result = runAdversarialCommand("base file $path", listOf("git", "show", "$baseBranch:$path"))
+        return if (result.output.isEmpty()) "" else result.output.lineSequence()
+            .mapIndexed { index, line -> "${index + 1}: $line" }
+            .joinToString("\n")
     }
 
     fun writeFile(path: String, content: String): String {
@@ -563,14 +591,44 @@ class VpsLocalTools(
 
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
 
+    /** Read-only full diff package for the independent pre-PR reviewer. */
+    fun adversarialDiff(baseBranch: String): String {
+        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val commands = listOf(
+            "git diff $baseBranch...HEAD" to listOf("git", "diff", "$baseBranch...HEAD", "--"),
+            "git diff --cached" to listOf("git", "diff", "--cached", "--"),
+            "git diff (worktree)" to listOf("git", "diff", "--"),
+        )
+        val failedCommands = ArrayList<String>()
+        val raw = buildString {
+            for ((label, args) in commands) {
+                val result = runCatching { commandRunner.run(args, root) }
+                    .getOrElse { CommandResult(1, it.message.orEmpty()) }
+                if (result.exitCode != 0) failedCommands += "$label (exit=${result.exitCode})"
+                append("### ").append(label).append(" (exit=").append(result.exitCode).appendLine(")")
+                appendLine(result.output)
+            }
+        }
+        if (failedCommands.isNotEmpty()) {
+            throw AdversarialDiffUnavailableException(
+                "Required Critic diff collection failed: ${failedCommands.joinToString(", ")}",
+            )
+        }
+        return capCombinedOutput(redactSensitiveText(raw), maxChars = MAX_ADVERSARIAL_DIFF_CHARS)
+    }
+
+    /** Redacts environment credentials, configured binding keys, and common API-key patterns. */
+    fun redactSensitiveText(text: String, additionalSecrets: Collection<String> = emptyList()): String =
+        redactShellOutput(text, (configuredSecrets() + additionalSecrets).filter { it.isNotBlank() }.distinct())
+
     /**
      * `git fetch origin <base>` and, when the base has commits not in HEAD, `git rebase origin/<base>`.
-     * Conflicts abort the rebase and return the conflicting paths. main/master are refused.
+    * Conflicts abort the rebase and return the conflicting paths. A feature branch may rebase on main.
      */
     fun rebaseOntoBase(baseBranch: String): RebaseResult {
         val base = baseBranch.trim()
-        if (base.isBlank() || base.equals("main", ignoreCase = true) || base.equals("master", ignoreCase = true)) {
-            return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: main/master üzerine rebase yasak")
+        if (base.isBlank() || base.equals("master", ignoreCase = true)) {
+            return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: boş/master taban dalı geçersiz")
         }
         val fetch = commandRunner.run(listOf("git", "fetch", "origin", base), root)
         if (fetch.exitCode != 0) {
@@ -620,6 +678,39 @@ class VpsLocalTools(
 
     // ---------------------------------------------------------------- commit + push + draft PR
 
+    /** Includes committed base...HEAD changes as well as cached, worktree, staged, and untracked files. */
+    fun adversarialChangedPaths(baseBranch: String): List<String> {
+        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val paths = LinkedHashSet<String>()
+        val diffCommands = listOf(
+            "base...HEAD" to listOf("git", "diff", "--name-only", "-z", "$baseBranch...HEAD", "--"),
+            "index" to listOf("git", "diff", "--cached", "--name-only", "-z", "--"),
+            "worktree" to listOf("git", "diff", "--name-only", "-z", "--"),
+        )
+        for ((label, args) in diffCommands) {
+            val result = runAdversarialCommand("changed paths ($label)", args)
+            result.output.split('\u0000').filter { it.isNotEmpty() }.forEach(paths::add)
+        }
+        val status = runAdversarialCommand("untracked/status paths", listOf("git", "status", "--porcelain", "-z"))
+        val entries = status.output.split('\u0000')
+        var index = 0
+        while (index < entries.size) {
+            val entry = entries[index]
+            if (entry.length >= 4) {
+                val statusCode = entry.substring(0, 2)
+                val path = entry.substring(3)
+                if (path.isNotEmpty()) paths += path
+                if ((statusCode.contains('R') || statusCode.contains('C')) && index + 1 < entries.size) {
+                    val priorPath = entries[index + 1]
+                    if (priorPath.isNotEmpty()) paths += priorPath
+                    index++
+                }
+            }
+            index++
+        }
+        return (staged.paths() + paths).distinct().sorted()
+    }
+
     fun changedPaths(): List<String> {
         val fromGit = runCatching {
             val r = commandRunner.run(listOf("git", "status", "--porcelain"), root)
@@ -629,6 +720,20 @@ class VpsLocalTools(
                 .toList()
         }.getOrDefault(emptyList())
         return (staged.paths() + fromGit).distinct().sorted()
+    }
+
+    private fun runAdversarialCommand(label: String, args: List<String>): CommandResult {
+        val result = try {
+            commandRunner.run(args, root)
+        } catch (t: Throwable) {
+            throw AdversarialDiffUnavailableException("Required Critic context collection failed: $label")
+        }
+        if (result.exitCode != 0) {
+            throw AdversarialDiffUnavailableException(
+                "Required Critic context collection failed: $label (exit=${result.exitCode})",
+            )
+        }
+        return result
     }
 
     private fun committedChangesAgainst(baselineBranch: String?): Pair<List<String>, String> {
@@ -652,7 +757,7 @@ class VpsLocalTools(
     fun stagedChanges(): List<Triple<String, String?, String?>> =
         staged.edits().map { Triple(it.path, it.before, it.after) }
 
-    /** Değişiklik varsa commit + force push (main yasak) + GitHub Draft PR; PR URL'sini döner. */
+    /** Değişiklik varsa commit + feature dalına push + GitHub Draft PR; PR URL'sini döner. */
     suspend fun commitPushAndDraftPr(
         message: String,
         newBranch: String,
@@ -662,21 +767,26 @@ class VpsLocalTools(
         proofSummary: String,
         gradleSummary: String = "",
         selfReview: String = "",
+        adversarialReviewSummary: String = "",
         securityChecklist: String = "",
         securityGate: SecurityLintGateResult? = null,
         forceWithLease: Boolean = false,
         branchPrefix: String = "",
+        readOnly: Boolean = false,
     ): String? {
+        require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
             val safe = redactShellOutput(securityGate.feedback)
             throw SecurityException("PRE-PR SECURITY GATE: push engellendi\n$safe")
         }
         require(!newBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main dalına push yasak" }
         require(!newBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master dalına push yasak" }
-        require(!baseBranch.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main tabanlı PR açılamaz" }
         require(!baseBranch.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master tabanlı PR açılamaz" }
         require(!newBranch.equals(baseBranch, ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: taban dalına force-push yasak ($baseBranch)"
+        }
+        require(baseBranch == "main") {
+            "KIRMIZI ÇİZGİ: Draft PR yalnızca main tabanlı açılabilir ($baseBranch)"
         }
         val pushFlag = if (forceWithLease) {
             require(isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
@@ -754,6 +864,9 @@ class VpsLocalTools(
                     appendLine()
                     appendLine("## Self-Review")
                     appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
+                    appendLine()
+                    appendLine("## Adversarial Critic Review")
+                    appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
                     appendLine()
                     appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
                 },
@@ -1055,12 +1168,15 @@ class VpsLocalTools(
         private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")
         private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}""")
-        private val API_KEY_REGEX = Regex("""\b(?:sk|ghp|gho|github_pat|xai|AIza)[_-][A-Za-z0-9_\-]{8,}""")
+        private val API_KEY_REGEX = Regex("""(?i)\b(?:sk|ghp|gho|github_pat|xai|nvapi|AIza)[_-][A-Za-z0-9_\-]{8,}""")
         private val GRADLE_ARG_REGEX = Regex("[A-Za-z0-9:._=-]+")
         private const val REDACTED = "***REDACTED***"
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
+        const val MAX_RG_SEARCH_HITS = 200
+        const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
+        const val MAX_ADVERSARIAL_DIFF_CHARS = 48_000
         const val OUTPUT_CAP = 16_000
         const val OUTPUT_HEAD = 4_000
         const val OUTPUT_TAIL = 12_000

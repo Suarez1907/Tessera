@@ -19,10 +19,12 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -57,6 +59,7 @@ class VpsWheelJobRunner(
     private val envProvider: (String) -> String? = System::getenv,
     private val ciWatcher: VpsGitHubCiWatcher? = null,
     private val llmHeartbeatIntervalMs: Long = LLM_HEARTBEAT_INTERVAL_MS,
+    private val criticReviewTimeoutMs: Long = CRITIC_REVIEW_TIMEOUT_MS,
 ) : VpsJobEngine {
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
@@ -142,6 +145,7 @@ class VpsWheelJobRunner(
 
     override suspend fun run(ctx: VpsJobContext) {
         val spec = ctx.spec
+        val adversarialReviewer = VpsAdversarialReviewer()
         val effectiveGithubToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
         if (spec.githubToken.isBlank() && effectiveGithubToken.isNotBlank()) {
             spec.githubToken = effectiveGithubToken
@@ -151,6 +155,9 @@ class VpsWheelJobRunner(
         }
         require(!spec.newBranch.equals("master", ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: master dalına iş koşulamaz"
+        }
+        require(spec.baseBranch == "main") {
+            "KIRMIZI ÇİZGİ: VPS coding job yalnızca main tabanını kullanabilir (${spec.baseBranch})"
         }
         require(!spec.newBranch.equals(spec.baseBranch, ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: hedef dal taban dalla aynı olamaz (${spec.baseBranch})"
@@ -172,7 +179,12 @@ class VpsWheelJobRunner(
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
-            tools.prepareWorktree(spec.repo, spec.baseBranch, spec.githubToken)
+            tools.prepareWorktree(
+                repo = spec.repo,
+                baseBranch = spec.baseBranch,
+                githubToken = spec.githubToken,
+                targetBranch = spec.newBranch,
+            )
             ctx.emit(
                 "worktree",
                 JSONObject()
@@ -267,7 +279,13 @@ class VpsWheelJobRunner(
             val workerMessages = mutableListOf(
                 JSONObject().put("role", "system").put(
                     "content",
-                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock),
+                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
+                        if (spec.readOnly) {
+                            "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
+                        } else {
+                            content
+                        }
+                    },
                 ),
                 JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
             )
@@ -293,6 +311,9 @@ class VpsWheelJobRunner(
             var heldSecurity = ""
             var heldProof = ""
             var heldStopNote = ""
+            var criticReviewSummary = if (!spec.enableCriticReview) "SKIPPED — devre dışı" else "SKIPPED — uygun bağımsız Critic binding yok"
+            var criticRepairCycles = 0
+            val fixedCriticFindings = ArrayList<VpsAdversarialReviewer.Finding>()
             var forceWithLeasePush = false
             val ciWatch = ciWatcher ?: VpsGitHubCiWatcher(
                 httpClient = httpClient,
@@ -349,6 +370,7 @@ class VpsWheelJobRunner(
                 )
                 val llmResp = callOuterWithInnerFallback(
                     watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
+                    readOnly = spec.readOnly,
                     sse = { type, payload -> ctx.emit(type, payload) },
                 )
                 if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
@@ -374,7 +396,9 @@ class VpsWheelJobRunner(
                     for (tc in llmResp.toolCalls) {
                         ctx.checkpoint()
                         val path = toolTarget(tc.args)
-                        val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args)
+                        val (out, didWrite) = executeToolGuarded(
+                            tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args, readOnly = spec.readOnly,
+                        )
                         toolStep++
                         outputs += "[${tc.name}] $out"
                         if (didWrite && path.isNotBlank()) touched += path
@@ -414,7 +438,9 @@ class VpsWheelJobRunner(
                     ctx.checkpoint()
                     val tool = action.optString("tool")
                     val path = toolTarget(action)
-                    val (out, didWrite) = executeToolGuarded(tools, mmu, readSearchCounts, gradleGuard, tool, action)
+                    val (out, didWrite) = executeToolGuarded(
+                        tools, mmu, readSearchCounts, gradleGuard, tool, action, readOnly = spec.readOnly,
+                    )
                     toolStep++
                     outputs += "[$tool] $out"
                     if (didWrite && path.isNotBlank()) touched += path
@@ -454,6 +480,15 @@ class VpsWheelJobRunner(
                         .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
                     hasBackpressure = false
                     continue
+                }
+
+                if (spec.readOnly) {
+                    verified = true
+                    gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
+                    heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
+                    criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
+                    heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+                    break@delivery
                 }
 
                 // ---- Kör Denetçi: Gradle doğrulaması ----
@@ -564,6 +599,11 @@ class VpsWheelJobRunner(
                 )
             }
 
+            if (spec.readOnly) {
+                heldSecurity = "SKIPPED — readOnly=true; no delivery security gate was run."
+                heldProof = "readOnly=true — no files were committed or delivered."
+                heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
+            } else {
             if (spec.effectiveAutoRebase()) {
                 val rebase = tools.rebaseOntoBase(spec.baseBranch)
                 ctx.emit(
@@ -679,6 +719,113 @@ class VpsWheelJobRunner(
                 throw StopException(securityGateFeedback(finalGate.feedback))
             }
             heldSecurity = finalGate.checklist
+            if (spec.enableCriticReview && !spec.readOnly) {
+                val criticBinding = resolveCriticBinding(spec, roles)
+                if (criticBinding == null) {
+                    criticReviewSummary = "BLOCKED — critic/architect için farklı ve kullanılabilir bir model binding'i yok."
+                    ctx.emit(
+                        "critic_review",
+                        JSONObject().put("status", "BLOCKED")
+                            .put("message", "Bağımsız Critic binding'i yok; inceleme ve push durduruldu."),
+                    )
+                    throw StopException(
+                        "Adversarial Critic unavailable: independent reviewer binding is required while review is enabled; push blocked.",
+                    )
+                } else {
+                    val reviewSecrets = listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
+                    ctx.emit(
+                        "critic_review",
+                        JSONObject().put("status", "RUNNING")
+                            .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
+                    )
+                    val review = try {
+                        withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
+                            runAdversarialReview(
+                                reviewer = adversarialReviewer,
+                                tools = tools,
+                                baseBranch = spec.baseBranch,
+                                binding = criticBinding,
+                                sensitiveValues = reviewSecrets,
+                                watchdog = watchdog,
+                                gearCtl = gearCtl,
+                                telemetry = telemetry,
+                                sse = { type, payload -> ctx.emit(type, payload) },
+                            )
+                        }
+                    } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
+                        criticReviewSummary = "BLOCKED — Critic bağlamı için gerekli diff toplanamadı."
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject().put("status", "BLOCKED")
+                                .put("message", "Critic inceleme bağlamı eksik; diff toplanamadı ve push engellendi."),
+                        )
+                        throw StopException("Adversarial Critic diff collection failed; push blocked. ${incomplete.message}")
+                    } catch (timeout: TimeoutCancellationException) {
+                        adversarialReviewer.parseResponse("").copy(
+                            warning = "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(timeout.message.orEmpty(), reviewSecrets).take(160)}",
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        adversarialReviewer.parseResponse("").copy(
+                            warning = "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(t.message ?: t.javaClass.simpleName, reviewSecrets).take(160)}",
+                        )
+                    }
+                    if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                        criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                        val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject().put("status", "BLOCKED")
+                                .put("message", "Bağımsız Critic sonucu doğrulanamadı; push engellendi. $safeWarning"),
+                        )
+                        throw StopException("Adversarial Critic review unavailable; push blocked. $safeWarning")
+                    }
+                    val blockers = review.highOrCritical
+                    if (blockers.isNotEmpty()) {
+                        if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
+                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                            val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject().put("status", "BLOCKED")
+                                    .put("findings", blockers.size)
+                                    .put("message", "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu."),
+                            )
+                            throw StopException("Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary")
+                        }
+                        fixedCriticFindings += blockers
+                        val repairCycle = criticRepairCycles + 1
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject().put("status", "FIX_REQUIRED")
+                                .put("findings", blockers.size)
+                                .put("cycle", repairCycle)
+                                .put(
+                                    "message",
+                                    "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
+                                ),
+                        )
+                        workerMessages += JSONObject()
+                            .put("role", "user")
+                            .put("content", adversarialReviewer.repairMessage(blockers))
+                        criticRepairCycles = repairCycle
+                        verified = false
+                        deliveryPass = true
+                        continue@delivery
+                    }
+                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                    ctx.emit(
+                        "critic_review",
+                        JSONObject().put("status", review.verdict.name)
+                            .put("findings", review.findings.size)
+                            .put("repairCycles", criticRepairCycles)
+                            .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
+                    )
+                }
+            } else if (spec.readOnly) {
+                criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
+            }
             val pushedUrl = tools.commitPushAndDraftPr(
                 message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
                 newBranch = spec.newBranch,
@@ -688,10 +835,12 @@ class VpsWheelJobRunner(
                 proofSummary = proof.prSummary(),
                 gradleSummary = gradleSummary,
                 selfReview = selfReview,
+                adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
                 securityChecklist = finalGate.checklist,
                 securityGate = finalGate,
                 forceWithLease = forceWithLeasePush,
                 branchPrefix = spec.branchPrefix,
+                readOnly = spec.readOnly,
             )
             if (pushedUrl != null) heldPrUrl = pushedUrl
             if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
@@ -737,6 +886,7 @@ class VpsWheelJobRunner(
                     }
                 }
             }
+            }
             break@delivery
             }
             val stats = bus.stats()
@@ -767,18 +917,19 @@ class VpsWheelJobRunner(
                 telemetry = telemetryLine,
                 failingChecks = heldFailingChecks,
                 stopNote = heldStopNote,
-            )
+            ) + "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
             val failingArr = JSONArray()
             heldFailingChecks.forEach { failingArr.put(it) }
             ctx.emit(
                 "delivery",
                 JSONObject()
-                    .put("message", "Teslimat tamamlandı")
+                    .put("message", if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı")
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("ciStatus", heldCiStatus)
                     .put("branch", spec.newBranch)
                     .put("diffStat", diffStat)
-                    .put("npuSavings", npuSavings),
+                    .put("npuSavings", npuSavings)
+                    .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
             )
             ctx.complete(
                 "completed",
@@ -790,6 +941,8 @@ class VpsWheelJobRunner(
                     .put("diffStat", diffStat)
                     .put("localTest", gradleSummary)
                     .put("securityGate", heldSecurity)
+                    .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000))
+                    .put("criticRepairCycles", criticRepairCycles)
                     .put("ciStatus", heldCiStatus)
                     .put("failingChecks", failingArr)
                     .put("ciRepairCycles", ciRepairs)
@@ -797,7 +950,7 @@ class VpsWheelJobRunner(
                     .put("npuSavings", npuSavings)
                     .put("durationMs", System.currentTimeMillis() - telemetry.startedAtMs)
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
-                    .put("draft", true)
+                    .put("draft", heldPrUrl != null)
                     .put("allowAutoMerge", false)
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
@@ -834,6 +987,63 @@ class VpsWheelJobRunner(
         return ResolvedRoles(inner = inner, outer = outer, architect = architect)
     }
 
+    private fun resolveCriticBinding(spec: VpsJobSpec, roles: ResolvedRoles): VpsModelBinding? {
+        val critic = spec.bindings.firstOrNull { binding ->
+            binding.role.trim().equals("critic", ignoreCase = true) &&
+                reviewerBindingAvailable(binding) && !sameModelBinding(binding, roles.outer)
+        }
+        if (critic != null) return critic
+
+        // Only an explicit architect binding is an allowed fallback; never repurpose planner/worker.
+        val explicitArchitect = spec.bindings.any {
+            it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank()
+        }
+        return roles.architect.takeIf {
+            explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer)
+        }
+    }
+
+    private fun reviewerBindingAvailable(binding: VpsModelBinding): Boolean =
+        binding.model.isNotBlank() && binding.baseUrl.isNotBlank() && binding.apiKey.isNotBlank()
+
+    private fun sameModelBinding(left: VpsModelBinding, right: VpsModelBinding): Boolean =
+        left.model.trim().equals(right.model.trim(), ignoreCase = true) &&
+            left.baseUrl.trim().trimEnd('/').equals(right.baseUrl.trim().trimEnd('/'), ignoreCase = true)
+
+    private suspend fun runAdversarialReview(
+        reviewer: VpsAdversarialReviewer,
+        tools: VpsLocalTools,
+        baseBranch: String,
+        binding: VpsModelBinding,
+        sensitiveValues: Collection<String>,
+        watchdog: ExecutionWatchdog,
+        gearCtl: WheelGearAndThinkingController,
+        telemetry: JobTelemetry,
+        sse: ((String, JSONObject) -> Unit)? = null,
+    ): VpsAdversarialReviewer.Result {
+        val context = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
+        val decision = gearCtl.resolveTurnEffort(
+            WheelGearAndThinkingController.TurnEffortContext(
+                modelId = binding.model,
+                activeRing = WheelRing.INNER_STRATEGY,
+                wheelNode = WheelNode.VERIFIER,
+                isPlanOrAuditTurn = true,
+            ),
+            recordTelemetry = true,
+        )
+        // Critic is an independent, read-only one-shot call: no worker transcript or tools are sent.
+        val response = callLlm(
+            watchdog = watchdog,
+            binding = binding,
+            system = effectiveStaticPrefix() + VpsAdversarialReviewer.SYSTEM_PROMPT,
+            user = context,
+            decision = decision,
+            sse = sse,
+        )
+        telemetry.record(WheelRing.INNER_STRATEGY, binding, response.usage)
+        return reviewer.parseResponse(tools.redactSensitiveText(response.text, sensitiveValues))
+    }
+
     // ---------------------------------------------------------------- LLM çağrıları
 
     private suspend fun callOuterWithInnerFallback(
@@ -844,9 +1054,10 @@ class VpsWheelJobRunner(
         effort: WheelGearAndThinkingController.TurnEffortDecision,
         telemetry: JobTelemetry,
         includeTools: Boolean = false,
+        readOnly: Boolean = false,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse = try {
-        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, sse).also {
+        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, sse).also {
             telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
         }
     } catch (ce: CancellationException) {
@@ -861,7 +1072,7 @@ class VpsWheelJobRunner(
             ),
             recordTelemetry = true,
         )
-        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, sse).also {
+        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, sse).also {
             telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
         }
     }
@@ -927,6 +1138,7 @@ class VpsWheelJobRunner(
         messages: List<JSONObject>,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         includeTools: Boolean = false,
+        readOnly: Boolean = false,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
@@ -939,7 +1151,7 @@ class VpsWheelJobRunner(
             .put("model", binding.model)
             .put("messages", msgArray)
         if (includeTools) {
-            body.put("tools", WORKER_TOOLS)
+            body.put("tools", workerToolDefinitions(readOnly))
         }
         // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
         // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
@@ -1030,8 +1242,12 @@ class VpsWheelJobRunner(
         gradleGuard: GradleLoopGuard,
         toolName: String,
         args: JSONObject,
+        readOnly: Boolean = false,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
+        if (readOnly && normTool !in READ_ONLY_TOOLS) {
+            return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
+        }
         if (normTool == "run_gradle") {
             // Dosya değişmeden art arda 2. run_gradle: boşa Gradle koşusu yerine loop-breaker.
             if (!gradleGuard.shouldRun()) {
@@ -1264,6 +1480,7 @@ class VpsWheelJobRunner(
 
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
         const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
+        const val CRITIC_REVIEW_TIMEOUT_MS = 180_000L
 
         const val LLM_HEARTBEAT_EVENT = "progress"
         const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"
@@ -1318,6 +1535,7 @@ class VpsWheelJobRunner(
         private const val WORKER_ID = "vps-worker-1"
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
+        private val READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")
 
         /**
          * Gradle failure fallback: up to 35 meaningful lines and 6,000 characters, preferring
@@ -1654,6 +1872,14 @@ class VpsWheelJobRunner(
                     listOf("target"),
                 ),
             )
+
+        private fun workerToolDefinitions(readOnly: Boolean): JSONArray = JSONArray().apply {
+            for (index in 0 until WORKER_TOOLS.length()) {
+                val definition = WORKER_TOOLS.optJSONObject(index) ?: continue
+                val name = definition.optJSONObject("function")?.optString("name").orEmpty()
+                if (!readOnly || name in READ_ONLY_TOOLS) put(JSONObject(definition.toString()))
+            }
+        }
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =

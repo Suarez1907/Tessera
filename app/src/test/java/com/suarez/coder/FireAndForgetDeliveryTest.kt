@@ -107,7 +107,7 @@ class FireAndForgetDeliveryTest {
             profile = coder,
             mission = BotMission(botId = coder.id, userIdea = "Add the loop", repo = "Suarez1907/Tessera"),
             vpsUrl = "http://127.0.0.1:8788",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             worker = PersistentVpsRunnerClient.ModelBindingPayload(
                 role = "implementer", provider = "GEMINI", model = "m", baseUrl = "https://example.invalid", apiKey = "k", locked = false,
             ),
@@ -134,7 +134,7 @@ class FireAndForgetDeliveryTest {
             profile = free,
             mission = BotMission(botId = free.id, userIdea = "free", repo = "Suarez1907/Tessera"),
             vpsUrl = "http://127.0.0.1:8788",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             worker = PersistentVpsRunnerClient.ModelBindingPayload("implementer", "OPENROUTER", "m:free", "https://openrouter.ai/api/v1", "k", false),
             architect = PersistentVpsRunnerClient.ModelBindingPayload("architect", "GEMINI", "locked-architect", "https://example.invalid", "k", true),
         )

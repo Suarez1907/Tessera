@@ -91,7 +91,7 @@ class VpsSecurityLintGateTest {
                 gateTools.commitPushAndDraftPr(
                     message = "feat: must not push",
                     newBranch = "feat/blocked-secret",
-                    baseBranch = "ccr-cb1cf617-73w6ci",
+                    baseBranch = "main",
                     repo = "Suarez1907/Tessera",
                     githubToken = "",
                     proofSummary = "proof",
@@ -188,7 +188,7 @@ class VpsSecurityLintGateTest {
                 gateTools.commitPushAndDraftPr(
                     message = "ci: must not push",
                     newBranch = "feat/blocked-workflow",
-                    baseBranch = "ccr-cb1cf617-73w6ci",
+                    baseBranch = "main",
                     repo = "Suarez1907/Tessera",
                     githubToken = "",
                     proofSummary = "proof",
@@ -233,7 +233,7 @@ class VpsSecurityLintGateTest {
             val url = gateTools.commitPushAndDraftPr(
                 message = "chore: tools absent",
                 newBranch = "feat/tools-absent",
-                baseBranch = "ccr-cb1cf617-73w6ci",
+                baseBranch = "main",
                 repo = "Suarez1907/Tessera",
                 githubToken = "",
                 proofSummary = "proof",
@@ -505,9 +505,10 @@ class VpsSecurityLintGateTest {
             val workdir = tmp.newFolder("runner")
             val spec = VpsJobSpec(
                 repo = "Suarez1907/Tessera",
-                baseBranch = "ccr-cb1cf617-73w6ci",
+                baseBranch = "main",
                 newBranch = "feat/security-gate",
                 prompt = "Cfg.kt icindeki sirri kaldir",
+                enableCriticReview = false,
                 bindings = listOf(
                     VpsModelBinding(
                         role = "planner",
@@ -593,7 +594,7 @@ class VpsSecurityLintGateTest {
             val prJson = JSONObject(pr!!.body.readUtf8())
             assertTrue(prJson.getBoolean("draft"))
             assertEquals("feat/security-gate", prJson.getString("head"))
-            assertEquals("ccr-cb1cf617-73w6ci", prJson.getString("base"))
+            assertEquals("main", prJson.getString("base"))
             val body = prJson.getString("body")
             assertTrue(body.contains("## Security & Lint Gate"))
             assertTrue(body.contains("- Gitleaks: pass"))

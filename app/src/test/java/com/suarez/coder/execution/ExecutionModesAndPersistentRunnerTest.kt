@@ -239,6 +239,14 @@ class ExecutionModesAndPersistentRunnerTest {
                     apiKey = "sk-ant-mem-only",
                     locked = true,
                 ),
+                PersistentVpsRunnerClient.ModelBindingPayload(
+                    role = "critic",
+                    provider = "NVIDIA_NIM",
+                    model = "nemotron-3-ultra-550b",
+                    baseUrl = "https://integrate.api.nvidia.com/v1",
+                    apiKey = "nvapi-critic-mem-only",
+                    locked = true,
+                ),
             ),
             // Caller tries to set unsafe values -> must be overridden by red-line guard!
             redLines = PersistentVpsRunnerClient.RedLines(
@@ -262,6 +270,8 @@ class ExecutionModesAndPersistentRunnerTest {
         assertEquals("Suarez1907/coder", bodyJson.getString("repo"))
         assertEquals("ccr-cb1cf617-73w6ci", bodyJson.getString("baseBranch"))
         assertEquals("Implement persistent runner", bodyJson.getString("prompt"))
+        assertTrue(bodyJson.getBoolean("enableCriticReview"))
+        assertEquals(2, bodyJson.getInt("maxCriticReviewCycles"))
 
         val redLines = bodyJson.getJSONObject("redLines")
         assertFalse("allowAutoMerge MUST always be forced false", redLines.getBoolean("allowAutoMerge"))
@@ -269,11 +279,16 @@ class ExecutionModesAndPersistentRunnerTest {
         assertEquals("anthropic/claude-opus-5-5", redLines.getString("lockedArchitectModel"))
 
         val bindings = bodyJson.getJSONArray("modelBindings")
-        assertEquals(1, bindings.length())
+        assertEquals(2, bindings.length())
         val arch = bindings.getJSONObject(0)
         assertEquals("architect", arch.getString("role"))
         assertEquals("sk-ant-mem-only", arch.getString("apiKey"))
         assertTrue(arch.getBoolean("locked"))
+        val critic = bindings.getJSONObject(1)
+        assertEquals("critic", critic.getString("role"))
+        assertEquals("nemotron-3-ultra-550b", critic.getString("model"))
+        assertEquals("nvapi-critic-mem-only", critic.getString("apiKey"))
+        assertTrue(critic.getBoolean("locked"))
     }
 
     @Test
