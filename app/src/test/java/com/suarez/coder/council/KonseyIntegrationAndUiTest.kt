@@ -4,13 +4,16 @@ import android.app.Application
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
@@ -27,6 +30,7 @@ import com.suarez.coder.memory.SemanticMemoryHub
 import com.suarez.coder.ui.ChatViewModel
 import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.HistoryDrawer
+import com.suarez.coder.ui.KonseyConfigSheet
 import com.suarez.coder.ui.KonseyScreen
 import com.suarez.coder.ui.shader.AgslQualityMode
 import kotlinx.coroutines.CompletableDeferred
@@ -322,5 +326,128 @@ class KonseyIntegrationAndUiTest {
         compose.onNodeWithTag("konsey_approved_badge").assertIsDisplayed()
         compose.onNodeWithTag("konsey_revise_button").assertIsDisplayed()
         compose.onNodeWithTag("konsey_send_kodcu_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun extendOneMoreRoundLiveAndDraftVerdictWithCachedTokenChipAndConfigRoundStepper() {
+        val vm = testVm()
+        val pauseLatch = CompletableDeferred<Unit>()
+        val firstSpeakerStarted = CompletableDeferred<Unit>()
+        var roundCallMax = 1
+
+        vm.konseyClientFactoryOverride = CouncilClientFactory { ref ->
+            object : LlmClient {
+                override val model: String = ref.model
+                override suspend fun complete(
+                    system: String,
+                    history: List<ChatMessage>,
+                    tools: List<ToolSpec>,
+                    options: CallOptions,
+                ): LlmResponse {
+                    val prompt = (history.last() as ChatMessage.User).text
+                    if (ref.model == "global.amazon.ergo-1.0" && prompt.contains("TUR 1")) {
+                        if (!firstSpeakerStarted.isCompleted) {
+                            firstSpeakerStarted.complete(Unit)
+                            pauseLatch.await()
+                        }
+                    }
+                    if (ref.model == vm.konseyConfig.chairman.model && prompt.contains("Konsey Başkanı")) {
+                        return LlmResponse(
+                            ChatMessage.Assistant(
+                                "## Nihai Öneri & Gerekçe\nKarar tur $roundCallMax.\n\n## Üye Uzlaşma / İtiraz Özeti\nTam uyum.\n\n## Açık Sorular / Riskler\n- Yok",
+                            ),
+                            Usage(input = 300, output = 60, cached = 180),
+                        )
+                    }
+                    if (prompt.contains("FINAL RANKING:")) {
+                        return LlmResponse(
+                            ChatMessage.Assistant("FINAL RANKING:\n1. Response A\n2. Response B\n3. Response C"),
+                            Usage(input = 150, output = 30, cached = 90),
+                        )
+                    }
+                    val rnd = Regex("""TUR\s+(\d+)""").find(prompt)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                    if (rnd > roundCallMax) roundCallMax = rnd
+                    return LlmResponse(
+                        ChatMessage.Assistant("Tur$rnd: ${ref.model}"),
+                        Usage(input = 200, output = 40, cached = if (rnd >= 2) 120 else 0),
+                    )
+                }
+
+                override suspend fun listModels(): List<String> = emptyList()
+            }
+        }
+
+        vm.openKonsey()
+        vm.sendKonseyMessage("KV-cache ve ek tur UI doğrulama")
+        runBlocking { firstSpeakerStarted.await() }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        compose.setContent {
+            CoderTheme("spatial") {
+                KonseyScreen(vm = vm, onBack = {})
+            }
+        }
+        compose.waitForIdle()
+
+        // Both "+1 Tur Daha Tartışın" and "Başkan Karar Versin" are visible side-by-side during live debate
+        compose.onNodeWithTag("konsey_extend_round_chip").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("konsey_chairman_now_chip").assertIsDisplayed()
+        assertEquals(3, vm.konseyState.targetRounds)
+
+        pauseLatch.complete(Unit)
+        val firstDeadline = System.currentTimeMillis() + 5_000L
+        while (vm.konseyState.latestVerdict == null && System.currentTimeMillis() < firstDeadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+
+        // Draft verdict card shows "+1 Tur Daha Tartışın" and cost chip displays cached-token savings ("önbellek")
+        compose.onNodeWithTag("konsey_verdict_card").assertIsDisplayed()
+        compose.onNodeWithTag("konsey_verdict_extend_button").assertIsDisplayed()
+        compose.onNode(hasText("önbellek", substring = true)).assertIsDisplayed()
+
+        // Click "1 Tur Daha Tartışın" on verdict card -> extends to Tur 4 and issues updated verdict
+        val priorVerdictId = vm.konseyState.latestVerdict!!.verdictId
+        compose.onNodeWithTag("konsey_verdict_extend_button").performClick()
+        val extDeadline = System.currentTimeMillis() + 5_000L
+        while (
+            (vm.konseyState.isDebateActive || vm.konseyState.latestVerdict?.verdictId == priorVerdictId) &&
+            System.currentTimeMillis() < extDeadline
+        ) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        assertTrue(vm.konseyState.messages.any { it.kind == KonseyMessageKind.MEMBER_ROUND_2 && it.round == 4 })
+
+        // Approving latest verdict hides "1 Tur Daha Tartışın" on the verdict card
+        val approveButtons = compose.onAllNodesWithTag("konsey_approve_button")
+        val approveCount = approveButtons.fetchSemanticsNodes().size
+        assertTrue(approveCount >= 1)
+        approveButtons[approveCount - 1].performScrollTo().performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("konsey_verdict_extend_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun konseyConfigSheetStepperUpdatesAndPersistsDebateRounds() {
+        val vm = testVm()
+        compose.setContent {
+            CoderTheme("spatial") {
+                KonseyConfigSheet(vm = vm, onDismiss = {})
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("konsey_rounds_preset_5").performClick()
+        compose.onNodeWithTag("konsey_rounds_value").assertTextEquals("5 Tur")
+        compose.onNodeWithTag("konsey_rounds_plus").performClick()
+        compose.onNodeWithTag("konsey_rounds_value").assertTextEquals("6 Tur")
+        compose.onNodeWithText("Kaydet").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(6, vm.konseyConfig.debateRounds)
     }
 }

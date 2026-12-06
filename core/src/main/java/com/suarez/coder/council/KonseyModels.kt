@@ -72,6 +72,7 @@ data class KonseyConfig(
     val seats: List<KonseySeat>,
     val chairman: ModelRef,
     val chairmanDisplayName: String = "",
+    val debateRounds: Int = DEFAULT_DEBATE_ROUNDS,
 ) {
     fun chairmanLabel(): String = chairmanDisplayName.trim().ifBlank { chairman.model.substringAfterLast('/') }
 
@@ -128,10 +129,12 @@ data class KonseyConfig(
         val cleanChairmanModel = chairman.model.trim().ifBlank { DEFAULT_CHAIRMAN.model }
         val cleanChairman = chairman.copy(model = cleanChairmanModel)
         val chairName = chairmanDisplayName.trim().ifBlank { cleanChairman.model.substringAfterLast('/') }
+        val clampedRounds = debateRounds.coerceIn(MIN_DEBATE_ROUNDS, MAX_DEBATE_ROUNDS)
         return KonseyConfig(
             seats = cleaned.take(MAX_SEATS),
             chairman = cleanChairman,
             chairmanDisplayName = chairName,
+            debateRounds = clampedRounds,
         )
     }
 
@@ -143,6 +146,7 @@ data class KonseyConfig(
             .put("seats", arr)
             .put("chairman", safe.chairman.key)
             .put("chairmanDisplayName", safe.chairmanDisplayName)
+            .put("debateRounds", safe.debateRounds)
             .toString()
     }
 
@@ -150,6 +154,9 @@ data class KonseyConfig(
         const val MIN_SEATS = 2
         const val MAX_SEATS = 6
         const val DEFAULT_SEAT_COUNT = 5
+        const val MIN_DEBATE_ROUNDS = 1
+        const val MAX_DEBATE_ROUNDS = 10
+        const val DEFAULT_DEBATE_ROUNDS = 2
 
         val DEFAULT_CHAIRMAN = ModelRef(Provider.GEMINI, "gemini-4-neon")
 
@@ -355,7 +362,14 @@ data class KonseyConfig(
                 val chairRef = ModelRef.parse(root.optString("chairman", "")) ?: DEFAULT_CHAIRMAN
                 val chairName = root.optString("chairmanDisplayName", "").trim()
                     .ifBlank { chairRef.model.substringAfterLast('/') }
-                KonseyConfig(seats = seats, chairman = chairRef, chairmanDisplayName = chairName).sanitized()
+                val rounds = root.optInt("debateRounds", DEFAULT_DEBATE_ROUNDS)
+                    .coerceIn(MIN_DEBATE_ROUNDS, MAX_DEBATE_ROUNDS)
+                KonseyConfig(
+                    seats = seats,
+                    chairman = chairRef,
+                    chairmanDisplayName = chairName,
+                    debateRounds = rounds,
+                ).sanitized()
             }.getOrNull()
         }
     }
@@ -635,11 +649,28 @@ data class KonseySessionStats(
 
     val totalTokens: Long get() = totalInputTokens + totalOutputTokens
 
+    fun cacheHitPercent(): Int {
+        if (totalCachedTokens <= 0L || totalInputTokens <= 0L) return 0
+        return ((totalCachedTokens.coerceAtMost(totalInputTokens) * 100L) / totalInputTokens)
+            .toInt()
+            .coerceIn(0, 100)
+    }
+
     fun compactLabel(): String {
         if (callsCount == 0 && totalTokens == 0L) return "0 çağrı · $0"
         val tokText = "${Pricing.formatTokens(totalTokens)} tok"
         val roundedUsd = round(totalCostUsd * 100_000.0) / 100_000.0
-        return "$callsCount çağrı · $tokText · ${Pricing.formatUsd(roundedUsd)}"
+        val cacheSuffix = if (totalCachedTokens > 0L) {
+            val pct = cacheHitPercent()
+            if (pct > 0) {
+                " · önbellek ${Pricing.formatTokens(totalCachedTokens)} (%$pct)"
+            } else {
+                " · önbellek ${Pricing.formatTokens(totalCachedTokens)}"
+            }
+        } else {
+            ""
+        }
+        return "$callsCount çağrı · $tokText$cacheSuffix · ${Pricing.formatUsd(roundedUsd)}"
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -677,9 +708,17 @@ data class KonseyState(
     val stats: KonseySessionStats = KonseySessionStats(),
     val unreadCount: Int = 0,
     val lastActivityAt: Long = 0L,
+    val currentRound: Int = 0,
+    val targetRounds: Int = KonseyConfig.DEFAULT_DEBATE_ROUNDS,
 ) {
     val isDebateActive: Boolean
         get() = phase != KonseyPhase.IDLE && phase != KonseyPhase.COMPLETE
+
+    fun phaseHeadline(): String = when (phase) {
+        KonseyPhase.ROUND_1_INITIAL -> "Tur 1/${targetRounds.coerceAtLeast(1)} · İlk Görüşler"
+        KonseyPhase.ROUND_2_DEBATE -> "Tur ${currentRound.coerceAtLeast(2)}/${targetRounds.coerceAtLeast(2)} · Çapraz Tartışma"
+        else -> phase.label
+    }
 
     fun toJson(): JSONObject {
         val msgArr = JSONArray().apply { messages.forEach { put(it.toJson()) } }
@@ -692,6 +731,8 @@ data class KonseyState(
             .put("stats", stats.toJson())
             .put("unreadCount", unreadCount)
             .put("lastActivityAt", lastActivityAt)
+            .put("currentRound", currentRound)
+            .put("targetRounds", targetRounds)
             .apply {
                 activeSpeakerName?.let { put("activeSpeakerName", it) }
                 activeSpeakerModel?.let { put("activeSpeakerModel", it) }
@@ -737,6 +778,8 @@ data class KonseyState(
                     stats = KonseySessionStats.fromJson(obj.optJSONObject("stats")),
                     unreadCount = obj.optInt("unreadCount", 0),
                     lastActivityAt = obj.optLong("lastActivityAt", 0L),
+                    currentRound = obj.optInt("currentRound", 0),
+                    targetRounds = obj.optInt("targetRounds", KonseyConfig.DEFAULT_DEBATE_ROUNDS).coerceAtLeast(1),
                 )
             }.getOrDefault(KonseyState())
         }

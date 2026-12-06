@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 fun interface CouncilClientFactory {
     fun create(ref: ModelRef): LlmClient
@@ -32,9 +33,10 @@ fun interface CouncilPriceLookup {
 /**
  * Pure JVM live multi-round group-chat orchestrator for Konsey:
  * - Tur 1: Sequential independent takes streamed live into the group thread
- * - Tur 2: Sequential cross-debate where members read Tur 1 + live user interventions
+ * - Tur 2..N: Sequential cross-debate rounds (configurable 1..10, live extendable) where each seat keeps
+ *   a strict append-only prefix ChatMessage list for server-side KV-cache hits
  * - Mid-debate intervention: Always-unlocked injection immediately visible to all subsequent turns & Chairman
- * - Tur 3: Anonymized `Response A / B / C` peer ranking + aggregate rank math + Chairman decision card
+ * - Final Stage: Anonymized `Response A / B / C` peer ranking + aggregate rank math + Chairman decision card
  * - Revision round: Targeted revision + updated Chairman verdict
  */
 class LiveCouncilOrchestrator(
@@ -45,6 +47,17 @@ class LiveCouncilOrchestrator(
     private val onCallRecorded: ((ModelRef, String, Usage, Double) -> Unit)? = null,
     initialState: KonseyState = KonseyState(),
 ) {
+    private data class AgendaEvent(
+        val round: Int,
+        val message: KonseyMessage,
+    )
+
+    private class SeatConversationState {
+        val history: MutableList<ChatMessage> = ArrayList()
+        var deliveredEventCursor: Int = 0
+        var deliveredInterventionCursor: Int = 0
+    }
+
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<KonseyState> = _state.asStateFlow()
 
@@ -52,8 +65,16 @@ class LiveCouncilOrchestrator(
     private val interventions = CopyOnWriteArrayList<String>()
     private val skipToChairman = AtomicBoolean(false)
     private val pausedFlag = AtomicBoolean(false)
+    private val targetRounds = AtomicInteger(KonseyConfig.DEFAULT_DEBATE_ROUNDS)
+    private val agendaEvents = ArrayList<AgendaEvent>()
+    private val seatConversations = LinkedHashMap<String, SeatConversationState>()
+    private var activeAgendaId: String = initialState.agendaId
+    private var activeTopic: String = initialState.topic
     @Volatile
     private var pauseGate: CompletableDeferred<Unit>? = null
+
+    private fun seatConversationFor(seatId: String): SeatConversationState =
+        seatConversations.getOrPut(seatId) { SeatConversationState() }
 
     private fun updateState(transform: (KonseyState) -> KonseyState): KonseyState {
         synchronized(stateLock) {
@@ -69,6 +90,11 @@ class LiveCouncilOrchestrator(
             next.messages
                 .filter { it.kind == KonseyMessageKind.USER_INTERVENTION && it.agendaId == next.agendaId }
                 .forEach { interventions.add(it.text) }
+            agendaEvents.clear()
+            seatConversations.clear()
+            activeAgendaId = next.agendaId
+            activeTopic = next.topic
+            targetRounds.set(next.targetRounds.coerceAtLeast(1))
             skipToChairman.set(false)
             pausedFlag.set(false)
             pauseGate?.complete(Unit)
@@ -84,6 +110,11 @@ class LiveCouncilOrchestrator(
     fun clearAgenda() {
         synchronized(stateLock) {
             interventions.clear()
+            agendaEvents.clear()
+            seatConversations.clear()
+            activeAgendaId = ""
+            activeTopic = ""
+            targetRounds.set(KonseyConfig.DEFAULT_DEBATE_ROUNDS)
             skipToChairman.set(false)
             pausedFlag.set(false)
             pauseGate?.complete(Unit)
@@ -111,6 +142,36 @@ class LiveCouncilOrchestrator(
     fun requestChairmanNow() {
         skipToChairman.set(true)
         resumeDebate()
+    }
+
+    /**
+     * Extends an ongoing debate live by +1 full cross-debate round across all seats.
+     * Returns the updated total target round count, or null if ranking/synthesis has already started.
+     */
+    fun requestExtraRound(): Int? {
+        synchronized(stateLock) {
+            val phase = _state.value.phase
+            if (phase != KonseyPhase.ROUND_1_INITIAL && phase != KonseyPhase.ROUND_2_DEBATE) {
+                return null
+            }
+            skipToChairman.set(false)
+            val nextTarget = targetRounds.incrementAndGet()
+            val notice = KonseyMessage(
+                id = "msg-" + UUID.randomUUID().toString().take(8),
+                agendaId = _state.value.agendaId,
+                kind = KonseyMessageKind.SYSTEM_STATUS,
+                round = _state.value.currentRound.coerceAtLeast(1),
+                senderName = "Konsey",
+                text = "+1 tartışma turu eklendi (hedef: $nextTarget tur)",
+                isError = false,
+            )
+            _state.value = _state.value.copy(
+                targetRounds = nextTarget,
+                messages = _state.value.messages + notice,
+                lastActivityAt = notice.timestamp,
+            )
+            return nextTarget
+        }
     }
 
     /**
@@ -204,20 +265,28 @@ class LiveCouncilOrchestrator(
     }
 
     /**
-     * Executes a full 3-round Konsey session on [topic]:
-     * Tur 1 (Independent takes) -> Tur 2 (Cross-debate) -> Tur 3 (Anonymized peer ranking + Chairman verdict).
+     * Executes a configurable multi-round Konsey session on [topic]:
+     * Tur 1 (Independent takes) -> Tur 2..N (Cross-debate) -> Anonymized peer ranking + Chairman verdict.
      */
     suspend fun runDebate(topic: String, config: KonseyConfig): ChairmanVerdict? {
         val cleanTopic = topic.trim()
         if (cleanTopic.isBlank()) return null
 
         val safeConfig = config.sanitized()
+        val initialTarget = safeConfig.debateRounds.coerceIn(KonseyConfig.MIN_DEBATE_ROUNDS, KonseyConfig.MAX_DEBATE_ROUNDS)
         val agendaId = "ag-" + UUID.randomUUID().toString().take(8)
-        interventions.clear()
-        skipToChairman.set(false)
-        pausedFlag.set(false)
-        pauseGate?.complete(Unit)
-        pauseGate = null
+        synchronized(stateLock) {
+            interventions.clear()
+            agendaEvents.clear()
+            seatConversations.clear()
+            activeAgendaId = agendaId
+            activeTopic = cleanTopic
+            targetRounds.set(initialTarget)
+            skipToChairman.set(false)
+            pausedFlag.set(false)
+            pauseGate?.complete(Unit)
+            pauseGate = null
+        }
 
         val topicMsg = KonseyMessage(
             id = "msg-" + UUID.randomUUID().toString().take(8),
@@ -233,6 +302,8 @@ class LiveCouncilOrchestrator(
                 agendaId = agendaId,
                 topic = cleanTopic,
                 phase = KonseyPhase.ROUND_1_INITIAL,
+                currentRound = 1,
+                targetRounds = initialTarget,
                 activeSpeakerName = null,
                 activeSpeakerModel = null,
                 activeSpeakerPreview = "",
@@ -244,23 +315,32 @@ class LiveCouncilOrchestrator(
         }
 
         val round1Messages = ArrayList<KonseyMessage>()
-        val round2Messages = ArrayList<KonseyMessage>()
+        val debateMessages = ArrayList<KonseyMessage>()
 
         // ---- TUR 1: Independent member takes ----
         for (seat in safeConfig.seats) {
             awaitIfPaused()
             if (skipToChairman.get() && round1Messages.isNotEmpty()) break
-            val prompt = buildRound1Prompt(cleanTopic, seat, interventions.toList())
+            val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
+            val currentInterventions = interventions.toList()
+            val prompt = buildRound1Prompt(cleanTopic, seat, currentInterventions)
             val msg = invokeSeatTurn(
                 agendaId = agendaId,
                 seat = seat,
                 round = 1,
                 kind = KonseyMessageKind.MEMBER_ROUND_1,
                 systemPrompt = seatSystemPrompt(seat),
+                priorHistory = seatState.history.toList(),
                 userPrompt = prompt,
                 roleTag = "round1",
             )
             if (msg != null) {
+                synchronized(stateLock) {
+                    seatState.history += ChatMessage.User(prompt)
+                    seatState.history += ChatMessage.Assistant(msg.text, model = seat.modelRef.model)
+                    seatState.deliveredInterventionCursor = currentInterventions.size
+                    agendaEvents += AgendaEvent(round = 1, message = msg)
+                }
                 round1Messages += msg
             }
         }
@@ -275,6 +355,7 @@ class LiveCouncilOrchestrator(
             updateState {
                 it.copy(
                     phase = KonseyPhase.IDLE,
+                    currentRound = 0,
                     activeSpeakerName = null,
                     activeSpeakerModel = null,
                     activeSpeakerPreview = "",
@@ -284,53 +365,170 @@ class LiveCouncilOrchestrator(
             return null
         }
 
-        // ---- TUR 2: Cross-debate ----
-        if (!skipToChairman.get()) {
-            updateState {
-                it.copy(
-                    phase = KonseyPhase.ROUND_2_DEBATE,
-                    activeSpeakerName = null,
-                    activeSpeakerModel = null,
-                    activeSpeakerPreview = "",
-                )
-            }
-            appendSystemStatus(agendaId = agendaId, round = 2, text = "Tur 2 · Çapraz Tartışma", isError = false)
-
-            for (seat in safeConfig.seats) {
-                awaitIfPaused()
-                if (skipToChairman.get()) break
-                val prompt = buildRound2Prompt(
-                    topic = cleanTopic,
-                    seat = seat,
-                    round1Messages = round1Messages,
-                    round2MessagesSoFar = round2Messages,
-                    userInterventions = interventions.toList(),
-                )
-                val msg = invokeSeatTurn(
-                    agendaId = agendaId,
-                    seat = seat,
-                    round = 2,
-                    kind = KonseyMessageKind.MEMBER_ROUND_2,
-                    systemPrompt = seatSystemPrompt(seat),
-                    userPrompt = prompt,
-                    roleTag = "round2",
-                )
-                if (msg != null) {
-                    round2Messages += msg
-                }
-            }
+        // ---- TUR 2..N: Append-only cross-debate rounds ----
+        var nextRound = tryAdvanceToRankingOrNextRound(completedRound = 1, seatCount = safeConfig.seats.size)
+        while (nextRound != null) {
+            runCrossDebateRound(
+                agendaId = agendaId,
+                topic = cleanTopic,
+                seats = safeConfig.seats,
+                round = nextRound,
+                outMessages = debateMessages,
+            )
+            nextRound = tryAdvanceToRankingOrNextRound(completedRound = nextRound, seatCount = safeConfig.seats.size)
         }
 
-        // ---- TUR 3: Anonymized peer ranking + Chairman synthesis ----
+        // ---- Final Stage: Anonymized peer ranking + Chairman synthesis ----
         return runStage3RankingAndChairman(
             agendaId = agendaId,
             topic = cleanTopic,
             config = safeConfig,
             round1Messages = round1Messages,
-            round2Messages = round2Messages,
+            round2Messages = debateMessages,
             revisionMessages = emptyList(),
             priorVerdict = null,
         )
+    }
+
+    /**
+     * Extends a finished agenda/draft verdict by 1 additional cross-debate round across all seats,
+     * preserving each seat's append-only KV-cache prefix, then re-runs peer ranking & Chairman synthesis.
+     */
+    suspend fun extendOneMoreRound(config: KonseyConfig): ChairmanVerdict? {
+        val snapshot = _state.value
+        val agendaId = snapshot.agendaId
+        if (agendaId.isBlank()) return null
+        val topic = snapshot.topic.ifBlank { snapshot.latestVerdict?.topic.orEmpty() }
+        if (topic.isBlank()) return null
+
+        val safeConfig = config.sanitized()
+        hydrateSeatConversationsFromStateIfNeeded(agendaId, topic, safeConfig)
+
+        val maxCompletedRound = snapshot.messages
+            .filter {
+                it.agendaId == agendaId &&
+                    (it.kind == KonseyMessageKind.MEMBER_ROUND_1 || it.kind == KonseyMessageKind.MEMBER_ROUND_2)
+            }
+            .maxOfOrNull { it.round }
+            ?.coerceAtLeast(1) ?: 1
+
+        var round = maxCompletedRound + 1
+        synchronized(stateLock) {
+            targetRounds.set(round)
+            skipToChairman.set(false)
+            pausedFlag.set(false)
+            pauseGate?.complete(Unit)
+            pauseGate = null
+        }
+
+        val extraMessages = ArrayList<KonseyMessage>()
+        var nextRound: Int? = round
+        while (nextRound != null) {
+            runCrossDebateRound(
+                agendaId = agendaId,
+                topic = topic,
+                seats = safeConfig.seats,
+                round = nextRound,
+                outMessages = extraMessages,
+            )
+            nextRound = tryAdvanceToRankingOrNextRound(completedRound = nextRound, seatCount = safeConfig.seats.size)
+        }
+
+        val agendaMsgs = _state.value.messages.filter { it.agendaId == agendaId }
+        val allRound1 = agendaMsgs.filter { it.kind == KonseyMessageKind.MEMBER_ROUND_1 }
+        val allDebateRounds = agendaMsgs.filter { it.kind == KonseyMessageKind.MEMBER_ROUND_2 }
+        return runStage3RankingAndChairman(
+            agendaId = agendaId,
+            topic = topic,
+            config = safeConfig,
+            round1Messages = allRound1,
+            round2Messages = allDebateRounds,
+            revisionMessages = emptyList(),
+            priorVerdict = snapshot.latestVerdict,
+        )
+    }
+
+    private fun tryAdvanceToRankingOrNextRound(completedRound: Int, seatCount: Int): Int? {
+        synchronized(stateLock) {
+            val candidate = completedRound + 1
+            if (!skipToChairman.get() && candidate <= targetRounds.get()) {
+                return candidate
+            }
+            _state.value = _state.value.copy(
+                phase = KonseyPhase.ROUND_3_RANKING,
+                activeSpeakerName = "Anonim Oylama",
+                activeSpeakerModel = "$seatCount üye",
+                activeSpeakerPreview = "",
+            )
+            return null
+        }
+    }
+
+    private suspend fun runCrossDebateRound(
+        agendaId: String,
+        topic: String,
+        seats: List<KonseySeat>,
+        round: Int,
+        outMessages: MutableList<KonseyMessage>,
+    ) {
+        updateState {
+            it.copy(
+                phase = KonseyPhase.ROUND_2_DEBATE,
+                currentRound = round,
+                targetRounds = targetRounds.get(),
+                activeSpeakerName = null,
+                activeSpeakerModel = null,
+                activeSpeakerPreview = "",
+            )
+        }
+        appendSystemStatus(agendaId = agendaId, round = round, text = "Tur $round · Çapraz Tartışma", isError = false)
+
+        for (seat in seats) {
+            awaitIfPaused()
+            if (skipToChairman.get()) break
+            val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
+            val currentInterventions = interventions.toList()
+            val deltaSnapshot = synchronized(stateLock) {
+                val end = agendaEvents.size
+                val start = seatState.deliveredEventCursor.coerceIn(0, end)
+                agendaEvents.subList(start, end)
+                    .filter { it.message.senderSeatId != seat.id }
+                    .toList()
+            }
+            val interventionsForTurn = if (round == 2 || seatState.deliveredInterventionCursor == 0) {
+                currentInterventions
+            } else {
+                currentInterventions.drop(seatState.deliveredInterventionCursor.coerceIn(0, currentInterventions.size))
+            }
+            val userPrompt = buildCrossDebateDeltaPrompt(
+                round = round,
+                topic = topic,
+                seat = seat,
+                isFirstTurnForSeat = seatState.history.isEmpty(),
+                deltaEvents = deltaSnapshot,
+                interventionsForTurn = interventionsForTurn,
+            )
+            val msg = invokeSeatTurn(
+                agendaId = agendaId,
+                seat = seat,
+                round = round,
+                kind = KonseyMessageKind.MEMBER_ROUND_2,
+                systemPrompt = seatSystemPrompt(seat),
+                priorHistory = seatState.history.toList(),
+                userPrompt = userPrompt,
+                roleTag = "round$round",
+            )
+            if (msg != null) {
+                synchronized(stateLock) {
+                    seatState.history += ChatMessage.User(userPrompt)
+                    seatState.history += ChatMessage.Assistant(msg.text, model = seat.modelRef.model)
+                    agendaEvents += AgendaEvent(round = round, message = msg)
+                    seatState.deliveredEventCursor = agendaEvents.size
+                    seatState.deliveredInterventionCursor = currentInterventions.size
+                }
+                outMessages += msg
+            }
+        }
     }
 
     /**
@@ -352,17 +550,21 @@ class LiveCouncilOrchestrator(
             ?: snapshot.agendaId.ifBlank { "ag-" + UUID.randomUUID().toString().take(8) }
         val topic = priorVerdict?.topic?.ifBlank { snapshot.topic } ?: snapshot.topic.ifBlank { cleanFeedback }
 
+        hydrateSeatConversationsFromStateIfNeeded(agendaId, topic, safeConfig)
+
         markRevisionRequested(verdictId)
         skipToChairman.set(false)
         pausedFlag.set(false)
         pauseGate?.complete(Unit)
         pauseGate = null
 
+        val nextRevRound = (snapshot.messages.filter { it.agendaId == agendaId }.maxOfOrNull { it.round } ?: 2).coerceAtLeast(2) + 1
         updateState {
             it.copy(
                 agendaId = agendaId,
                 topic = topic,
                 phase = KonseyPhase.REVISION_ROUND,
+                currentRound = nextRevRound,
                 activeSpeakerName = null,
                 activeSpeakerModel = null,
                 activeSpeakerPreview = "",
@@ -379,6 +581,7 @@ class LiveCouncilOrchestrator(
         for (seat in safeConfig.seats) {
             awaitIfPaused()
             if (skipToChairman.get() && revisionMsgs.isNotEmpty()) break
+            val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
             val prompt = buildRevisionPrompt(
                 topic = topic,
                 seat = seat,
@@ -390,13 +593,21 @@ class LiveCouncilOrchestrator(
             val msg = invokeSeatTurn(
                 agendaId = agendaId,
                 seat = seat,
-                round = 3,
+                round = nextRevRound,
                 kind = KonseyMessageKind.MEMBER_REVISION,
                 systemPrompt = seatSystemPrompt(seat),
+                priorHistory = seatState.history.toList(),
                 userPrompt = prompt,
                 roleTag = "revision",
             )
             if (msg != null) {
+                synchronized(stateLock) {
+                    seatState.history += ChatMessage.User(prompt)
+                    seatState.history += ChatMessage.Assistant(msg.text, model = seat.modelRef.model)
+                    agendaEvents += AgendaEvent(round = nextRevRound, message = msg)
+                    seatState.deliveredEventCursor = agendaEvents.size
+                    seatState.deliveredInterventionCursor = interventions.size
+                }
                 revisionMsgs += msg
             }
         }
@@ -620,15 +831,16 @@ class LiveCouncilOrchestrator(
             )
         }
 
+        val verdictRound = (round2Messages.maxOfOrNull { it.round } ?: 1) + 1
         if (chairmanError != null) {
-            appendSystemStatus(agendaId = agendaId, round = 3, text = chairmanError, isError = true)
+            appendSystemStatus(agendaId = agendaId, round = verdictRound, text = chairmanError, isError = true)
         }
 
         val verdictMsg = KonseyMessage(
             id = "msg-" + UUID.randomUUID().toString().take(8),
             agendaId = agendaId,
             kind = KonseyMessageKind.CHAIRMAN_VERDICT,
-            round = 3,
+            round = verdictRound,
             senderName = "Başkan · $chairmanLabel",
             senderModelKey = chairmanRef.key,
             senderLens = "Konsey Başkanı",
@@ -660,6 +872,7 @@ class LiveCouncilOrchestrator(
         round: Int,
         kind: KonseyMessageKind,
         systemPrompt: String,
+        priorHistory: List<ChatMessage>,
         userPrompt: String,
         roleTag: String,
     ): KonseyMessage? {
@@ -676,7 +889,7 @@ class LiveCouncilOrchestrator(
                 val client = clientFactory.create(seat.modelRef)
                 val resp = client.complete(
                     system = systemPrompt,
-                    history = listOf(ChatMessage.User(userPrompt)),
+                    history = priorHistory + ChatMessage.User(userPrompt),
                     tools = emptyList(),
                     options = CallOptions(
                         maxOutputTokens = 700,
@@ -790,12 +1003,23 @@ class LiveCouncilOrchestrator(
         round2: List<KonseyMessage>,
     ): List<KarpathyPeerRanking.AnonymizablePosition> {
         val bySeat = ArrayList<KarpathyPeerRanking.AnonymizablePosition>()
+        val distinctDebateRounds = round2.map { it.round.coerceAtLeast(2) }.distinct()
         for (seat in seats) {
             val r1 = round1.lastOrNull { it.senderSeatId == seat.id }?.text.orEmpty().trim()
-            val r2 = round2.lastOrNull { it.senderSeatId == seat.id }?.text.orEmpty().trim()
+            val seatDebates = round2.filter { it.senderSeatId == seat.id && it.text.isNotBlank() }
+                .groupBy { it.round.coerceAtLeast(2) }
+                .toSortedMap()
+            val debateBlock = seatDebates.entries.joinToString("\n\n") { (rnd, msgs) ->
+                val body = msgs.joinToString("\n") { it.text.trim() }
+                if (distinctDebateRounds.size <= 1) {
+                    "[Çapraz Tartışma Görüşü]\n$body"
+                } else {
+                    "[Tur $rnd Görüşü]\n$body"
+                }
+            }
             val combined = when {
-                r1.isNotBlank() && r2.isNotBlank() -> "$r1\n\n[Çapraz Tartışma Görüşü]\n$r2"
-                r2.isNotBlank() -> r2
+                r1.isNotBlank() && debateBlock.isNotBlank() -> "$r1\n\n$debateBlock"
+                debateBlock.isNotBlank() -> debateBlock
                 r1.isNotBlank() -> r1
                 else -> ""
             }
@@ -809,6 +1033,79 @@ class LiveCouncilOrchestrator(
             }
         }
         return bySeat
+    }
+
+    /**
+     * Deterministically hydrates per-seat append-only history from persisted messages when an orchestrator
+     * instance resumes an existing agenda (e.g., after app restart). No-op when the live in-memory history
+     * for [agendaId] is already active, preserving 100% byte-identical prefixes.
+     */
+    private fun hydrateSeatConversationsFromStateIfNeeded(
+        agendaId: String,
+        topic: String,
+        config: KonseyConfig,
+    ) {
+        synchronized(stateLock) {
+            if (activeAgendaId == agendaId && seatConversations.isNotEmpty()) {
+                return
+            }
+            agendaEvents.clear()
+            seatConversations.clear()
+            activeAgendaId = agendaId
+            activeTopic = topic
+
+            val seatById = config.seats.associateBy { it.id }
+            val agendaMsgs = _state.value.messages.filter { it.agendaId == agendaId }
+            val replayInterventions = ArrayList<String>()
+
+            for (m in agendaMsgs) {
+                when (m.kind) {
+                    KonseyMessageKind.USER_INTERVENTION -> {
+                        if (m.text.isNotBlank()) replayInterventions += m.text
+                    }
+                    KonseyMessageKind.MEMBER_ROUND_1 -> {
+                        val seatId = m.senderSeatId ?: continue
+                        val seat = seatById[seatId] ?: continue
+                        val st = seatConversationFor(seatId)
+                        val prompt = buildRound1Prompt(topic, seat, replayInterventions.toList())
+                        st.history += ChatMessage.User(prompt)
+                        st.history += ChatMessage.Assistant(m.text, model = seat.modelRef.model)
+                        st.deliveredInterventionCursor = replayInterventions.size
+                        agendaEvents += AgendaEvent(round = 1, message = m)
+                    }
+                    KonseyMessageKind.MEMBER_ROUND_2 -> {
+                        val seatId = m.senderSeatId ?: continue
+                        val seat = seatById[seatId] ?: continue
+                        val st = seatConversationFor(seatId)
+                        val rnd = m.round.coerceAtLeast(2)
+                        val end = agendaEvents.size
+                        val start = st.deliveredEventCursor.coerceIn(0, end)
+                        val delta = agendaEvents.subList(start, end)
+                            .filter { it.message.senderSeatId != seatId }
+                            .toList()
+                        val interventionsForTurn = if (rnd == 2 || st.deliveredInterventionCursor == 0) {
+                            replayInterventions.toList()
+                        } else {
+                            replayInterventions.drop(st.deliveredInterventionCursor.coerceIn(0, replayInterventions.size))
+                        }
+                        val prompt = buildCrossDebateDeltaPrompt(
+                            round = rnd,
+                            topic = topic,
+                            seat = seat,
+                            isFirstTurnForSeat = st.history.isEmpty(),
+                            deltaEvents = delta,
+                            interventionsForTurn = interventionsForTurn,
+                        )
+                        st.history += ChatMessage.User(prompt)
+                        st.history += ChatMessage.Assistant(m.text, model = seat.modelRef.model)
+                        agendaEvents += AgendaEvent(round = rnd, message = m)
+                        st.deliveredEventCursor = agendaEvents.size
+                        st.deliveredInterventionCursor = replayInterventions.size
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     private fun seatSystemPrompt(seat: KonseySeat): String = buildString {
@@ -840,32 +1137,45 @@ class LiveCouncilOrchestrator(
         append("Diğer üyelerden bağımsız olarak ilk teknik/stratejik görüşünü, ana trade-off'ları ve önerini net biçimde yaz.")
     }
 
-    private fun buildRound2Prompt(
+    private fun buildCrossDebateDeltaPrompt(
+        round: Int,
         topic: String,
         seat: KonseySeat,
-        round1Messages: List<KonseyMessage>,
-        round2MessagesSoFar: List<KonseyMessage>,
-        userInterventions: List<String>,
+        isFirstTurnForSeat: Boolean,
+        deltaEvents: List<AgendaEvent>,
+        interventionsForTurn: List<String>,
     ): String = buildString {
-        appendLine("TUR 2 — ÇAPRAZ TARTIŞMA (DEBATE)")
-        appendLine("Ana Konu: $topic")
-        appendLine()
-        appendLine("Tur 1 Görüşleri:")
-        round1Messages.forEach { m ->
-            val tag = m.senderLens.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
-            appendLine("- ${m.senderName}$tag: ${m.text}")
+        appendLine("TUR $round — ÇAPRAZ TARTIŞMA (DEBATE)")
+        if (isFirstTurnForSeat) {
+            appendLine("Ana Konu: $topic")
         }
-        if (round2MessagesSoFar.isNotEmpty()) {
-            appendLine()
-            appendLine("Tur 2'de şu ana kadar söylenenler:")
-            round2MessagesSoFar.forEach { m ->
-                appendLine("- ${m.senderName}: ${m.text}")
+        if (deltaEvents.isNotEmpty()) {
+            val grouped = deltaEvents.groupBy { it.round }.toSortedMap()
+            for ((evRound, events) in grouped) {
+                appendLine()
+                if (evRound == round) {
+                    appendLine("Tur $round'de şu ana kadar söylenenler:")
+                } else {
+                    appendLine("Tur $evRound Görüşleri:")
+                }
+                events.forEach { ev ->
+                    val m = ev.message
+                    val tag = if (evRound == 1) {
+                        m.senderLens.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
+                    } else {
+                        ""
+                    }
+                    appendLine("- ${m.senderName}$tag: ${m.text}")
+                }
             }
+        } else {
+            appendLine()
+            appendLine("Diğer üyelerden yeni yanıt gelmedi; mevcut pozisyonunu kritik riskler ve alternatiflerle derinleştir.")
         }
-        if (userInterventions.isNotEmpty()) {
+        if (interventionsForTurn.isNotEmpty()) {
             appendLine()
             appendLine("KULLANICININ CANLI MÜDAHALESİ (Doğrudan hitap et ve pozisyonunu buna göre güncelle):")
-            userInterventions.forEachIndexed { idx, note ->
+            interventionsForTurn.forEachIndexed { idx, note ->
                 appendLine("${idx + 1}. $note")
             }
         }
@@ -905,9 +1215,13 @@ class LiveCouncilOrchestrator(
         append("Kullanıcının revize talebine odaklanarak kararın hangi kısımlarının nasıl güncellenmesi gerektiğini kısaca yaz.")
     }
 
-    private fun currentRoundNumber(phase: KonseyPhase): Int = when (phase) {
-        KonseyPhase.ROUND_1_INITIAL, KonseyPhase.IDLE -> 1
-        KonseyPhase.ROUND_2_DEBATE -> 2
-        else -> 3
+    private fun currentRoundNumber(phase: KonseyPhase): Int {
+        val cur = _state.value.currentRound
+        if (cur > 0) return cur
+        return when (phase) {
+            KonseyPhase.ROUND_1_INITIAL, KonseyPhase.IDLE -> 1
+            KonseyPhase.ROUND_2_DEBATE -> 2
+            else -> 3
+        }
     }
 }

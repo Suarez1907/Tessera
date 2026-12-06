@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +80,14 @@ internal fun KonseyConfigSheet(
     }
     var draftChairman by remember(current) { mutableStateOf(current.chairman) }
     var draftChairmanName by remember(current) { mutableStateOf(current.chairmanDisplayName) }
+    var draftDebateRounds by remember(current) {
+        mutableStateOf(
+            current.debateRounds.coerceIn(
+                KonseyConfig.MIN_DEBATE_ROUNDS,
+                KonseyConfig.MAX_DEBATE_ROUNDS,
+            ),
+        )
+    }
     var pickForSeatIndex by remember { mutableStateOf<Int?>(null) }
     var pickChairman by remember { mutableStateOf(false) }
 
@@ -169,6 +179,124 @@ internal fun KonseyConfigSheet(
             }
         }
 
+        // ---- Debate round count selector (1..10) ----
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (isDark) SapphirePalette.Panel else Color(0xFFF8F9FB),
+            border = BorderStroke(0.7.dp, if (isDark) SapphirePalette.SpecularRim else Color(0xFFE5E7EB)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Tartışma Tur Sayısı",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (draftDebateRounds == 1) {
+                                "Yalnızca Tur 1 ilk görüşler + anonim oylama"
+                            } else {
+                                "Tur 1 ilk görüşler + Tur 2–$draftDebateRounds çapraz tartışma"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            onClick = {
+                                if (draftDebateRounds > KonseyConfig.MIN_DEBATE_ROUNDS) {
+                                    draftDebateRounds--
+                                }
+                            },
+                            enabled = draftDebateRounds > KonseyConfig.MIN_DEBATE_ROUNDS,
+                            shape = CircleShape,
+                            color = if (isDark) SapphirePalette.Interactive else Color.White,
+                            border = BorderStroke(0.6.dp, coder.border),
+                            modifier = Modifier.size(32.dp).testTag("konsey_rounds_minus"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Remove,
+                                    contentDescription = "Turu azalt",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = if (isDark) 0.22f else 0.11f),
+                        ) {
+                            Text(
+                                "$draftDebateRounds Tur",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TesseraSpatialPalette.PrimaryBlue,
+                                modifier = Modifier
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                    .testTag("konsey_rounds_value"),
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                if (draftDebateRounds < KonseyConfig.MAX_DEBATE_ROUNDS) {
+                                    draftDebateRounds++
+                                }
+                            },
+                            enabled = draftDebateRounds < KonseyConfig.MAX_DEBATE_ROUNDS,
+                            shape = CircleShape,
+                            color = if (isDark) SapphirePalette.Interactive else Color.White,
+                            border = BorderStroke(0.6.dp, coder.border),
+                            modifier = Modifier.size(32.dp).testTag("konsey_rounds_plus"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Turu artır",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(1, 2, 3, 5, 10).forEach { preset ->
+                        val active = draftDebateRounds == preset
+                        Surface(
+                            onClick = { draftDebateRounds = preset },
+                            shape = RoundedCornerShape(50),
+                            color = if (active) TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f) else Color.Transparent,
+                            border = BorderStroke(
+                                0.6.dp,
+                                if (active) TesseraSpatialPalette.PrimaryBlue else coder.border,
+                            ),
+                            modifier = Modifier.testTag("konsey_rounds_preset_$preset"),
+                        ) {
+                            Text(
+                                "$preset Tur",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) TesseraSpatialPalette.PrimaryBlue else coder.muted,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         HorizontalDivider(color = coder.border)
 
         Row(
@@ -242,6 +370,7 @@ internal fun KonseyConfigSheet(
                             seats = draftSeats.toList(),
                             chairman = draftChairman,
                             chairmanDisplayName = draftChairmanName.ifBlank { draftChairman.model.substringAfterLast('/') },
+                            debateRounds = draftDebateRounds,
                         ),
                     )
                     onDismiss()
