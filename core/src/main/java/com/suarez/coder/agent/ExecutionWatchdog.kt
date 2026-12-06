@@ -94,6 +94,73 @@ class ExecutionWatchdog(
         const val PROGRESS_ARCHITECT_HANDOFF_MS = 180_000L
         const val STAGNATION_HARD_STOP_MS = 360_000L
 
+        /** VPS uzun Gradle/shell koşuları için Seviye 3 ilerlemesiz kesin durdurma eşiği (15 dk). */
+        const val VPS_STAGNATION_HARD_STOP_MS = 15 * 60_000L
+
+        private val GRADLE_NOISE_TASK_REGEX = Regex(
+            """^>?\s*Task\s+:?\S*\s+(?:UP-TO-DATE|SKIPPED|NO-SOURCE|FROM-CACHE)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private fun isGradleNoiseLine(line: String): Boolean {
+            val t = line.trim()
+            if (GRADLE_NOISE_TASK_REGEX.containsMatchIn(t)) return true
+            val lower = t.lowercase(Locale.US)
+            return lower.startsWith("to honour the jvm settings") ||
+                lower.startsWith("daemon will be stopped") ||
+                lower.startsWith("deprecated gradle features") ||
+                lower.startsWith("you can use '--warning-mode all'") ||
+                lower.startsWith("for more on this, please refer to https://docs.gradle.org") ||
+                lower.startsWith("> configure project")
+        }
+
+        /**
+         * Çok satırlı Gradle/shell hata çıktısından `> Task ... UP-TO-DATE` / `SKIPPED` gürültüsünü
+         * eleyip gerçek kök neden satırlarını (`e: file://`, `AssertionError`, `Exception`, `FAILED`) çıkarır.
+         */
+        fun extractRootCauseLine(raw: String, maxChars: Int = 200): String {
+            if (raw.isBlank() || maxChars <= 0) return ""
+            val lines = raw.lineSequence()
+                .map { it.trim().replace(Regex("\\s+"), " ") }
+                .filter { it.isNotBlank() }
+                .toList()
+            if (lines.isEmpty()) return ""
+            if (lines.size == 1 && !isGradleNoiseLine(lines[0])) {
+                return lines[0].take(maxChars)
+            }
+            val nonNoise = lines.filterNot(::isGradleNoiseLine)
+            val candidates = nonNoise.ifEmpty { lines }
+            val tier1 = candidates.filter { line ->
+                val l = line.lowercase(Locale.US)
+                line.startsWith("e:") ||
+                    line.contains("e: ") ||
+                    line.contains("AssertionError") ||
+                    (line.contains("Exception") && !l.startsWith("failure: build failed with an exception"))
+            }
+            val tier2 = candidates.filter { line ->
+                val l = line.lowercase(Locale.US)
+                line.contains("FAILED") || l.contains("error:")
+            }
+            val tier3 = candidates.filter { line ->
+                val l = line.lowercase(Locale.US)
+                line.contains("FAILURE:") || l.contains("what went wrong:")
+            }
+            val ordered = (tier1 + tier2 + tier3).distinct()
+            val chosen = if (ordered.isNotEmpty()) ordered else candidates
+            val sb = StringBuilder()
+            for (line in chosen) {
+                val sep = if (sb.isEmpty()) "" else " | "
+                val nextLen = sb.length + sep.length + line.length
+                if (nextLen <= maxChars) {
+                    sb.append(sep).append(line)
+                } else {
+                    if (sb.isEmpty()) sb.append(line.take(maxChars))
+                    break
+                }
+            }
+            return sb.toString()
+        }
+
         /** Seviye 2 Mimar devri sonrası Seviye 3 kesin durdurma için tek seferlik nefes payı (+3 dk). */
         const val ARCHITECT_HANDOFF_GRACE_MS = 180_000L
 
@@ -196,8 +263,8 @@ class ExecutionWatchdog(
 
     /** Hata özetini kök neden raporu için saklar; kalp atışını ASLA sıfırlamaz. */
     fun recordFailure(errorSummary: String) {
-        val clean = errorSummary.trim().replace(Regex("\\s+"), " ")
-        if (clean.isNotBlank()) lastObservedError = clean.take(200)
+        val clean = extractRootCauseLine(errorSummary, maxChars = 200)
+        if (clean.isNotBlank()) lastObservedError = clean
     }
 
     /** Son anlamlı ilerlemeden geçen süreyi döndürür (toplam çalışma süresi tavanı yoktur). */

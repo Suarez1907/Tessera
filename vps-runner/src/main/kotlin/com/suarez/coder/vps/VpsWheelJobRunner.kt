@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.StopException
+import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.llm.ChatMessage
@@ -60,6 +61,8 @@ class VpsWheelJobRunner(
     private val ciWatcher: VpsGitHubCiWatcher? = null,
     private val llmHeartbeatIntervalMs: Long = LLM_HEARTBEAT_INTERVAL_MS,
     private val criticReviewTimeoutMs: Long = CRITIC_REVIEW_TIMEOUT_MS,
+    private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
+    private val watchdogClock: () -> Long = { System.currentTimeMillis() },
 ) : VpsJobEngine {
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
@@ -124,6 +127,61 @@ class VpsWheelJobRunner(
         }
     }
 
+    /**
+     * `run_shell` loop-breaker: dosya düzenlemesi (`patch_file`/`write_file`/`apply_patch`/`delete_file`)
+     * olmadan art arda [threshold] (varsayılan 12) `run_shell` çağrısı yapılırsa işçiye sistem yönlendirmesi
+     * verir; [hardStopThreshold] (varsayılan 24) aşılırsa döngüyü durdurur.
+     */
+    class RunShellLoopGuard(
+        private val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
+        private val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
+    ) {
+        enum class Action(val severity: Int) { NONE(0), STEER(1), HARD_STOP(2) }
+
+        data class Decision(
+            val action: Action,
+            val count: Int,
+            val message: String = "",
+        )
+
+        var consecutiveShellCalls: Int = 0
+            private set
+
+        fun onToolCall(toolName: String, didEditFile: Boolean): Decision {
+            val norm = toolName.trim()
+            if (norm in FILE_EDIT_TOOLS && didEditFile) {
+                consecutiveShellCalls = 0
+                return Decision(Action.NONE, 0)
+            }
+            if (norm == "run_shell") {
+                consecutiveShellCalls++
+                if (consecutiveShellCalls >= hardStopThreshold) {
+                    return Decision(
+                        Action.HARD_STOP,
+                        consecutiveShellCalls,
+                        "$RUN_SHELL_LOOP_BREAKER_PREFIX HARD_STOP: Dosya düzenlemesi yapmadan art arda " +
+                            "$consecutiveShellCalls kez run_shell çağrıldı; sonsuz keşif döngüsü durduruldu.",
+                    )
+                }
+                if (consecutiveShellCalls == threshold ||
+                    (consecutiveShellCalls > threshold && (consecutiveShellCalls - threshold) % 4 == 0)
+                ) {
+                    return Decision(
+                        Action.STEER,
+                        consecutiveShellCalls,
+                        "$RUN_SHELL_LOOP_BREAKER_PREFIX [SİSTEM YÖNLENDİRMESİ] Dosya düzenlemesi " +
+                            "(patch_file/write_file/apply_patch/delete_file) yapmadan art arda " +
+                            "$consecutiveShellCalls kez run_shell çağırdın. Arama/keşif döngüsünü DURDUR: " +
+                            "ya hemen ilgili dosyayı düzenle, ya Mimara (Architect) eskalasyon iste, ya da " +
+                            "eksik önkoşulu açıkça raporlayıp görevi sonlandır.",
+                    )
+                }
+                return Decision(Action.NONE, consecutiveShellCalls)
+            }
+            return Decision(Action.NONE, consecutiveShellCalls)
+        }
+    }
+
     private class JobTelemetry(val startedAtMs: Long = System.currentTimeMillis()) {
         var innerTurns: Int = 0
         var outerTurns: Int = 0
@@ -162,13 +220,16 @@ class VpsWheelJobRunner(
         require(!spec.newBranch.equals(spec.baseBranch, ignoreCase = true)) {
             "KIRMIZI ÇİZGİ: hedef dal taban dalla aynı olamaz (${spec.baseBranch})"
         }
-        val telemetry = JobTelemetry()
+        val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         val roles = resolveRoles(spec)
         val backend = JvmCoreEmbeddingBackend()
         val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
         val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu)
         val gearCtl = WheelGearAndThinkingController()
-        val watchdog = ExecutionWatchdog()
+        val watchdog = ExecutionWatchdog(
+            hardStopStagnationMs = watchdogHardStopMs,
+            clock = watchdogClock,
+        )
         val recovery = AutoRecoveryPolicy()
         val workdir = File(workspacesRoot, ctx.jobId)
         val tools = toolsFactory?.invoke(spec, workdir)
@@ -176,6 +237,12 @@ class VpsWheelJobRunner(
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
+        val shellLoopGuard = RunShellLoopGuard()
+        val sensitiveValues = (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
+            .filter { it.isNotBlank() }
+            .distinct()
+        var allowWipCheckpointOnStop = true
+        var telemetryFlushed = false
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -393,30 +460,44 @@ class VpsWheelJobRunner(
 
                 if (llmResp.toolCalls.isNotEmpty()) {
                     usedNativeToolCalls = true
+                    var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
                     for (tc in llmResp.toolCalls) {
                         ctx.checkpoint()
+                        val normName = tc.name.trim()
                         val path = toolTarget(tc.args)
+                        val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
                         val (out, didWrite) = executeToolGuarded(
-                            tools, mmu, readSearchCounts, gradleGuard, tc.name, tc.args, readOnly = spec.readOnly,
+                            tools, mmu, readSearchCounts, gradleGuard, normName, tc.args, readOnly = spec.readOnly,
                         )
                         toolStep++
                         outputs += "[${tc.name}] $out"
-                        if (didWrite && path.isNotBlank()) touched += path
+                        val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                        if (isFileEdit && path.isNotBlank()) touched += path
+                        if ((normName == "run_gradle" || normName == "run_shell") &&
+                            out.startsWith("exit=") && !out.startsWith("exit=0")
+                        ) {
+                            watchdog.recordFailure(extractGradleRootCause(out))
+                        }
+                        val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                        if (shellDecision.action.severity > batchShellDecision.action.severity) {
+                            batchShellDecision = shellDecision
+                        }
                         history += ChatMessage.ToolResult(tc.id, tc.name, out)
                         // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                         workerMessages += JSONObject()
                             .put("role", "tool")
                             .put("tool_call_id", tc.id)
                             .put("content", out)
-                        ctx.emit(
-                            "tool",
-                            JSONObject()
-                                .put("step", toolStep)
-                                .put("tool", tc.name)
-                                .put("path", path)
-                                .put("message", formatToolMessage(toolStep, tc.name, path))
-                                .put("result", out.take(500)),
-                        )
+                        val toolPayload = JSONObject()
+                            .put("step", toolStep)
+                            .put("tool", tc.name)
+                            .put("path", path)
+                            .put("message", formatToolMessage(toolStep, normName, displayArg))
+                            .put("result", out.take(500))
+                        if (normName == "run_shell") {
+                            toolPayload.put("command", formatShellPreview(displayArg))
+                        }
+                        ctx.emit("tool", toolPayload)
                     }
                     if (touched.isNotEmpty()) {
                         mmu.ledger.recordModifiedFiles(touched)
@@ -427,33 +508,76 @@ class VpsWheelJobRunner(
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
                     }
                     mmu.evictEligibleToL2Async(history)
-                    hasBackpressure = false
+                    when (batchShellDecision.action) {
+                        RunShellLoopGuard.Action.HARD_STOP -> {
+                            ctx.emit(
+                                "loop_breaker",
+                                JSONObject()
+                                    .put("tool", "run_shell")
+                                    .put("count", batchShellDecision.count)
+                                    .put("hardStop", true)
+                                    .put("message", batchShellDecision.message),
+                            )
+                            throw StopException(batchShellDecision.message)
+                        }
+                        RunShellLoopGuard.Action.STEER -> {
+                            ctx.emit(
+                                "loop_breaker",
+                                JSONObject()
+                                    .put("tool", "run_shell")
+                                    .put("count", batchShellDecision.count)
+                                    .put("hardStop", false)
+                                    .put("message", batchShellDecision.message),
+                            )
+                            workerMessages += JSONObject()
+                                .put("role", "user")
+                                .put("content", batchShellDecision.message)
+                            hasBackpressure = true
+                        }
+                        RunShellLoopGuard.Action.NONE -> {
+                            hasBackpressure = false
+                        }
+                    }
                     continue
                 }
 
                 // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
                 val reply = parseWorkerReply(llmResp.text)
                 reply.summary.trim().takeIf { it.isNotBlank() }?.let { selfReview = it.take(2_000) }
+                var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
                 for (action in reply.actions) {
                     ctx.checkpoint()
                     val tool = action.optString("tool")
+                    val normName = tool.trim()
                     val path = toolTarget(action)
+                    val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
                     val (out, didWrite) = executeToolGuarded(
-                        tools, mmu, readSearchCounts, gradleGuard, tool, action, readOnly = spec.readOnly,
+                        tools, mmu, readSearchCounts, gradleGuard, normName, action, readOnly = spec.readOnly,
                     )
                     toolStep++
                     outputs += "[$tool] $out"
-                    if (didWrite && path.isNotBlank()) touched += path
+                    val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                    if (isFileEdit && path.isNotBlank()) touched += path
+                    if ((normName == "run_gradle" || normName == "run_shell") &&
+                        out.startsWith("exit=") && !out.startsWith("exit=0")
+                    ) {
+                        watchdog.recordFailure(extractGradleRootCause(out))
+                    }
+                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                    if (shellDecision.action.severity > legacyShellDecision.action.severity) {
+                        legacyShellDecision = shellDecision
+                    }
                     history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
-                    ctx.emit(
-                        "tool",
-                        JSONObject()
-                            .put("step", toolStep)
-                            .put("tool", tool)
-                            .put("path", path)
-                            .put("message", formatToolMessage(toolStep, tool, path))
-                            .put("result", out.take(500)),
-                    )
+                    val toolPayload = JSONObject()
+                        .put("step", toolStep)
+                        .put("tool", tool)
+                        .put("path", path)
+                        .put("message", formatToolMessage(toolStep, normName, displayArg))
+                        .put("result", out.take(500))
+                    if (normName == "run_shell") {
+                        toolPayload.put("command", formatShellPreview(displayArg))
+                    }
+                    ctx.emit("tool", toolPayload)
                 }
                 if (touched.isNotEmpty()) {
                     mmu.ledger.recordModifiedFiles(touched)
@@ -464,6 +588,18 @@ class VpsWheelJobRunner(
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
                 }
                 mmu.evictEligibleToL2Async(history)
+
+                if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP) {
+                    ctx.emit(
+                        "loop_breaker",
+                        JSONObject()
+                            .put("tool", "run_shell")
+                            .put("count", legacyShellDecision.count)
+                            .put("hardStop", true)
+                            .put("message", legacyShellDecision.message),
+                    )
+                    throw StopException(legacyShellDecision.message)
+                }
 
                 val isJsonObj = looksLikeJsonObject(llmResp.text)
                 val effectiveDone = reply.done || (!isJsonObj && reply.actions.isEmpty() && (usedNativeToolCalls || tools.changedPaths().isNotEmpty()))
@@ -478,7 +614,22 @@ class VpsWheelJobRunner(
                     workerMessages += JSONObject()
                         .put("role", "user")
                         .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
-                    hasBackpressure = false
+                    if (legacyShellDecision.action == RunShellLoopGuard.Action.STEER) {
+                        ctx.emit(
+                            "loop_breaker",
+                            JSONObject()
+                                .put("tool", "run_shell")
+                                .put("count", legacyShellDecision.count)
+                                .put("hardStop", false)
+                                .put("message", legacyShellDecision.message),
+                        )
+                        workerMessages += JSONObject()
+                            .put("role", "user")
+                            .put("content", legacyShellDecision.message)
+                        hasBackpressure = true
+                    } else {
+                        hasBackpressure = false
+                    }
                     continue
                 }
 
@@ -539,7 +690,7 @@ class VpsWheelJobRunner(
                     if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
                 } else {
                     gradleStreak++
-                    watchdog.recordFailure(gradle.output.take(200))
+                    watchdog.recordFailure(extractGradleRootCause(gradle.output))
                     val resolution = bus.routeVerifierFailure(
                         findings = firstErrorLines(gradle.output),
                         affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
@@ -590,6 +741,7 @@ class VpsWheelJobRunner(
             }
             if (!verified) {
                 val blocked = gateBlockFeedback
+                if (blocked != null) allowWipCheckpointOnStop = false
                 throw StopException(
                     if (blocked != null) {
                         securityGateFeedback(blocked)
@@ -638,6 +790,7 @@ class VpsWheelJobRunner(
                             val gradle = tools.runGradle(gradleTask)
                             mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
                             if (gradle.exitCode != 0) {
+                                watchdog.recordFailure(extractGradleRootCause(gradle.output))
                                 verified = false
                                 gradleGuard.onFilesChanged()
                                 workerMessages += JSONObject()
@@ -646,6 +799,7 @@ class VpsWheelJobRunner(
                                         "content",
                                         "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($gradleTask). Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n${gradle.output.take(4_000)}",
                                     )
+                                allowWipCheckpointOnStop = true
                                 deliveryPass = true
                                 continue@delivery
                             }
@@ -658,6 +812,7 @@ class VpsWheelJobRunner(
                                 workerMessages += JSONObject()
                                     .put("role", "user")
                                     .put("content", securityGateFeedback(gate.feedback))
+                                allowWipCheckpointOnStop = true
                                 deliveryPass = true
                                 continue@delivery
                             }
@@ -681,12 +836,15 @@ class VpsWheelJobRunner(
                                     spec.clampedRebaseRetries(),
                                 ),
                             )
+                        allowWipCheckpointOnStop = true
                         deliveryPass = true
                         continue@delivery
                     }
                 }
             }
 
+            // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
+            allowWipCheckpointOnStop = false
             // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
             val original = tools.stagedChanges()
             val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
@@ -811,6 +969,7 @@ class VpsWheelJobRunner(
                             .put("content", adversarialReviewer.repairMessage(blockers))
                         criticRepairCycles = repairCycle
                         verified = false
+                        allowWipCheckpointOnStop = true
                         deliveryPass = true
                         continue@delivery
                     }
@@ -871,6 +1030,7 @@ class VpsWheelJobRunner(
                         }
                         ciRepairs++
                         verified = false
+                        allowWipCheckpointOnStop = true
                         workerMessages += JSONObject()
                             .put("role", "user")
                             .put(
@@ -891,13 +1051,21 @@ class VpsWheelJobRunner(
             }
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            val completionFooter = formatTelemetryFooter(
+                elapsedMs = elapsedMs,
+                inputTokens = telemetry.inputTokens,
+                outputTokens = telemetry.outputTokens,
+                cachedTokens = telemetry.cachedTokens,
+                estimatedUsd = telemetry.estimatedUsd,
+            )
             val telemetryLine = formatCompletionTelemetry(
                 innerModel = roles.inner.model,
                 innerTurns = telemetry.innerTurns,
                 outerModel = roles.outer.model,
                 outerTurns = telemetry.outerTurns,
                 failureChords = stats.failureChordCount,
-                elapsedMs = System.currentTimeMillis() - telemetry.startedAtMs,
+                elapsedMs = elapsedMs,
                 inputTokens = telemetry.inputTokens,
                 outputTokens = telemetry.outputTokens,
                 cachedTokens = telemetry.cachedTokens,
@@ -931,11 +1099,13 @@ class VpsWheelJobRunner(
                     .put("npuSavings", npuSavings)
                     .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
             )
+            telemetryFlushed = true
             ctx.complete(
                 "completed",
                 JSONObject()
                     .put("summary", summaryText)
                     .put("telemetry", telemetryLine)
+                    .put("footer", completionFooter)
                     .put("branch", spec.newBranch)
                     .put("headSha", heldSha)
                     .put("diffStat", diffStat)
@@ -948,12 +1118,15 @@ class VpsWheelJobRunner(
                     .put("ciRepairCycles", ciRepairs)
                     .put("rebaseAttempts", rebaseAttempts)
                     .put("npuSavings", npuSavings)
-                    .put("durationMs", System.currentTimeMillis() - telemetry.startedAtMs)
+                    .put("durationMs", elapsedMs)
+                    .put("elapsedMs", elapsedMs)
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("draft", heldPrUrl != null)
                     .put("allowAutoMerge", false)
+                    .put("model", roles.outer.model.ifBlank { roles.inner.model })
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
+                    .put("cachedTokens", telemetry.cachedTokens)
                     .put("estimatedUsd", telemetry.estimatedUsd)
                     .put("proof", heldProof.ifBlank { "proof beklenmedi" })
                     .put("failureChords", stats.failureChordCount)
@@ -961,6 +1134,99 @@ class VpsWheelJobRunner(
                     .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
                     .put("recovery", recovery.report().take(1_500)),
             )
+        } catch (t: Throwable) {
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            val failureChords = runCatching { bus.stats().failureChordCount }.getOrDefault(0)
+            val telPayload = buildTelemetryPayload(
+                telemetry = telemetry,
+                roles = roles,
+                failureChords = failureChords,
+                elapsedMs = elapsedMs,
+            )
+            if (t is CancellationException && t !is TimeoutCancellationException) {
+                if (!telemetryFlushed) {
+                    runCatching { ctx.emit("telemetry", telPayload) }
+                    telemetryFlushed = true
+                }
+                throw t
+            }
+            val wipEligible = allowWipCheckpointOnStop && !spec.readOnly && (
+                t is WatchdogStagnationException ||
+                    t is StopException ||
+                    t is TimeoutCancellationException ||
+                    t is StreamIdleTimeoutException
+                )
+            val wip = if (wipEligible) {
+                runCatching {
+                    tools.commitAndPushWipCheckpoint(
+                        newBranch = spec.newBranch,
+                        baseBranch = spec.baseBranch,
+                        repo = spec.repo,
+                        githubToken = spec.githubToken,
+                        branchPrefix = spec.branchPrefix,
+                        readOnly = spec.readOnly,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (wip?.pushed == true) {
+                val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
+                runCatching {
+                    ctx.emit(
+                        "wip_checkpoint",
+                        JSONObject()
+                            .put("branch", wip.branch)
+                            .put("commitSha", wip.commitSha)
+                            .put("files", filesArr)
+                            .put(
+                                "message",
+                                "WIP Checkpoint kaydedildi: ${wip.branch} (${wip.changedFiles.size} dosya)",
+                            ),
+                    )
+                }
+            }
+            if (!telemetryFlushed) {
+                runCatching { ctx.emit("telemetry", telPayload) }
+                telemetryFlushed = true
+            }
+            val footer = telPayload.getString("footer")
+            val rawReason = tools.redactSensitiveText(
+                t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
+                sensitiveValues,
+            )
+            val stopMsg = buildString {
+                append(rawReason)
+                if (wip?.pushed == true) {
+                    val filePreview = wip.changedFiles.take(10).joinToString(", ")
+                    val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
+                    append("\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).")
+                }
+                append("\n").append(footer)
+            }
+            val terminalType = if (t is WatchdogStagnationException) "hard_stop" else "error"
+            val errorPayload = JSONObject()
+                .put("message", stopMsg)
+                .put("durationMs", elapsedMs)
+                .put("elapsedMs", elapsedMs)
+                .put("inputTokens", telemetry.inputTokens)
+                .put("outputTokens", telemetry.outputTokens)
+                .put("cachedTokens", telemetry.cachedTokens)
+                .put("estimatedUsd", telemetry.estimatedUsd)
+                .put("model", roles.outer.model.ifBlank { roles.inner.model })
+                .put("footer", footer)
+                .put("telemetry", telPayload.getString("telemetry"))
+                .put("branch", spec.newBranch)
+                .put("allowAutoMerge", false)
+                .put("wipCheckpointPushed", wip?.pushed == true)
+            if (wip?.pushed == true) {
+                val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
+                errorPayload.put("wipBranch", wip.branch)
+                errorPayload.put("wipCommitSha", wip.commitSha)
+                errorPayload.put("wipFiles", filesArr)
+            }
+            runCatching { ctx.complete(terminalType, errorPayload) }
+            throw t
         } finally {
             mmu.ledger.releaseFileLocks(WORKER_ID)
             // Tüm API/GitHub token'ları bellekten temizlenir (diske zaten hiç yazılmadı).
@@ -1399,6 +1665,62 @@ class VpsWheelJobRunner(
         else -> "Bilinmeyen araç: $toolName"
     }
 
+    private fun toolDisplayArg(
+        toolName: String,
+        args: JSONObject,
+        tools: VpsLocalTools,
+        sensitiveValues: Collection<String>,
+    ): String {
+        if (toolName.trim() == "run_shell") {
+            val rawCmd = args.optString("command").ifBlank { args.optString("cmd") }
+            return tools.redactSensitiveText(rawCmd, sensitiveValues)
+        }
+        return toolTarget(args)
+    }
+
+    private fun buildTelemetryPayload(
+        telemetry: JobTelemetry,
+        roles: ResolvedRoles,
+        failureChords: Int,
+        elapsedMs: Long,
+    ): JSONObject {
+        val safeElapsed = elapsedMs.coerceAtLeast(0L)
+        val footer = formatTelemetryFooter(
+            elapsedMs = safeElapsed,
+            inputTokens = telemetry.inputTokens,
+            outputTokens = telemetry.outputTokens,
+            cachedTokens = telemetry.cachedTokens,
+            estimatedUsd = telemetry.estimatedUsd,
+        )
+        val telemetryLine = formatCompletionTelemetry(
+            innerModel = roles.inner.model,
+            innerTurns = telemetry.innerTurns,
+            outerModel = roles.outer.model,
+            outerTurns = telemetry.outerTurns,
+            failureChords = failureChords,
+            elapsedMs = safeElapsed,
+            inputTokens = telemetry.inputTokens,
+            outputTokens = telemetry.outputTokens,
+            cachedTokens = telemetry.cachedTokens,
+            estimatedUsd = telemetry.estimatedUsd,
+        )
+        return JSONObject()
+            .put("durationMs", safeElapsed)
+            .put("elapsedMs", safeElapsed)
+            .put("inputTokens", telemetry.inputTokens)
+            .put("outputTokens", telemetry.outputTokens)
+            .put("cachedTokens", telemetry.cachedTokens)
+            .put("estimatedUsd", telemetry.estimatedUsd)
+            .put("model", roles.outer.model.ifBlank { roles.inner.model })
+            .put("innerModel", roles.inner.model)
+            .put("outerModel", roles.outer.model)
+            .put("innerTurns", telemetry.innerTurns)
+            .put("outerTurns", telemetry.outerTurns)
+            .put("footer", footer)
+            .put("telemetry", telemetryLine)
+            .put("message", "Telemetri $footer")
+    }
+
     private fun toolTarget(args: JSONObject): String =
         args.optString("path").ifBlank {
             args.optString("target").ifBlank { args.optString("query").take(40) }
@@ -1473,6 +1795,10 @@ class VpsWheelJobRunner(
     companion object {
         const val MAX_WORKER_TURNS = 140
         const val MAX_REPEAT_READ_SEARCH = 2
+        const val MAX_CONSECUTIVE_RUN_SHELL = 12
+        const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
+        const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
+        const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
         const val LOOP_BREAKER_WARNING =
             "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
@@ -1533,18 +1859,29 @@ class VpsWheelJobRunner(
             }
         }
         private const val WORKER_ID = "vps-worker-1"
+        private val FILE_EDIT_TOOLS = setOf("patch_file", "write_file", "apply_patch", "delete_file")
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
         private val READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")
 
+        private val GRADLE_TASK_NOISE_REGEX = Regex(
+            """^>?\s*Task\s+:?\S*\s+(?:UP-TO-DATE|SKIPPED|NO-SOURCE|FROM-CACHE)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** Watchdog / Gradle hata özetinden `UP-TO-DATE` / `SKIPPED` gürültüsünü ayıklayıp kök nedeni çıkarır. */
+        fun extractGradleRootCause(output: String, maxChars: Int = 200): String =
+            ExecutionWatchdog.extractRootCauseLine(output, maxChars)
+
         /**
          * Gradle failure fallback: up to 35 meaningful lines and 6,000 characters, preferring
-         * AssertionError, FAILED, `e: ` and Exception so cleanup noise cannot hide the real error.
+         * AssertionError, FAILED, `e: ` and Exception while filtering out `UP-TO-DATE`/`SKIPPED` noise.
          */
         fun actionableGradleLines(output: String, limit: Int = 35, maxChars: Int = 6_000): List<String> {
             val cap = limit.coerceIn(1, 35)
-            val lines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-            if (lines.isEmpty()) return emptyList()
+            val allLines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            if (allLines.isEmpty()) return emptyList()
+            val lines = allLines.filterNot { GRADLE_TASK_NOISE_REGEX.containsMatchIn(it) }.ifEmpty { allLines }
             fun priority(line: String): Boolean =
                 line.contains("AssertionError") ||
                     line.contains("FAILED") ||
@@ -1648,6 +1985,32 @@ class VpsWheelJobRunner(
         fun shouldRetryRebase(attemptsUsed: Int, maxRetries: Int): Boolean =
             attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
 
+        /** Kısa `(süre · token · $maliyet)` altbilgisi: HARD_STOP/hata ve telemetri olaylarında gösterilir. */
+        fun formatTelemetryFooter(
+            elapsedMs: Long,
+            inputTokens: Long,
+            outputTokens: Long,
+            cachedTokens: Long,
+            estimatedUsd: Double,
+        ): String {
+            val elapsedSec = elapsedMs.coerceAtLeast(0L) / 1000L
+            val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
+            val tokIn = Pricing.formatTokens(inputTokens.coerceAtLeast(0L))
+            val tokOut = Pricing.formatTokens(outputTokens.coerceAtLeast(0L))
+            val tokenPart = if (cachedTokens > 0L && inputTokens > 0L) {
+                val cachePct = ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L)
+                "$tokIn→$tokOut (%$cachePct)"
+            } else {
+                "$tokIn→$tokOut"
+            }
+            val usdStr = when {
+                estimatedUsd <= 0.0 -> "0.00"
+                estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
+                else -> String.format(Locale.US, "%.2f", estimatedUsd)
+            }
+            return "($dur · $tokenPart · \$$usdStr)"
+        }
+
         /** Görev tamamlandığında `completed` özetine eklenen tek satırlık Wheel v4 telemetrisi. */
         fun formatCompletionTelemetry(
             innerModel: String,
@@ -1715,10 +2078,23 @@ class VpsWheelJobRunner(
             }
         }
 
+        fun formatShellPreview(rawCommand: String, maxChars: Int = RUN_SHELL_PREVIEW_MAX_CHARS): String {
+            val redacted = VpsLocalTools.redactInlineEnvSecrets(VpsLocalTools.redactShellOutput(rawCommand))
+            val collapsed = redacted.replace(Regex("\\s+"), " ").trim()
+            if (collapsed.isBlank()) return ""
+            if (collapsed.length <= maxChars) return collapsed
+            val cap = (maxChars - 1).coerceAtLeast(1)
+            return collapsed.take(cap).trimEnd() + "…"
+        }
+
         /** SSE `tool` olayları için kısa, insan-okunur başlık üretir. */
         fun formatToolMessage(step: Int, tool: String, path: String = ""): String {
             val name = tool.trim().ifBlank { "tool" }
-            val target = path.trim().substringAfterLast('/').take(60)
+            val target = if (name == "run_shell") {
+                formatShellPreview(path)
+            } else {
+                path.trim().substringAfterLast('/').take(60)
+            }
             return if (target.isNotBlank()) "Adım $step · $name($target)" else "Adım $step · $name"
         }
 

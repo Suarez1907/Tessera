@@ -1,5 +1,6 @@
 package com.suarez.coder.execution
 
+import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Settings
 import com.suarez.coder.llm.Http
@@ -21,6 +22,7 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -121,6 +123,23 @@ class PersistentVpsRunnerClient(
         val branch: String? = null,
     )
 
+    data class TelemetrySnapshot(
+        val durationMs: Long = 0L,
+        val inputTokens: Long = 0L,
+        val outputTokens: Long = 0L,
+        val cachedTokens: Long = 0L,
+        val estimatedUsd: Double = 0.0,
+        val hasEstimatedUsd: Boolean = false,
+        val model: String = "",
+        val footer: String = "",
+    ) {
+        val hasUsage: Boolean
+            get() = inputTokens > 0L || outputTokens > 0L || cachedTokens > 0L || estimatedUsd > 0.0
+
+        val hasAny: Boolean
+            get() = durationMs > 0L || hasUsage || footer.isNotBlank()
+    }
+
     data class JobEvent(
         val id: String?,
         val type: String,
@@ -138,6 +157,12 @@ class PersistentVpsRunnerClient(
                 ?: json?.optString("summary")?.takeIf { it.isNotBlank() }
                 ?: json?.optString("text")?.takeIf { it.isNotBlank() }
                 ?: data
+
+        val isTelemetry: Boolean
+            get() = effectiveType in TELEMETRY_EVENT_TYPES
+
+        val telemetry: TelemetrySnapshot?
+            get() = parseTelemetry(json)
 
         val isStalled: Boolean
             get() = effectiveType in STALLED_EVENT_TYPES || effectiveStatus in STALLED_EVENT_TYPES
@@ -502,7 +527,53 @@ class PersistentVpsRunnerClient(
             return minOf(baseMs * (1L shl shift), MAX_RECONNECT_BACKOFF_MS)
         }
 
+        private val TELEMETRY_EVENT_TYPES = setOf("telemetry", "usage")
         private val STALLED_EVENT_TYPES = setOf("stalled", "watchdog_stagnation", "watchdog")
+
+        fun parseTelemetry(json: JSONObject?): TelemetrySnapshot? {
+            if (json == null) return null
+            val durationMs = json.optLong("durationMs", json.optLong("elapsedMs", 0L)).coerceAtLeast(0L)
+            val inputTokens = json.optLong("inputTokens", 0L).coerceAtLeast(0L)
+            val outputTokens = json.optLong("outputTokens", 0L).coerceAtLeast(0L)
+            val cachedTokens = json.optLong("cachedTokens", 0L).coerceAtLeast(0L)
+            val hasUsd = json.has("estimatedUsd")
+            val estimatedUsd = json.optDouble("estimatedUsd", 0.0).let {
+                if (it.isNaN() || it < 0.0) 0.0 else it
+            }
+            val model = json.optString("model").ifBlank { json.optString("outerModel") }.trim()
+            val footer = json.optString("footer").trim()
+            val snap = TelemetrySnapshot(
+                durationMs = durationMs,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                cachedTokens = cachedTokens,
+                estimatedUsd = estimatedUsd,
+                hasEstimatedUsd = hasUsd,
+                model = model,
+                footer = footer,
+            )
+            return snap.takeIf { it.hasAny }
+        }
+
+        fun formatTelemetryFooter(snap: TelemetrySnapshot): String {
+            if (snap.footer.isNotBlank()) return snap.footer
+            val elapsedSec = snap.durationMs.coerceAtLeast(0L) / 1000L
+            val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
+            val tokIn = Pricing.formatTokens(snap.inputTokens.coerceAtLeast(0L))
+            val tokOut = Pricing.formatTokens(snap.outputTokens.coerceAtLeast(0L))
+            val tokenPart = if (snap.cachedTokens > 0L && snap.inputTokens > 0L) {
+                val pct = ((snap.cachedTokens * 100L) / snap.inputTokens).coerceIn(0L, 100L)
+                "$tokIn→$tokOut (%$pct)"
+            } else {
+                "$tokIn→$tokOut"
+            }
+            val usdStr = when {
+                snap.estimatedUsd <= 0.0 -> "0.00"
+                snap.estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", snap.estimatedUsd)
+                else -> String.format(Locale.US, "%.2f", snap.estimatedUsd)
+            }
+            return "($dur · $tokenPart · \$$usdStr)"
+        }
         private val FAILED_EVENT_TYPES = setOf("failed", "error", "hard_stop")
         private val CANCELLED_EVENT_TYPES = setOf("cancelled", "canceled")
         private val TERMINAL_EVENT_TYPES = setOf(

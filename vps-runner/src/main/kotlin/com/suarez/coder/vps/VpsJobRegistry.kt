@@ -59,10 +59,22 @@ class VpsJobRegistry {
             return when (type.lowercase()) {
                 "tool" -> {
                     val tool = body.optString("tool").ifBlank { "tool" }
-                    val target = body.optString("path").trim().substringAfterLast('/').take(60)
+                    val arg = if (tool.trim() == "run_shell") {
+                        body.optString("command").ifBlank { body.optString("path") }
+                    } else {
+                        body.optString("path")
+                    }
                     val step = body.optInt("step", -1)
-                    val call = if (target.isNotBlank()) "$tool($target)" else tool
-                    if (step > 0) "Adım $step · $call" else call
+                    if (step > 0) {
+                        VpsWheelJobRunner.formatToolMessage(step, tool, arg)
+                    } else {
+                        val target = if (tool.trim() == "run_shell") {
+                            VpsWheelJobRunner.formatShellPreview(arg)
+                        } else {
+                            arg.trim().substringAfterLast('/').take(60)
+                        }
+                        if (target.isNotBlank()) "$tool($target)" else tool
+                    }
                 }
                 "step" -> {
                     val step = body.optInt("step", -1)
