@@ -126,6 +126,26 @@ class VpsSecurityLintGateTest {
     }
 
     @Test
+    fun inconclusiveGitleaksOutputFailsClosed() {
+        val dir = tmp.newFolder("inconclusive-gitleaks")
+        val (gateTools, _) = tools(dir, lookup = { it == "gitleaks" }) { args ->
+            if (args.firstOrNull() == "gitleaks") {
+                VpsLocalTools.CommandResult(2, "unexpected scanner output")
+            } else {
+                VpsLocalTools.CommandResult(0, "")
+            }
+        }
+        gateTools.writeFile("src/A.kt", "class A\n")
+
+        val gate = gateTools.runSecurityLintGate()
+
+        assertTrue(gate.blocked)
+        assertEquals("fail", gate.findings.first { it.tool == "gitleaks" }.status)
+        assertTrue(gate.checklist.contains("Gitleaks: fail"))
+        assertTrue(gate.feedback.contains("inconclusive"))
+    }
+
+    @Test
     fun placeholderFindingDoesNotBlock() {
         val placeholder = "ghp_" + "example_placeholder_token"
         val dir = tmp.newFolder("placeholder")
@@ -194,6 +214,7 @@ class VpsSecurityLintGateTest {
         assertFalse(gate.blocked)
         assertTrue(gate.checklist.contains("- Gitleaks: skipped (not on PATH)"))
         assertTrue(gate.checklist.contains("- Actionlint: skipped (not on PATH)"))
+        assertTrue(gate.checklist.contains("- KtLint: skipped (not on PATH)"))
         assertTrue(gate.checklist.contains("- Gradle: exit=0"))
         assertTrue(!gate.checklist.contains(secret))
         assertTrue(!gate.feedback.contains(secret))
@@ -237,6 +258,57 @@ class VpsSecurityLintGateTest {
         assertTrue(gate.checklist.contains("- Gitleaks: pass"))
         assertTrue(gate.checklist.contains("- Actionlint: skipped (no workflow changes)"))
         assertTrue(calls.none { it.firstOrNull() == "actionlint" })
+    }
+
+    @Test
+    fun ktlintChecksChangedKotlinFilesAndReturnsStructuredFailure() {
+        val dir = tmp.newFolder("ktlint")
+        val (gateTools, calls) = tools(dir, lookup = { it == "ktlint" }) { args ->
+            if (args.firstOrNull() == "ktlint") {
+                VpsLocalTools.CommandResult(1, "src/A.kt:2:1: Unexpected indentation")
+            } else {
+                VpsLocalTools.CommandResult(0, "")
+            }
+        }
+        gateTools.writeFile("src/A.kt", "class A\n")
+        gateTools.writeFile("README.md", "text\n")
+
+        val gate = gateTools.runSecurityLintGate()
+        assertTrue(gate.blocked)
+        assertTrue(calls.any { it.firstOrNull() == "ktlint" && it.contains("src/A.kt") })
+        assertFalse(calls.any { it.firstOrNull() == "ktlint" && it.contains("README.md") })
+        val ktlint = gate.findings.first { it.tool == "ktlint" }
+        assertEquals("fail", ktlint.status)
+        assertTrue(ktlint.detail.contains("Unexpected indentation"))
+        assertTrue(gate.checklist.contains("- KtLint: fail"))
+    }
+
+    @Test
+    fun gateIncludesCommittedFilesComparedToMain() {
+        val dir = tmp.newFolder("branch-diff")
+        val calls = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(
+            root = dir,
+            commandRunner = { args, _ ->
+                calls += args
+                when {
+                    args.take(4) == listOf("git", "diff", "--name-only", "main...HEAD") ->
+                        VpsLocalTools.CommandResult(0, "src/Committed.kt\n.github/workflows/ci.yml\n")
+                    args.take(3) == listOf("git", "diff", "main...HEAD") ->
+                        VpsLocalTools.CommandResult(0, "committed diff")
+                    args.firstOrNull() == "gitleaks" -> VpsLocalTools.CommandResult(0, "[]")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+            envProvider = { null },
+            toolLookup = { it in setOf("gitleaks", "actionlint", "ktlint") },
+        )
+
+        val gate = tools.runSecurityLintGate(baselineBranch = "main")
+        assertFalse(gate.blocked)
+        assertTrue(calls.any { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/ci.yml") })
+        assertTrue(calls.any { it.firstOrNull() == "ktlint" && it.contains("src/Committed.kt") })
+        assertTrue(calls.any { it.firstOrNull() == "gitleaks" })
     }
 
     @Test

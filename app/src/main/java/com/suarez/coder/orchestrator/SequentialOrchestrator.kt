@@ -123,7 +123,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 } finally {
                     agent.budgetDeferred = false
                 }
-                if (result.status == TaskStatus.DONE && t.requiresCi) {
+                if (result.status == TaskStatus.DONE && t.requiresCi && !hybridCiWatchdogEnabled(plan)) {
                     if (settings.pipelining) pending = t.id to scope.async { waitCi(plan) }
                     else {
                         var (failed, report) = waitCi(plan)
@@ -180,9 +180,19 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
         emitRecoveryReport(history, plan.repo)
         val summary = "✅ Sıralı plan tamamlandı: ${plan.tasks.size} alt görev.\n\n" +
             plan.tasks.joinToString("\n") { "${it.status.icon} ${it.id} ${it.title}" }
-        val (text, prUrl) = draftPrSummary(plan, summary)
+        val (text, prUrl) = draftPrSummary(plan, summary, history, ui)
         history += ChatMessage.Assistant(text, model = "coder")
-        return save(plan.copy(state = PlanState.DONE, note = prUrl), ui)
+        val hybridCiFailed = lastHybridCiGreen == false
+        val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
+        return save(plan.copy(
+            state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
+            note = when {
+                hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
+                hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
+                hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                else -> prUrl
+            },
+        ), ui)
     }
 
     private suspend fun commit(history: MutableList<ChatMessage>, plan: OrchestratorPlan, t: SubTask,

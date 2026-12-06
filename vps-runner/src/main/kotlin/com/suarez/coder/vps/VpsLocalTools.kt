@@ -11,6 +11,8 @@ import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
+import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -47,7 +49,10 @@ class VpsLocalTools(
         val blocked: Boolean,
         val feedback: String,
         val checklist: String,
+        val findings: List<GateFinding> = emptyList(),
     )
+
+    data class GateFinding(val tool: String, val status: String, val detail: String = "")
 
     data class RebaseResult(
         val kind: Kind,
@@ -66,8 +71,11 @@ class VpsLocalTools(
     var lastHeadSha: String = ""
         private set
 
+    private var isolatedToolRef: String? = null
+
     fun interface CommandRunner {
         fun run(args: List<String>, workdir: File): CommandResult
+        fun run(args: List<String>, workdir: File, environment: Map<String, String>): CommandResult = run(args, workdir)
     }
 
     fun interface ShellRunner {
@@ -98,7 +106,7 @@ class VpsLocalTools(
     // ---------------------------------------------------------------- worktree hazırlığı
 
     /**
-     * İzole worktree: ayna klon + `git worktree add --detach`. Token yalnızca URL'de, diske loglanmaz.
+     * İzole worktree: ayna klon + `git worktree add --detach`. Kimlik doğrulama URL'ye veya argv'ye yazılmaz.
      *
      * Önce `git fetch <url> <targetBranch>` denenir: uzak dal GitHub'da zaten varsa
      * (ör. kırmızı bir PR dalı düzeltiliyorsa) worktree doğrudan `FETCH_HEAD` üzerinden açılır.
@@ -113,29 +121,87 @@ class VpsLocalTools(
         require(baseBranch.isNotBlank()) { "baseBranch boş olamaz" }
         require(targetBranch.isNotBlank()) { "targetBranch boş olamaz" }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
-        val auth = if (effectiveToken.isBlank()) "" else "x-access-token:$effectiveToken@"
-        val url = "https://${auth}github.com/$repo.git"
+        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+        val url = "https://github.com/$repo.git"
         val mirror = File(root.parentFile, repo.substringAfterLast('/') + "-mirror.git")
         if (!mirror.exists()) {
-            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken)
+            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken, gitEnvironment)
         } else {
-            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken)
+            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken, gitEnvironment)
         }
-        val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch)
+        val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
         checked(
             listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
             mirror, "git worktree add",
         )
     }
 
+    /** Creates a disposable detached worktree for the authenticated tool endpoints. */
+    fun prepareIsolatedToolWorktree(repo: String, branch: String, githubToken: String = "") {
+        require(isSafeRepository(repo)) { "repo geçersiz" }
+        require(isSafeBranch(branch)) { "branch geçersiz" }
+        require(!root.exists() || root.list()?.isEmpty() == true) { "worktree hedefi boş değil" }
+        val refCheck = commandRunner.run(listOf("git", "check-ref-format", "--branch", branch), root.parentFile ?: root)
+        require(refCheck.exitCode == 0) { "branch geçersiz" }
+        root.parentFile?.mkdirs()
+        val mirror = File(root.parentFile ?: root, mirrorName(repo))
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val url = "https://github.com/$repo.git"
+        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+        if (!mirror.exists()) {
+            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken, gitEnvironment)
+        } else {
+            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken, gitEnvironment)
+        }
+        val toolRef = "refs/tessera/tool-${UUID.randomUUID()}"
+        val fetched = commandRunner.run(
+            listOf("git", "-C", mirror.absolutePath, "fetch", url, "$branch:$toolRef"),
+            mirror,
+            gitEnvironment,
+        )
+        if (fetched.exitCode != 0) throw IOException("GitHub dalı alınamadı (exit=${fetched.exitCode})")
+        isolatedToolRef = toolRef
+        try {
+            checked(
+                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, toolRef),
+                mirror,
+                "git worktree add",
+            )
+        } catch (t: Throwable) {
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", toolRef), mirror)
+            isolatedToolRef = null
+            throw t
+        }
+    }
+
+    /** Removes an endpoint worktree while retaining its reusable mirror. */
+    fun cleanupIsolatedToolWorktree(repo: String) {
+        if (isSafeRepository(repo)) {
+            val mirror = File(root.parentFile ?: root, mirrorName(repo))
+            if (mirror.exists()) runCatching {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", root.absolutePath), mirror)
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
+                isolatedToolRef?.let { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", it), mirror) }
+            }
+        }
+        isolatedToolRef = null
+        runCatching { root.deleteRecursively() }
+    }
+
     /**
      * Uzak [targetBranch] varsa `FETCH_HEAD`, yoksa [baseBranch] döner.
      * Fetch hatası (uzak dal yok / ağ sorunu) fırlatılmaz; çıktı/token loglanmaz, sessizce geri düşülür.
      */
-    internal fun resolveWorktreeStartRef(mirror: File, url: String, targetBranch: String, baseBranch: String): String {
+    internal fun resolveWorktreeStartRef(
+        mirror: File,
+        url: String,
+        targetBranch: String,
+        baseBranch: String,
+        environment: Map<String, String> = emptyMap(),
+    ): String {
         if (targetBranch.isBlank()) return baseBranch
         val fetch = runCatching {
-            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror)
+            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "fetch", url, targetBranch), mirror, environment)
         }.getOrNull()
         return if (fetch != null && fetch.exitCode == 0) "FETCH_HEAD" else baseBranch
     }
@@ -350,7 +416,7 @@ class VpsLocalTools(
                 val msg = t.message.orEmpty()
                 if (isMissingExecutable(msg)) return PLAYWRIGHT_ABSENT_MESSAGE
                 return "verify_web_ui UNAVAILABLE: Playwright/Chromium çalışmadı. " +
-                    redactShellOutput(msg).take(300)
+                    redactShellOutput(msg, configuredSecrets()).take(300)
             }
             val output = result.output
             if (
@@ -363,7 +429,7 @@ class VpsLocalTools(
             }
             if (result.exitCode != 0) {
                 return "verify_web_ui UNAVAILABLE: Playwright/Chromium çalışmadı (exit=${result.exitCode}). " +
-                    redactShellOutput(output).take(400)
+                    redactShellOutput(output, configuredSecrets()).take(400)
             }
             val report = extractJsonObject(output)
                 ?: return "verify_web_ui UNAVAILABLE: Playwright çıktısı okunamadı."
@@ -383,18 +449,26 @@ class VpsLocalTools(
     fun runSecurityLintGate(
         gradleSummary: String = "",
         toolLookup: (String) -> Boolean = this.toolLookup,
+        baselineBranch: String? = null,
     ): SecurityLintGateResult {
         val feedback = ArrayList<String>()
         var blocked = false
+        val findings = ArrayList<GateFinding>()
+        val (committedPaths, committedDiff) = committedChangesAgainst(baselineBranch)
+        val paths = (changedPaths() + committedPaths).filter(::isSafeChangedPath).distinct().sorted()
 
         val gitleaksStatus = if (!toolLookup("gitleaks")) {
             "skipped (not on PATH)"
         } else {
-            val scan = scanWithGitleaks()
+            val scan = scanWithGitleaks(paths, committedDiff)
             when (scan.kind) {
                 ScanKind.PASS -> "pass"
                 ScanKind.SKIPPED -> "skipped (not on PATH)"
-                ScanKind.INCONCLUSIVE -> "inconclusive (exit=${scan.exitCode})"
+                ScanKind.INCONCLUSIVE -> {
+                    blocked = true
+                    feedback += "Gitleaks inconclusive; scanner output could not be verified (exit=${scan.exitCode})."
+                    "fail (inconclusive, exit=${scan.exitCode})"
+                }
                 ScanKind.BLOCKED -> {
                     blocked = true
                     feedback += scan.detail
@@ -402,19 +476,20 @@ class VpsLocalTools(
                 }
             }
         }
+        findings += GateFinding("gitleaks", findingStatus(gitleaksStatus), if (gitleaksStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
 
-        val workflows = changedPaths().any { isWorkflowPath(it) }
+        val workflows = paths.filter { isWorkflowPath(it) }
         val actionlintStatus = when {
-            !workflows -> "skipped (no workflow changes)"
+            workflows.isEmpty() -> "skipped (no workflow changes)"
             !toolLookup("actionlint") -> "skipped (not on PATH)"
             else -> {
-                val lint = tryCommand(listOf("actionlint"))
+                val lint = tryCommand(listOf("actionlint") + workflows.map(::toolPathArgument))
                 when {
                     lint == null || lint.exitCode == 127 ->
                         "skipped (not on PATH)"
                     lint.exitCode != 0 -> {
                         blocked = true
-                        val safe = redactShellOutput(lint.output).take(2_000)
+                        val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
                         feedback += "Actionlint BLOCKED exit=${lint.exitCode}\n$safe"
                         "fail (exit=${lint.exitCode})"
                     }
@@ -422,17 +497,40 @@ class VpsLocalTools(
                 }
             }
         }
+        findings += GateFinding("actionlint", findingStatus(actionlintStatus), if (actionlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
+
+        val kotlinFiles = paths.filter { it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) }
+        val ktlintStatus = when {
+            kotlinFiles.isEmpty() -> "skipped (no Kotlin changes)"
+            !toolLookup("ktlint") -> "skipped (not on PATH)"
+            else -> {
+                val lint = tryCommand(listOf("ktlint") + kotlinFiles.take(200).map(::toolPathArgument))
+                when {
+                    lint == null || lint.exitCode == 127 -> "skipped (not on PATH)"
+                    lint.exitCode != 0 -> {
+                        blocked = true
+                        val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
+                        feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
+                        "fail (exit=${lint.exitCode})"
+                    }
+                    else -> "pass"
+                }
+            }
+        }
+        findings += GateFinding("ktlint", findingStatus(ktlintStatus), if (ktlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
 
         val checklist = renderSecurityChecklist(
             gitleaks = gitleaksStatus,
             actionlint = actionlintStatus,
             gradle = gradleSummary.lineSequence().firstOrNull()?.trim().orEmpty(),
+            ktlint = ktlintStatus,
         )
-        val safeFeedback = redactShellOutput(feedback.joinToString("\n")).take(4_000)
+        val safeFeedback = redactShellOutput(feedback.joinToString("\n"), configuredSecrets()).take(4_000)
         return SecurityLintGateResult(
             blocked = blocked,
             feedback = if (blocked) safeFeedback else "",
-            checklist = redactShellOutput(checklist),
+            checklist = redactShellOutput(checklist, configuredSecrets()),
+            findings = findings,
         )
     }
 
@@ -533,6 +631,24 @@ class VpsLocalTools(
         return (staged.paths() + fromGit).distinct().sorted()
     }
 
+    private fun committedChangesAgainst(baselineBranch: String?): Pair<List<String>, String> {
+        val baseline = baselineBranch?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList<String>() to ""
+        require(isSafeBranch(baseline)) { "Security gate baseline branch is invalid." }
+        val candidates = if (baseline.equals("main", true)) listOf("main", "master") else listOf(baseline)
+        for (candidate in candidates) {
+            val range = "$candidate...HEAD"
+            val names = runCatching {
+                commandRunner.run(listOf("git", "diff", "--name-only", range, "--"), root)
+            }.getOrNull() ?: continue
+            if (names.exitCode != 0) continue
+            val diff = runCatching { commandRunner.run(listOf("git", "diff", range, "--"), root) }
+                .getOrNull()?.takeIf { it.exitCode == 0 }?.output.orEmpty()
+            val paths = names.output.lineSequence().map { it.trim() }.filter(::isSafeChangedPath).toList()
+            return paths to diff
+        }
+        throw IOException("Security gate baseline branch is unavailable: $baseline")
+    }
+
     fun stagedChanges(): List<Triple<String, String?, String?>> =
         staged.edits().map { Triple(it.path, it.before, it.after) }
 
@@ -593,12 +709,19 @@ class VpsLocalTools(
             commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
         }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
         val pushTarget = if (effectiveToken.isBlank()) {
             "origin"
         } else {
-            "https://x-access-token:$effectiveToken@github.com/$repo.git"
+            "https://github.com/$repo.git"
         }
-        checked(listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag), root, "git push", effectiveToken)
+        checked(
+            listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag),
+            root,
+            "git push",
+            effectiveToken,
+            gitEnvironment,
+        )
         lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
         if (effectiveToken.isBlank()) return null
         val prBody = JSONObject()
@@ -710,12 +833,12 @@ class VpsLocalTools(
 
     private data class ScanOutcome(val kind: ScanKind, val detail: String, val exitCode: Int)
 
-    private fun scanWithGitleaks(): ScanOutcome {
+    private fun scanWithGitleaks(paths: List<String> = changedPaths(), committedDiff: String = ""): ScanOutcome {
         val tmp = Files.createTempDirectory("tessera-gitleaks-").toFile()
         val scanRoot = File(tmp, "src").apply { mkdirs() }
         val report = File(tmp, "report.json")
         try {
-            materializeSecurityScan(scanRoot)
+            materializeSecurityScan(scanRoot, paths, committedDiff)
             val result = tryCommand(
                 listOf(
                     "gitleaks", "detect",
@@ -755,13 +878,14 @@ class VpsLocalTools(
         }
     }
 
-    private fun materializeSecurityScan(scanRoot: File) {
+    private fun materializeSecurityScan(scanRoot: File, paths: List<String>, committedDiff: String) {
         val unstaged = gitCapture(listOf("git", "diff", "--"))
         val stagedDiff = gitCapture(listOf("git", "diff", "--cached", "--"))
+        if (committedDiff.isNotBlank()) File(scanRoot, "committed.diff").writeText(committedDiff.take(MAX_SCAN_CHARS))
         if (unstaged.isNotBlank()) File(scanRoot, "unstaged.diff").writeText(unstaged.take(MAX_SCAN_CHARS))
         if (stagedDiff.isNotBlank()) File(scanRoot, "staged.diff").writeText(stagedDiff.take(MAX_SCAN_CHARS))
         var copied = 0
-        for (raw in changedPaths()) {
+        for (raw in paths) {
             if (copied >= 500) break
             val rel = raw.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/')
             if (rel.isBlank() || rel.startsWith("/") || rel.split('/').any { it == ".." }) continue
@@ -853,7 +977,7 @@ class VpsLocalTools(
             if (ocr != null) {
                 append("\nocr:\n").append(redactShellOutput(ocr).take(2_000))
             }
-        }.let { redactShellOutput(it.trimEnd()) }
+        }.let { redactShellOutput(it.trimEnd(), configuredSecrets()) }
     }
 
     private fun normalizeLoopbackUrl(raw: String): String {
@@ -892,8 +1016,24 @@ class VpsLocalTools(
         return "http://$host$portPart$path$queryPart$fragPart"
     }
 
-    private fun checked(args: List<String>, workdir: File, label: String, secretToMask: String = "") {
-        val r = commandRunner.run(args, workdir)
+    private fun authenticatedGitEnvironment(token: String): Map<String, String> {
+        if (token.isBlank()) return emptyMap()
+        val encoded = Base64.getEncoder().encodeToString("x-access-token:$token".toByteArray(Charsets.UTF_8))
+        return mapOf(
+            "GIT_CONFIG_COUNT" to "1",
+            "GIT_CONFIG_KEY_0" to "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0" to "AUTHORIZATION: basic $encoded",
+        )
+    }
+
+    private fun checked(
+        args: List<String>,
+        workdir: File,
+        label: String,
+        secretToMask: String = "",
+        environment: Map<String, String> = emptyMap(),
+    ) {
+        val r = commandRunner.run(args, workdir, environment)
         if (r.exitCode != 0) {
             val safeOutput = maskSecret(r.output, secretToMask).take(400)
             throw IOException("$label başarısız (exit=${r.exitCode}): $safeOutput")
@@ -933,12 +1073,47 @@ class VpsLocalTools(
                 "veya PLAYWRIGHT_BROWSERS_PATH altında tarayıcı bulunamadı. UI doğrulaması atlandı."
 
         /** Draft PR gövdesine yazılan sabit başlıklı kontrol listesi. */
-        fun renderSecurityChecklist(gitleaks: String, actionlint: String, gradle: String): String = buildString {
+        fun renderSecurityChecklist(
+            gitleaks: String,
+            actionlint: String,
+            gradle: String,
+            ktlint: String = "not run",
+        ): String = buildString {
             appendLine("## Security & Lint Gate")
             append("- Gitleaks: ").appendLine(gitleaks.ifBlank { "not run" })
             append("- Actionlint: ").appendLine(actionlint.ifBlank { "not run" })
+            append("- KtLint: ").appendLine(ktlint.ifBlank { "not run" })
             append("- Gradle: ").append(gradle.ifBlank { "not run" })
         }
+
+        fun isSafeRepository(repo: String): Boolean {
+            return Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+                .matches(repo) && repo.split('/').none { it.endsWith('.') || it.endsWith(".lock") }
+        }
+
+        fun isSafeBranch(branch: String): Boolean =
+            Regex("^[A-Za-z0-9][A-Za-z0-9._/+@-]{0,239}$").matches(branch) && !branch.startsWith('-') &&
+                !branch.startsWith("refs/") && branch.none { it.isISOControl() || it.isWhitespace() || it == '\\' } &&
+                !branch.contains("..") && !branch.contains("@{") && !branch.contains("//") &&
+                !branch.endsWith('/') && !branch.endsWith('.') && !branch.endsWith(".lock") &&
+                branch.split('/').none { it.isBlank() || it.startsWith('.') }
+
+        private fun isSafeChangedPath(path: String): Boolean {
+            val clean = path.removePrefix("./").replace('\\', '/')
+            return clean.isNotBlank() && !clean.startsWith('/') && clean.split('/').none { it == ".." }
+        }
+
+        private fun toolPathArgument(path: String): String = if (path.startsWith('-')) "./$path" else path
+
+        private fun findingStatus(status: String): String = when {
+            status.startsWith("fail") -> "fail"
+            status.startsWith("inconclusive") -> "inconclusive"
+            status.startsWith("skipped") -> "skipped"
+            status == "pass" -> "pass"
+            else -> "unknown"
+        }
+
+        private fun mirrorName(repo: String): String = repo.replace('/', '-') + "-mirror.git"
 
         fun isWorkflowPath(path: String): Boolean {
             val clean = path.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/').lowercase()
@@ -1325,19 +1500,24 @@ class VpsLocalTools(
             return masked
         }
 
-        val DefaultCommandRunner = CommandRunner { args, workdir ->
-            val pb = ProcessBuilder(args)
-                .directory(workdir)
-                .redirectErrorStream(true)
-            pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
-            val proc = pb.start()
-            val output = proc.inputStream.bufferedReader().readText()
-            val finished = proc.waitFor(20, TimeUnit.MINUTES)
-            if (!finished) {
-                proc.destroyForcibly()
-                CommandResult(124, output + "\n[ZAMAN AŞIMI: 20 dk]")
-            } else {
-                CommandResult(proc.exitValue(), output)
+        val DefaultCommandRunner = object : CommandRunner {
+            override fun run(args: List<String>, workdir: File): CommandResult = run(args, workdir, emptyMap())
+
+            override fun run(args: List<String>, workdir: File, environment: Map<String, String>): CommandResult {
+                val pb = ProcessBuilder(args)
+                    .directory(workdir)
+                    .redirectErrorStream(true)
+                pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+                pb.environment().putAll(environment)
+                val proc = pb.start()
+                val output = proc.inputStream.bufferedReader().readText()
+                val finished = proc.waitFor(20, TimeUnit.MINUTES)
+                return if (!finished) {
+                    proc.destroyForcibly()
+                    CommandResult(124, output + "\n[ZAMAN AŞIMI: 20 dk]")
+                } else {
+                    CommandResult(proc.exitValue(), output)
+                }
             }
         }
 

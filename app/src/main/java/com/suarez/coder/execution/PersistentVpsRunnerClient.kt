@@ -158,6 +158,8 @@ class PersistentVpsRunnerClient(
         val message: String = "",
     )
 
+    data class ToolResult(val tool: String, val code: Int, val body: String)
+
     class PersistentRunnerException(val code: Int, message: String) : IOException(message)
 
     /** Wake sonrası benimsenen adres. [notice] yalnızca sslip.io IP değişiminde doludur. */
@@ -191,10 +193,7 @@ class PersistentVpsRunnerClient(
         return payload
     }
 
-    /**
-     * `GET /v2/jobs/health`. The first non-empty `installedTools` list is cached for the process
-     * so Hybrid/VPS prompt prefixes stay deterministic.
-     */
+    /** `GET /v2/jobs/health`; failures preserve the last successfully cached toolkit snapshot. */
     suspend fun refreshInstalledTools(): List<String> {
         if (cleanBaseUrl.isBlank()) return installedTools()
         val req = Request.Builder()
@@ -213,6 +212,34 @@ class PersistentVpsRunnerClient(
         val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return installedTools()
         rememberInstalledTools(readInstalledTools(obj))
         return installedTools()
+    }
+
+    /** POST an app-side Hybrid tool request to the authenticated VPS runner; never executes locally. */
+    suspend fun callTool(tool: String, payload: JSONObject): ToolResult {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        val endpoint = when (tool) {
+            "run_shell" -> "shell"
+            "verify_web_ui" -> "verify-web-ui"
+            "security_gate" -> "security-gate"
+            else -> throw IllegalArgumentException("Unsupported VPS tool: $tool")
+        }
+        val req = Request.Builder()
+            .url("$cleanBaseUrl/v2/jobs/tools/$endpoint")
+            .header("Accept", "application/json")
+            .withAuth()
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val client = http.newBuilder()
+            .callTimeout(TOOL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val res = Http.execute(req, client)
+        val expectedBlockedGate = endpoint == "security-gate" && res.code == 422
+        if (res.code !in 200..299 && !expectedBlockedGate) {
+            throw PersistentRunnerException(res.code, "VPS tool $endpoint yanıtı (${res.code}): ${res.body.take(300)}")
+        }
+        return ToolResult(tool = endpoint, code = res.code, body = res.body)
     }
 
     /** `POST {sandboxUrl}/v2/jobs`: Kalıcı VPS görevini başlatır ve `jobId` döner. */
@@ -452,6 +479,8 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+        // `vps_run_shell` accepts up to 600 seconds; allow the remote command to finish plus a small response margin.
+        const val TOOL_TIMEOUT_MS = 11 * 60_000L
         const val DEFAULT_MAX_RECONNECTS = 20
         const val DEFAULT_RECONNECT_BACKOFF_MS = 2_000L
         const val MAX_RECONNECT_BACKOFF_MS = 15_000L
@@ -485,19 +514,21 @@ class PersistentVpsRunnerClient(
         private val toolkitLock = Any()
 
         @Volatile private var cachedInstalledTools: List<String>? = null
+        @Volatile private var cachedInstalledToolsAtMs: Long = 0L
 
-        /** First non-empty health snapshot. Later probes do not change the prompt line. */
+        /** Retain the last non-empty snapshot but allow successful health probes to refresh it. */
         fun rememberInstalledTools(tools: List<String>) {
             val clean = tools.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             if (clean.isEmpty()) return
-            if (cachedInstalledTools != null) return
             synchronized(toolkitLock) {
-                if (cachedInstalledTools != null) return
                 cachedInstalledTools = clean
+                cachedInstalledToolsAtMs = System.currentTimeMillis()
             }
         }
 
         fun installedTools(): List<String> = cachedInstalledTools ?: emptyList()
+        fun installedToolsCacheIsStale(nowMs: Long = System.currentTimeMillis()): Boolean =
+            cachedInstalledTools.isNullOrEmpty() || nowMs - cachedInstalledToolsAtMs >= INSTALLED_TOOLS_REFRESH_MS
 
         /**
          * One deterministic line for Hybrid/VPS-aware sessions.
@@ -527,6 +558,7 @@ class PersistentVpsRunnerClient(
         }
 
         const val URL_UPDATED_NOTICE_PREFIX = "VPS yeni IP'ye güncellendi: "
+        const val INSTALLED_TOOLS_REFRESH_MS = 5 * 60_000L
 
         private val SSLIP_HOST = Regex(
             "^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.sslip\\.io$",

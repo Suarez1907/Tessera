@@ -11,6 +11,7 @@ import com.suarez.coder.llm.ToolSpec
 import com.suarez.coder.tools.Args
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -171,6 +172,12 @@ object OrchestratorTools {
 abstract class OrchestratorBase(protected val agent: Agent, protected val hooks: OrchestratorHooks) {
     protected val editor = ArchitectEditor(agent)
     protected val settings get() = agent.settings
+    private var hybridCiRepairCyclesUsed = 0
+    private val npuImpactAtStart = agent.npuImpact.liveSnapshot()
+    protected var lastHybridCiGreen: Boolean? = null
+        private set
+    protected var lastHybridSecurityGatePassed: Boolean? = null
+        private set
 
     /** Son Kör Denetçi arıza çözümlemesi (`LOCAL_DEFECT` vs `ARCHITECTURAL_DEFECT` Hata Kirişi). */
     var lastFailureResolution: com.suarez.coder.wheel.SemanticWheelBus.VerifierFailureResolution? = null
@@ -197,7 +204,8 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     /** Stops at a step boundary: the pause button or the budget (no dialog in the middle of a subtask). */
     protected fun stopReason(history: List<ChatMessage>): String? = when {
         hooks.pauseRequested() -> "Kullanıcı duraklattı."
-        agent.budgetExceeded(history) -> "Bütçe eşiği aşıldı (${agent.money(agent.sessionCost(history))}). Devam Et eşiği bir kez daha genişletir."
+        agent.budgetExceeded(history) && !agent.isZeroMarginalCostEndpoint(agent.editorRef()) ->
+            "Bütçe eşiği aşıldı (${agent.money(agent.sessionCost(history))}). Devam Et eşiği bir kez daha genişletir."
         else -> null
     }
 
@@ -356,13 +364,20 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         report: String,
         files: List<PlanFile>,
         sharedPrefixSnapshot: String? = agent.dagSharedPrefixSnapshot,
+        maxRounds: Int = MAX_CI_REPAIR_ROUNDS,
     ): Pair<Boolean, String> {
         var failed = true
         var latest = report
         if (files.isEmpty()) return true to latest
-        for (round in 1..MAX_CI_REPAIR_ROUNDS) {
+        val hybrid = hybridCiWatchdogEnabled(plan)
+        val roundLimit = if (hybrid) {
+            minOf(maxRounds.coerceAtLeast(0), (MAX_HYBRID_CI_REPAIR_CYCLES - hybridCiRepairCyclesUsed).coerceAtLeast(0))
+        } else maxRounds.coerceAtLeast(0)
+        for (round in 1..roundLimit) {
+            if (hybrid && isHybridWatchdogTerminal(latest)) break
+            if (hybrid) hybridCiRepairCyclesUsed++
             val actionable = extractActionableCiError(latest)
-            history += ChatMessage.Notice("🔧 CI cerrahi onarım $round/$MAX_CI_REPAIR_ROUNDS", actionable, isError = true)
+            history += ChatMessage.Notice("🔧 CI cerrahi onarım $round/$roundLimit", actionable, isError = true)
             ui.update()
             val known = files.map { it.path }
             val failing = ArchitectEditor.failingFilesFromReport(actionable.ifBlank { latest }, known)
@@ -461,7 +476,68 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     /** Success summary plus the draft PR URL when one was opened or already existed. */
-    protected suspend fun draftPrSummary(plan: OrchestratorPlan, summary: String): Pair<String, String?> {
+    protected suspend fun draftPrSummary(
+        plan: OrchestratorPlan,
+        summary: String,
+        history: MutableList<ChatMessage>? = null,
+        ui: AgentUi? = null,
+    ): Pair<String, String?> {
+        lastHybridCiGreen = null
+        lastHybridSecurityGatePassed = null
+        val hybrid = hybridCiWatchdogEnabled(plan)
+        var gateReport = ""
+        if (hybrid) {
+            val runHistory = history ?: ArrayList()
+            val runUi = ui ?: SILENT_UI
+            runUi.status("Hybrid VPS güvenlik kapısı çalışıyor")
+            gateReport = try {
+                agent.tools.execute(
+                    ToolCall("hybrid_security_gate", "vps_security_gate", JSONObject()
+                        .put("repo", plan.repo)
+                        .put("branch", plan.branch)
+                        .put("baseBranch", "main")),
+                    readOnly = false,
+                    allowOps = true,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "VPS security gate unavailable: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                runUi.status(null)
+            }
+            val gateJson = runCatching { JSONObject(gateReport) }.getOrNull()
+            val findings = gateJson?.optJSONArray("findings")
+            val expectedGateTools = setOf("gitleaks", "actionlint", "ktlint")
+            val gateStatuses = findings?.let { array ->
+                (0 until array.length()).mapNotNull { i ->
+                    array.optJSONObject(i)?.let { it.optString("tool") to it.optString("status") }
+                }.toMap()
+            }.orEmpty()
+            val structuredGate = gateJson != null && gateJson.has("ok") && gateJson.has("blocked") &&
+                gateJson.optString("checklist").isNotBlank() && findings?.length() == expectedGateTools.size &&
+                expectedGateTools.all { it in gateStatuses }
+            val gateChecksPassed = structuredGate && expectedGateTools.all { tool ->
+                gateStatuses[tool] in setOf("pass", "skipped")
+            }
+            val gateBlocked = !structuredGate || !gateChecksPassed ||
+                (gateJson?.optBoolean("blocked") ?: true) || !(gateJson?.optBoolean("ok") ?: false)
+            lastHybridSecurityGatePassed = !gateBlocked
+            runHistory += ChatMessage.Notice(
+                when {
+                    !structuredGate -> "Hybrid pre-PR security gate UNAVAILABLE — Draft PR BLOCKED"
+                    gateBlocked -> "Hybrid pre-PR security gate BLOCKED"
+                    else -> "Hybrid pre-PR security gate completed"
+                },
+                gateReport,
+                isError = gateBlocked,
+            )
+            runUi.update()
+            if (gateBlocked) {
+                val gateStatus = if (structuredGate) "BLOCKED" else "UNAVAILABLE — fail-closed"
+                return "$summary\n\nPre-PR VPS security gate: $gateStatus — Taslak PR açılmadı.\n${gateReport.take(2_500)}" to null
+            }
+        }
         val url = try {
             ensureDraftPrOpened(plan, summary)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -469,12 +545,60 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         } catch (_: Exception) {
             null
         }?.takeIf { it.isNotBlank() }
-        val text = if (url == null) summary else "$summary\n\nTaslak PR: $url"
+        var text = if (url == null) summary else "$summary\n\nTaslak PR: $url"
+        lastHybridCiGreen = null
+        if (hybrid && url == null) {
+            lastHybridCiGreen = false
+            val note = "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
+            (history ?: ArrayList()) += ChatMessage.Notice(note, isError = true)
+            return "$text\n\n$note" to null
+        }
+        if (hybrid) {
+            val runHistory = history ?: ArrayList()
+            val runUi = ui ?: SILENT_UI
+            var (failed, report) = waitHybridActions(plan, runUi)
+            if (failed && !isHybridWatchdogTerminal(report)) {
+                val (stillFailed, after) = runCiRepairRounds(
+                    history = runHistory,
+                    ui = runUi,
+                    plan = plan,
+                    report = report,
+                    files = plan.tasks.flatMap(::planFiles).distinctBy { it.path },
+                    maxRounds = MAX_HYBRID_CI_REPAIR_CYCLES,
+                )
+                failed = stillFailed
+                report = after
+            }
+            lastHybridCiGreen = !failed
+            val prNumber = url?.substringAfterLast("/pull/")?.toIntOrNull()
+            val changedFiles = prNumber?.let { runCatching { agent.tools.github.pullRequestFiles(plan.repo, it) }.getOrNull() }
+                .orEmpty().ifEmpty { plan.tasks.flatMap { it.ownedFiles }.distinct().sorted() }
+            val npu = agent.npuImpact.liveSnapshot()
+            val npuTokensSaved = (npu.liveInputTokensSaved - npuImpactAtStart.liveInputTokensSaved).coerceAtLeast(0L)
+            val npuTurnsSaved = (npu.liveCloudSearchTurnsSaved - npuImpactAtStart.liveCloudSearchTurnsSaved).coerceAtLeast(0L)
+            val npuLine = "NPU tasarrufu (tahmini, bu görev): ~${npuTokensSaved} token, ${npuTurnsSaved} bulut arama turu."
+            text += buildString {
+                append("\nPre-PR VPS security gate: ")
+                    .append(if (lastHybridSecurityGatePassed == true) "COMPLETED" else "UNAVAILABLE — skipped")
+                if (gateReport.isNotBlank()) append(" — ").append(gateReport.take(500))
+                append("\nCI: ").append(if (failed) "NOT GREEN" else "GREEN")
+                if (report.isNotBlank()) append(" — ").append(report.lineSequence().firstOrNull().orEmpty().take(220))
+                append("\nDosyalar: ").append(changedFiles.ifEmpty { listOf("değişiklik yok") }.joinToString(", "))
+                append("\n").append(npuLine)
+                if (failed) {
+                    val details = extractActionableCiError(report, 1_200)
+                    if (details.isNotBlank()) append("\nCI ayrıntısı: ").append(details)
+                }
+            }
+            runHistory += ChatMessage.Notice(if (failed) "Hybrid PR CI yeşil değil" else "Hybrid PR CI GREEN", report, isError = failed)
+            runUi.update()
+        }
         return text to url
     }
 
     /** Waits for CI on the branch; returns (failed, report). */
     protected suspend fun waitCi(plan: OrchestratorPlan): Pair<Boolean, String> {
+        if (hybridCiWatchdogEnabled(plan)) return waitHybridActions(plan, SILENT_UI)
         val r = runCatching {
             agent.tools.execute(ToolCall("orch_ci", "ci_wait", JSONObject().put("repo", plan.repo).put("ref", plan.branch)),
                 readOnly = false, allowOps = true)
@@ -482,6 +606,126 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         val failed = r.contains("\nHatalar (") || r.contains("CI okunamadı") || r.contains("Döngü kesicisi")
         return failed to r
     }
+
+    /** Hybrid post-PR Actions watchdog. GitHub run/check status is refreshed politely; errors include ci_errors annotations. */
+    private suspend fun waitHybridActions(plan: OrchestratorPlan, ui: AgentUi): Pair<Boolean, String> {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + HYBRID_CI_WATCHDOG_TIMEOUT_MS
+        var lastSha = ""
+        var lastReport = ""
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                val sha = agent.tools.github.headSha(plan.repo, plan.branch)
+                lastSha = sha
+                ui.status("GitHub Actions bekleniyor · ${plan.repo} · ${sha.take(7)}")
+                ui.meaningfulProgress(System.currentTimeMillis())
+                val checksResponse = com.suarez.coder.llm.Http.execute(
+                    agent.tools.github.request("GET", "/repos/${plan.repo}/commits/$sha/check-runs?per_page=100"),
+                )
+                if (checksResponse.code in 200..299) {
+                    val checkArray = JSONObject(checksResponse.body).optJSONArray("check_runs") ?: JSONArray()
+                    if (checkArray.length() > 0) {
+                        val checks = (0 until checkArray.length()).map { checkArray.getJSONObject(it) }
+                        if (checks.all { it.optString("status") == "completed" }) {
+                            val failedChecks = checks.filter {
+                                it.optString("conclusion") !in setOf("success", "skipped", "neutral")
+                            }
+                            if (failedChecks.isEmpty()) {
+                                return false to "CI GREEN · ${checks.joinToString { "${it.optString("name")}: ${it.optString("conclusion")}" }}"
+                            }
+                            val detailParts = ArrayList<String>()
+                            for (check in failedChecks) {
+                                val checkId = check.optLong("id")
+                                val output = check.optJSONObject("output")
+                                val summary = output?.optString("summary").orEmpty()
+                                val annotations = if (checkId > 0) {
+                                    try {
+                                        val response = com.suarez.coder.llm.Http.execute(
+                                            agent.tools.github.request("GET", "/repos/${plan.repo}/check-runs/$checkId/annotations?per_page=100"),
+                                        )
+                                        if (response.code !in 200..299) "Annotations unavailable (HTTP ${response.code})."
+                                        else {
+                                            val arr = JSONArray(response.body)
+                                            (0 until arr.length()).joinToString("\n") { i ->
+                                                val a = arr.getJSONObject(i)
+                                                val where = listOf(a.optString("path"), a.optString("start_line").takeIf { it != "0" })
+                                                    .filterNotNull().filter { it.isNotBlank() }.joinToString(":")
+                                                "${a.optString("annotation_level")} ${where}: ${a.optString("message")}"
+                                            }
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        "Annotations unreadable: ${e.message}"
+                                    }
+                                } else ""
+                                detailParts += listOf(check.optString("name"), "conclusion=${check.optString("conclusion")}", summary, annotations)
+                                    .filter { it.isNotBlank() }.joinToString("\n").take(5_000)
+                            }
+                            val details = detailParts.joinToString("\n\n")
+                            return true to "Hybrid CI failed for ${sha.take(7)}:\n$details"
+                        }
+                        lastReport = checks.joinToString { "${it.optString("name")}: ${it.optString("status")}" }
+                        ui.update()
+                        delay(HYBRID_CI_POLL_INTERVAL_MS)
+                        continue
+                    }
+                } else if (checksResponse.code !in setOf(404, 410)) {
+                    return true to "CI okunamadı: GitHub check-runs HTTP ${checksResponse.code}: ${checksResponse.body.take(300)}"
+                }
+
+                // Some enterprise/proxy configurations hide the Checks API; Actions is the compatible fallback.
+                val runs = agent.tools.github.runsForSha(plan.repo, sha)
+                if (runs.isNotEmpty() && runs.all { it.status == "completed" }) {
+                    val failedRuns = runs.filter { it.conclusion !in setOf("success", "skipped", "cancelled") }
+                    if (failedRuns.isEmpty() && runs.any { it.conclusion != "cancelled" }) {
+                        return false to "CI GREEN · ${runs.joinToString { "${it.name}: ${it.conclusion}" }}"
+                    }
+                    if (failedRuns.isNotEmpty()) {
+                        val detailParts = ArrayList<String>()
+                        for (run in failedRuns) {
+                            val errors = try {
+                                agent.tools.execute(
+                                    ToolCall("hybrid_ci_errors_${run.id}", "ci_errors", JSONObject()
+                                        .put("repo", plan.repo).put("run_id", run.id)),
+                                    readOnly = true,
+                                    allowOps = true,
+                                )
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                "CI annotations/logs unreadable: ${e.message}"
+                            }
+                            detailParts += "${run.name} (${run.conclusion}, ${run.url})\n${errors.take(5_000)}"
+                        }
+                        val details = detailParts.joinToString("\n\n")
+                        return true to "Hybrid CI failed for ${sha.take(7)}:\n$details"
+                    }
+                }
+                lastReport = if (runs.isEmpty()) "No Actions/check run is visible yet for ${sha.take(7)}."
+                    else runs.joinToString { "${it.name}: ${it.status}${it.conclusion?.let { c -> " ($c)" }.orEmpty()}" }
+                ui.update()
+                delay(HYBRID_CI_POLL_INTERVAL_MS)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return true to "CI okunamadı: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            ui.status(null)
+        }
+        return true to "Hybrid CI timeout after 10 minutes for ${lastSha.take(7)}. $lastReport"
+    }
+
+    protected fun hybridCiWatchdogEnabled(plan: OrchestratorPlan): Boolean =
+        isHybridCiWatchdogBranch(
+            settings.executionMode,
+            settings.sandboxUrl.isNotBlank(),
+            plan.branch,
+        )
+
+    protected fun isHybridWatchdogTerminal(report: String): Boolean =
+        report.contains("timeout", ignoreCase = true) || report.contains("CI okunamadı", ignoreCase = true)
 
     protected suspend fun review(history: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, diff: String, ci: String?): Review {
         val spokeRecall = runCatching {
@@ -557,11 +801,26 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
 
     companion object {
         const val MAX_CI_REPAIR_ROUNDS = 2
+        const val MAX_HYBRID_CI_REPAIR_CYCLES = 3
+        const val HYBRID_CI_WATCHDOG_TIMEOUT_MS = 10 * 60_000L
+        const val HYBRID_CI_POLL_INTERVAL_MS = 25_000L
+
+        fun isHybridCiWatchdogBranch(
+            mode: com.suarez.coder.execution.ExecutionMode,
+            vpsAvailable: Boolean,
+            branch: String,
+        ): Boolean = mode == com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS && vpsAvailable &&
+            Regex("^(feat|evo|fix)/.+$").matches(branch.trim())
 
         /** Draft PRs opened here never auto-merge. */
         const val ALLOW_AUTO_MERGE = false
 
         private val ACTIONABLE_CI = Regex("""(?i)(AssertionError|\bFAILED\b|Exception|e:\s*file://|\.kt\s*:)""")
+
+        private val SILENT_UI = object : AgentUi {
+            override fun update() = Unit
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+        }
 
         /**
          * Keeps AssertionError / FAILED / Exception / `e: file://` / `.kt:` lines (±2 context)
