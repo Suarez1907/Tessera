@@ -42,6 +42,28 @@ class VpsGitHubCiWatcherTest {
     }
 
     @Test
+    fun successful_delivery_summary_includes_pr_green_changed_files_and_npu_savings() {
+        val summary = VpsGitHubCiWatcher.renderDeliverySummary(
+            prUrl = "https://github.com/Suarez1907/Tessera/pull/114",
+            branch = "feat/summary",
+            headSha = "abc1234",
+            ciStatus = VpsGitHubCiWatcher.STATUS_GREEN,
+            localTest = "BUILD SUCCESSFUL",
+            diffStat = "app/Foo.kt | 2 +-",
+            securityGate = "Gitleaks: pass",
+            npuSavings = "NPU tasarrufu: EmbeddingGemma 2 · 2 dosya ön-tarandı · 12 ms",
+            telemetry = "",
+            failingChecks = emptyList(),
+            stopNote = "",
+        )
+
+        assertTrue(summary.contains("PR: https://github.com/Suarez1907/Tessera/pull/114"))
+        assertTrue(summary.contains("GitHub CI: GREEN"))
+        assertTrue(summary.contains("app/Foo.kt | 2 +-"))
+        assertTrue(summary.contains("NPU tasarrufu: EmbeddingGemma 2"))
+    }
+
+    @Test
     fun poll_pending_den_success_e_gecer_ve_mesaj_akar() = runBlocking {
         val server = MockWebServer()
         val bodies = ArrayDeque(

@@ -754,12 +754,14 @@ class VpsWheelJobRunner(
                 estimatedUsd = telemetry.estimatedUsd,
             )
             val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
+            val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
             val summaryText = VpsGitHubCiWatcher.renderDeliverySummary(
                 prUrl = heldPrUrl,
                 branch = spec.newBranch,
                 headSha = heldSha,
                 ciStatus = heldCiStatus,
                 localTest = gradleSummary,
+                diffStat = diffStat,
                 securityGate = heldSecurity,
                 npuSavings = npuSavings,
                 telemetry = telemetryLine,
@@ -774,7 +776,9 @@ class VpsWheelJobRunner(
                     .put("message", "Teslimat tamamlandı")
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("ciStatus", heldCiStatus)
-                    .put("branch", spec.newBranch),
+                    .put("branch", spec.newBranch)
+                    .put("diffStat", diffStat)
+                    .put("npuSavings", npuSavings),
             )
             ctx.complete(
                 "completed",
@@ -783,7 +787,7 @@ class VpsWheelJobRunner(
                     .put("telemetry", telemetryLine)
                     .put("branch", spec.newBranch)
                     .put("headSha", heldSha)
-                    .put("diffStat", heldDiff.ifBlank { "(git diff --stat boş)" })
+                    .put("diffStat", diffStat)
                     .put("localTest", gradleSummary)
                     .put("securityGate", heldSecurity)
                     .put("ciStatus", heldCiStatus)
