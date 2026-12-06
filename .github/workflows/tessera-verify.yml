@@ -122,7 +122,10 @@ jobs:
           else
             echo 'Gradle: FAIL (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
             failure_pattern='(^e: |error:|AssertionError|\bFAILED\b|FAILURE: Build failed|Unresolved reference|Execution failed|^\* What went wrong:|^\* Exception is:|^> |^Caused by:|Could not|SDK location|No such file|BUILD FAILED)'
-            grep -Ei "$failure_pattern" "$RUNNER_TEMP/gradle-verify.log" | grep -Eiv '^> Task ' | head -n 35 > "$RUNNER_TEMP/gradle-errors.txt" || true
+            {
+              grep -Ei "$failure_pattern" "$RUNNER_TEMP/gradle-verify.log" | grep -Eiv '^> Task ' || true
+              grep -A 8 -Ei '^\* What went wrong:|^\* Exception is:' "$RUNNER_TEMP/gradle-verify.log" | grep -Ev '^--$' || true
+            } | awk '!seen[$0]++' | head -n 35 > "$RUNNER_TEMP/gradle-errors.txt"
             if [[ ! -s "$RUNNER_TEMP/gradle-errors.txt" ]]; then
               tail -n 35 "$RUNNER_TEMP/gradle-verify.log" > "$RUNNER_TEMP/gradle-errors.txt"
             fi
