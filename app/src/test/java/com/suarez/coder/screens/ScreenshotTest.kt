@@ -129,7 +129,7 @@ class ScreenshotTest {
         vm.saveProfile(com.suarez.coder.data.ProjectProfile(repo = "Suarez1907/coder", branch = "ccr-dev",
             instructions = "Kotlin, Compose", architectModel = "gemini/gemini-4-hydrogen"))
         compose.setContent { CoderTheme("oled") { ChatScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("Tessera · kay-p-kuleler ▾")).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("kay-p-kuleler", substring = false)).performClick()
         compose.waitForIdle()
         compose.onAllNodes(androidx.compose.ui.test.isRoot())[1].captureRoboImage("build/outputs/roborazzi/profile_sheet.png")
     }

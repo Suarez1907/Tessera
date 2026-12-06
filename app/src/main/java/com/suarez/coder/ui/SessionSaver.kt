@@ -32,18 +32,19 @@ class SessionSaver(
     private val repoNow: () -> String,
     private val onSessions: suspend (List<SessionMeta>) -> Unit,
     private val debounceMs: Long = 1_200L,
+    private val targetFor: ((String) -> ChatSessionTarget)? = null,
 ) {
-    private class Pending(val messages: List<ChatMessage>, val repo: String)
+    private class Pending(val messages: List<ChatMessage>, val target: ChatSessionTarget)
     private val pending = LinkedHashMap<String, Pending>()
     private var job: Job? = null
     private val lock = Mutex()
     private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ledgerLen = -1L
 
-    fun save(sid: String, work: List<ChatMessage>, now: Boolean = false) {
+    fun save(sid: String, work: List<ChatMessage>, now: Boolean = false, target: ChatSessionTarget? = null) {
         val snapshot = work.toList()
-        val repo = repoNow()
-        synchronized(pending) { pending[sid] = Pending(snapshot, repo) }
+        val capturedTarget = target?.copy() ?: targetFor?.invoke(sid)?.copy() ?: ChatSessionTarget(repoNow(), "", "")
+        synchronized(pending) { pending[sid] = Pending(snapshot, capturedTarget) }
         if (now) { job?.cancel(); job = scope.launch(Dispatchers.IO) { writePending() }; return }
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
@@ -61,11 +62,11 @@ class SessionSaver(
             if (ledgerFile.length() != ledgerLen) runCatching { synchronized(loggedKeys) { loggedKeys.addAll(ledger.keys()) } }
             for ((id, p) in batch) {
                 val cost = sessionCost(p.messages)
-                runCatching { store.save(id, p.messages, p.repo, cost) }
+                runCatching { store.save(id, p.messages, p.target.repo, cost, p.target.branch, p.target.projectId) }
                 val fresh = p.messages.filterIsInstance<ChatMessage.UsageRecord>().filter { r ->
                     synchronized(loggedKeys) { loggedKeys.add(Ledger.key(id, r.at, r.role, r.model)) }
                 }
-                runCatching { ledger.append(fresh.map { entryFor(id, p.repo, it) }) }
+                runCatching { ledger.append(fresh.map { entryFor(id, p.target.repo, it) }) }
             }
             ledgerLen = ledgerFile.length()
             if (refreshList) store.list() else null

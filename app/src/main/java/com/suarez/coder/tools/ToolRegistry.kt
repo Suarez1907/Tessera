@@ -578,6 +578,8 @@ class ToolRegistry(private val settings: Settings) {
 
     /** Exam runs: the repo to use when a tool call names none. */
     var repoOverride: String? = null
+    /** Chat/run-scoped base branch used when a write tool omits an explicit branch. */
+    var branchOverride: String? = null
     /** Active bot profile when invoked from BotRunnerPool / AgentBotWorker (enforces ResearcherBot read-only hard policy). */
     var activeBotProfile: com.suarez.coder.bots.BotProfile? = null
     var researchSkillLoader: com.suarez.coder.bots.ResearchSkillLoader? = null
@@ -772,6 +774,7 @@ class ToolRegistry(private val settings: Settings) {
                 val repoName = repo()
                 val path = req("path")
                 val targetBranch = s("branch")
+                    ?: branchOverride?.takeIf { it.isNotBlank() }
                     ?: settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { null }
                     ?: github.defaultBranch(repoName)
                 val commitMsg = s("message") ?: "patch: ${path.substringAfterLast('/')}"

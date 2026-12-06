@@ -16,6 +16,8 @@ data class SessionMeta(
     val costUsd: Double,
     val vpsJobId: String? = null,
     val lastVpsEventId: String? = null,
+    val branch: String = "",
+    val projectId: String = "",
 )
 
 /**
@@ -62,8 +64,43 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
 
     /** Saves messages and refreshes the index entry. Empty chats are not listed. */
     @Synchronized
-    fun save(id: String, messages: List<ChatMessage>, repo: String, costUsd: Double) {
-        if (messages.none { it is ChatMessage.User }) return
+    fun save(
+        id: String,
+        messages: List<ChatMessage>,
+        repo: String,
+        costUsd: Double,
+        branch: String? = null,
+        projectId: String? = null,
+    ) {
+        if (messages.none { it is ChatMessage.User }) {
+            if (branch == null && projectId == null) return
+            if (messages.isNotEmpty()) {
+                val f = log(id)
+                val tmp = File(dir, "$id.jsonl.tmp")
+                val text = messages.joinToString("") { MessageJson.encode(it).toString() + "\n" }
+                tmp.writeText(text)
+                if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+                written[id] = messages.toList()
+                lastWriteBytes = text.length.toLong()
+            }
+            val now = System.currentTimeMillis()
+            val list = readIndex()
+            val old = list.firstOrNull { it.id == id }
+            val meta = SessionMeta(
+                id = id,
+                title = old?.title ?: titleOf(messages),
+                repo = old?.repo?.ifBlank { repo } ?: repo,
+                createdAt = old?.createdAt ?: now,
+                updatedAt = now,
+                costUsd = old?.costUsd ?: costUsd,
+                vpsJobId = old?.vpsJobId,
+                lastVpsEventId = old?.lastVpsEventId,
+                branch = branch ?: old?.branch.orEmpty(),
+                projectId = projectId ?: old?.projectId.orEmpty(),
+            )
+            writeIndex(list.filter { it.id != id } + meta)
+            return
+        }
         val f = log(id)
         val before = written[id]
         val appendOnly = before != null && f.exists() && before.size <= messages.size && before.indices.all { before[it] === messages[it] }
@@ -93,8 +130,25 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
             costUsd = costUsd,
             vpsJobId = old?.vpsJobId,
             lastVpsEventId = old?.lastVpsEventId,
+            branch = branch ?: old?.branch.orEmpty(),
+            projectId = projectId ?: old?.projectId.orEmpty(),
         )
         writeIndex(list.filter { it.id != id } + meta)
+    }
+
+    /** Updates the selected repository target for one existing session. */
+    @Synchronized
+    fun updateTarget(id: String, repo: String, branch: String, projectId: String) {
+        if (id.isBlank()) return
+        val list = readIndex()
+        val old = list.firstOrNull { it.id == id } ?: return
+        val updated = old.copy(
+            repo = repo,
+            branch = branch,
+            projectId = projectId,
+            updatedAt = System.currentTimeMillis(),
+        )
+        writeIndex(list.filter { it.id != id } + updated)
     }
 
     @Synchronized
@@ -186,6 +240,8 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
                 costUsd = o.optDouble("cost", 0.0),
                 vpsJobId = jobId,
                 lastVpsEventId = lastEventId,
+                branch = o.optString("branch", ""),
+                projectId = o.optString("projectId", ""),
             )
         }
     }.getOrDefault(emptyList())
@@ -195,6 +251,7 @@ class SessionStore(private val dir: File, private val legacyChat: File? = null) 
         list.forEach { m ->
             val obj = JSONObject().put("id", m.id).put("title", m.title).put("repo", m.repo)
                 .put("created", m.createdAt).put("updated", m.updatedAt).put("cost", m.costUsd)
+                .put("branch", m.branch).put("projectId", m.projectId)
             if (!m.vpsJobId.isNullOrBlank()) obj.put("vpsJobId", m.vpsJobId)
             if (!m.lastVpsEventId.isNullOrBlank()) obj.put("lastVpsEventId", m.lastVpsEventId)
             arr.put(obj)

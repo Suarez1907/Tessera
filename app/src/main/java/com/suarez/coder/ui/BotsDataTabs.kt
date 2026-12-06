@@ -118,6 +118,18 @@ internal fun researchArticlePreview(summary: String, findingsMarkdown: String): 
     return t.ifBlank { "Özet henüz yok. Tam raporu açarak okuyabilirsiniz." }
 }
 
+/** Pulls up to two compact list findings for the card; the full markdown remains in the reader. */
+internal fun researchArticleFindingLines(findingsMarkdown: String): List<String> =
+    findingsMarkdown.lineSequence()
+        .map { it.trim() }
+        .filter { it.matches(Regex("^(?:[-*+]\\s+|\\d+[.)]\\s+).+")) }
+        .map { it.replace(Regex("^(?:[-*+]\\s+|\\d+[.)]\\s+)"), "") }
+        .map { cleanBotText(it) }
+        .filter { it.isNotBlank() && !it.contains(Regex("https?://", RegexOption.IGNORE_CASE)) }
+        .distinct()
+        .take(2)
+        .toList()
+
 @Composable
 fun ProactiveBriefingCard(
     briefing: ProactiveBriefingEngine.BriefingCard,
@@ -994,6 +1006,7 @@ fun TransparentResearchReportsSection(
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
+    val uriHandler = LocalUriHandler.current
     var syncStatus by remember { mutableStateOf("") }
     var indexCount by remember { mutableStateOf(0) }
     var readingReport by remember { mutableStateOf<ResearchReport?>(null) }
@@ -1058,70 +1071,44 @@ fun TransparentResearchReportsSection(
             }
         } else {
             validReports.forEach { report ->
-                // Temiz 3 satırlık özet kartı: ham markdown / URL listesi yok; tam makale okuyucuda açılır.
-                TesseraSurfaceCard(
-                    modifier = Modifier.clickable { readingReport = report },
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    cleanBotText(report.title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = ink,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(prettyReportDate(report.dateIso), style = MaterialTheme.typography.labelMedium, color = dim, maxLines = 1, softWrap = false)
-                                    ConfidenceBadge(report.confidence)
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        reportStore.delete(report.id)
-                                        withContext(Dispatchers.Main) { onRefresh() }
-                                    }
-                                },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Raporu sil", tint = dim, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Text(
-                            researchArticlePreview(report.summary, report.findingsMarkdown),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ink,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            lineHeight = 20.sp,
-                        )
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Surface(shape = RoundedCornerShape(50), color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.12f)) {
-                                Text(
-                                    "${report.sourceUrls.size} kaynak",
-                                    style = Mono.micro,
-                                    color = TesseraSpatialPalette.SuccessEmerald,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = { readingReport = report },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            ) {
-                                Text("Raporu Oku", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+                // Compact preview; source links are available here and the full article remains in the reader.
+                val sourceLinks = report.sourceUrls.take(2).mapIndexed { index, url ->
+                    val host = runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull()
+                    MessengerReportLink(
+                        label = host?.takeIf { it.isNotBlank() } ?: "Kaynak ${index + 1}",
+                        onClick = { runCatching { uriHandler.openUri(url) } },
+                    )
                 }
+                MessengerReportCard(
+                    title = cleanBotText(report.title),
+                    icon = Icons.Outlined.AutoAwesome,
+                    metadata = listOf(
+                        prettyReportDate(report.dateIso),
+                        "Güven: ${report.confidence}",
+                        "${report.sourceUrls.size} kaynak",
+                    ),
+                    summary = researchArticlePreview(report.summary, report.findingsMarkdown),
+                    findings = researchArticleFindingLines(report.findingsMarkdown),
+                    links = sourceLinks,
+                    actions = listOf(
+                        MessengerReportAction(
+                            label = "Sil",
+                            icon = Icons.Outlined.Delete,
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    reportStore.delete(report.id)
+                                    withContext(Dispatchers.Main) { onRefresh() }
+                                }
+                            },
+                        ),
+                        MessengerReportAction(
+                            label = "Raporu Oku",
+                            onClick = { readingReport = report },
+                            primary = true,
+                        ),
+                    ),
+                    onCardClick = { readingReport = report },
+                )
             }
         }
     }

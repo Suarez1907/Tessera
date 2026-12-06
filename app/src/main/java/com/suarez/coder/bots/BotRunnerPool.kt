@@ -53,6 +53,8 @@ class MissionChat(
     private val sessionStore: SessionStore,
     seed: List<ChatMessage>,
     private val onUpdate: ((String, List<ChatMessage>) -> Unit)? = null,
+    private val branch: String = "",
+    private val projectId: String = "",
 ) {
     val messages: MutableList<ChatMessage> = seed.toMutableList()
 
@@ -71,7 +73,7 @@ class MissionChat(
     }
 
     private fun persist() {
-        runCatching { sessionStore.save(linkedChatId, messages.toList(), repo, 0.0) }
+        runCatching { sessionStore.save(linkedChatId, messages.toList(), repo, 0.0, branch, projectId) }
         onUpdate?.invoke(linkedChatId, messages.toList())
     }
 }
@@ -112,6 +114,7 @@ class BotRunnerPool(
     private val trajectoryRecorder: com.suarez.coder.mesh.DeterministicTrajectoryRecorder? = null,
     private val settings: com.suarez.coder.data.Settings? = null,
     private val worker: suspend (BotMission, BotProfile, MissionChat) -> Unit,
+    private val projectIdForRepo: (String) -> String = { "" },
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val drainMutex = Mutex()
@@ -156,13 +159,17 @@ class BotRunnerPool(
             val safe = profile.sanitized()
             val resolvedBinding = resolveBotEndpoint(safe)
             val repo = mission.repo.ifBlank { safe.defaultRepo }
+            val projectId = projectIdForRepo(repo)
+            val branch = mission.branchName
             val brief = engine.buildWorkerBrief(safe, mission.userIdea, repo)
             val existing = runCatching { sessionStore.load(mission.linkedChatId) }.getOrDefault(emptyList())
             val seed = existing.ifEmpty {
                 listOf(ChatMessage.User(mission.userIdea), ChatMessage.Assistant(brief))
             }
             if (existing.isEmpty()) {
-                runCatching { sessionStore.save(mission.linkedChatId, seed, repo, 0.0) }
+                runCatching { sessionStore.save(mission.linkedChatId, seed, repo, 0.0, branch, projectId) }
+            } else {
+                runCatching { sessionStore.updateTarget(mission.linkedChatId, repo, branch, projectId) }
             }
             val chat = MissionChat(
                 linkedChatId = mission.linkedChatId,
@@ -170,6 +177,8 @@ class BotRunnerPool(
                 sessionStore = sessionStore,
                 seed = seed,
                 onUpdate = onChatUpdated,
+                branch = branch,
+                projectId = projectId,
             )
             resolvedBinding?.freeOnlyWarning?.let { warn ->
                 chat.append(ChatMessage.Notice(warn))
@@ -476,7 +485,14 @@ class BotRunnerPool(
         )
         runCatching {
             val seed = listOf(ChatMessage.User(match.cleanPrompt), ChatMessage.Assistant(brief))
-            sessionStore.save(mission.linkedChatId, seed, targetRepo, 0.0)
+            sessionStore.save(
+                mission.linkedChatId,
+                seed,
+                targetRepo,
+                0.0,
+                mission.branchName,
+                projectIdForRepo(targetRepo),
+            )
         }
         kick()
         onMissionChanged?.invoke()

@@ -59,6 +59,8 @@ import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.bots.AgentBotWorker
+import com.suarez.coder.bots.BotMission
+import com.suarez.coder.bots.BotProfile
 import com.suarez.coder.bots.BotProfileStore
 import com.suarez.coder.bots.BotQueueStore
 import com.suarez.coder.bots.BotRunnerPool
@@ -229,6 +231,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 profileStore = botProfileStore,
             ).run(mission, profile, chat)
         },
+        projectIdForRepo = { repo -> settings.profiles().firstOrNull { it.repo.equals(repo, ignoreCase = true) }?.id.orEmpty() },
     )
     private val ledger = Ledger(File(app.filesDir, "ledger.jsonl"))
     private val loggedKeys = HashSet<String>()
@@ -299,8 +302,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Id of the chat on screen. */
     var currentSessionId by mutableStateOf("")
         private set
+    private val sessionTargets = ChatSessionTargetRegistry()
+    var activeSessionTarget by mutableStateOf(
+        ChatSessionTarget(
+            repo = settings.contextRepo.ifBlank { settings.defaultRepo },
+            branch = settings.contextRef.ifBlank { settings.defaultBranch },
+            projectId = settings.activeProfileId,
+        ),
+    )
+        private set
+    private val vpsRunTargets = java.util.concurrent.ConcurrentHashMap<String, ChatSessionTarget>()
+    /** The header follows the immutable run target while that chat is executing. */
+    val headerRepo: String get() = runs[currentSessionId]?.target?.repo ?: vpsRunTargets[currentSessionId]?.repo ?: activeSessionTarget.repo
+    val headerBranch: String get() = runs[currentSessionId]?.target?.branch ?: vpsRunTargets[currentSessionId]?.branch ?: activeSessionTarget.branch
     var sessions by mutableStateOf<List<SessionMeta>>(emptyList())
         private set
+    private var activeBotHeaderTitle by mutableStateOf<String?>(null)
+    val headerTitle: String
+        get() = activeBotHeaderTitle
+            ?: sessions.firstOrNull { it.id == currentSessionId }?.title?.takeIf { it.isNotBlank() }
+            ?: "Sohbet"
     var profiles by mutableStateOf<List<ProjectProfile>>(emptyList())
         private set
 
@@ -383,7 +404,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     internal var persistentRunnerClientFactory: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
 
     /** A run and the chat it belongs to; it keeps going when the user switches chats (background task). */
-    private class Run(val sid: String, val agent: Agent, val work: MutableList<ChatMessage>) {
+    private class Run(
+        val sid: String,
+        val agent: Agent,
+        val work: MutableList<ChatMessage>,
+        val target: ChatSessionTarget,
+    ) {
         var job: Job? = null
         var base: Pair<String, String>? = null
     }
@@ -422,6 +448,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val recoveryMsg = compactionJournal.recoveryNotice(recovered)?.let { ChatMessage.Notice(it) }
             val loadedProfiles = settings.profiles()
             val targetSid = latest?.id ?: currentSessionId
+            val initialTarget = targetForSession(targetSid)
             val recoveredPlan = planStore.recover(targetSid)
             com.suarez.coder.qa.CrashLoopRecorder.install(app.filesDir)
             val crashRec = com.suarez.coder.qa.CrashLoopRecorder.pending(app.filesDir)
@@ -460,8 +487,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 sessions = allSessions
                 profiles = loadedProfiles
                 crashBanner = crashRec
+                currentSessionId = targetSid
+                sessionTargets[targetSid] = initialTarget
+                activeSessionTarget = initialTarget
+                configureAgentTarget(agent, initialTarget)
                 if (!running && messages.isEmpty()) {
-                    if (latest != null) currentSessionId = latest.id
                     messages.addAll(loadedMsgs)
                     messages.addAll(dangling)
                     if (recoveryMsg != null) messages += recoveryMsg
@@ -987,12 +1017,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun start(override: Route?) {
         val capturedSid = currentSessionId
         val capturedAgent = agent
-        launchRun { work, agentUi ->
+        launchRun { target, work, agentUi ->
             when {
                 override == null && settings.executionMode == ExecutionMode.VPS_PERSISTENT ->
-                    runVpsPersistentOrFallback(capturedSid, capturedAgent, work, agentUi, override)
+                    runVpsPersistentOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
                 override == null && settings.executionMode == ExecutionMode.HYBRID_PHONE_VPS && settings.npuGuidedVpsExecution ->
-                    runNpuGuidedHybridVpsOrFallback(capturedSid, capturedAgent, work, agentUi, override)
+                    runNpuGuidedHybridVpsOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
                 else -> withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, override) }
             }
         }
@@ -1021,16 +1051,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Uses the configured ref when it is a real branch name. A blank ref asks GitHub for
      * `default_branch` instead of assuming `main` (repos whose default is `develop` or `trunk`).
      */
-    private suspend fun resolveVpsBaseBranch(a: Agent, repo: String): String {
-        VpsBaseBranchResolver.configured(settings.contextRef, settings.defaultBranch)?.let { return it }
+    private suspend fun resolveVpsBaseBranch(a: Agent, repo: String, branch: String): String {
+        VpsBaseBranchResolver.configured(branch, "")?.let { return it }
         if (repo.isBlank() || settings.githubToken.isBlank()) return "main"
         val remote = runCatching { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
-        return VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, remote)
+        return VpsBaseBranchResolver.resolve(branch, "", remote)
     }
 
     private suspend fun runVpsPersistentOrFallback(
         sid: String,
         a: Agent,
+        target: ChatSessionTarget,
         work: MutableList<ChatMessage>,
         agentUi: AgentUi,
         override: Route?,
@@ -1068,10 +1099,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (targetUrl.isNotBlank() && targetUrl != settings.sandboxUrl.trim().trimEnd('/')) {
             settings.sandboxUrl = targetUrl
         }
-        val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
-            settings.contextRepo.ifBlank { settings.defaultRepo }
-        }
-        val baseBranch = resolveVpsBaseBranch(a, repo)
+        val repo = a.tools.normalizeRepo(target.repo).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+        val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
         val promptText = (work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)
             ?.text.orEmpty()
         a.wheelController.selectGear(
@@ -1133,7 +1162,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         work += ChatMessage.Notice("VPS Persistent görev başlatıldı (${created.jobId})")
         agentUi.update()
-        streamCreatedVpsJob(sid, a, work, agentUi, repo, client, created)
+        streamCreatedVpsJob(sid, a, target, work, agentUi, repo, client, created)
     }
 
     /**
@@ -1145,6 +1174,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun runNpuGuidedHybridVpsOrFallback(
         sid: String,
         a: Agent,
+        target: ChatSessionTarget,
         work: MutableList<ChatMessage>,
         agentUi: AgentUi,
         override: Route?,
@@ -1163,10 +1193,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val npuMark = work.size
         a.npuImpact.beginRun()
         try {
-            val repo = a.tools.normalizeRepo(repoNow()).ifBlank {
-                settings.contextRepo.ifBlank { settings.defaultRepo }
-            }
-            val baseBranch = resolveVpsBaseBranch(a, repo)
+            val repo = a.tools.normalizeRepo(target.repo).ifBlank { target.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } } }
+            val baseBranch = resolveVpsBaseBranch(a, repo, target.branch)
             val lastUser = work.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User
             val promptText = lastUser?.text.orEmpty()
             val hints = buildNpuSemanticHintsForVps(a, repo, promptText, lastUser?.images.orEmpty())
@@ -1204,7 +1232,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (hintCount > 0) " · $hintCount dosya NPU ipucu" else "",
             )
             agentUi.update()
-            streamCreatedVpsJob(sid, a, work, agentUi, repo, client, created)
+            streamCreatedVpsJob(sid, a, target, work, agentUi, repo, client, created)
         } finally {
             val seal = a.npuImpact.endRun(
                 NpuImpactTelemetry.kvCachePercent(
@@ -1265,6 +1293,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun streamCreatedVpsJob(
         sid: String,
         a: Agent,
+        target: ChatSessionTarget,
         work: MutableList<ChatMessage>,
         agentUi: AgentUi,
         repo: String,
@@ -1272,7 +1301,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         created: PersistentVpsRunnerClient.CreatedJob,
     ) {
         withContext(Dispatchers.IO) {
-            sessionStore.save(sid, work.toList(), repo, a.sessionCost(work))
+            sessionStore.save(sid, work.toList(), repo, a.sessionCost(work), target.branch, target.projectId)
             sessionStore.updateVpsJob(sid, created.jobId, null, repo)
             val updated = sessionStore.list()
             viewModelScope.launch(Dispatchers.Main.immediate) { sessions = updated }
@@ -1334,10 +1363,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (targetUrl.isBlank()) return null
         val existing = vpsJobStreams[sid]
         if (existing?.isActive == true) return existing
+        val targetSnapshot = targetForSession(sid).copy()
+        vpsRunTargets[sid] = targetSnapshot
 
         val launched = viewModelScope.launch(Dispatchers.IO) {
             val meta = sessionStore.getMeta(sid)
-            val repo = meta?.repo?.takeIf { it.isNotBlank() } ?: repoNow()
+            val target = targetSnapshot
+            val repo = target.repo.ifBlank { meta?.repo?.takeIf { it.isNotBlank() } ?: settings.contextRepo.ifBlank { settings.defaultRepo } }
             val reqTitle = meta?.title.orEmpty().ifBlank { repo }
             val loaded = sessionStore.load(sid)
             val work = Collections.synchronizedList(ArrayList<ChatMessage>(loaded))
@@ -1360,7 +1392,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             if (sid == currentSessionId) sync(snap)
                         }
                     }
-                    saveSession(sid, snap, now = false)
+                    saveSession(sid, snap, now = false, target = target)
                 }
                 override fun status(text: String?) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1404,8 +1436,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 applyVpsTerminalOutcome(sid, terminal, work)
                 if (terminal != null) {
                     val finalSnap = synchronized(work) { work.toList() }
-                    saveSession(sid, finalSnap, now = true)
-                    sessionStore.save(sid, finalSnap, repo, agent.sessionCost(finalSnap))
+                    saveSession(sid, finalSnap, now = true, target = target)
+                    sessionStore.save(sid, finalSnap, repo, agent.sessionCost(finalSnap), target.branch, target.projectId)
                     sessionStore.clearVpsJob(sid)
                     val updatedList = sessionStore.list()
                     viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1423,7 +1455,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 work += errNotice
                 val snap = synchronized(work) { work.toList() }
-                saveSession(sid, snap, now = true)
+                saveSession(sid, snap, now = true, target = target)
                 viewModelScope.launch(Dispatchers.Main.immediate) {
                     if (sid == currentSessionId) {
                         sync(snap)
@@ -1432,6 +1464,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 vpsJobStreams.remove(sid)
+                vpsRunTargets.remove(sid)
                 viewModelScope.launch(Dispatchers.Main.immediate) {
                     if (sid == currentSessionId) {
                         activeVpsJobId = null
@@ -1659,9 +1692,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun launchRunForTest(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? =
-        launchRun(block)
+        launchRun { _, work, agentUi -> block(work, agentUi) }
 
-    private fun launchRun(block: suspend (MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
+    private fun launchRun(block: suspend (ChatSessionTarget, MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
         if (runs.size >= MAX_RUNS) {
             messages += ChatMessage.Notice("Aynı anda en fazla $MAX_RUNS görev çalışabilir; arka plandakilerden biri bitince tekrar gönder.", isError = true)
             save()
@@ -1673,6 +1706,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         lastRating = 0
         val sid = currentSessionId
         val a = agent
+        val target = targetForSession(sid).copy()
+        configureAgentTarget(a, target)
         runCatching {
             val ab = com.suarez.coder.evolution.StrategyAbOptimizer(java.io.File(evoStore.dir, "ab.json"), settings.architectModel)
             if (settings.abEnabled) {
@@ -1680,11 +1715,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 a.implementerTactic = ab.pin(sid).hint
             } else a.implementerTactic = null
         }
-        val run = Run(sid, a, messages.toMutableList())
+        val run = Run(sid, a, messages.toMutableList(), target)
         runs[sid] = run
-        val baseRepo = a.tools.normalizeRepo(repoNow())
+        val baseRepo = a.tools.normalizeRepo(target.repo)
         if (baseRepo.isNotBlank() && settings.githubToken.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
-            val branch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { null }
+            val branch = target.branch.ifBlank { null }
             runCatching { a.tools.github.headSha(baseRepo, branch) }.getOrNull()?.let { run.base = it to (branch ?: "") }
         }
         val runT0 = System.currentTimeMillis()
@@ -1700,7 +1735,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var notifyOutcome: TaskNotificationOutcome? = null
             var notifyDetail = ""
             val agentUi = object : AgentUi {
-                override fun update() { if (sid == currentSessionId) { sync(work); save() } else saveSession(sid, work) }
+                override fun update() { if (sid == currentSessionId) { sync(work); save(target = target) } else saveSession(sid, work, target = target) }
                 override fun status(text: String?) { if (sid == currentSessionId) ui.status(text) }
                 override fun streamText(text: String?) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1724,7 +1759,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ui.confirm(if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
             }
             try {
-                block(work, agentUi)
+                block(target, work, agentUi)
                 val watchdogNotice = work.drop(runStart)
                     .filterIsInstance<ChatMessage.Notice>()
                     .lastOrNull { it.text.contains("Watchdog Seviye 3", ignoreCase = true) }
@@ -1799,17 +1834,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (sid == currentSessionId) {
                     runCatching { sync(work) }
-                    runCatching { save(now = true) }
+                    runCatching { save(now = true, target = target) }
                     runCatching { com.suarez.coder.notifications.CoderMissionService.stop(getApplication()) }
                 } else {
-                    runCatching { saveSession(sid, work, now = true) }
+                    runCatching { saveSession(sid, work, now = true, target = target) }
                     runCatching { notifyBackgroundDone(work) }
                 }
                 notifyOutcome?.let { outKind ->
                     runCatching { CoderMissionNotification.notifyTaskOutcome(getApplication(), outKind, reqTitle, notifyDetail) }
                 }
                 runCatching { refreshBackground() }
-                runCatching { recordTrace(work, runStart, sid, a, run.base) }
+                runCatching { recordTrace(work, runStart, sid, a, run.base, target) }
+                if (sid == currentSessionId && activeSessionTarget != target) configureAgentTarget(a, activeSessionTarget)
             }
         }
         run.job = launched
@@ -1888,7 +1924,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (fork.force) return
         val kept = messages.take(fork.messageCount).toList()
         val id = sessionStore.newId()
-        sessionStore.save(id, kept, cp.repo, cp.cumulativeCostUsd)
+        val sourceTarget = targetForSession(currentSessionId)
+        val forkTarget = sourceTarget.copy(
+            repo = cp.repo.ifBlank { sourceTarget.repo },
+            branch = fork.branch.ifBlank { sourceTarget.branch },
+        )
+        sessionStore.save(id, kept, forkTarget.repo, cp.cumulativeCostUsd, forkTarget.branch, forkTarget.projectId)
+        sessionTargets[id] = forkTarget
         viewModelScope.launch {
             val sha = cp.commitSha
             if (!sha.isNullOrBlank() && cp.repo.isNotBlank()) {
@@ -1908,19 +1950,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun forkSessionAt(messageIndex: Int): String? {
         val slice = forkSlice(messages.toList(), messageIndex) ?: return null
         val sourceId = currentSessionId
-        val repo = runCatching {
-            sessions.firstOrNull { it.id == sourceId }?.repo?.takeIf { it.isNotBlank() } ?: repoNow()
-        }.getOrDefault("")
+        val sourceTarget = targetForSession(sourceId).copy()
+        val repo = sourceTarget.repo.ifBlank { repoNow() }
         val cost = runCatching { agent.sessionCost(slice) }.getOrDefault(0.0)
         val newId = sessionStore.newId()
-        val saved = runCatching { withContext(Dispatchers.IO) { sessionStore.save(newId, slice, repo, cost) } }
+        val forkTarget = sourceTarget.copy(repo = repo)
+        val saved = runCatching {
+            withContext(Dispatchers.IO) {
+                sessionStore.save(newId, slice, repo, cost, forkTarget.branch, forkTarget.projectId)
+            }
+        }
         if (saved.isFailure) return null
         withContext(Dispatchers.Main) {
             save(now = true)
             releaseForegroundAgent()
             running = false
             status = null
+            sessionTargets[newId] = forkTarget
             currentSessionId = newId
+            activeSessionTarget = forkTarget
+            configureAgentTarget(agent, forkTarget)
             messages.clear()
             messages.addAll(slice)
             sessions = sessionStore.list()
@@ -2856,10 +2905,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Self-evolution ----
 
     /** Saves a trace of the finished run (never for evolution runs) and queues the background evolution worker. */
-    private fun recordTrace(work: List<ChatMessage>, runStart: Int, sid: String, a: Agent, base: Pair<String, String>?) {
+    private fun recordTrace(
+        work: List<ChatMessage>,
+        runStart: Int,
+        sid: String,
+        a: Agent,
+        base: Pair<String, String>?,
+        target: ChatSessionTarget,
+    ) {
         val run = work.drop(runStart)
         val request = (work.take(runStart).lastOrNull { it is ChatMessage.User } as? ChatMessage.User)?.text.orEmpty()
-        val trace = SessionTraceRecorder.record(run, request, sid, a.tools.normalizeRepo(repoNow()),
+        val trace = SessionTraceRecorder.record(run, request, sid, a.tools.normalizeRepo(target.repo),
             a.isEvolutionSession, a::costOf, oscillationEscalations = a.tools.oscillation.escalations)?.copy(arm = a.lastArm, route = a.lastRoute, ctx = a.lastCtx?.toList(), prop = a.lastProp,
             baseSha = base?.first, branch = base?.second?.ifBlank { null }) ?: return
         if (sid == currentSessionId) canRate = true
@@ -3628,7 +3684,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val currentPlan = activePlan ?: p
         if (running || currentPlan.state.finished || currentPlan.state == PlanState.RUNNING) return
         pauseRequested = false
-        launchRun { work, agentUi -> agent.executePlan(work, agentUi, currentPlan) }
+        launchRun { _, work, agentUi -> agent.executePlan(work, agentUi, currentPlan) }
     }
 
     /** "Duraklat": finishes the current subtask, then stops cleanly. */
@@ -3688,6 +3744,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         activeVpsJobId = null; activeVpsJobPaused = false
         runStartedAtMs = 0L; lastMeaningfulProgressMs = 0L; liveStepCount = 0; liveToolName = null
         currentSessionId = sessionStore.newId()
+        val target = currentDefaultTarget().copy()
+        sessionTargets[currentSessionId] = target
+        activeSessionTarget = target
+        configureAgentTarget(agent, target)
         messages.clear()
         refreshBackground()
         preview = null
@@ -3755,7 +3815,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     missionId = mission.missionId,
                 )
                 withContext(Dispatchers.Main) {
-                    createBotChatSession(mission.linkedChatId, mission.userIdea, mission.userIdea, repo)
+                    createBotChatSession(mission.linkedChatId, mission.userIdea, mission.userIdea, repo, mission.branchName)
                     botsVersion++
                     openPrRadarMessage = result.reason
                 }
@@ -3767,25 +3827,87 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Seeds (or reuses) the linked chat session of a bot mission; safe to call repeatedly. */
-    fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String) {
+    fun createBotChatSession(
+        linkedChatId: String,
+        userIdea: String,
+        brief: String,
+        repo: String,
+        branch: String = "",
+        projectId: String = "",
+    ) {
+        val targetRepo = repo.ifBlank { currentDefaultTarget().repo }
+        val project = settings.profiles().firstOrNull { it.repo.equals(targetRepo, ignoreCase = true) }
+        val target = ChatSessionTarget(
+            repo = targetRepo,
+            branch = branch.ifBlank { project?.branch.orEmpty() },
+            projectId = projectId.ifBlank { project?.id.orEmpty() },
+        )
         val existing = runCatching { sessionStore.load(linkedChatId) }.getOrDefault(emptyList())
         if (existing.isEmpty()) {
             sessionStore.save(
                 linkedChatId,
                 listOf(ChatMessage.User(userIdea), ChatMessage.Assistant(brief)),
-                repo,
+                target.repo,
                 0.0,
+                target.branch,
+                target.projectId,
             )
+        } else if (sessionStore.getMeta(linkedChatId) == null) {
+            sessionStore.save(linkedChatId, existing, target.repo, 0.0, target.branch, target.projectId)
+        } else {
+            sessionStore.updateTarget(linkedChatId, target.repo, target.branch, target.projectId)
+        }
+        sessionTargets[linkedChatId] = target
+        if (linkedChatId == currentSessionId) {
+            activeSessionTarget = target
+            if (runs[linkedChatId] == null) configureAgentTarget(agent, target)
         }
         sessions = sessionStore.list()
     }
+    /** Opens a bot profile's latest mission thread, or creates a dedicated welcome thread if it has none. */
+    fun openBotChat(profile: BotProfile, mission: BotMission? = null) {
+        val repo = (mission?.repo?.takeIf { it.isNotBlank() } ?: profile.defaultRepo).ifBlank { currentDefaultTarget().repo }
+        val project = settings.profiles().firstOrNull { it.repo.equals(repo, ignoreCase = true) }
+        val target = ChatSessionTarget(
+            repo = repo,
+            branch = mission?.branchName?.takeIf { it.isNotBlank() } ?: project?.branch.orEmpty(),
+            projectId = project?.id.orEmpty(),
+        )
+        val chatId = mission?.linkedChatId?.takeIf { it.isNotBlank() } ?: "bot-profile-${profile.id}"
+        val existing = runCatching { sessionStore.load(chatId) }.getOrDefault(emptyList())
+        if (existing.isEmpty()) {
+            val seed = if (mission != null) {
+                listOf(
+                    ChatMessage.User(mission.userIdea),
+                    ChatMessage.Assistant("${profile.name} görevi · ${target.repo.ifBlank { "repo seçilmedi" }}${target.branch.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}\n\nGörev sohbeti burada sürdürülür."),
+                )
+            } else {
+                listOf(ChatMessage.Assistant("${profile.name} için bot sohbeti. Görev geçmişi ve mesajlar burada görüntülenir."))
+            }
+            sessionStore.save(chatId, seed, target.repo, 0.0, target.branch, target.projectId)
+        } else if (sessionStore.getMeta(chatId) == null) {
+            sessionStore.save(chatId, existing, target.repo, 0.0, target.branch, target.projectId)
+        } else {
+            sessionStore.updateTarget(chatId, target.repo, target.branch, target.projectId)
+        }
+        sessionTargets[chatId] = target
+        if (chatId == currentSessionId) activeSessionTarget = target
+        sessions = sessionStore.list()
+        openSession(chatId, botTitle = profile.name)
+    }
 
-    fun openSession(id: String) {
-        if (id == currentSessionId) return
+    fun openSession(id: String, botTitle: String? = null) {
+        if (id == currentSessionId) {
+            activeBotHeaderTitle = botTitle?.takeIf { it.isNotBlank() }
+            return
+        }
+        val target = targetForSession(id)
         viewModelScope.launch(Dispatchers.IO) { val t = spanStore.load(id); withContext(Dispatchers.Main) { if (currentSessionId == id) timeline = t } }
         save(now = true)
         releaseForegroundAgent()
         currentSessionId = id
+        activeBotHeaderTitle = botTitle?.takeIf { it.isNotBlank() }
+        activeSessionTarget = target
         messages.clear()
         streamingText = null
         activeVpsJobPaused = false
@@ -3801,6 +3923,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) { if (currentSessionId == id) activePlan = p }
             }
         } else {
+            configureAgentTarget(agent, target)
             running = false; status = null
             activePlan = null
             activeVpsJobId = null
@@ -3839,11 +3962,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             planStore.delete(id)
             withContext(Dispatchers.Main) {
                 sessions = sessionStore.list()
+                sessionTargets.remove(id)
                 runs[id]?.job?.cancel()
                 if (id == currentSessionId) {
                     currentSessionId = sessionStore.newId()
+                    val target = currentDefaultTarget().copy()
+                    sessionTargets[currentSessionId] = target
+                    activeSessionTarget = target
                     messages.clear()
                     releaseForegroundAgent()
+                    configureAgentTarget(agent, target)
                     running = false
                     activePlan = null
                     activeVpsJobId = null
@@ -3861,6 +3989,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         settings.activateProfile(id)
         // Yeni profil/repo: eski projeden kalan dal/commit referansı taşınamaz.
         settings.contextRef = ""
+        val target = currentDefaultTarget().copy()
+        setSessionTarget(currentSessionId, target)
+        if (runs[currentSessionId] == null) configureAgentTarget(agent, target)
         afterProfileChange()
     }
 
@@ -4174,7 +4305,66 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun repoNow() = settings.contextRepo.ifBlank { settings.defaultRepo }
+    private fun currentDefaultTarget(): ChatSessionTarget {
+        val profile = runCatching { settings.activeProfile() }.getOrNull()
+        return ChatSessionTarget(
+            repo = settings.contextRepo.ifBlank { settings.defaultRepo }.ifBlank { profile?.repo.orEmpty() },
+            branch = settings.contextRef.ifBlank { settings.defaultBranch }.ifBlank { profile?.branch.orEmpty() },
+            projectId = profile?.id?.ifBlank { null } ?: settings.activeProfileId,
+        )
+    }
+
+    /** Loads an older session's repo from its index and fills missing branch/profile fields compatibly. */
+    private fun targetForSession(sessionId: String): ChatSessionTarget {
+        sessionTargets.snapshot(sessionId)?.let { return it }
+        val meta = sessionStore.getMeta(sessionId)
+        val defaults = currentDefaultTarget()
+        val allProfiles = runCatching { settings.profiles() }.getOrDefault(emptyList())
+        val repo = meta?.repo?.takeIf { it.isNotBlank() } ?: defaults.repo
+        val profile = meta?.projectId?.takeIf { id -> id.isNotBlank() }
+            ?.let { id -> allProfiles.firstOrNull { it.id == id } }
+            ?: allProfiles.firstOrNull { it.repo.equals(repo, ignoreCase = true) }
+        val sameDefaultRepo = repo.equals(defaults.repo, ignoreCase = true)
+        val target = ChatSessionTarget(
+            repo = repo,
+            branch = meta?.branch?.takeIf { it.isNotBlank() }
+                ?: profile?.branch?.takeIf { it.isNotBlank() }
+                ?: defaults.branch.takeIf { sameDefaultRepo }.orEmpty(),
+            projectId = meta?.projectId?.takeIf { it.isNotBlank() }
+                ?: profile?.id
+                ?: defaults.projectId.takeIf { sameDefaultRepo }.orEmpty(),
+        )
+        sessionTargets[sessionId] = target
+        if (meta != null && (meta.repo != target.repo || meta.branch != target.branch || meta.projectId != target.projectId)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                sessionStore.updateTarget(sessionId, target.repo, target.branch, target.projectId)
+                val updated = sessionStore.list()
+                withContext(Dispatchers.Main.immediate) { sessions = updated }
+            }
+        }
+        return target
+    }
+
+    private fun setSessionTarget(sessionId: String, target: ChatSessionTarget, persist: Boolean = true) {
+        sessionTargets[sessionId] = target
+        if (sessionId == currentSessionId) activeSessionTarget = target
+        if (persist) viewModelScope.launch(Dispatchers.IO) {
+            sessionStore.updateTarget(sessionId, target.repo, target.branch, target.projectId)
+            val updated = sessionStore.list()
+            withContext(Dispatchers.Main.immediate) { sessions = updated }
+        }
+    }
+
+    private fun configureAgentTarget(a: Agent, target: ChatSessionTarget) {
+        a.tools.repoOverride = target.repo.takeIf { it.isNotBlank() }
+        a.tools.branchOverride = target.branch.takeIf { it.isNotBlank() }
+        a.context.repoOverride = target.repo.takeIf { it.isNotBlank() }
+        a.context.refOverride = target.branch.takeIf { it.isNotBlank() }
+        a.context.invalidate()
+        a.invalidateSnapshot()
+    }
+
+    private fun repoNow() = activeSessionTarget.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } }
 
     /** Loads the logged keys; on first use imports the costs of the existing chats once. */
     private fun initLedger() {
@@ -4489,12 +4679,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Saving (SessionSaver) ----
 
-    private val saver = SessionSaver(viewModelScope, sessionStore, ledger, File(app.filesDir, "ledger.jsonl"), loggedKeys,
+    private val saver = SessionSaver(
+        viewModelScope, sessionStore, ledger, File(app.filesDir, "ledger.jsonl"), loggedKeys,
         { id, repo, r -> entryFor(id, repo, r) }, { agent.sessionCost(it) }, { repoNow() },
-        { list -> withContext(Dispatchers.Main) { sessions = list } })
+        { list -> withContext(Dispatchers.Main) { sessions = list } },
+        targetFor = ::targetForSession,
+    )
 
-    private fun save(now: Boolean = false) = saver.save(currentSessionId, messages, now)
-    private fun saveSession(sid: String, work: List<ChatMessage>, now: Boolean = false) = saver.save(sid, work, now)
+    private fun save(now: Boolean = false, target: ChatSessionTarget? = null) = saver.save(currentSessionId, messages, now, target)
+    private fun saveSession(sid: String, work: List<ChatMessage>, now: Boolean = false, target: ChatSessionTarget? = null) =
+        saver.save(sid, work, now, target)
 
     // ---- Task queue (QueueController) ----
 
