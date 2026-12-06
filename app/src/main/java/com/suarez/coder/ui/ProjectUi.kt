@@ -32,6 +32,8 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -144,6 +146,7 @@ fun HistoryDrawer(
     onNewChat: () -> Unit,
     onDashboard: () -> Unit,
     onOpenBot: ((BotProfile, BotMission?) -> Unit)? = null,
+    onOpenKonsey: (() -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) }
@@ -211,12 +214,31 @@ fun HistoryDrawer(
             )
             Spacer(Modifier.height(10.dp))
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val qTrim = query.trim()
+                val showKonseyPinned = tab == 0 && (
+                    qTrim.isBlank() ||
+                        "konsey".contains(qTrim, ignoreCase = true) ||
+                        vm.konseyState.topic.contains(qTrim, ignoreCase = true) ||
+                        vm.konseyConfig.chairman.model.contains(qTrim, ignoreCase = true)
+                    )
+                if (showKonseyPinned) {
+                    item(key = "pinned-konsey") {
+                        PinnedKonseyDrawerRow(
+                            active = vm.konseyOpen,
+                            isDark = isDark,
+                            preview = vm.konseyListPreview(),
+                            isDebateActive = vm.konseyState.isDebateActive,
+                            unreadCount = vm.konseyState.unreadCount,
+                            onClick = { onOpenKonsey?.invoke() ?: vm.openKonsey() },
+                        )
+                    }
+                }
                 if (tab == 0 && list.isEmpty()) item {
                     Text(if (query.isBlank()) "Henüz kayıtlı sohbet yok." else "Sonuç yok.", style = MaterialTheme.typography.bodySmall,
                         color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
                 if (tab == 0) items(list, key = { it.id }) { s ->
-                    val active = s.id == vm.currentSessionId
+                    val active = !vm.konseyOpen && s.id == vm.currentSessionId
                     val repoLabel = s.repo.substringAfterLast('/').ifBlank { s.repo }.ifBlank { null }
                     DrawerSessionCard(active = active, isDark = isDark, onClick = { onOpen(s.id) }) {
                         Row(
@@ -315,6 +337,114 @@ fun HistoryDrawer(
             confirmButton = { TextButton(onClick = { vm.deleteSession(s.id); confirmDelete = null }) { Text("Sil", color = coder.warn) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Vazgeç") } },
         )
+    }
+}
+
+@Composable
+private fun PinnedKonseyDrawerRow(
+    active: Boolean,
+    isDark: Boolean,
+    preview: String,
+    isDebateActive: Boolean,
+    unreadCount: Int,
+    onClick: () -> Unit,
+) {
+    val goldAccent = Color(0xFFD97706)
+    val emerald = TesseraSpatialPalette.SuccessEmerald
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = when {
+            active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+            isDark -> SapphirePalette.Panel.copy(alpha = 0.72f)
+            else -> Color(0xFFFDF8EE)
+        },
+        border = BorderStroke(
+            width = 0.7.dp,
+            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else goldAccent.copy(alpha = 0.28f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .testTag("pinned_konsey_row"),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            KonseyCrownAvatar(size = 46.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        "Konsey",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(goldAccent.copy(alpha = 0.14f)),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.PushPin,
+                                contentDescription = null,
+                                tint = goldAccent,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Text(
+                                "Sabit",
+                                style = Mono.micro,
+                                color = goldAccent,
+                            )
+                        }
+                    }
+                    if (isDebateActive) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(emerald),
+                        )
+                    }
+                }
+                Text(
+                    preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isDebateActive) TesseraSpatialPalette.PrimaryBlue else coder.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (unreadCount > 0) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(TesseraSpatialPalette.PrimaryBlue)
+                        .testTag("konsey_unread_badge"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        style = Mono.tiny,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

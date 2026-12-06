@@ -55,6 +55,7 @@ import com.suarez.coder.ui.CockpitScreen
 import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.CostDashboard
 import com.suarez.coder.ui.HistoryDrawer
+import com.suarez.coder.ui.KonseyScreen
 import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.OnDeviceNpuScreen
 import com.suarez.coder.ui.SettingsScreen
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
                     val isDrawerOpen = drawer.currentValue == DrawerValue.Open || drawer.targetValue == DrawerValue.Open
                     val showDock = !isImeVisible && !isDrawerOpen
 
+                    BackHandler(enabled = selectedTab == 0 && vm.konseyOpen) { vm.closeKonsey() }
                     BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
 
                     // ModalNavigationDrawer wraps the entire Scaffold + floating dock so the dock never leaks underneath.
@@ -104,11 +106,13 @@ class MainActivity : ComponentActivity() {
                             HistoryDrawer(
                                 vm = vm,
                                 onOpen = { id ->
+                                    vm.closeKonsey()
                                     vm.openSession(id)
                                     selectedTab = 0
                                     scope.launch { drawer.close() }
                                 },
                                 onNewChat = {
+                                    vm.closeKonsey()
                                     vm.newChat()
                                     selectedTab = 0
                                     scope.launch { drawer.close() }
@@ -118,7 +122,13 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { drawer.close() }
                                 },
                                 onOpenBot = { profile, mission ->
+                                    vm.closeKonsey()
                                     vm.openBotChat(profile, mission)
+                                    selectedTab = 0
+                                    scope.launch { drawer.close() }
+                                },
+                                onOpenKonsey = {
+                                    vm.openKonsey()
                                     selectedTab = 0
                                     scope.launch { drawer.close() }
                                 },
@@ -144,16 +154,29 @@ class MainActivity : ComponentActivity() {
                                     ) { tab ->
                                         // 0=Sohbet, 1=Botlar, 2=Kokpit, 3=NPU, 4=Ayarlar
                                         when (tab) {
-                                            0 -> ChatScreen(
-                                                vm = vm,
-                                                onOpenDrawer = { scope.launch { drawer.open() } },
-                                                dockVisible = showDock,
-                                                onOpenSettings = { selectedTab = 4 },
-                                                onOpenBotSettings = { selectedTab = 1 },
-                                            )
+                                            0 -> if (vm.konseyOpen) {
+                                                KonseyScreen(
+                                                    vm = vm,
+                                                    onBack = { scope.launch { drawer.open() } },
+                                                    onOpenKodcuMission = { mission ->
+                                                        vm.closeKonsey()
+                                                        vm.openSession(mission.linkedChatId, botTitle = "@kodcu")
+                                                    },
+                                                    dockVisible = showDock,
+                                                )
+                                            } else {
+                                                ChatScreen(
+                                                    vm = vm,
+                                                    onOpenDrawer = { scope.launch { drawer.open() } },
+                                                    dockVisible = showDock,
+                                                    onOpenSettings = { selectedTab = 4 },
+                                                    onOpenBotSettings = { selectedTab = 1 },
+                                                )
+                                            }
                                             1 -> BotsScreen(
                                                 vm = vm,
                                                 onOpenChatSession = { chatId ->
+                                                    vm.closeKonsey()
                                                     vm.openSession(chatId)
                                                     selectedTab = 0
                                                 },
