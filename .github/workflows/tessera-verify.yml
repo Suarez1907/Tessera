@@ -16,7 +16,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: tessera-verify-${{ github.event.pull_request.head.ref || inputs.branch || github.ref }}
+  group: tessera-verify-${{ github.event_name }}-${{ github.event.pull_request.head.ref || inputs.branch || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -121,10 +121,16 @@ jobs:
             echo 'Gradle: PASS (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
           else
             echo 'Gradle: FAIL (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
-            grep -E '(^e: |error:|AssertionError|\bFAILED\b|FAILURE: Build failed|Unresolved reference|Execution failed)' "$RUNNER_TEMP/gradle-verify.log" | head -n 35 >> "$RUNNER_TEMP/tessera-verify-summary.txt"
-            if ! grep -qE '(^e: |error:|AssertionError|\bFAILED\b|FAILURE: Build failed|Unresolved reference|Execution failed)' "$RUNNER_TEMP/gradle-verify.log"; then
-              tail -n 35 "$RUNNER_TEMP/gradle-verify.log" >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            failure_pattern='(^e: |error:|AssertionError|\bFAILED\b|FAILURE: Build failed|Unresolved reference|Execution failed|^\* What went wrong:|^\* Exception is:|^> |^Caused by:|Could not|SDK location|No such file|BUILD FAILED)'
+            grep -Ei "$failure_pattern" "$RUNNER_TEMP/gradle-verify.log" | grep -Eiv '^> Task ' | head -n 35 > "$RUNNER_TEMP/gradle-errors.txt" || true
+            if [[ ! -s "$RUNNER_TEMP/gradle-errors.txt" ]]; then
+              tail -n 35 "$RUNNER_TEMP/gradle-verify.log" > "$RUNNER_TEMP/gradle-errors.txt"
             fi
+            sed -E \
+              -e 's/(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/[REDACTED]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+              "$RUNNER_TEMP/gradle-errors.txt" | head -n 35 >> "$RUNNER_TEMP/tessera-verify-summary.txt"
           fi
           exit "$status"
 
