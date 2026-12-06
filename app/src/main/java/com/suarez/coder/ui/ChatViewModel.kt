@@ -1365,6 +1365,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             lastVpsJobStreams[sid] = currentJob
         }
         try {
+            val usageMark = synchronized(work) { work.size }
             val terminal = streamVpsJobEvents(
                 sid = sid,
                 jobId = created.jobId,
@@ -1375,7 +1376,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 repo = repo,
                 onObservedTool = { name -> a.npuImpact.noteToolCall(name) },
             )
-            applyVpsTerminalOutcome(sid, terminal, work)
+            val usageAlreadyRecorded = synchronized(work) {
+                work.drop(usageMark).any { it is ChatMessage.UsageRecord && it.role == "vps" }
+            }
+            applyVpsTerminalOutcome(sid, terminal, work, usageAlreadyRecorded)
+            agentUi.update()
             if (terminal != null) {
                 withContext(Dispatchers.IO) {
                     sessionStore.clearVpsJob(sid)
@@ -1470,6 +1475,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val client = buildPersistentRunnerClient(targetUrl)
             var terminal: PersistentVpsRunnerClient.JobEvent? = null
             try {
+                val usageMark = synchronized(work) { work.size }
                 terminal = streamVpsJobEvents(
                     sid = sid,
                     jobId = cleanJobId,
@@ -1480,7 +1486,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     repo = repo,
                     onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                 )
-                applyVpsTerminalOutcome(sid, terminal, work)
+                val usageAlreadyRecorded = synchronized(work) {
+                    work.drop(usageMark).any { it is ChatMessage.UsageRecord && it.role == "vps" }
+                }
+                applyVpsTerminalOutcome(sid, terminal, work, usageAlreadyRecorded)
                 if (terminal != null) {
                     val finalSnap = synchronized(work) { work.toList() }
                     saveSession(sid, finalSnap, now = true, target = target)
@@ -1540,6 +1549,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     ): PersistentVpsRunnerClient.JobEvent? {
         val streamBuf = StringBuilder()
         var currentStatus = ""
+        var usageRecorded = false
         return client.streamEvents(
             jobId = jobId,
             initialLastEventId = initialLastEventId,
@@ -1599,6 +1609,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             agentUi.update()
                         }
                     }
+                    "telemetry", "usage" -> {
+                        val snap = evt.telemetry ?: return@streamEvents
+                        if (snap.hasUsage && !usageRecorded) {
+                            usageRecorded = true
+                            work += ChatMessage.UsageRecord(
+                                model = snap.model.ifBlank { settings.modelFor(settings.provider) },
+                                role = "vps",
+                                usage = com.suarez.coder.llm.Usage(
+                                    input = snap.inputTokens,
+                                    output = snap.outputTokens,
+                                    cached = snap.cachedTokens,
+                                ),
+                                actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
+                                label = "VPS Persistent",
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                agentUi.update()
+                            }
+                        }
+                    }
                     else -> {
                         if (!evt.isTerminal && text.isNotBlank()) {
                             work += ChatMessage.Notice(text)
@@ -1621,16 +1651,36 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sid: String,
         terminal: PersistentVpsRunnerClient.JobEvent?,
         work: MutableList<ChatMessage>,
+        usageAlreadyRecorded: Boolean = false,
     ) {
         if (terminal == null) return
+        val snap = terminal.telemetry
+        if (!usageAlreadyRecorded && snap != null && snap.hasUsage) {
+            work += ChatMessage.UsageRecord(
+                model = snap.model.ifBlank { settings.modelFor(settings.provider) },
+                role = "vps",
+                usage = com.suarez.coder.llm.Usage(
+                    input = snap.inputTokens,
+                    output = snap.outputTokens,
+                    cached = snap.cachedTokens,
+                ),
+                actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
+                label = "VPS Persistent",
+            )
+        }
         val msgText = terminal.message
+        val footer = snap?.let { PersistentVpsRunnerClient.formatTelemetryFooter(it) }?.takeIf { it.isNotBlank() }
         when {
             terminal.isStalled -> {
-                work += ChatMessage.Notice("Watchdog Seviye 3 (VPS durduruldu): $msgText", isError = true)
+                val base = "Watchdog Seviye 3 (VPS durduruldu): $msgText"
+                val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
+                work += ChatMessage.Notice(text, isError = true)
             }
             terminal.isFailed -> {
                 val prefix = if (msgText.contains("HARD_STOP", ignoreCase = true)) "" else "HARD_STOP: "
-                work += ChatMessage.Notice("$prefix$msgText", isError = true)
+                val base = "$prefix$msgText"
+                val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
+                work += ChatMessage.Notice(text, isError = true)
             }
             terminal.isCancelled -> {
                 work += ChatMessage.Notice(msgText.ifBlank { "VPS görevi iptal edildi." })

@@ -333,9 +333,14 @@ class AgentBotWorker(
                     "VPS Persistent görev başladı (${created.jobId}) · dal ${created.branch ?: plan.branch}",
                 ),
             )
+            var latestTelemetry: PersistentVpsRunnerClient.TelemetrySnapshot? = null
             val terminal = client.streamEvents(
                 jobId = created.jobId,
                 onEvent = { evt ->
+                    if (evt.isTelemetry) {
+                        latestTelemetry = evt.telemetry ?: latestTelemetry
+                        return@streamEvents
+                    }
                     if (evt.isTerminal && evt.json?.has("ciStatus") == true) return@streamEvents
                     // LLM keepalive heartbeats keep the SSE socket up. They are not chat messages.
                     if (evt.json?.optBoolean("keepalive") == true) return@streamEvents
@@ -359,16 +364,19 @@ class AgentBotWorker(
                 },
             )
             val json = terminal?.json
-            val input = json?.optLong("inputTokens", 0L) ?: 0L
-            val output = json?.optLong("outputTokens", 0L) ?: 0L
-            val usd = json?.optDouble("estimatedUsd", 0.0) ?: 0.0
-            if (input > 0L || output > 0L || usd > 0.0) {
+            val snap = terminal?.telemetry ?: latestTelemetry
+            val input = snap?.inputTokens ?: (json?.optLong("inputTokens", 0L) ?: 0L)
+            val output = snap?.outputTokens ?: (json?.optLong("outputTokens", 0L) ?: 0L)
+            val cached = snap?.cachedTokens ?: (json?.optLong("cachedTokens", 0L) ?: 0L)
+            val usd = snap?.estimatedUsd ?: (json?.optDouble("estimatedUsd", 0.0) ?: 0.0)
+            if (input > 0L || output > 0L || cached > 0L || usd > 0.0) {
                 chat.append(
                     ChatMessage.UsageRecord(
-                        model = workerResolved.ref.model,
+                        model = snap?.model?.ifBlank { workerResolved.ref.model } ?: workerResolved.ref.model,
                         role = "vps",
-                        usage = Usage(input = input, output = output),
-                        extraCostUsd = usd.coerceAtLeast(0.0),
+                        usage = Usage(input = input, output = output, cached = cached),
+                        extraCostUsd = if (snap?.hasEstimatedUsd == true) 0.0 else usd.coerceAtLeast(0.0),
+                        actualUsd = if (snap?.hasEstimatedUsd == true) usd.coerceAtLeast(0.0) else null,
                         label = "VPS Persistent",
                     ),
                 )
