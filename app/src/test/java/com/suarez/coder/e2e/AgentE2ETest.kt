@@ -144,7 +144,8 @@ class AgentE2ETest {
         world.script += { r -> models += r.getString("model"); reply("Vazgeçiyorum.") }
         answer = false // the user stops at the end
         val h = run(agent(), "foo ekle")
-        assertEquals(listOf("m1", "m1", "m1", "m1", "m2"), models)
+        // Each red CI round climbs one step of the user's ordered chain (AutoHealer ESCALATE): m1 → m2 → m3.
+        assertEquals(listOf("m1", "m1", "m2", "m2", "m3"), models)
         assertTrue(h.filterIsInstance<ChatMessage.Notice>().any { it.text.contains("daha güçlü modele") && it.text.contains("m2") })
     }
 

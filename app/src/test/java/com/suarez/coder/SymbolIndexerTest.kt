@@ -50,7 +50,7 @@ class SymbolIndexerTest {
         assertEquals(10, delMethod.endLine)
 
         val compact = SymbolIndexer.formatCompact("UserService.kt", ktCode)
-        assertTrue(compact.startsWith("UserService.kt (12 satır)"))
+        assertTrue(compact.startsWith("UserService.kt (11 satır)"))
         assertTrue(compact.contains("L3-L11 class UserService"))
         assertTrue(compact.contains("L4-L6 fun getUser(id: String): User"))
     }

@@ -183,7 +183,7 @@ class ScreenshotTest {
         compose.setContent { CoderTheme("dark") { SettingsScreen(vm) {} } }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/settings_home.png")
-        compose.onNode(androidx.compose.ui.test.hasText("Öz-Gelişim")).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Öz-gelişim")).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/evolution.png")
     }
@@ -191,7 +191,7 @@ class ScreenshotTest {
     @Test fun skillsAndCloudResult() {
         val vm = vm()
         compose.setContent { CoderTheme("dark") { SettingsScreen(vm) {} } }
-        compose.onNode(androidx.compose.ui.test.hasText("Yetenekler (Skills)")).performClick()
+        compose.onNode(androidx.compose.ui.test.hasText("Yetenekler & Eklentiler")).performClick()
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/skills.png")
     }

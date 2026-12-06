@@ -125,7 +125,11 @@ class ArchitectLockTest {
 
     // 2 & 3. Executor self-repair, never the architect.
 
+    // Each retry misses a different SEARCH block: the oscillation breaker escalates after two
+    // consecutive identical failures, so distinct errors are needed to walk the whole editor ladder.
     private val bad = "A.kt\n<<<<<<< SEARCH\nfun b() = 2\n=======\nfun b() = 3\n>>>>>>> REPLACE"
+    private val bad2 = "A.kt\n<<<<<<< SEARCH\nfun c() = 3\n=======\nfun c() = 4\n>>>>>>> REPLACE"
+    private val bad3 = "A.kt\n<<<<<<< SEARCH\nfun d() = 4\n=======\nfun d() = 5\n>>>>>>> REPLACE"
     private val good = "A.kt\n<<<<<<< SEARCH\nfun a() = 1\n=======\nfun a() = 2\n>>>>>>> REPLACE"
 
     private suspend fun edit(agent: Agent): Pair<ArchitectEditor.Outcome, Map<String, String?>> {
@@ -138,7 +142,7 @@ class ArchitectLockTest {
 
     @Test fun executorFixesItselfOnTheThirdTryWithoutTheArchitect() = runBlocking {
         val agent = Agent(settings)
-        server.enqueue(reply(bad)); server.enqueue(reply(bad)); server.enqueue(reply(good))
+        server.enqueue(reply(bad)); server.enqueue(reply(bad2)); server.enqueue(reply(good))
         val (o, state) = edit(agent)
         assertTrue(o.ok)
         assertEquals("fun a() = 2\n", state["A.kt"])
@@ -153,7 +157,7 @@ class ArchitectLockTest {
     @Test fun afterMaxRetriesTheRunPausesForTheUserAndTheArchitectIsNotCalled() = runBlocking {
         settings.maxExecutorRetries = 3
         val agent = Agent(settings)
-        repeat(3) { server.enqueue(reply(bad)) }
+        listOf(bad, bad2, bad3).forEach { server.enqueue(reply(it)) }
         val (o, _) = edit(agent)
         assertFalse(o.ok)
         assertTrue(o.repairable)
