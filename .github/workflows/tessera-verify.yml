@@ -1,0 +1,169 @@
+name: Tessera Verify & Security Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to verify
+        required: true
+        type: string
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: tessera-verify-${{ github.event_name }}-${{ github.event.pull_request.head.ref || inputs.branch || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify and security gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out requested branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.branch || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Set up Go tools
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Add Go tools to PATH
+        shell: bash
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Initialize verification summary
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP"
+          printf '%s\n' 'TESSERA_VERIFY_SUMMARY' > "$RUNNER_TEMP/tessera-verify-summary.txt"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            echo 'Event: pull_request (lightweight security/lint check)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            echo "BASE_SHA=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
+            echo "HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
+          else
+            echo 'Event: workflow_dispatch (security/lint + targeted Gradle tests)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            git fetch origin main --quiet
+            echo "BASE_SHA=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+            echo "HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install gitleaks
+        shell: bash
+        run: go install github.com/zricethezav/gitleaks/v8@v8.24.2
+
+      - name: Scan branch diff for secrets
+        id: gitleaks
+        shell: bash
+        run: |
+          set +e
+          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" ]]; then
+            echo 'Could not determine the base/head commit for the diff scan.' | tee -a "$RUNNER_TEMP/tessera-verify-summary.txt"
+            exit 2
+          fi
+          gitleaks git --redact --exit-code 1 --log-opts="$BASE_SHA..$HEAD_SHA" . > "$RUNNER_TEMP/gitleaks.log" 2>&1
+          status=$?
+          if [[ $status -eq 0 ]]; then
+            echo 'Gitleaks: PASS' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+          else
+            echo 'Gitleaks: FAIL' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            sed -E \
+              -e 's/(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/[REDACTED]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+              "$RUNNER_TEMP/gitleaks.log" | head -n 35 >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+          fi
+          exit "$status"
+
+      - name: Install actionlint
+        if: always()
+        shell: bash
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+
+      - name: Lint changed GitHub Actions workflows
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null)
+          mapfile -t workflows < <(grep -E '^\.github/workflows/.*\.(yml|yaml)$' <<< "$changed" || true)
+          if [[ ${#workflows[@]} -eq 0 ]]; then
+            echo 'Actionlint: SKIPPED (no workflow files changed)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            exit 0
+          fi
+          "$(go env GOPATH)/bin/actionlint" "${workflows[@]}" > "$RUNNER_TEMP/actionlint.log" 2>&1
+          status=$?
+          if [[ $status -eq 0 ]]; then
+            echo 'Actionlint: PASS' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+          else
+            echo 'Actionlint: FAIL' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            head -n 35 "$RUNNER_TEMP/actionlint.log" >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+          fi
+          exit "$status"
+
+      - name: Run targeted Gradle tests
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest --no-daemon > "$RUNNER_TEMP/gradle-verify.log" 2>&1
+          status=$?
+          if [[ $status -eq 0 ]]; then
+            echo 'Gradle: PASS (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+          else
+            echo 'Gradle: FAIL (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            failure_pattern='(^e: |error:|AssertionError|\bFAILED\b|FAILURE: Build failed|Unresolved reference|Execution failed|^\* What went wrong:|^\* Exception is:|^> |^Caused by:|Could not|SDK location|No such file|BUILD FAILED)'
+            {
+              grep -Ei "$failure_pattern" "$RUNNER_TEMP/gradle-verify.log" | grep -Eiv '^> Task ' || true
+              grep -A 8 -Ei '^\* What went wrong:|^\* Exception is:' "$RUNNER_TEMP/gradle-verify.log" | grep -Ev '^--$' || true
+            } | awk '!seen[$0]++' | head -n 35 > "$RUNNER_TEMP/gradle-errors.txt"
+            if [[ ! -s "$RUNNER_TEMP/gradle-errors.txt" ]]; then
+              tail -n 35 "$RUNNER_TEMP/gradle-verify.log" > "$RUNNER_TEMP/gradle-errors.txt"
+            fi
+            sed -E \
+              -e 's/(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/[REDACTED]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+              "$RUNNER_TEMP/gradle-errors.txt" | head -n 35 >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            echo '::group::Redacted Gradle log tail'
+            tail -n 80 "$RUNNER_TEMP/gradle-verify.log" | sed -E \
+              -e 's/(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/[REDACTED]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+              -e 's/^/| /'
+            echo '::endgroup::'
+          fi
+          exit "$status"
+
+      - name: Publish TESSERA_VERIFY_SUMMARY
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/tessera-verify-summary.txt"
+          [[ -f "$summary" ]] || printf '%s\n' 'TESSERA_VERIFY_SUMMARY' > "$summary"
+          {
+            echo '```text'
+            cat "$summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            escaped=${line//'%'/'%25'}
+            escaped=${escaped//$'\r'/'%0D'}
+            escaped=${escaped//$'\n'/'%0A'}
+            echo "::notice title=TESSERA_VERIFY_SUMMARY::$escaped"
+          done < "$summary"

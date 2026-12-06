@@ -151,6 +151,8 @@ class CoreHardeningDagAndToolsTest {
                 autoRetryFailedSubtask = true
                 maxSubtaskAutoRetries = 2
                 executionBackend = "github"
+                executionMode = com.suarez.coder.execution.ExecutionMode.VPS_PERSISTENT
+                sandboxUrl = "https://vps.invalid"
             }
 
             val agent = Agent(settings, tmp.newFolder("dag-wd-3m"))

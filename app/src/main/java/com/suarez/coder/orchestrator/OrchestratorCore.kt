@@ -172,8 +172,8 @@ object OrchestratorTools {
 abstract class OrchestratorBase(protected val agent: Agent, protected val hooks: OrchestratorHooks) {
     protected val editor = ArchitectEditor(agent)
     protected val settings get() = agent.settings
-    private var hybridCiRepairCyclesUsed = 0
-    private val npuImpactAtStart = agent.npuImpact.liveSnapshot()
+    private var ciWatchdogRepairCyclesUsed = 0
+    private val npuImpactAtStart = agent.npuImpactRunStartSnapshot ?: agent.npuImpact.liveSnapshot()
     protected var lastHybridCiGreen: Boolean? = null
         private set
     protected var lastHybridSecurityGatePassed: Boolean? = null
@@ -329,19 +329,25 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
      */
     protected suspend fun ensureDraftPrOpened(plan: OrchestratorPlan, summary: String): String? {
         val head = plan.branch.trim()
-        val base = plan.baseBranch?.trim().orEmpty()
-        if (head.isBlank() || head == "main" || (base.isNotBlank() && head == base)) return null
+        val requestedBase = plan.baseBranch?.trim().orEmpty()
+        if (head.isBlank() || head.equals("main", true) || head.equals("master", true) ||
+            (requestedBase.isNotBlank() && head.equals(requestedBase, true))) return null
         if (ALLOW_AUTO_MERGE) return null
         return try {
-            val existing = agent.tools.github.openPullRequests(plan.repo).firstOrNull { it.head == head }
-            if (existing != null && existing.url.isNotBlank()) return existing.url
+            val existing = agent.tools.github.openPullRequests(plan.repo).firstOrNull {
+                it.head == head && it.baseBranch.equals("main", ignoreCase = true)
+            }
+            if (existing != null) {
+                if (!existing.draft) return null
+                if (existing.url.isNotBlank()) return existing.url
+            }
             val title = plan.commitMessage.ifBlank { head }.take(120)
             val body = summary.trim().ifBlank { plan.request }.take(8_000)
             val created = agent.tools.github.createPullRequest(
                 repo = plan.repo,
                 title = title,
                 head = head,
-                base = base.ifBlank { null },
+                base = "main",
                 body = body,
                 draft = true,
             )
@@ -369,18 +375,22 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         var failed = true
         var latest = report
         if (files.isEmpty()) return true to latest
-        val hybrid = hybridCiWatchdogEnabled(plan)
-        val roundLimit = if (hybrid) {
-            minOf(maxRounds.coerceAtLeast(0), (MAX_HYBRID_CI_REPAIR_CYCLES - hybridCiRepairCyclesUsed).coerceAtLeast(0))
-        } else maxRounds.coerceAtLeast(0)
+        val watchdog = actionsCiWatchdogEnabled(plan)
+        val zeroVps = zeroVpsCiWatchdogEnabled(plan)
+        val requestedLimit = if (zeroVps) zeroVpsRepairCycleLimit(maxRounds) else maxRounds.coerceAtLeast(0)
+        val cycleCap = if (zeroVps) MAX_ZERO_VPS_CI_REPAIR_CYCLES else MAX_HYBRID_CI_REPAIR_CYCLES
+        val roundLimit = if (watchdog) minOf(requestedLimit, (cycleCap - ciWatchdogRepairCyclesUsed).coerceAtLeast(0)) else requestedLimit
         for (round in 1..roundLimit) {
-            if (hybrid && isHybridWatchdogTerminal(latest)) break
-            if (hybrid) hybridCiRepairCyclesUsed++
+            if (watchdog && isHybridWatchdogTerminal(latest)) break
+            if (watchdog) ciWatchdogRepairCyclesUsed++
             val actionable = extractActionableCiError(latest)
-            history += ChatMessage.Notice("🔧 CI cerrahi onarım $round/$roundLimit", actionable, isError = true)
+            val fixSignature = com.suarez.coder.ci.AutoHealer.signature(actionable).ifBlank { actionable.take(300) }
+            val fixHint = agent.fixMemory?.let { it.hint(it.lookup(plan.repo, fixSignature)) }.orEmpty()
+            val repairContext = listOf(actionable, fixHint).filter { it.isNotBlank() }.joinToString("\n\n")
+            history += ChatMessage.Notice("🔧 CI cerrahi onarım $round/$roundLimit", repairContext, isError = true)
             ui.update()
             val known = files.map { it.path }
-            val failing = ArchitectEditor.failingFilesFromReport(actionable.ifBlank { latest }, known)
+            val failing = ArchitectEditor.failingFilesFromReport(repairContext.ifBlank { latest }, known)
             val targets = files.filter { failing.isEmpty() || it.path in failing.keys }.ifEmpty { files }
             val originals = HashMap<String, String?>()
             val state = HashMap<String, String?>()
@@ -390,10 +400,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                 originals[f.path] = text
                 state[f.path] = text
             }
-            val surgical = if (failing.isNotEmpty()) ArchitectEditor.surgicalRepairPrompt(actionable, failing, state) else null
+            val surgical = if (failing.isNotEmpty()) ArchitectEditor.surgicalRepairPrompt(repairContext, failing, state) else null
             val planText = editor.planTextFor(
                 "${plan.commitMessage} — CI onarım $round",
-                "CI hatalarını düzelt:\n$actionable",
+                "CI hatalarını düzelt; aşağıdaki kök neden satırlarını aynen değerlendir:\n$repairContext",
                 targets,
             )
             val local = ArrayList<ChatMessage>()
@@ -470,7 +480,17 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                 isError = failed,
             )
             ui.update()
-            if (!failed) return false to latest
+            if (!failed) {
+                if (fixSignature.isNotBlank() && changeSummary.isNotBlank()) {
+                    agent.fixMemory?.record(com.suarez.coder.agent.FixMemory.Fix(
+                        repo = plan.repo,
+                        signature = fixSignature,
+                        fix = changeSummary.take(800),
+                        at = System.currentTimeMillis(),
+                    ))
+                }
+                return false to latest
+            }
         }
         return failed to latest
     }
@@ -485,6 +505,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         lastHybridCiGreen = null
         lastHybridSecurityGatePassed = null
         val hybrid = hybridCiWatchdogEnabled(plan)
+        val ciWatchdog = actionsCiWatchdogEnabled(plan)
         var gateReport = ""
         if (hybrid) {
             val runHistory = history ?: ArrayList()
@@ -547,16 +568,21 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         }?.takeIf { it.isNotBlank() }
         var text = if (url == null) summary else "$summary\n\nTaslak PR: $url"
         lastHybridCiGreen = null
-        if (hybrid && url == null) {
+        if (ciWatchdog && url == null) {
             lastHybridCiGreen = false
-            val note = "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
+            val note = "Draft PR açılamadı; GitHub Actions CI watchdog başlatılmadı."
             (history ?: ArrayList()) += ChatMessage.Notice(note, isError = true)
             return "$text\n\n$note" to null
         }
-        if (hybrid) {
+        if (ciWatchdog) {
             val runHistory = history ?: ArrayList()
             val runUi = ui ?: SILENT_UI
-            var (failed, report) = waitHybridActions(plan, runUi)
+            runUi.status(if (hybrid) "Hybrid GitHub Actions CI izleniyor" else "Sıfır VPS · GitHub Actions CI izleniyor")
+            var (failed, report) = if (zeroVpsCiWatchdogEnabled(plan)) {
+                waitZeroVpsActions(plan, runUi)
+            } else {
+                waitHybridActions(plan, runUi)
+            }
             if (failed && !isHybridWatchdogTerminal(report)) {
                 val (stillFailed, after) = runCiRepairRounds(
                     history = runHistory,
@@ -564,7 +590,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                     plan = plan,
                     report = report,
                     files = plan.tasks.flatMap(::planFiles).distinctBy { it.path },
-                    maxRounds = MAX_HYBRID_CI_REPAIR_CYCLES,
+                    maxRounds = if (zeroVpsCiWatchdogEnabled(plan)) MAX_ZERO_VPS_CI_REPAIR_CYCLES else MAX_HYBRID_CI_REPAIR_CYCLES,
                 )
                 failed = stillFailed
                 report = after
@@ -578,9 +604,11 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             val npuTurnsSaved = (npu.liveCloudSearchTurnsSaved - npuImpactAtStart.liveCloudSearchTurnsSaved).coerceAtLeast(0L)
             val npuLine = "NPU tasarrufu (tahmini, bu görev): ~${npuTokensSaved} token, ${npuTurnsSaved} bulut arama turu."
             text += buildString {
-                append("\nPre-PR VPS security gate: ")
-                    .append(if (lastHybridSecurityGatePassed == true) "COMPLETED" else "UNAVAILABLE — skipped")
-                if (gateReport.isNotBlank()) append(" — ").append(gateReport.take(500))
+                if (hybrid) {
+                    append("\nPre-PR VPS security gate: ")
+                        .append(if (lastHybridSecurityGatePassed == true) "COMPLETED" else "UNAVAILABLE — skipped")
+                    if (gateReport.isNotBlank()) append(" — ").append(gateReport.take(500))
+                }
                 append("\nCI: ").append(if (failed) "NOT GREEN" else "GREEN")
                 if (report.isNotBlank()) append(" — ").append(report.lineSequence().firstOrNull().orEmpty().take(220))
                 append("\nDosyalar: ").append(changedFiles.ifEmpty { listOf("değişiklik yok") }.joinToString(", "))
@@ -590,7 +618,17 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                     if (details.isNotBlank()) append("\nCI ayrıntısı: ").append(details)
                 }
             }
-            runHistory += ChatMessage.Notice(if (failed) "Hybrid PR CI yeşil değil" else "Hybrid PR CI GREEN", report, isError = failed)
+            if (ciWatchdog && failed) {
+                val headline = text.substringBefore('\n')
+                val notComplete = "⏸ GitHub Actions CI kırmızı; çalışma tamamlanmış sayılmadı."
+                text = if (headline.contains("tamamlandı", ignoreCase = true) || headline.contains("completed", ignoreCase = true)) {
+                    text.replaceFirst(headline, notComplete)
+                } else {
+                    "$notComplete\n\n$text"
+                }
+            }
+            val modeLabel = if (zeroVpsCiWatchdogEnabled(plan)) "Sıfır VPS" else "Hybrid"
+            runHistory += ChatMessage.Notice("$modeLabel PR CI ${if (failed) "yeşil değil" else "GREEN"}", report, isError = failed)
             runUi.update()
         }
         return text to url
@@ -598,7 +636,9 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
 
     /** Waits for CI on the branch; returns (failed, report). */
     protected suspend fun waitCi(plan: OrchestratorPlan): Pair<Boolean, String> {
-        if (hybridCiWatchdogEnabled(plan)) return waitHybridActions(plan, SILENT_UI)
+        if (actionsCiWatchdogEnabled(plan)) {
+            return if (zeroVpsCiWatchdogEnabled(plan)) waitZeroVpsActions(plan, SILENT_UI) else waitHybridActions(plan, SILENT_UI)
+        }
         val r = runCatching {
             agent.tools.execute(ToolCall("orch_ci", "ci_wait", JSONObject().put("repo", plan.repo).put("ref", plan.branch)),
                 readOnly = false, allowOps = true)
@@ -717,12 +757,188 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         return true to "Hybrid CI timeout after 10 minutes for ${lastSha.take(7)}. $lastReport"
     }
 
+    /** Zero-VPS workflow_dispatch + repository-CI fallback. The Draft PR must exist before this starts. */
+    private suspend fun waitZeroVpsActions(plan: OrchestratorPlan, ui: AgentUi): Pair<Boolean, String> {
+        val startedAt = System.currentTimeMillis()
+        val deadline = startedAt + ZERO_VPS_CI_WATCHDOG_TIMEOUT_MS
+        var lastReport = ""
+        var syncNote = ""
+        var dispatchNote = ""
+        var pullNumber: Int? = null
+        try {
+            val pr = runCatching {
+                agent.tools.github.openPullRequests(plan.repo).firstOrNull {
+                    it.head == plan.branch && it.baseBranch.equals("main", ignoreCase = true) && it.draft
+                }
+            }.getOrNull()
+            pullNumber = pr?.number
+            var lastSha = agent.tools.github.headSha(plan.repo, plan.branch)
+            var syncAwaitingSha: String? = null
+            if (pullNumber != null) {
+                try {
+                    if (agent.tools.github.updatePullRequestBranchIfBehind(plan.repo, pullNumber!!)) {
+                        syncNote = "PR #$pullNumber için GitHub update-branch isteği gönderildi; yeni head bekleniyor."
+                        syncAwaitingSha = lastSha
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    syncNote = "PR branch sync kontrolü tamamlanamadı: ${e.message.orEmpty().take(180)}"
+                }
+            }
+
+            var dispatchSince = System.currentTimeMillis()
+            suspend fun dispatchVerifier(): Boolean? {
+                dispatchSince = System.currentTimeMillis()
+                val result = try {
+                    agent.tools.github.triggerWorkflowDispatch(plan.repo, ZERO_VPS_VERIFY_WORKFLOW, plan.branch)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    dispatchNote = "Reusable workflow dispatch kullanılamadı; mevcut repo CI izlenecek (${e.message.orEmpty().take(160)})."
+                    null
+                }
+                if (result == false) dispatchNote = "tessera-verify.yml bulunamadı; mevcut repo CI izlenecek."
+                if (result == true) dispatchNote = "tessera-verify.yml workflow_dispatch başlatıldı."
+                return result
+            }
+            suspend fun headChangedSince(sha: String): Boolean {
+                val current = agent.tools.github.headSha(plan.repo, plan.branch)
+                if (current == sha) return false
+                lastReport = "Branch head ${current.take(7)} oldu; yeni commit için CI bekleniyor."
+                ui.update()
+                delay(ZERO_VPS_CI_POLL_INTERVAL_MS)
+                return true
+            }
+            var dispatched = if (syncAwaitingSha == null) dispatchVerifier() else null
+
+            while (System.currentTimeMillis() < deadline) {
+                val sha = agent.tools.github.headSha(plan.repo, plan.branch)
+                if (syncAwaitingSha != null && sha == syncAwaitingSha) {
+                    lastReport = "GitHub branch update bekleniyor (${sha.take(7)})."
+                    val elapsedMinutes = ((System.currentTimeMillis() - startedAt) / 60_000L).coerceAtLeast(0L)
+                    ui.status("Sıfır VPS · GitHub PR dalı güncelleniyor · ${sha.take(7)} · ${elapsedMinutes} dk")
+                    ui.meaningfulProgress(System.currentTimeMillis())
+                    ui.update()
+                    delay(ZERO_VPS_CI_POLL_INTERVAL_MS)
+                    continue
+                }
+                if (syncAwaitingSha != null) {
+                    syncAwaitingSha = null
+                    lastSha = sha
+                    syncNote = "PR #$pullNumber branch update tamamlandı (${sha.take(7)})."
+                    dispatched = dispatchVerifier()
+                } else if (sha != lastSha) {
+                    lastSha = sha
+                    if (dispatched == true) {
+                        dispatched = dispatchVerifier()
+                        if (dispatched == true) dispatchNote = "Yeni branch commiti için doğrulama yeniden başlatıldı."
+                    }
+                }
+                val elapsedMinutes = ((System.currentTimeMillis() - startedAt) / 60_000L).coerceAtLeast(0L)
+                ui.status("Sıfır VPS · GitHub Actions bekleniyor · ${sha.take(7)} · ${elapsedMinutes} dk")
+                ui.meaningfulProgress(System.currentTimeMillis())
+
+                if (dispatched == true) {
+                    val dispatchRun = agent.tools.github.dispatchedRun(
+                        plan.repo,
+                        ZERO_VPS_VERIFY_WORKFLOW,
+                        plan.branch,
+                        dispatchSince,
+                        sha,
+                    )
+                    if (dispatchRun?.status == "completed") {
+                        if (headChangedSince(sha)) continue
+                        val conclusion = dispatchRun.conclusion.orEmpty().lowercase()
+                        if (conclusion in setOf("success", "neutral", "skipped")) {
+                            return false to listOf(syncNote, dispatchNote, "CI GREEN · ${dispatchRun.name}: $conclusion (${dispatchRun.url})")
+                                .filter { it.isNotBlank() }.joinToString("\n")
+                        }
+                        val details = runCatching { agent.tools.github.getFailingCheckLogsSummary(plan.repo, sha) }.getOrNull().orEmpty()
+                        return true to listOf(syncNote, dispatchNote,
+                            "Sıfır VPS CI failed for ${sha.take(7)} · ${dispatchRun.name} ($conclusion).",
+                            details.ifBlank { "GitHub Actions run: ${dispatchRun.url}" },
+                        ).filter { it.isNotBlank() }.joinToString("\n")
+                    }
+                }
+
+                val checksResponse = com.suarez.coder.llm.Http.execute(
+                    agent.tools.github.request("GET", "/repos/${plan.repo}/commits/$sha/check-runs?per_page=100"),
+                )
+                if (checksResponse.code in 200..299) {
+                    val checkArray = JSONObject(checksResponse.body).optJSONArray("check_runs") ?: JSONArray()
+                    if (checkArray.length() > 0) {
+                        val checks = (0 until checkArray.length()).map { checkArray.getJSONObject(it) }
+                        if (checks.all { it.optString("status") == "completed" }) {
+                            if (headChangedSince(sha)) continue
+                            val failed = checks.filter { it.optString("conclusion").lowercase() !in setOf("success", "neutral", "skipped") }
+                            if (failed.isNotEmpty()) {
+                                val details = runCatching { agent.tools.github.getFailingCheckLogsSummary(plan.repo, sha) }.getOrNull().orEmpty()
+                                return true to listOf(syncNote, dispatchNote,
+                                    "Sıfır VPS CI failed for ${sha.take(7)}: ${failed.joinToString { it.optString("name") }}",
+                                    details,
+                                ).filter { it.isNotBlank() }.joinToString("\n")
+                            }
+                            if (dispatched != true) {
+                                return false to listOf(syncNote, dispatchNote,
+                                    "CI GREEN · ${checks.joinToString { "${it.optString("name")}: ${it.optString("conclusion")}" }}",
+                                ).filter { it.isNotBlank() }.joinToString("\n")
+                            }
+                        } else {
+                            lastReport = checks.joinToString { "${it.optString("name")}: ${it.optString("status")}" }
+                        }
+                    }
+                } else if (checksResponse.code !in setOf(404, 410)) {
+                    lastReport = "GitHub check-runs HTTP ${checksResponse.code}: ${checksResponse.body.take(220)}"
+                }
+
+                if (dispatched != true) {
+                    val runs = agent.tools.github.runsForSha(plan.repo, sha)
+                    if (runs.isNotEmpty() && runs.all { it.status == "completed" }) {
+                        if (headChangedSince(sha)) continue
+                        val failed = runs.filter { it.conclusion?.lowercase() !in setOf("success", "neutral", "skipped") }
+                        if (failed.isNotEmpty()) {
+                            val details = runCatching { agent.tools.github.getFailingCheckLogsSummary(plan.repo, sha) }.getOrNull().orEmpty()
+                            return true to listOf(syncNote, dispatchNote,
+                                "Sıfır VPS repo CI failed for ${sha.take(7)}: ${failed.joinToString { it.name }}",
+                                details,
+                            ).filter { it.isNotBlank() }.joinToString("\n")
+                        }
+                        if (runs.isNotEmpty()) return false to listOf(syncNote, dispatchNote,
+                            "CI GREEN · ${runs.joinToString { "${it.name}: ${it.conclusion}" }}",
+                        ).filter { it.isNotBlank() }.joinToString("\n")
+                    }
+                    lastReport = if (runs.isEmpty()) "Repo CI henüz görünmüyor (${sha.take(7)})."
+                        else runs.joinToString { "${it.name}: ${it.status}${it.conclusion?.let { c -> " ($c)" }.orEmpty()}" }
+                }
+                ui.update()
+                delay(ZERO_VPS_CI_POLL_INTERVAL_MS)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return true to "CI okunamadı: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            ui.status(null)
+        }
+        val sha = runCatching { agent.tools.github.headSha(plan.repo, plan.branch) }.getOrDefault("")
+        return true to listOf(syncNote, dispatchNote,
+            "Sıfır VPS CI timeout after 12 minutes for ${sha.take(7)}.", lastReport,
+        ).filter { it.isNotBlank() }.joinToString("\n")
+    }
+
     protected fun hybridCiWatchdogEnabled(plan: OrchestratorPlan): Boolean =
         isHybridCiWatchdogBranch(
             settings.executionMode,
             settings.sandboxUrl.isNotBlank(),
             plan.branch,
         )
+
+    protected fun zeroVpsCiWatchdogEnabled(plan: OrchestratorPlan): Boolean =
+        isZeroVpsCiWatchdogBranch(settings.executionMode, settings.sandboxUrl.isNotBlank(), plan.branch)
+
+    protected fun actionsCiWatchdogEnabled(plan: OrchestratorPlan): Boolean =
+        hybridCiWatchdogEnabled(plan) || zeroVpsCiWatchdogEnabled(plan)
 
     protected fun isHybridWatchdogTerminal(report: String): Boolean =
         report.contains("timeout", ignoreCase = true) || report.contains("CI okunamadı", ignoreCase = true)
@@ -802,8 +1018,12 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     companion object {
         const val MAX_CI_REPAIR_ROUNDS = 2
         const val MAX_HYBRID_CI_REPAIR_CYCLES = 3
+        const val MAX_ZERO_VPS_CI_REPAIR_CYCLES = 3
         const val HYBRID_CI_WATCHDOG_TIMEOUT_MS = 10 * 60_000L
         const val HYBRID_CI_POLL_INTERVAL_MS = 25_000L
+        const val ZERO_VPS_CI_WATCHDOG_TIMEOUT_MS = 12 * 60_000L
+        const val ZERO_VPS_CI_POLL_INTERVAL_MS = 25_000L
+        const val ZERO_VPS_VERIFY_WORKFLOW = "tessera-verify.yml"
 
         fun isHybridCiWatchdogBranch(
             mode: com.suarez.coder.execution.ExecutionMode,
@@ -811,6 +1031,19 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             branch: String,
         ): Boolean = mode == com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS && vpsAvailable &&
             Regex("^(feat|evo|fix)/.+$").matches(branch.trim())
+
+        fun isZeroVpsCiWatchdogBranch(
+            mode: com.suarez.coder.execution.ExecutionMode,
+            vpsAvailable: Boolean,
+            branch: String,
+        ): Boolean {
+            val clean = branch.trim()
+            val zeroVps = mode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS || !vpsAvailable
+            return zeroVps && clean.isNotBlank() && !clean.equals("main", true) && !clean.equals("master", true)
+        }
+
+        fun zeroVpsRepairCycleLimit(requested: Int): Int =
+            requested.coerceAtLeast(0).coerceAtMost(MAX_ZERO_VPS_CI_REPAIR_CYCLES)
 
         /** Draft PRs opened here never auto-merge. */
         const val ALLOW_AUTO_MERGE = false
@@ -829,15 +1062,14 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         fun extractActionableCiError(report: String, maxChars: Int = 4_000): String {
             val cap = maxChars.coerceAtLeast(1)
             if (report.isBlank()) return ""
-            val lines = report.replace("\r\n", "\n").lines()
+            val lines = report.replace("\r\n", "\n").lines().filterNot { line ->
+                val t = line.trim()
+                t.contains("Post job cleanup", ignoreCase = true) ||
+                    t.equals("Cleaning up orphan processes", ignoreCase = true)
+            }
             val hits = lines.indices.filter { ACTIONABLE_CI.containsMatchIn(lines[it]) }
             if (hits.isEmpty()) {
-                val cleaned = lines.filterNot { line ->
-                    val t = line.trim()
-                    t.contains("Post job cleanup", ignoreCase = true) ||
-                        t.equals("Cleaning up orphan processes", ignoreCase = true)
-                }
-                val text = cleaned.joinToString("\n").trim()
+                val text = lines.joinToString("\n").trim()
                 if (text.isEmpty()) return ""
                 return if (text.length <= cap) text else text.takeLast(cap)
             }

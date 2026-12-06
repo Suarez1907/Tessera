@@ -167,6 +167,20 @@ class FakeWorld(val repo: String = "me/app", defaultBranch: String = "main", fil
                 val o = JSONObject().put("tree", JSONArray().also { a -> files.forEach { (k, v) -> a.put(JSONObject().put("path", k).put("type", "blob").put("size", v.length).put("sha", "b" + v.hashCode())) } })
                 conditional(r, json(o), o.toString())
             }
+            p.matches(Regex("/commits/[^/]+/check-runs")) -> {
+                val head = URLDecoder.decode(p.removePrefix("/commits/").removeSuffix("/check-runs"), "UTF-8")
+                val commit = branches[head] ?: head.takeIf { commits.containsKey(it) } ?: return notFound()
+                val ciCheck = ci ?: return notFound()
+                val id = commit.takeLast(8).toLong(16)
+                val result = runs.getOrPut(id) { commit to ciCheck(trees.getValue(commits.getValue(commit).tree)) }
+                val check = JSONObject()
+                    .put("id", id)
+                    .put("name", "CI")
+                    .put("status", "completed")
+                    .put("conclusion", result.second.first)
+                    .put("output", JSONObject().put("title", "CI summary").put("summary", result.second.second))
+                json(JSONObject().put("total_count", 1).put("check_runs", JSONArray().put(check)))
+            }
             p.startsWith("/commits/") -> {
                 val ref = URLDecoder.decode(p.removePrefix("/commits/"), "UTF-8")
                 val c = branches[ref] ?: ref.takeIf { commits.containsKey(it) } ?: return notFound()
@@ -230,7 +244,8 @@ class FakeWorld(val repo: String = "me/app", defaultBranch: String = "main", fil
                     .put("html_url", "https://github.com/$repo/pull/$number")
                     .put("state", "open")
                     .put("draft", incoming.optBoolean("draft"))
-                    .put("head", JSONObject().put("ref", incoming.optString("head")))
+                    .put("head", JSONObject().put("ref", incoming.optString("head")).put("sha", sha()))
+                    .put("base", JSONObject().put("ref", incoming.optString("base")).put("sha", sha()))
                 pulls += o
                 json(o, 201)
             }

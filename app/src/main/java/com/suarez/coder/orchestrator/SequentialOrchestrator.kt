@@ -123,7 +123,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 } finally {
                     agent.budgetDeferred = false
                 }
-                if (result.status == TaskStatus.DONE && t.requiresCi && !hybridCiWatchdogEnabled(plan)) {
+                if (result.status == TaskStatus.DONE && t.requiresCi && !actionsCiWatchdogEnabled(plan)) {
                     if (settings.pipelining) pending = t.id to scope.async { waitCi(plan) }
                     else {
                         var (failed, report) = waitCi(plan)
@@ -184,12 +184,14 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
         history += ChatMessage.Assistant(text, model = "coder")
         val hybridCiFailed = lastHybridCiGreen == false
         val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
+        val ciFailureDetail = if (hybridCiFailed) extractActionableCiError(text, 1_200) else ""
         return save(plan.copy(
             state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
             note = when {
                 hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
-                hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
-                hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                hybridCiFailed && prUrl == null -> "Draft PR açılamadı; GitHub Actions CI watchdog başlatılmadı."
+                hybridCiFailed -> "GitHub Actions CI is not green after $MAX_ZERO_VPS_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}" +
+                    ciFailureDetail.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
                 else -> prUrl
             },
         ), ui)
