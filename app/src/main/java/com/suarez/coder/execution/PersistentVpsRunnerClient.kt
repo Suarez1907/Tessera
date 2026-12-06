@@ -103,7 +103,11 @@ class PersistentVpsRunnerClient(
         val autoRebase: Boolean = true,
         /** Poll GitHub Actions after the Draft PR. */
         val waitForCi: Boolean = true,
-        /** Red-CI repair cap forwarded to :vps-runner (clamped 0..5 on the wire). */
+        /** Run an independent adversarial Critic review before commit/push. */
+        val enableCriticReview: Boolean = true,
+        /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings (clamped 0..3). */
+        val maxCriticReviewCycles: Int = 2,
+        /** Red-CI repair cap forwarded to :vps-runner (clamped 0..5). */
         val maxCiRepairCycles: Int = 3,
         /** Paid-endpoint USD ceiling. 0 leaves the runner uncapped. */
         val maxBudgetUsd: Double = 0.0,
@@ -187,6 +191,8 @@ class PersistentVpsRunnerClient(
         req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
         payload.put("autoRebase", req.autoRebase)
         payload.put("waitForCi", req.waitForCi)
+        payload.put("enableCriticReview", req.enableCriticReview)
+        payload.put("maxCriticReviewCycles", req.maxCriticReviewCycles.coerceIn(0, 3))
         payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))
         if (req.maxBudgetUsd > 0.0) payload.put("maxBudgetUsd", req.maxBudgetUsd)
         req.branchPrefix.trim().takeIf { it.isNotBlank() }?.let { payload.put("branchPrefix", it) }
@@ -636,7 +642,8 @@ class PersistentVpsRunnerClient(
                 val isLocked = RoleBindingResolver.isLocked(settings, role) ||
                     (role == AgentRole.ARCHITECT && settings.architectModel.isNotBlank())
                 ModelBindingPayload(
-                    role = role.id,
+                    // Tessera's configured Verifier is the independent Critic in VPS jobs.
+                    role = if (role == AgentRole.VERIFIER) "critic" else role.id,
                     provider = resolved.ref.provider.name,
                     model = resolved.ref.model,
                     baseUrl = resolved.baseUrl,

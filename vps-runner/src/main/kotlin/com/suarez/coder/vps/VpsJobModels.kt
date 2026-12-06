@@ -46,6 +46,10 @@ data class VpsJobSpec(
     val autoRebase: Boolean = true,
     /** After the Draft PR, poll GitHub Actions and repair red CI. Forced off for read-only jobs. */
     val waitForCi: Boolean = true,
+    /** Run an independent adversarial Critic review before commit/push for coding jobs. */
+    val enableCriticReview: Boolean = true,
+    /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings. Clamped to 0..3. */
+    val maxCriticReviewCycles: Int = DEFAULT_CRITIC_REVIEW_CYCLES,
     /** How many red-CI repair pushes are allowed. Clamped to 0..5. */
     val maxCiRepairCycles: Int = DEFAULT_CI_REPAIR_CYCLES,
     /** Conflict feedbacks given back to the worker before a clean stop. */
@@ -65,6 +69,8 @@ data class VpsJobSpec(
     fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly
 
     fun effectiveWaitForCi(): Boolean = waitForCi && !readOnly
+
+    fun clampedCriticReviewCycles(): Int = maxCriticReviewCycles.coerceIn(0, MAX_CRITIC_REVIEW_CYCLES)
 
     fun clampedCiRepairCycles(): Int = maxCiRepairCycles.coerceIn(0, MAX_CI_REPAIR_CYCLES)
 
@@ -131,6 +137,9 @@ data class VpsJobSpec(
                 maxWorkerTurns = o.optInt("maxWorkerTurns", 0).takeIf { it > 0 },
                 autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
                 waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
+                enableCriticReview = o.optBoolean("enableCriticReview", true),
+                maxCriticReviewCycles = o.optInt("maxCriticReviewCycles", DEFAULT_CRITIC_REVIEW_CYCLES)
+                    .coerceIn(0, MAX_CRITIC_REVIEW_CYCLES),
                 maxCiRepairCycles = o.optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
                     .coerceIn(0, MAX_CI_REPAIR_CYCLES),
                 maxRebaseRetries = o.optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
@@ -190,6 +199,8 @@ data class VpsJobSpec(
         }
 
         const val MAX_NPU_HINT_FILES = 12
+        const val DEFAULT_CRITIC_REVIEW_CYCLES = 2
+        const val MAX_CRITIC_REVIEW_CYCLES = 3
         const val DEFAULT_CI_REPAIR_CYCLES = 3
         const val MAX_CI_REPAIR_CYCLES = 5
         const val DEFAULT_REBASE_RETRIES = 2

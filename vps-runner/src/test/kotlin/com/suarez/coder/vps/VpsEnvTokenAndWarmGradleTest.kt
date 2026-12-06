@@ -165,7 +165,7 @@ class VpsEnvTokenAndWarmGradleTest {
         val prUrl = tools.commitPushAndDraftPr(
             message = "fix: env token fallback",
             newBranch = "fix/vps-runner-env-github-token-and-warm-gradle",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             repo = "Suarez1907/coder",
             githubToken = "",
             proofSummary = "Proof: 0/0",
@@ -220,7 +220,7 @@ class VpsEnvTokenAndWarmGradleTest {
             failingTools.commitPushAndDraftPr(
                 message = "fix: fail mask",
                 newBranch = "fix/fail-mask",
-                baseBranch = "ccr-cb1cf617-73w6ci",
+                baseBranch = "main",
                 repo = "Suarez1907/coder",
                 githubToken = "",
                 proofSummary = "Proof: 0/0",

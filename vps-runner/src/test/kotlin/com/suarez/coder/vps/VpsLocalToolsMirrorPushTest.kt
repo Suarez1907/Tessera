@@ -38,7 +38,7 @@ class VpsLocalToolsMirrorPushTest {
         val url = tools.commitPushAndDraftPr(
             message = "test: mirror hardening",
             newBranch = "fix/proactive-landmine-hardening",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             repo = "Suarez1907/coder",
             githubToken = "",
             proofSummary = "proof",
@@ -74,7 +74,7 @@ class VpsLocalToolsMirrorPushTest {
         tools.commitPushAndDraftPr(
             message = "test: mirror hardening throw",
             newBranch = "fix/x",
-            baseBranch = "dev",
+            baseBranch = "main",
             repo = "Suarez1907/coder",
             githubToken = "",
             proofSummary = "proof",

@@ -43,6 +43,7 @@ object BotVpsJobPlanner {
         baseBranch: String,
         worker: PersistentVpsRunnerClient.ModelBindingPayload?,
         architect: PersistentVpsRunnerClient.ModelBindingPayload?,
+        critic: PersistentVpsRunnerClient.ModelBindingPayload? = null,
         npuHints: JSONObject? = null,
         lessons: List<String> = emptyList(),
     ): Plan {
@@ -76,10 +77,20 @@ object BotVpsJobPlanner {
                 branch = branch,
             )
         }
+        if (baseBranch != "main") {
+            return Plan(
+                useVps = false,
+                fallbackReason = "VPS coding jobs require the canonical main base branch.",
+                request = null,
+                branch = branch,
+            )
+        }
         val hints = attachLessons(npuHints, lessons)
         val bindings = buildList {
             worker?.let { add(it.copy(role = it.role.ifBlank { "implementer" })) }
             architect?.let { add(it.copy(role = "architect", locked = true)) }
+            // Preserve the user's resolved Verifier/Critic model and its lock bit unchanged.
+            critic?.let { add(it.copy(role = "critic")) }
         }
         val lockedArchitect = architect?.model?.trim().orEmpty()
         val request = PersistentVpsRunnerClient.CreateJobRequest(

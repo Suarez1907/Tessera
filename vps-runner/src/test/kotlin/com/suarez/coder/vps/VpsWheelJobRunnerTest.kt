@@ -145,9 +145,10 @@ class VpsWheelJobRunnerTest {
 
         val spec = VpsJobSpec(
             repo = "Suarez1907/coder",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "feat/kotlin-vps-runner",
             prompt = "Hello.kt dosyasına fun hello ekle ve doğrula",
+            enableCriticReview = false,
             bindings = listOf(
                 binding("planner", "gemini-4-carbon", locked = true),
                 binding("implementer", "qwen/qwen4-max"),
@@ -226,7 +227,7 @@ class VpsWheelJobRunnerTest {
         val prBody = JSONObject(pr.body.readUtf8())
         assertTrue(prBody.getBoolean("draft"))
         assertEquals("feat/kotlin-vps-runner", prBody.getString("head"))
-        assertEquals("ccr-cb1cf617-73w6ci", prBody.getString("base"))
+        assertEquals("main", prBody.getString("base"))
         assertTrue(prBody.getString("body").contains("allowAutoMerge=false"))
         assertEquals(0, github.requestCount - 1) // ek istek (merge vb.) yok
 
@@ -410,6 +411,32 @@ class VpsWheelJobRunnerTest {
     }
 
     @Test
+    fun non_main_base_runner_teslimat_araclarini_baslatmadan_reddedilir() {
+        val toolsCreated = AtomicInteger(0)
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            toolsFactory = { _, dir ->
+                toolsCreated.incrementAndGet()
+                fakeTools(dir, emptyList())
+            },
+        )
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/Tessera",
+            baseBranch = "develop",
+            newBranch = "feat/non-main-base",
+            prompt = "reject non-main base",
+        )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-non-main-base")
+        val error = runBlocking {
+            runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+        }
+        assertNotNull(error)
+        assertTrue(error!!.message.orEmpty().contains("yalnızca main tabanını"))
+        assertEquals(0, toolsCreated.get())
+    }
+
+    @Test
     fun rol_cozumleme_kilitli_baglamalar_ezilmez() {
         val runner = VpsWheelJobRunner(workspacesRoot = tempRoot)
         val lockedArchitect = binding("architect", "gemini-4-pro", locked = true)
@@ -471,9 +498,10 @@ class VpsWheelJobRunnerTest {
         llmQueue += workerJson(done = true)
         val azureSpec = VpsJobSpec(
             repo = "Suarez1907/coder",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "feat/azure-header-check",
             prompt = "Azure başlık testi",
+            enableCriticReview = false,
             bindings = listOf(
                 VpsModelBinding(
                     role = "planner",
@@ -592,9 +620,10 @@ class VpsWheelJobRunnerTest {
 
         val spec = VpsJobSpec(
             repo = "Suarez1907/coder",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "fix/vps-runner-v4-tool-history-loop",
             prompt = "Pricing.kt fiyatını 2.0 yap",
+            enableCriticReview = false,
             bindings = listOf(
                 binding("planner", "gemini-4-carbon", locked = true),
                 binding("implementer", "qwen4-max"),
@@ -739,9 +768,10 @@ class VpsWheelJobRunnerTest {
 
         val spec = VpsJobSpec(
             repo = "Suarez1907/coder",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "feat/gradle-loop-breaker",
             prompt = "Calc.kt düzelt ve doğrula",
+            enableCriticReview = false,
             bindings = listOf(
                 binding("planner", "gemini-4-carbon", locked = true),
                 binding("implementer", "qwen4-max"),
@@ -849,15 +879,32 @@ class VpsWheelJobRunnerTest {
         )
         tools.writeFile("Demo.kt", "fun ok() = 1\n")
 
+        val nonMainBaseError = runCatching {
+            tools.commitPushAndDraftPr(
+                message = "must reject non-main base",
+                newBranch = "fix/non-main-base",
+                baseBranch = "develop",
+                repo = "Suarez1907/coder",
+                githubToken = secretToken,
+                proofSummary = "Proof: 0/0",
+            )
+        }.exceptionOrNull()
+        assertNotNull(nonMainBaseError)
+        assertTrue(nonMainBaseError!!.message.orEmpty().contains("yalnızca main tabanlı"))
+        assertFalse(recorded.any { it.getOrNull(1) == "push" })
+
         val prUrl = tools.commitPushAndDraftPr(
             message = "fix: push auth",
             newBranch = "fix/vps-runner-git-push-auth",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             repo = "Suarez1907/coder",
             githubToken = secretToken,
             proofSummary = "Proof: 0/0",
         )
         assertEquals("https://github.com/Suarez1907/coder/pull/1", prUrl)
+        val prRequest = github.takeRequest(1, TimeUnit.SECONDS)
+        assertEquals("POST", prRequest?.method)
+        assertEquals("main", JSONObject(prRequest!!.body.readUtf8()).getString("base"))
 
         val unsetIdx = recorded.indexOfFirst {
             it == listOf("git", "config", "--unset-all", "remote.origin.mirror")
@@ -888,7 +935,7 @@ class VpsWheelJobRunnerTest {
         val noTokenPr = tools.commitPushAndDraftPr(
             message = "fix: no token",
             newBranch = "fix/no-token",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             repo = "Suarez1907/coder",
             githubToken = "",
             proofSummary = "Proof: 0/0",
@@ -899,6 +946,38 @@ class VpsWheelJobRunnerTest {
             listOf("git", "push", "origin", "HEAD:refs/heads/fix/no-token", "--force"),
             fallbackPush,
         )
+    }
+
+    @Test
+    fun read_only_job_cannot_commit_or_push_even_with_dirty_worktree() = runBlocking {
+        val workdir = File(tempRoot, "read-only-commit").apply { mkdirs() }
+        val recorded = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(
+            root = workdir,
+            commandRunner = { args, _ ->
+                recorded += args
+                VpsLocalTools.CommandResult(0, "")
+            },
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+        )
+        tools.writeFile("Dirty.kt", "fun dirty() = true\n")
+
+        val failure = runCatching {
+            tools.commitPushAndDraftPr(
+                message = "must reject read-only delivery",
+                newBranch = "feat/read-only",
+                baseBranch = "main",
+                repo = "Suarez1907/Tessera",
+                githubToken = "token",
+                proofSummary = "Proof: 0/0",
+                readOnly = true,
+            )
+        }.exceptionOrNull()
+
+        assertNotNull("read-only helper must reject delivery", failure)
+        assertTrue(failure!!.message.orEmpty().contains("readOnly=true"))
+        assertTrue("read-only rejection must happen before any Git call: $recorded", recorded.isEmpty())
+        assertEquals("read-only rejection must not create a PR", 0, github.requestCount)
     }
 
     @Test
@@ -928,7 +1007,7 @@ class VpsWheelJobRunnerTest {
             tools.commitPushAndDraftPr(
                 message = "fix: mask check",
                 newBranch = "fix/mask-check",
-                baseBranch = "ccr-cb1cf617-73w6ci",
+                baseBranch = "main",
                 repo = "Suarez1907/coder",
                 githubToken = secretToken,
                 proofSummary = "Proof: 0/0",
@@ -979,7 +1058,7 @@ class VpsWheelJobRunnerTest {
                 tools.commitPushAndDraftPr(
                     message = "nope",
                     newBranch = branch,
-                    baseBranch = "ccr-cb1cf617-73w6ci",
+                    baseBranch = "main",
                     repo = "Suarez1907/Tessera",
                     githubToken = "tok",
                     proofSummary = "p",
@@ -1008,7 +1087,7 @@ class VpsWheelJobRunnerTest {
         tools.commitPushAndDraftPr(
             message = "feat: lease",
             newBranch = "feat/lease",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             repo = "Suarez1907/Tessera",
             githubToken = "token1234567890",
             proofSummary = "Proof",
@@ -1054,7 +1133,8 @@ class VpsWheelJobRunnerTest {
         assertTrue(feedback.contains("REBASE ÇATIŞMASI (1/2)"))
         assertTrue(feedback.contains("allowAutoMerge=false"))
         val mainRebase = conflict.rebaseOntoBase("main")
-        assertEquals(VpsLocalTools.RebaseResult.Kind.ERROR, mainRebase.kind)
+        assertEquals(VpsLocalTools.RebaseResult.Kind.CONFLICT, mainRebase.kind)
+        assertEquals("main taban dalı artık geçerli; yalnızca test rebase çatışmasını simüle ediyor", 2, rebaseCalls)
 
         val cleanLog = CopyOnWriteArrayList<List<String>>()
         val clean = VpsLocalTools(
@@ -1146,9 +1226,10 @@ class VpsWheelJobRunnerTest {
         )
         val spec = VpsJobSpec(
             repo = "Suarez1907/Tessera",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "feat/ci-repair",
             prompt = "Hello.kt düzelt",
+            enableCriticReview = false,
             bindings = listOf(binding("planner", "planner-m"), binding("implementer", "worker-m")),
             githubToken = "ghp_jobtokenvalue123456",
             apiKey = "sk-test",
@@ -1278,7 +1359,7 @@ class VpsWheelJobRunnerTest {
         )
         val spec = VpsJobSpec(
             repo = "Suarez1907/coder",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             newBranch = "fix/gemini4-keepalive",
             prompt = "Beklerken keepalive gönder",
             bindings = listOf(
@@ -1286,6 +1367,7 @@ class VpsWheelJobRunnerTest {
                 binding("architect", "gemini-4", locked = true),
                 binding("implementer", "qwen4-max"),
             ),
+            enableCriticReview = false,
             githubToken = "***REDACTED***23456",
         )
         val runner = VpsWheelJobRunner(

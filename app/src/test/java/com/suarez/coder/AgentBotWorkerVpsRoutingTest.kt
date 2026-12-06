@@ -48,9 +48,10 @@ class AgentBotWorkerVpsRoutingTest {
             profile = coder,
             mission = mission,
             vpsUrl = "http://127.0.0.1:8788",
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             worker = binding("implementer", "worker-model", locked = false),
             architect = binding("architect", "locked-architect-model", locked = true),
+            critic = binding("verifier", "independent-critic-model", locked = true),
             npuHints = hints,
             lessons = listOf("Repo dersi: worktree dışına çıkma"),
         )
@@ -58,7 +59,7 @@ class AgentBotWorkerVpsRoutingTest {
         assertTrue(plan.branch.startsWith("feat/"))
         val req = plan.request!!
         assertEquals(120, req.maxWorkerTurns)
-        assertEquals("ccr-cb1cf617-73w6ci", req.baseBranch)
+        assertEquals("main", req.baseBranch)
         assertEquals(plan.branch, req.newBranch)
         assertFalse(req.redLines.allowAutoMerge)
         assertTrue(req.redLines.blockMain)
@@ -68,6 +69,9 @@ class AgentBotWorkerVpsRoutingTest {
         assertEquals("locked-architect-model", architect.model)
         val worker = req.modelBindings.first { it.role == "implementer" }
         assertEquals("worker-model", worker.model)
+        val critic = req.modelBindings.first { it.role == "critic" }
+        assertEquals("independent-critic-model", critic.model)
+        assertTrue(critic.locked)
         val wire = PersistentVpsRunnerClient(baseUrl = "http://127.0.0.1:8788").buildCreateJobPayload(req)
         assertFalse(wire.getJSONObject("redLines").getBoolean("allowAutoMerge"))
         assertTrue(wire.getJSONObject("redLines").getBoolean("blockMain"))
@@ -81,6 +85,23 @@ class AgentBotWorkerVpsRoutingTest {
         assertTrue(BotPolicyGateway.checkToolAccess(coder, "git_inspect").allowed)
         assertTrue(BotPolicyGateway.checkToolAccess(coder, "list_files").allowed)
         assertTrue(BotPolicyGateway.checkToolAccess(coder, "run_gradle").allowed)
+    }
+
+    @Test
+    fun nonMainBaseCannotProducePersistentVpsCodingRequest() {
+        val coder = BotProfileStore.defaultTemplates().first { it.handle == "@kodcu" }
+        val plan = BotVpsJobPlanner.plan(
+            profile = coder,
+            mission = BotMission(botId = coder.id, userIdea = "Fix safely", repo = "Suarez1907/Tessera"),
+            vpsUrl = "http://127.0.0.1:8788",
+            baseBranch = "develop",
+            worker = binding("implementer", "worker-model", locked = false),
+            architect = binding("architect", "architect-model", locked = true),
+        )
+
+        assertFalse(plan.useVps)
+        assertEquals(null, plan.request)
+        assertTrue(plan.fallbackReason.orEmpty().contains("main"))
     }
 
     @Test

@@ -1,0 +1,604 @@
+package com.suarez.coder.vps
+
+import com.suarez.coder.agent.StopException
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class VpsAdversarialReviewerTest {
+    private lateinit var llm: MockWebServer
+    private lateinit var github: MockWebServer
+    private lateinit var tempRoot: File
+    private val llmResponses = ConcurrentLinkedQueue<String>()
+    private val gitCommands = CopyOnWriteArrayList<List<String>>()
+    private val gradleCalls = AtomicInteger(0)
+    private val shellCalls = AtomicInteger(0)
+    private var lastWorktreeDir: File? = null
+
+    @Before
+    fun setUp() {
+        tempRoot = Files.createTempDirectory("critic-review-test").toFile()
+        llm = MockWebServer()
+        llm.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.clone().readUtf8()
+                val content = llmResponses.poll() ?: """{"summary":"unexpected call","done":true,"actions":[]}"""
+                val response = MockResponse().setResponseCode(200).setBody(chatCompletion(content))
+                if (body.contains("critic-model")) response.setBodyDelay(500, TimeUnit.MILLISECONDS)
+                return response
+            }
+        }
+        llm.start()
+        github = MockWebServer()
+        github.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.method == "GET") {
+                    MockResponse().setResponseCode(200).setBody("[]")
+                } else {
+                    MockResponse().setResponseCode(201)
+                        .setBody("""{"number":17,"html_url":"https://github.com/Suarez1907/Tessera/pull/17","draft":true}""")
+                }
+        }
+        github.start()
+    }
+
+    @After
+    fun tearDown() {
+        llm.shutdown()
+        github.shutdown()
+        tempRoot.deleteRecursively()
+    }
+
+    @Test
+    fun review_context_contains_diff_touched_files_callers_and_redacts_secrets_within_cap() {
+        val root = File(tempRoot, "context").apply { mkdirs() }
+        val caller = File(root, "src/Caller.kt")
+        caller.parentFile?.mkdirs()
+        caller.writeText("fun caller() { changedEntry() }\n")
+        val tools = VpsLocalTools(
+            root = root,
+            commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+                val output = when {
+                    args.getOrNull(1) == "diff" && args.contains("--name-only") ->
+                        "src/A.kt\u0000src/B.kt\u0000src/Committed.kt\u0000"
+                    args.getOrNull(1) == "diff" ->
+                        "diff --git a/src/A.kt b/src/A.kt\n+fun changedEntry() = callHelper()\n" + "+diff-padding\n".repeat(500)
+                    else -> ""
+                }
+                VpsLocalTools.CommandResult(0, output)
+            },
+            toolLookup = { false },
+        )
+        val secret = "sk-live-1234567890abcdef"
+        val nvidiaSecret = "nvapi-1234567890abcdef"
+        val criticBindingSecret = "critic-configured-secret-9876543210"
+        tools.writeFile(
+            "src/A.kt",
+            "fun changedEntry() = callHelper()\nval key = \"$secret $nvidiaSecret $criticBindingSecret\"\n" + "a".repeat(6_000),
+        )
+        tools.writeFile("src/B.kt", "fun callHelper() = Unit\n" + "b".repeat(6_000))
+        File(root, "src/Committed.kt").writeText("fun committedChange() = Unit\n")
+
+        val context = VpsAdversarialReviewer().assembleContext(tools, "main", listOf(criticBindingSecret))
+
+        assertTrue(context.contains("## Full git diff (base...HEAD plus index and worktree)"))
+        assertTrue("full diff should fit before file context under the 48K cap", context.contains("+diff-padding\n".repeat(500)))
+        assertTrue(context.contains("## Full touched file: src/A.kt"))
+        assertTrue(context.contains("## Full touched file: src/B.kt"))
+        assertTrue(context.contains("## Full touched file: src/Committed.kt"))
+        assertTrue(context.contains("## Direct call-chain file (rg_search): src/Caller.kt"))
+        assertTrue(context.contains("***REDACTED***"))
+        assertFalse(context.contains(secret))
+        assertFalse(context.contains(nvidiaSecret))
+        assertFalse(context.contains(criticBindingSecret))
+        assertTrue("review package exceeded cap: ${context.length}", context.length <= VpsAdversarialReviewer.MAX_CONTEXT_CHARS)
+    }
+
+    @Test
+    fun context_over_cap_is_rejected_instead_of_sent_as_partial_review() {
+        val root = File(tempRoot, "oversized-context").apply { mkdirs() }
+        val tools = VpsLocalTools(
+            root = root,
+            commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+                val output = when {
+                    args.getOrNull(1) == "diff" && args.contains("--name-only") -> "src/Large.kt\u0000"
+                    args.getOrNull(1) == "diff" -> "diff --git a/src/Large.kt b/src/Large.kt\n+fun large() = Unit\n"
+                    else -> ""
+                }
+                VpsLocalTools.CommandResult(0, output)
+            },
+            toolLookup = { false },
+        )
+        tools.writeFile("src/Large.kt", "fun large() = Unit\n" + "x".repeat(5_000))
+
+        val failure = runCatching {
+            VpsAdversarialReviewer(maxContextChars = 1_024).assembleContext(tools, "main")
+        }.exceptionOrNull()
+
+        assertTrue("partial evidence must never be reviewed", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue(failure?.message.orEmpty().contains("incomplete review blocked"))
+    }
+
+    @Test
+    fun redaction_expansion_beyond_context_cap_is_rejected() {
+        val root = File(tempRoot, "redacted-overflow").apply { mkdirs() }
+        val content = "fun large() = Unit\nval keys = \"${"ABCD ".repeat(120)}\"\n" + "x".repeat(300)
+        val tools = contextTools(
+            root,
+            changedPaths = "src/Large.kt\u0000",
+            diff = "diff --git a/src/Large.kt b/src/Large.kt\n+fun large() = Unit\n",
+        )
+        tools.writeFile("src/Large.kt", content)
+
+        val failure = runCatching {
+            VpsAdversarialReviewer(maxContextChars = 2_048)
+                .assembleContext(tools, "main", sensitiveValues = listOf("ABCD"))
+        }.exceptionOrNull()
+
+        assertTrue("redaction must not silently cut a context that no longer fits", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue(failure?.message.orEmpty().contains("redacted context exceeds"))
+    }
+
+    @Test
+    fun too_many_call_chain_symbols_block_context_instead_of_searching_only_a_prefix() {
+        val root = File(tempRoot, "too-many-symbols").apply { mkdirs() }
+        val source = (0..VpsAdversarialReviewer.MAX_SEARCH_TERMS)
+            .joinToString("\n") { index -> "fun symbol$index() = $index" } + "\n"
+        val diffLines = source.lineSequence().filter { it.isNotBlank() }.joinToString("\n") { "+$it" }
+        val tools = contextTools(
+            root,
+            changedPaths = "src/Many.kt\u0000",
+            diff = "diff --git a/src/Many.kt b/src/Many.kt\n$diffLines\n",
+        )
+        tools.writeFile("src/Many.kt", source)
+
+        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+
+        assertTrue(failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue(failure?.message.orEmpty().contains("symbol cap"))
+    }
+
+    @Test
+    fun too_many_direct_caller_files_block_context_instead_of_omitting_the_tail() {
+        val root = File(tempRoot, "too-many-callers").apply { mkdirs() }
+        val tools = contextTools(
+            root,
+            changedPaths = "src/Root.kt\u0000",
+            diff = "diff --git a/src/Root.kt b/src/Root.kt\n+fun root() = target()\n",
+        )
+        tools.writeFile("src/Root.kt", "fun root() = target()\n")
+        repeat(VpsAdversarialReviewer.MAX_DIRECT_FILES + 1) { index ->
+            File(root, "src/Caller$index.kt").apply {
+                parentFile?.mkdirs()
+                writeText("fun caller$index() = target()\n")
+            }
+        }
+        assertTrue(tools.rgSearch("target").contains("src/Caller"))
+
+        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+
+        assertTrue("expected caller cap failure, got $failure", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue(failure?.message.orEmpty().contains("direct caller context"))
+    }
+
+    @Test
+    fun rg_search_hit_limit_blocks_context_when_results_are_truncated() {
+        val root = File(tempRoot, "truncated-rg").apply { mkdirs() }
+        val tools = contextTools(
+            root,
+            changedPaths = "src/Root.kt\u0000",
+            diff = "diff --git a/src/Root.kt b/src/Root.kt\n+fun root() = target()\n",
+        )
+        tools.writeFile("src/Root.kt", "fun root() = target()\n")
+        File(root, "src/ManyCallSites.kt").apply {
+            parentFile?.mkdirs()
+            writeText((1..VpsLocalTools.MAX_RG_SEARCH_HITS + 1).joinToString("\n") { line -> "fun call$line() = target()" })
+        }
+        assertTrue(tools.rgSearch("target").contains(VpsLocalTools.RG_SEARCH_TRUNCATED_MARKER))
+
+        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+
+        assertTrue("expected truncated rg failure, got $failure", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue("unexpected blocked reason: ${failure?.message}", failure?.message.orEmpty().contains("rg_search result cap"))
+    }
+
+    @Test
+    fun pass_verdict_allows_push_and_includes_critic_summary_in_draft_pr() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob()
+
+        assertEquals("completed", result.status)
+        assertEquals(1, gradleCalls.get())
+        assertTrue(gitCommands.any { it.contains("push") })
+        val capturedRequests = requests()
+        assertEquals(3, capturedRequests.size)
+        val criticRequest = capturedRequests[2]
+        val criticBody = JSONObject(criticRequest.body.readUtf8())
+        assertEquals("critic-model", criticBody.getString("model"))
+        assertFalse("Critic is read-only and must not receive tools", criticBody.has("tools"))
+        val prBody = JSONObject(github.takeRequest().body.readUtf8()).getString("body")
+        assertTrue(prBody.contains("Adversarial Critic Review"))
+        assertTrue(prBody.contains("PASS"))
+    }
+
+    @Test
+    fun high_critic_finding_is_repaired_retested_and_reaudited_before_push() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = false\n"),
+        )
+        llmResponses += criticJson(
+            "FIX_REQUIRED",
+            listOf(finding("HIGH", "Sample.kt", "Unsafe default result", "Return true for the safe path")),
+        )
+        llmResponses += workerJson(
+            JSONObject().put("tool", "patch_file").put("path", "Sample.kt")
+                .put("old_block", "fun sample() = false")
+                .put("new_block", "fun sample() = true"),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob()
+
+        assertEquals("completed", result.status)
+        assertEquals(2, gradleCalls.get())
+        val capturedRequests = requests()
+        assertEquals(5, capturedRequests.size)
+        val repairRequest = JSONObject(capturedRequests[3].body.readUtf8())
+        val repairMessages = repairRequest.getJSONArray("messages").toString()
+        assertTrue(repairMessages.contains("Unsafe default result"))
+        assertTrue(repairMessages.contains("Return true for the safe path"))
+        val completion = JSONObject(result.events.last { it.terminal }.data)
+        assertEquals(1, completion.getInt("criticRepairCycles"))
+        assertTrue(completion.getString("adversarialCriticReview").contains("Düzeltilen HIGH/CRITICAL bulgular"))
+        assertTrue(gitCommands.any { it.contains("push") })
+        val prBody = JSONObject(github.takeRequest().body.readUtf8()).getString("body")
+        assertTrue(prBody.contains("Unsafe default result"))
+    }
+
+    @Test
+    fun medium_and_low_findings_are_nonblocking() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += criticJson(
+            "FIX_REQUIRED",
+            listOf(
+                finding("MEDIUM", "Sample.kt", "Consider a clearer name", "Rename sample to isSampleEnabled"),
+                finding("LOW", "Sample.kt", "Add a comment", "Document the simple predicate"),
+            ),
+        )
+
+        val result = runJob()
+
+        assertEquals("completed", result.status)
+        assertEquals(1, gradleCalls.get())
+        assertTrue(gitCommands.any { it.contains("push") })
+        val completion = JSONObject(result.events.last { it.terminal }.data)
+        val summary = completion.getString("adversarialCriticReview")
+        assertTrue(summary.contains("Non-blocking MEDIUM/LOW findings"))
+        assertTrue(summary.contains("Consider a clearer name"))
+    }
+
+    @Test
+    fun read_only_job_blocks_mutation_shell_gradle_and_pr_delivery() = runBlocking {
+        llmResponses += "Plan: inspect the requested behavior without changing files"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "should not be written"),
+            JSONObject().put("tool", "run_shell").put("command", "echo should-not-run"),
+            JSONObject().put("tool", "run_gradle").put("task", "test"),
+        )
+
+        val result = runJob(readOnly = true)
+
+        assertEquals("completed", result.status)
+        assertFalse(lastWorktreeDir?.resolve("Sample.kt")?.exists() ?: true)
+        assertEquals(0, shellCalls.get())
+        assertEquals(0, gradleCalls.get())
+        assertFalse("readOnly job must never push", gitCommands.any { it.contains("push") })
+        assertEquals("readOnly job must never call GitHub", 0, github.requestCount)
+        val delivery = JSONObject(result.events.last { it.terminal }.data)
+        assertFalse(delivery.getBoolean("draft"))
+        assertFalse(delivery.getBoolean("allowAutoMerge"))
+        assertTrue(delivery.getString("summary").contains("readOnly=true"))
+        val workerRequest = JSONObject(requests()[1].body.readUtf8())
+        val tools = workerRequest.getJSONArray("tools")
+        val names = (0 until tools.length()).map { index ->
+            tools.getJSONObject(index).getJSONObject("function").getString("name")
+        }.toSet()
+        assertTrue(names.containsAll(setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")))
+        assertTrue(names.intersect(setOf("write_file", "patch_file", "delete_file", "apply_patch", "run_shell", "run_gradle")).isEmpty())
+    }
+
+    @Test
+    fun enabled_review_without_independent_critic_binding_blocks_delivery() = runBlocking {
+        llmResponses += "Plan: inspect the requested behavior"
+        llmResponses += workerJson()
+
+        val failure = runCatching {
+            runJob(criticModel = "worker-model", criticProvider = "claimed-independent-provider")
+        }.exceptionOrNull()
+
+        assertTrue("enabled Critic review must fail closed without an independent binding", failure is StopException)
+        assertTrue(failure!!.message.orEmpty().contains("independent reviewer binding"))
+        assertEquals("Critic must not be called with the Worker model", 2, requests().size)
+        assertFalse("no push is allowed without an independent reviewer", gitCommands.any { it.contains("push") })
+        assertEquals("no Draft PR should be opened without an independent reviewer", 0, github.requestCount)
+    }
+
+    @Test
+    fun explicitly_disabled_critic_review_allows_delivery_without_reviewer_call() = runBlocking {
+        llmResponses += "Plan: inspect the requested behavior"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+
+        val result = runJob(enableCriticReview = false)
+
+        assertEquals("completed", result.status)
+        assertEquals("disabled Critic review must not make an LLM call", 2, requests().size)
+        assertTrue(gitCommands.any { it.contains("push") })
+        assertEquals(1, github.requestCount)
+    }
+
+    @Test
+    fun architect_is_used_as_independent_fallback_when_critic_binding_is_absent() = runBlocking {
+        llmResponses += "Plan: inspect the requested behavior"
+        llmResponses += workerJson()
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob(includeCritic = false, includeArchitect = true)
+
+        assertEquals("completed", result.status)
+        val capturedRequests = requests()
+        assertEquals(3, capturedRequests.size)
+        assertEquals("architect-model", JSONObject(capturedRequests[2].body.readUtf8()).getString("model"))
+    }
+
+    @Test
+    fun failed_diff_collection_blocks_delivery_instead_of_false_pass() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+
+        val failure = runCatching { runJob(diffCommandFailure = true) }.exceptionOrNull()
+
+        assertTrue("incomplete diff context must stop delivery, got $failure", failure is StopException)
+        assertTrue(failure!!.message.orEmpty().contains("diff collection failed"))
+        assertFalse("no push is allowed without the required review context", gitCommands.any { it.contains("push") })
+        assertEquals("no PR should be opened with incomplete review context", 0, github.requestCount)
+        assertEquals("Critic must not see a partial package", 2, requests().size)
+    }
+
+    @Test
+    fun unreadable_touched_file_blocks_context_assembly() {
+        val root = File(tempRoot, "missing-touched-file").apply { mkdirs() }
+        val tools = VpsLocalTools(
+            root = root,
+            commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+                when {
+                    args.getOrNull(1) == "diff" && args.contains("--name-only") ->
+                        VpsLocalTools.CommandResult(0, "src/Missing.kt\u0000")
+                    args.getOrNull(1) == "diff" ->
+                        VpsLocalTools.CommandResult(0, "diff --git a/src/Missing.kt b/src/Missing.kt\n+fun missing() = Unit\n")
+                    args.getOrNull(1) == "status" -> VpsLocalTools.CommandResult(0, "")
+                    args.getOrNull(1) == "show" -> VpsLocalTools.CommandResult(1, "not available")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+        )
+
+        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+
+        assertTrue("an unreadable changed file must invalidate review context", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+    }
+
+    @Test
+    fun two_cycle_cap_blocks_push_when_high_findings_persist() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        repeat(3) {
+            llmResponses += workerJson()
+            llmResponses += criticJson(
+                "FIX_REQUIRED",
+                listOf(finding("CRITICAL", "Sample.kt", "Persistent unsafe behavior", "Replace the unsafe behavior")),
+            )
+        }
+
+        val failure = runCatching { runJob(maxCriticCycles = 2) }.exceptionOrNull()
+
+        assertTrue("expected a bounded critical finding stop, got $failure", failure is StopException)
+        assertTrue(failure!!.message.orEmpty().contains("push engellendi"))
+        assertEquals(3, gradleCalls.get())
+        assertEquals(7, requests().size)
+        assertFalse("no push is allowed while HIGH/CRITICAL findings remain", gitCommands.any { it.contains("push") })
+        assertEquals(0, github.requestCount)
+    }
+
+    @Test
+    fun malformed_json_and_timeout_warn_and_block_without_loop() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += "not-json"
+
+        val malformed = runCatching { runJob() }.exceptionOrNull()
+
+        assertTrue("malformed review should stop delivery in a controlled way", malformed is StopException)
+        assertTrue(malformed!!.message.orEmpty().contains("geçerli JSON"))
+        assertFalse(gitCommands.any { it.contains("push") })
+        assertEquals(0, github.requestCount)
+
+        gitCommands.clear()
+        gradleCalls.set(0)
+        while (llmResponses.poll() != null) Unit
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val timedOut = runCatching { runJob(criticTimeoutMs = 60L) }.exceptionOrNull()
+
+        assertTrue("Critic timeout should stop delivery in a controlled way", timedOut is StopException)
+        assertTrue(timedOut!!.message.orEmpty().contains("zaman aşımına uğradı"))
+        assertFalse(gitCommands.any { it.contains("push") })
+        assertEquals(0, github.requestCount)
+        assertEquals(1, gradleCalls.get())
+    }
+
+    @Test
+    fun invalid_critic_json_is_unavailable_not_pass() {
+        val parsed = VpsAdversarialReviewer().parseResponse("{broken")
+
+        assertEquals(VpsAdversarialReviewer.Verdict.UNAVAILABLE, parsed.verdict)
+        assertTrue(parsed.warning.isNotBlank())
+    }
+
+    private suspend fun runJob(
+        maxCriticCycles: Int = 2,
+        criticTimeoutMs: Long = 5_000L,
+        readOnly: Boolean = false,
+        criticModel: String = "critic-model",
+        criticProvider: String = "test",
+        enableCriticReview: Boolean = true,
+        includeCritic: Boolean = true,
+        includeArchitect: Boolean = false,
+        diffCommandFailure: Boolean = false,
+    ): VpsJobRegistry.Job {
+        val registry = VpsJobRegistry()
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/Tessera",
+            baseBranch = "main",
+            newBranch = "feat/critic-review-test",
+            prompt = "Add the requested sample behavior and verify it",
+            bindings = buildList {
+                add(binding("planner", "planner-model"))
+                add(binding("implementer", "worker-model"))
+                if (includeCritic) add(binding("critic", criticModel).copy(provider = criticProvider))
+                if (includeArchitect) add(binding("architect", "architect-model"))
+            },
+            githubToken = "ghp-test-token-1234567890",
+            apiKey = "fallback-test-key",
+            baseUrl = llm.url("/v1").toString().trimEnd('/'),
+            model = "fallback-model",
+            maxWorkerTurns = 6,
+            waitForCi = false,
+            enableCriticReview = enableCriticReview,
+            maxCriticReviewCycles = maxCriticCycles,
+            readOnly = readOnly,
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            maxWorkerTurns = 6,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            toolsFactory = { _, workdir ->
+                workdir.mkdirs()
+                lastWorktreeDir = workdir
+                VpsLocalTools(
+                    root = workdir,
+                    commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+                        gitCommands += args
+                        val output = when {
+                            args.contains("--porcelain") -> ""
+                            args.getOrNull(1) == "diff" && args.contains("--name-only") -> "Sample.kt\u0000"
+                            args.contains("--count") -> "0\n"
+                            args.contains("rev-parse") -> "0123456789abcdef\n"
+                            args.any { it.startsWith("main...HEAD") } || args.contains("diff") ->
+                                "diff --git a/Sample.kt b/Sample.kt\n+fun sample() = true\n"
+                            else -> ""
+                        }
+                        val exitCode = if (diffCommandFailure && args.getOrNull(1) == "diff") 1 else 0
+                        VpsLocalTools.CommandResult(exitCode, output)
+                    },
+                    gradleRunner = { _ ->
+                        gradleCalls.incrementAndGet()
+                        VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL")
+                    },
+                    githubApiBase = github.url("/").toString().trimEnd('/'),
+                    envProvider = { null },
+                    shellRunner = VpsLocalTools.ShellRunner { _, _, _ ->
+                        shellCalls.incrementAndGet()
+                        VpsLocalTools.CommandResult(0, "shell ran")
+                    },
+                    toolLookup = { false },
+                )
+            },
+            criticReviewTimeoutMs = criticTimeoutMs,
+        )
+        val job = registry.create(spec, "critic-review-${System.nanoTime()}")
+        runner.run(VpsJobContext(job, registry))
+        return job
+    }
+
+    private fun requests(): List<RecordedRequest> {
+        val result = ArrayList<RecordedRequest>()
+        while (true) result += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
+        return result
+    }
+
+    private fun binding(role: String, model: String) = VpsModelBinding(
+        role = role,
+        provider = "test",
+        model = model,
+        baseUrl = llm.url("/v1").toString().trimEnd('/'),
+        apiKey = "sk-test-api-key-1234567890",
+    )
+
+    private fun contextTools(root: File, changedPaths: String, diff: String): VpsLocalTools = VpsLocalTools(
+        root = root,
+        commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+            val output = when {
+                args.getOrNull(1) == "diff" && args.contains("--name-only") -> changedPaths
+                args.getOrNull(1) == "diff" -> diff
+                else -> ""
+            }
+            VpsLocalTools.CommandResult(0, output)
+        },
+        toolLookup = { false },
+    )
+
+    private fun workerJson(vararg actions: JSONObject): String = JSONObject()
+        .put("summary", "worker done")
+        .put("done", true)
+        .put("actions", JSONArray().apply { actions.forEach { put(it) } })
+        .toString()
+
+    private fun finding(severity: String, file: String, issue: String, fix: String): JSONObject = JSONObject()
+        .put("severity", severity)
+        .put("file", file)
+        .put("issue", issue)
+        .put("fix", fix)
+
+    private fun criticJson(verdict: String, findings: List<JSONObject>): String = JSONObject()
+        .put("verdict", verdict)
+        .put("findings", JSONArray().apply { findings.forEach { put(it) } })
+        .toString()
+
+    private fun chatCompletion(content: String): String = JSONObject()
+        .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
+        .toString()
+}

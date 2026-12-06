@@ -13,7 +13,6 @@ import com.suarez.coder.llm.Usage
 import com.suarez.coder.memory.MemoryRuntime
 import com.suarez.coder.notifications.CoderMissionNotification
 import com.suarez.coder.notifications.TaskNotificationOutcome
-import com.suarez.coder.ui.VpsBaseBranchResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -242,18 +241,14 @@ class AgentBotWorker(
             )
             return false
         }
-        val remoteDefault = if (VpsBaseBranchResolver.configured(settings.contextRef, settings.defaultBranch) == null &&
-            repo.isNotBlank() && settings.githubToken.isNotBlank()
-        ) {
-            runCatching { withContext(Dispatchers.IO) { probe.tools.github.defaultBranch(repo) } }.getOrNull()
-        } else {
-            null
-        }
-        val baseBranch = VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, remoteDefault)
+        val baseBranch = "main"
         val freeCands = probe.freeCandidates()
         val workerResolved = com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, safe, freeCands)
         val architectResolved = runCatching {
             com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
+        }.getOrNull()
+        val criticResolved = runCatching {
+            com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.VERIFIER)
         }.getOrNull()
         if (workerResolved == null || architectResolved == null) {
             chat.append(
@@ -285,6 +280,16 @@ class AgentBotWorker(
                 apiKey = architectResolved.apiKey,
                 locked = true,
             ),
+            critic = criticResolved?.let {
+                PersistentVpsRunnerClient.ModelBindingPayload(
+                    role = "critic",
+                    provider = it.ref.provider.name,
+                    model = it.ref.model,
+                    baseUrl = it.baseUrl,
+                    apiKey = it.apiKey,
+                    locked = it.locked,
+                )
+            },
             npuHints = hints,
             lessons = safe.persistentMemory.takeLast(8).map { it.text },
         )
