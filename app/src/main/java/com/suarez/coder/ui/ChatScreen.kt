@@ -678,9 +678,10 @@ fun ChatScreen(
             drawerContent = {
                 HistoryDrawer(
                     vm = vm,
-                    onOpen = { id -> vm.openSession(id); scope.launch { fallbackDrawer.close() } },
-                    onNewChat = { vm.newChat(); scope.launch { fallbackDrawer.close() } },
+                    onOpen = { id -> vm.closeKonsey(); vm.openSession(id); scope.launch { fallbackDrawer.close() } },
+                    onNewChat = { vm.closeKonsey(); vm.newChat(); scope.launch { fallbackDrawer.close() } },
                     onDashboard = { showDashboard = true; scope.launch { fallbackDrawer.close() } },
+                    onOpenKonsey = { vm.openKonsey(); scope.launch { fallbackDrawer.close() } },
                 )
             },
         ) {
