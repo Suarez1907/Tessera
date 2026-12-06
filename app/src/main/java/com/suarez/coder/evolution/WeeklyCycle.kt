@@ -293,7 +293,7 @@ class ExperimentApplier(private val settings: Settings, private val store: Evolu
                 }
                 val old = settings.editorModel
                 settings.editorModel = model
-                store.addLog(EvoTier.MODEL, "Sınavı kazandı, uygulandı: ${e.title}", undo = JSONObject().put("kind", "MODEL").put("role", role).put("old", old).toString())
+                store.addLog(EvoTier.MODEL, "Sınavı kazandı, uygulandı: ${e.title}", undo = JSONObject().put("kind", "MODEL").put("role", role).put("old", old).put("model", model).toString())
             }
             Experiment.Kind.RULE -> {
                 val text = e.payload.optString("text")
@@ -321,7 +321,12 @@ class ExperimentApplier(private val settings: Settings, private val store: Evolu
         when (o.optString("kind")) {
             "MODEL" -> if (o.optString("role") == "architect") {
                 store.addLog(EvoTier.MODEL, "Mimar modeli kilitli, geri alma reddedildi.")
-            } else settings.editorModel = o.optString("old")
+            } else {
+                // Undo never overwrites a model the user picked after the adoption.
+                val adopted = o.optString("model")
+                if (adopted.isNotEmpty() && settings.editorModel != adopted) return false
+                settings.editorModel = o.optString("old")
+            }
             "RULE" -> store.setPolicyRules(store.policyRules() - o.optString("text"))
             "SKILL" -> skills.setEnabled(o.optString("name"), false)
             "PROMPT" -> store.setPromptOverride(o.optString("section"), if (o.isNull("old")) null else o.optString("old"))

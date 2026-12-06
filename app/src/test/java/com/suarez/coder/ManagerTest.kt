@@ -247,9 +247,12 @@ class ManagerSettingsTest {
         val applier = ExperimentApplier(s, store, skills)
         s.editorModel = "gemini/a"; s.architectModel = "gemini/arch"
         // A won architect experiment is never shipped automatically, and applying it by hand does nothing.
-        assertFalse(WeeklyCycle.autoAdoptable(Experiment.model("architect", "gemini/cheap", "t")))
+        // The factory rejects architect experiments (the model is locked); a hand-built one is still recognised and refused.
+        val lockedArch = Experiment(kind = Experiment.Kind.MODEL, title = "Mimar → cheap",
+            payload = org.json.JSONObject().put("role", "architect").put("model", "gemini/cheap"))
+        assertFalse(WeeklyCycle.autoAdoptable(lockedArch))
         assertTrue(WeeklyCycle.autoAdoptable(Experiment.model("editor", "gemini/cheap", "t")))
-        applier.apply(Experiment.model("architect", "gemini/cheap", "t"))
+        applier.apply(lockedArch)
         assertEquals("gemini/arch", s.architectModel)
         assertNull(store.log().last().undo)
         // Undo never overwrites a model the user picked after the adoption.
