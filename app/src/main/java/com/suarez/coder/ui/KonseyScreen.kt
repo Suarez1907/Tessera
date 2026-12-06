@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -284,15 +285,20 @@ fun KonseyScreen(
 
                         KonseyMessageKind.CHAIRMAN_VERDICT -> {
                             val verdict = msg.verdict
+                            val latestVerdictId = state.latestVerdict?.verdictId
                             if (verdict != null) {
                                 KonseyVerdictCard(
                                     verdict = verdict,
                                     isDark = isDark,
+                                    canExtendRound = !state.isDebateActive &&
+                                        verdict.consensusState != ConsensusState.APPROVED &&
+                                        verdict.verdictId == latestVerdictId,
                                     onApprove = { vm.approveKonseyVerdict(verdict.verdictId) },
                                     onRevise = {
                                         vm.startKonseyRevision(verdict.verdictId)
                                         runCatching { composerFocus.requestFocus() }
                                     },
+                                    onExtendRound = { vm.extendKonseyByOneRound() },
                                     onSendToKodcu = {
                                         vm.sendKonseyVerdictToKodcu(verdict.verdictId, onOpenKodcuMission)
                                     },
@@ -305,13 +311,18 @@ fun KonseyScreen(
                 }
 
                 if (state.isDebateActive && state.activeSpeakerPreview.isNotBlank()) {
+                    val streamKind = if (state.currentRound >= 2) {
+                        KonseyMessageKind.MEMBER_ROUND_2
+                    } else {
+                        KonseyMessageKind.MEMBER_ROUND_1
+                    }
                     item(key = "konsey-live-stream") {
                         KonseyMemberBubble(
                             msg = KonseyMessage(
                                 id = "live-stream",
                                 agendaId = state.agendaId,
-                                kind = KonseyMessageKind.MEMBER_ROUND_1,
-                                round = 1,
+                                kind = streamKind,
+                                round = state.currentRound.coerceAtLeast(1),
                                 senderName = state.activeSpeakerName ?: "Konsey",
                                 senderModelKey = state.activeSpeakerModel.orEmpty(),
                                 senderLens = "Yazıyor",
@@ -329,6 +340,7 @@ fun KonseyScreen(
                     state = state,
                     isDark = isDark,
                     onTogglePause = { vm.toggleKonseyPause() },
+                    onExtendRound = { vm.extendKonseyByOneRound() },
                     onChairmanNow = { vm.requestKonseyChairmanNow() },
                 )
             }
@@ -480,7 +492,11 @@ private fun KonseyTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                if (state.isDebateActive) state.phase.label else "Başkan: ${config.chairmanLabel()}",
+                                if (state.isDebateActive) {
+                                    state.phaseHeadline()
+                                } else {
+                                    "Başkan: ${config.chairmanLabel()} · ${config.debateRounds} tur"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (state.isDebateActive) TesseraSpatialPalette.PrimaryBlue else coder.muted,
                                 maxLines = 1,
@@ -576,6 +592,8 @@ private fun KonseyTopBar(
                     state.stats.compactLabel(),
                     style = Mono.micro,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                 )
             }
@@ -605,7 +623,7 @@ private fun KonseyEmptyState(
         KonseyCrownAvatar(size = 64.dp)
         Text("Konsey", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "${config.seats.size} model 2 tur tartışır, anonim oylar; ${config.chairmanLabel()} nihai kararı sentezler.",
+            "${config.seats.size} model ${config.debateRounds} tur tartışır, anonim oylar; ${config.chairmanLabel()} nihai kararı sentezler.",
             style = MaterialTheme.typography.bodyMedium,
             color = coder.muted,
         )
@@ -693,7 +711,7 @@ private fun KonseyMemberBubble(msg: KonseyMessage, isDark: Boolean) {
     val accent = Color(msg.avatarColorHex)
     val roundLabel = when (msg.kind) {
         KonseyMessageKind.MEMBER_ROUND_1 -> "Tur 1"
-        KonseyMessageKind.MEMBER_ROUND_2 -> "Tur 2"
+        KonseyMessageKind.MEMBER_ROUND_2 -> "Tur ${msg.round.coerceAtLeast(2)}"
         KonseyMessageKind.MEMBER_REVISION -> "Revize"
         else -> ""
     }
@@ -792,8 +810,10 @@ private fun KonseySystemStatusPill(text: String, isError: Boolean, isDark: Boole
 internal fun KonseyVerdictCard(
     verdict: ChairmanVerdict,
     isDark: Boolean,
+    canExtendRound: Boolean = false,
     onApprove: () -> Unit,
     onRevise: () -> Unit,
+    onExtendRound: (() -> Unit)? = null,
     onSendToKodcu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1023,6 +1043,35 @@ internal fun KonseyVerdictCard(
                     }
                 }
 
+                if (!isApproved && canExtendRound && onExtendRound != null) {
+                    Surface(
+                        onClick = onExtendRound,
+                        shape = RoundedCornerShape(50),
+                        color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = if (isDark) 0.18f else 0.10f),
+                        border = BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.42f)),
+                        modifier = Modifier.testTag("konsey_verdict_extend_button"),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = TesseraSpatialPalette.PrimaryBlue,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                "1 Tur Daha Tartışın",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TesseraSpatialPalette.PrimaryBlue,
+                            )
+                        }
+                    }
+                }
+
                 val sentId = verdict.sentToKodcuMissionId
                 Surface(
                     onClick = onSendToKodcu,
@@ -1059,93 +1108,143 @@ internal fun KonseyVerdictCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun KonseyLiveStatusBar(
     state: KonseyState,
     isDark: Boolean,
     onTogglePause: () -> Unit,
+    onExtendRound: () -> Unit,
     onChairmanNow: () -> Unit,
 ) {
     val speakerModel = state.activeSpeakerModel
     val speakerName = state.activeSpeakerName
+    val roundPrefix = if (
+        (state.phase == KonseyPhase.ROUND_1_INITIAL || state.phase == KonseyPhase.ROUND_2_DEBATE) &&
+        state.currentRound > 0 && state.targetRounds > 0
+    ) {
+        "Tur ${state.currentRound}/${state.targetRounds} · "
+    } else {
+        ""
+    }
     val activeLabel = when {
-        state.paused -> "Duraklatıldı · müdahale yazabilirsin"
+        state.paused -> "${roundPrefix}Duraklatıldı · müdahale yazabilirsin"
         state.phase == KonseyPhase.ROUND_3_RANKING -> "Anonim oylama yapılıyor..."
         state.phase == KonseyPhase.CHAIRMAN_SYNTHESIS -> "Başkan (${speakerModel?.substringAfterLast('/') ?: "Chairman"}) kararı yazıyor..."
-        !speakerModel.isNullOrBlank() -> "${speakerModel.substringAfterLast('/')} yanıtlıyor..."
-        !speakerName.isNullOrBlank() -> "$speakerName yanıtlıyor..."
-        else -> "${state.phase.label}..."
+        !speakerModel.isNullOrBlank() -> "$roundPrefix${speakerModel.substringAfterLast('/')} yanıtlıyor..."
+        !speakerName.isNullOrBlank() -> "$roundPrefix$speakerName yanıtlıyor..."
+        else -> "$roundPrefix${state.phase.label}..."
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (!state.paused) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.8.dp,
-                color = TesseraSpatialPalette.PrimaryBlue,
-            )
-        }
-        Text(
-            text = activeLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = coder.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).testTag("konsey_live_status_text"),
-        )
-        Surface(
-            onClick = onTogglePause,
-            shape = RoundedCornerShape(50),
-            color = if (isDark) SapphirePalette.Interactive else Color(0xFFF2F3F5),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(
-                    if (state.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = null,
+            if (!state.paused) {
+                CircularProgressIndicator(
                     modifier = Modifier.size(13.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    if (state.paused) "Devam" else "Duraklat",
-                    style = MaterialTheme.typography.labelSmall,
+                    strokeWidth = 1.8.dp,
+                    color = TesseraSpatialPalette.PrimaryBlue,
                 )
             }
-        }
-        if (state.phase != KonseyPhase.ROUND_3_RANKING && state.phase != KonseyPhase.CHAIRMAN_SYNTHESIS) {
+            Text(
+                text = activeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = coder.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).testTag("konsey_live_status_text"),
+            )
             Surface(
-                onClick = onChairmanNow,
+                onClick = onTogglePause,
                 shape = RoundedCornerShape(50),
-                color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.24f else 0.14f),
-                border = BorderStroke(0.6.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
-                modifier = Modifier.testTag("konsey_chairman_now_chip"),
+                color = if (isDark) SapphirePalette.Interactive else Color(0xFFF2F3F5),
             ) {
                 Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(
-                        Icons.Rounded.AutoAwesome,
+                        if (state.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                         contentDescription = null,
-                        tint = Color(0xFFD97706),
                         modifier = Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "Başkan Karar Versin",
+                        if (state.paused) "Devam" else "Duraklat",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFB45309),
                     )
+                }
+            }
+        }
+
+        if (state.phase != KonseyPhase.ROUND_3_RANKING && state.phase != KonseyPhase.CHAIRMAN_SYNTHESIS) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (state.phase == KonseyPhase.ROUND_1_INITIAL || state.phase == KonseyPhase.ROUND_2_DEBATE) {
+                    Surface(
+                        onClick = onExtendRound,
+                        shape = RoundedCornerShape(50),
+                        color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = if (isDark) 0.22f else 0.11f),
+                        border = BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.42f)),
+                        modifier = Modifier.testTag("konsey_extend_round_chip"),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = TesseraSpatialPalette.PrimaryBlue,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                "1 Tur Daha Tartışın",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TesseraSpatialPalette.PrimaryBlue,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = onChairmanNow,
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.24f else 0.14f),
+                    border = BorderStroke(0.6.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("konsey_chairman_now_chip"),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFFD97706),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            "Başkan Karar Versin",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFB45309),
+                        )
+                    }
                 }
             }
         }

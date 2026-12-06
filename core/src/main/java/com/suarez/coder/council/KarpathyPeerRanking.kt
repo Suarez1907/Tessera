@@ -261,11 +261,14 @@ object KarpathyPeerRanking {
             appendLine()
         }
         if (round2Messages.isNotEmpty()) {
-            appendLine("STAGE 1.5 - Tur 2 Çapraz Tartışma:")
-            round2Messages.forEach { m ->
-                appendLine("Model: ${m.senderName} (${m.senderModelKey})")
-                appendLine("Debate: ${m.text}")
-                appendLine()
+            val byRound = round2Messages.groupBy { it.round.coerceAtLeast(2) }.toSortedMap()
+            for ((roundNum, roundMsgs) in byRound) {
+                appendLine("STAGE 1.5 - Tur $roundNum Çapraz Tartışma:")
+                roundMsgs.forEach { m ->
+                    appendLine("Model: ${m.senderName} (${m.senderModelKey})")
+                    appendLine("Debate: ${m.text}")
+                    appendLine()
+                }
             }
         }
         if (revisionMessages.isNotEmpty()) {

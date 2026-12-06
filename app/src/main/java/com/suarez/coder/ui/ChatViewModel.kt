@@ -4813,7 +4813,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return when {
             state.isDebateActive -> {
                 val speaker = state.activeSpeakerName?.takeIf { it.isNotBlank() }
-                if (speaker != null) "Tartışma sürüyor · $speaker..." else "Tartışma sürüyor..."
+                val roundTag = if (state.currentRound > 0 && state.targetRounds > 0) {
+                    "Tur ${state.currentRound}/${state.targetRounds}"
+                } else {
+                    null
+                }
+                when {
+                    roundTag != null && speaker != null -> "Tartışma sürüyor · $roundTag · $speaker..."
+                    roundTag != null -> "Tartışma sürüyor · $roundTag..."
+                    speaker != null -> "Tartışma sürüyor · $speaker..."
+                    else -> "Tartışma sürüyor..."
+                }
             }
             state.latestVerdict?.consensusState == ConsensusState.DRAFT_VERDICT ->
                 "Başkan kararı onay bekliyor · $chairman"
@@ -4929,7 +4939,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val published = next.copy(unreadCount = effectiveUnread)
                 konseyState = published
-                val sig = "${published.agendaId}:${published.phase.name}:${published.messages.size}:" +
+                val sig = "${published.agendaId}:${published.phase.name}:${published.currentRound}:${published.targetRounds}:" +
+                    "${published.messages.size}:${published.stats.callsCount}:${published.stats.totalCachedTokens}:" +
                     "${published.latestVerdict?.consensusState?.name}:${published.latestVerdict?.sentToKodcuMissionId}:${published.unreadCount}"
                 if (sig != lastPersistedSig) {
                     lastPersistedSig = sig
@@ -4970,6 +4981,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun requestKonseyChairmanNow() {
         ensureKonseyOrchestrator().requestChairmanNow()
+    }
+
+    fun extendKonseyByOneRound() {
+        val orch = ensureKonseyOrchestrator()
+        if (konseyRunJob?.isActive == true) {
+            orch.requestExtraRound()
+            return
+        }
+        val state = konseyState
+        if (state.agendaId.isBlank() || state.topic.isBlank()) return
+        if (state.latestVerdict?.consensusState == ConsensusState.APPROVED) return
+        konseyRevisionTargetVerdictId = null
+        val configSnapshot = konseyConfig.sanitized()
+        konseyRunJob = viewModelScope.launch(Dispatchers.IO) {
+            orch.extendOneMoreRound(configSnapshot)
+        }
     }
 
     fun stopKonseyDebate() {
