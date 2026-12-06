@@ -26,6 +26,8 @@ object VpsDeliveryReport {
             append("GitHub CI: ").appendLine(json.optString("ciStatus").ifBlank { "SKIPPED" })
             if (failing.isNotEmpty()) append("Kırmızı kontroller: ").appendLine(failing.joinToString(", "))
             append("Test: ").appendLine(json.optString("localTest").ifBlank { "yok" })
+            val diffStat = json.optString("diffStat").trim().ifBlank { "yok" }
+            append("Dosyalar: ").appendLine(diffStat.take(2_000))
             append("Güvenlik: ").appendLine(security?.take(180) ?: "yok")
             appendLine(json.optString("npuSavings").ifBlank { "NPU tasarrufu: yok" })
             val note = json.optString("stopNote").trim()

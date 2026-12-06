@@ -257,6 +257,7 @@ class VpsGitHubCiWatcher(
             headSha: String,
             ciStatus: String,
             localTest: String,
+            diffStat: String,
             securityGate: String,
             npuSavings: String,
             telemetry: String,
@@ -272,6 +273,9 @@ class VpsGitHubCiWatcher(
                 append("Kırmızı kontroller: ").appendLine(failingChecks.joinToString(", "))
             }
             append("Test: ").appendLine(localTest.ifBlank { "yok" })
+            val changedFiles = diffStat.trim().ifBlank { "yok" }
+            appendLine("Dosyalar:")
+            appendLine(changedFiles.take(2_000))
             val gateLine = securityGate.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.take(4)
                 .joinToString(" · ").take(240)
             append("Güvenlik: ").appendLine(gateLine.ifBlank { "yok" })
