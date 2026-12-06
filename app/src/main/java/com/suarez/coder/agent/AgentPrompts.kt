@@ -43,8 +43,34 @@ internal class AgentPrompts(private val agent: Agent) {
         if (agent.forcedReadOnly) return ""
         if (agent.botProfile?.sanitized()?.readOnly == true) return ""
         if (settings.sandboxUrl.isBlank()) return ""
-        if (settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS) return ""
+        if (settings.executionMode != com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS) return ""
+        refreshInstalledToolsInBackground()
         return com.suarez.coder.execution.PersistentVpsRunnerClient.installedToolkitNote()
+    }
+
+    /** Health discovery is best-effort and asynchronous; it must never add latency to normal prompts. */
+    private fun refreshInstalledToolsInBackground() {
+        val runner = com.suarez.coder.execution.PersistentVpsRunnerClient
+        if (!runner.installedToolsCacheIsStale()) return
+        val now = System.currentTimeMillis()
+        synchronized(TOOLKIT_REFRESH_LOCK) {
+            if (now - lastToolkitRefreshStartedAtMs < TOOLKIT_REFRESH_THROTTLE_MS) return
+            lastToolkitRefreshStartedAtMs = now
+        }
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob(),
+        ).launch {
+            try {
+                com.suarez.coder.execution.PersistentVpsRunnerClient(
+                    settings.sandboxUrl,
+                    settings.sandboxToken,
+                ).refreshInstalledTools()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Preserve cached data and keep ordinary Hybrid prompts usable while the VPS is offline.
+            }
+        }
     }
 
     /** An evolved section (adopted after winning an exam), else the default. */
@@ -137,5 +163,11 @@ internal class AgentPrompts(private val agent: Agent) {
     fun questionSystem() = buildString {
         append(header()).append('\n').append(tokenRules).append('\n')
         appendLine("This request needs no code change: answer it concisely, using read-only tools if needed. Do not modify the repository.")
+    }
+
+    private companion object {
+        private val TOOLKIT_REFRESH_LOCK = Any()
+        private const val TOOLKIT_REFRESH_THROTTLE_MS = 60_000L
+        @Volatile private var lastToolkitRefreshStartedAtMs: Long = 0L
     }
 }

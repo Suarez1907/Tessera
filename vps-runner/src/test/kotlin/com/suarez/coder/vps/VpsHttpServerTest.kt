@@ -13,6 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Port 0 üzerinde GERÇEK [VpsHttpServer] ayağa kaldırır ve `/v2/jobs*` sözleşmesini
@@ -75,6 +77,23 @@ class VpsHttpServerTest {
             ctx.emit("noop", JSONObject().put("message", "hazır"))
         }
     }
+
+    private fun startWithToolFactory(factory: (String, String, File) -> VpsLocalTools): VpsHttpServer {
+        val s = VpsHttpServer(
+            requestedPort = 0,
+            host = "127.0.0.1",
+            token = "sekret",
+            engine = idleEngine,
+            toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-http-tools-").toFile(),
+            toolWorktreeFactory = factory,
+        )
+        s.start()
+        server = s
+        return s
+    }
+
+    private fun toolBody(repo: String = "Suarez1907/coder", branch: String = "feat/tool-test"): JSONObject =
+        JSONObject().put("repo", repo).put("branch", branch)
 
     @Test
     fun health_ve_bearer_auth() {
@@ -218,5 +237,158 @@ class VpsHttpServerTest {
         val s = start(idleEngine, token = "")
         val (code, _) = get(s, "/v2/jobs/health", auth = null)
         assertEquals(200, code)
+    }
+
+    @Test
+    fun tool_shell_requires_auth_and_reuses_blocklist_redaction_and_output_cap() {
+        val secret = "ghp_" + "VpsTool" + "SecretValue123"
+        val s = startWithToolFactory { _, _, root ->
+            VpsLocalTools(
+                root = root,
+                envProvider = { key -> if (key == "GITHUB_TOKEN") secret else null },
+                shellRunner = { _, _, _ -> VpsLocalTools.CommandResult(0, secret + "x".repeat(40_000)) },
+                toolLookup = { false },
+            )
+        }
+        val shellPath = "/v2/jobs/tools/shell"
+        val blockedBody = toolBody().put("command", "sudo whoami").put("timeoutSec", 10).toString()
+        val (unauthorized, _) = post(s, shellPath, blockedBody, auth = null)
+        assertEquals(401, unauthorized)
+
+        val (blockedCode, blockedRaw) = post(s, shellPath, blockedBody)
+        assertEquals(200, blockedCode)
+        val blocked = JSONObject(blockedRaw)
+        assertEquals(126, blocked.getInt("exitCode"))
+        assertTrue(blocked.getString("output").contains("ENGELLENDİ"))
+
+        val outputBody = toolBody().put("command", "printf output").put("timeoutSec", 60).toString()
+        val (code, raw) = post(s, shellPath, outputBody)
+        assertEquals(200, code)
+        val output = JSONObject(raw).getString("output")
+        assertFalse(output.contains(secret))
+        assertTrue(output.contains("***REDACTED***"))
+        assertTrue(output.length <= VpsLocalTools.OUTPUT_CAP + 128)
+    }
+
+    @Test
+    fun tool_endpoints_refuse_shell_on_main_master_and_bound_body_size() {
+        val createdBranches = mutableListOf<String>()
+        val s = startWithToolFactory { _, branch, root ->
+            createdBranches += branch
+            VpsLocalTools(root, toolLookup = { false })
+        }
+        for (branch in listOf("main", "master")) {
+            val body = toolBody(branch = branch).put("command", "touch marker").put("timeoutSec", 5).toString()
+            val (code, raw) = post(s, "/v2/jobs/tools/shell", body)
+            assertEquals(403, code)
+            assertTrue(JSONObject(raw).getString("error").contains("main/master"))
+        }
+        assertTrue(createdBranches.isEmpty())
+
+        val invalidRepo = toolBody(repo = "../outside", branch = "feat/test")
+            .put("command", "echo hi").put("timeoutSec", 5).toString()
+        assertEquals(400, post(s, "/v2/jobs/tools/shell", invalidRepo).first)
+        val invalidBranch = toolBody(branch = "feat/../main")
+            .put("command", "echo hi").put("timeoutSec", 5).toString()
+        assertEquals(400, post(s, "/v2/jobs/tools/shell", invalidBranch).first)
+        assertTrue(createdBranches.isEmpty())
+
+        val huge = toolBody().put("command", "x".repeat(40_000)).put("timeoutSec", 1).toString()
+        val (code, raw) = post(s, "/v2/jobs/tools/shell", huge)
+        assertEquals(413, code)
+        assertTrue(JSONObject(raw).getString("error").contains("çok büyük"))
+        assertTrue(createdBranches.isEmpty())
+    }
+
+    @Test
+    fun tool_routes_still_require_auth_when_legacy_token_is_empty() {
+        val s = start(idleEngine, token = "")
+        val body = toolBody().put("command", "echo hi").put("timeoutSec", 1).toString()
+        val (code, _) = post(s, "/v2/jobs/tools/shell", body, auth = null)
+        assertEquals(401, code)
+    }
+
+    @Test
+    fun verify_ui_and_security_gate_endpoints_return_structured_results() {
+        val s = startWithToolFactory { _, _, root ->
+            VpsLocalTools(
+                root = root,
+                commandRunner = { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                toolLookup = { false },
+            )
+        }
+        val verify = toolBody().put("target", "http://127.0.0.1:8080/").put("captureOcr", true).toString()
+        val (verifyCode, verifyRaw) = post(s, "/v2/jobs/tools/verify-web-ui", verify)
+        assertEquals(200, verifyCode)
+        val verifyResult = JSONObject(verifyRaw)
+        assertEquals("unavailable", verifyResult.getString("status"))
+        assertTrue(verifyResult.getString("report").contains("Playwright"))
+
+        val (gateCode, gateRaw) = post(s, "/v2/jobs/tools/security-gate", toolBody().toString())
+        assertEquals(200, gateCode)
+        val gate = JSONObject(gateRaw)
+        assertFalse(gate.getBoolean("blocked"))
+        assertTrue(gate.getJSONArray("findings").length() >= 3)
+        val tools = (0 until gate.getJSONArray("findings").length()).map {
+            gate.getJSONArray("findings").getJSONObject(it).getString("tool")
+        }
+        assertTrue(tools.containsAll(listOf("gitleaks", "actionlint", "ktlint")))
+    }
+
+    @Test
+    fun failed_tool_worktree_setup_cleans_temporary_directory() {
+        val workspaces = java.nio.file.Files.createTempDirectory("vps-http-tool-cleanup-").toFile()
+        val s = VpsHttpServer(
+            requestedPort = 0,
+            host = "127.0.0.1",
+            token = "sekret",
+            engine = idleEngine,
+            toolWorkspacesRoot = workspaces,
+            toolWorktreeFactory = { _, _, _ -> throw IllegalStateException("simulated setup failure") },
+        )
+        s.start()
+        server = s
+        try {
+            val (code, _) = post(
+                s,
+                "/v2/jobs/tools/security-gate",
+                toolBody().put("baseBranch", "main").toString(),
+            )
+            assertEquals(400, code)
+            assertTrue(workspaces.listFiles().orEmpty().none { it.name.startsWith("tool-") })
+        } finally {
+            workspaces.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun security_gate_http_scans_committed_changes_against_main() {
+        val calls = CopyOnWriteArrayList<List<String>>()
+        val s = startWithToolFactory { _, _, root ->
+            VpsLocalTools(
+                root = root,
+                commandRunner = { args, _ ->
+                    calls += args
+                    when {
+                        args.take(4) == listOf("git", "diff", "--name-only", "main...HEAD") ->
+                            VpsLocalTools.CommandResult(0, "src/Committed.kt\n.github/workflows/ci.yml\n")
+                        args.take(3) == listOf("git", "diff", "main...HEAD") ->
+                            VpsLocalTools.CommandResult(0, "committed Kotlin and workflow diff")
+                        args.firstOrNull() == "gitleaks" -> VpsLocalTools.CommandResult(0, "[]")
+                        else -> VpsLocalTools.CommandResult(0, "")
+                    }
+                },
+                envProvider = { null },
+                toolLookup = { it in setOf("gitleaks", "actionlint", "ktlint") },
+            )
+        }
+
+        val (code, raw) = post(s, "/v2/jobs/tools/security-gate", toolBody().toString())
+
+        assertEquals(200, code)
+        assertFalse(JSONObject(raw).getBoolean("blocked"))
+        assertTrue(calls.any { it.take(4) == listOf("git", "diff", "--name-only", "main...HEAD") })
+        assertTrue(calls.any { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/ci.yml") })
+        assertTrue(calls.any { it.firstOrNull() == "ktlint" && it.contains("src/Committed.kt") })
     }
 }

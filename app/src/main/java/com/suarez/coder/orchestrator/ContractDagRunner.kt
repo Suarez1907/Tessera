@@ -384,7 +384,7 @@ open class ContractDagRunner(
         }
         var ciFailed = false
         var ciReport = ""
-        if (plan.tasks.any { it.requiresCi }) {
+        if (plan.tasks.any { it.requiresCi } && !hybridCiWatchdogEnabled(plan)) {
             val (failed, report) = waitCi(plan)
             ciFailed = failed
             ciReport = report
@@ -419,11 +419,18 @@ open class ContractDagRunner(
             return paused
         }
         val summary = "Kontratlı DAG tamamlandı: ${plan.tasks.size} alt görev, tek commit."
-        val (text, prUrl) = draftPrSummary(plan, summary)
+        val (text, prUrl) = draftPrSummary(plan, summary, history, ui)
+        val hybridCiFailed = lastHybridCiGreen == false
+        val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
         plan = save(plan.copy(
             tasks = plan.tasks.map { if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.DONE) },
-            state = PlanState.DONE,
-            note = prUrl,
+            state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
+            note = when {
+                hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
+                hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
+                hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                else -> prUrl
+            },
         ), ui)
         history += ChatMessage.Assistant(text, model = "coder")
         ui.update()

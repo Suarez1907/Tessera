@@ -8,10 +8,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -34,6 +37,8 @@ class VpsHttpServer(
     private val keepAliveMs: Long = 10_000L,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val envProvider: (String) -> String? = System::getenv,
+    private val toolWorkspacesRoot: File = File("/opt/workspaces/tool-endpoints"),
+    private val toolWorktreeFactory: ((String, String, File) -> VpsLocalTools)? = null,
 ) {
     val registry = VpsJobRegistry()
 
@@ -77,13 +82,17 @@ class VpsHttpServer(
 
     private fun route(exchange: HttpExchange) {
         val path = exchange.requestURI.path.trimEnd('/')
-        if (!authorized(exchange)) {
+        val toolEndpoint = path in TOOL_ENDPOINT_PATHS
+        if ((toolEndpoint && token.isBlank()) || !authorized(exchange)) {
             sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
             return
         }
         when {
             path == "/v2/jobs/health" && exchange.requestMethod == "GET" -> health(exchange)
             path == "/v2/jobs" && exchange.requestMethod == "POST" -> createJob(exchange)
+            path == "/v2/jobs/tools/shell" && exchange.requestMethod == "POST" -> runToolShell(exchange)
+            path == "/v2/jobs/tools/verify-web-ui" && exchange.requestMethod == "POST" -> verifyToolWebUi(exchange)
+            path == "/v2/jobs/tools/security-gate" && exchange.requestMethod == "POST" -> runToolSecurityGate(exchange)
             else -> {
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
@@ -179,6 +188,137 @@ class VpsHttpServer(
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
 
+    private fun runToolShell(exchange: HttpExchange) {
+        val body = readToolJson(exchange) ?: return
+        val repo = requiredString(body, "repo") ?: return badToolRequest(exchange, "repo alanı zorunlu")
+        val branch = requiredString(body, "branch") ?: return badToolRequest(exchange, "branch alanı zorunlu")
+        val command = requiredString(body, "command") ?: return badToolRequest(exchange, "command alanı zorunlu")
+        val timeoutValue = body.opt("timeoutSec")
+        if (timeoutValue !is Number || timeoutValue.toDouble() % 1.0 != 0.0) {
+            return badToolRequest(exchange, "timeoutSec tam sayı olmalı")
+        }
+        val timeout = timeoutValue.toInt()
+        if (timeout !in 1..VpsLocalTools.MAX_SHELL_TIMEOUT_SEC) {
+            return badToolRequest(exchange, "timeoutSec 1..${VpsLocalTools.MAX_SHELL_TIMEOUT_SEC} aralığında olmalı")
+        }
+        val tools = openToolWorktree(exchange, repo, branch, shell = true) ?: return
+        try {
+            val result = tools.runShell(command, timeout)
+            sendJson(exchange, 200, JSONObject().put("ok", result.exitCode == 0).put("exitCode", result.exitCode).put("output", result.output))
+        } catch (t: Throwable) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
+        } finally {
+            tools.cleanupIsolatedToolWorktree(repo)
+        }
+    }
+
+    private fun verifyToolWebUi(exchange: HttpExchange) {
+        val body = readToolJson(exchange) ?: return
+        val repo = requiredString(body, "repo") ?: return badToolRequest(exchange, "repo alanı zorunlu")
+        val branch = requiredString(body, "branch") ?: return badToolRequest(exchange, "branch alanı zorunlu")
+        val target = requiredString(body, "target") ?: return badToolRequest(exchange, "target alanı zorunlu")
+        val captureOcr = body.opt("captureOcr")
+        if (captureOcr !is Boolean) return badToolRequest(exchange, "captureOcr boolean olmalı")
+        val tools = openToolWorktree(exchange, repo, branch, shell = false) ?: return
+        try {
+            val report = tools.verifyWebUi(target, captureOcr = captureOcr)
+            val status = when {
+                report.startsWith("verify_web_ui OK") -> "pass"
+                report.startsWith("verify_web_ui FAIL") -> "fail"
+                else -> "unavailable"
+            }
+            sendJson(exchange, 200, JSONObject().put("ok", status != "fail").put("status", status).put("report", report))
+        } catch (t: Throwable) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
+        } finally {
+            tools.cleanupIsolatedToolWorktree(repo)
+        }
+    }
+
+    private fun runToolSecurityGate(exchange: HttpExchange) {
+        val body = readToolJson(exchange) ?: return
+        val repo = requiredString(body, "repo") ?: return badToolRequest(exchange, "repo alanı zorunlu")
+        val branch = requiredString(body, "branch") ?: return badToolRequest(exchange, "branch alanı zorunlu")
+        val baseline = body.optString("baseBranch").trim().takeIf { it.isNotBlank() } ?: "main"
+        if (!VpsLocalTools.isSafeBranch(baseline) || branch.equals(baseline, ignoreCase = true)) {
+            return badToolRequest(exchange, "baseBranch biçimi geçersiz veya branch ile aynı")
+        }
+        val tools = openToolWorktree(exchange, repo, branch, shell = false) ?: return
+        try {
+            val gate = tools.runSecurityLintGate(baselineBranch = baseline)
+            val findings = JSONArray()
+            gate.findings.forEach { finding ->
+                findings.put(JSONObject().put("tool", finding.tool).put("status", finding.status).put("detail", finding.detail))
+            }
+            sendJson(
+                exchange, if (gate.blocked) 422 else 200,
+                JSONObject().put("ok", !gate.blocked).put("blocked", gate.blocked)
+                    .put("findings", findings).put("feedback", gate.feedback).put("checklist", gate.checklist),
+            )
+        } catch (t: Throwable) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
+        } finally {
+            tools.cleanupIsolatedToolWorktree(repo)
+        }
+    }
+
+    private fun openToolWorktree(exchange: HttpExchange, repo: String, branch: String, shell: Boolean): VpsLocalTools? {
+        if (!VpsLocalTools.isSafeRepository(repo)) {
+            badToolRequest(exchange, "repo biçimi geçersiz")
+            return null
+        }
+        if (!VpsLocalTools.isSafeBranch(branch)) {
+            badToolRequest(exchange, "branch biçimi geçersiz")
+            return null
+        }
+        if (shell && (branch.equals("main", true) || branch.equals("master", true))) {
+            sendJson(exchange, 403, JSONObject().put("ok", false).put("error", "KIRMIZI ÇİZGİ: main/master dalında shell çalıştırılamaz"))
+            return null
+        }
+        var workspace: File? = null
+        return try {
+            toolWorkspacesRoot.mkdirs()
+            val root = Files.createTempDirectory(toolWorkspacesRoot.toPath(), "tool-").toFile()
+            workspace = root
+            toolWorktreeFactory?.invoke(repo, branch, root) ?: VpsLocalTools(root, envProvider = envProvider).also {
+                it.prepareIsolatedToolWorktree(repo, branch)
+            }
+        } catch (t: Throwable) {
+            runCatching { workspace?.deleteRecursively() }
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
+            null
+        }
+    }
+
+    private fun readToolJson(exchange: HttpExchange): JSONObject? {
+        val contentLength = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
+        if (contentLength != null && contentLength > MAX_TOOL_BODY_BYTES) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
+            return null
+        }
+        val bytes = exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) }
+        if (bytes.size > MAX_TOOL_BODY_BYTES) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
+            return null
+        }
+        val parsed = runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+        if (parsed == null) sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Geçersiz JSON gövdesi"))
+        return parsed
+    }
+
+    private fun requiredString(body: JSONObject, key: String): String? =
+        (body.opt(key) as? String)?.takeIf { it.isNotBlank() }
+
+    private fun badToolRequest(exchange: HttpExchange, message: String) {
+        sendJson(exchange, 400, JSONObject().put("ok", false).put("error", message))
+    }
+
+    private fun safeToolError(message: String): String = VpsLocalTools.redactShellOutput(
+        message,
+        listOf("GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
+            .mapNotNull { envProvider(it)?.takeIf(String::isNotBlank) },
+    ).take(1_000)
+
     private fun streamEvents(exchange: HttpExchange, jobId: String) {
         val job = registry.jobs[jobId]
         if (job == null) {
@@ -268,6 +408,12 @@ class VpsHttpServer(
     companion object {
         const val DEFAULT_PORT = 8788
         const val DEFAULT_HOST = "0.0.0.0"
+        private const val MAX_TOOL_BODY_BYTES = 32 * 1024
+        private val TOOL_ENDPOINT_PATHS = setOf(
+            "/v2/jobs/tools/shell",
+            "/v2/jobs/tools/verify-web-ui",
+            "/v2/jobs/tools/security-gate",
+        )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
     }

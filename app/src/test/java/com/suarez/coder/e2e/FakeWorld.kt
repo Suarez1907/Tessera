@@ -60,6 +60,7 @@ class FakeWorld(val repo: String = "me/app", defaultBranch: String = "main", fil
     private val runs = HashMap<Long, Pair<String, Pair<String, String>>>() // id -> (sha, (conclusion, log))
     val pulls = CopyOnWriteArrayList<JSONObject>()
     var merges = 0
+    var pullRequestCreateStatusCode = 201
 
     // ---- Model API ----
     val llmRequests = CopyOnWriteArrayList<JSONObject>()
@@ -219,6 +220,9 @@ class FakeWorld(val repo: String = "me/app", defaultBranch: String = "main", fil
                 json(arr)
             }
             p == "/pulls" && m == "POST" -> {
+                if (pullRequestCreateStatusCode !in 200..299) {
+                    return json(JSONObject().put("message", "simulated pull request rejection"), pullRequestCreateStatusCode)
+                }
                 val incoming = JSONObject(body)
                 val number = pulls.size + 1
                 val o = JSONObject(body)

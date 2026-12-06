@@ -140,11 +140,22 @@ class VpsEnvTokenAndWarmGradleTest {
 
         val workdir = tmp.newFolder("env-push-pr")
         val recorded = CopyOnWriteArrayList<List<String>>()
+        val recordedEnvironments = CopyOnWriteArrayList<Map<String, String>>()
         val tools = VpsLocalTools(
             root = workdir,
-            commandRunner = { args, _ ->
-                recorded += args
-                VpsLocalTools.CommandResult(0, "")
+            commandRunner = object : VpsLocalTools.CommandRunner {
+                override fun run(args: List<String>, workdir: java.io.File): VpsLocalTools.CommandResult =
+                    run(args, workdir, emptyMap())
+
+                override fun run(
+                    args: List<String>,
+                    workdir: java.io.File,
+                    environment: Map<String, String>,
+                ): VpsLocalTools.CommandResult {
+                    recorded += args
+                    recordedEnvironments += environment
+                    return VpsLocalTools.CommandResult(0, "")
+                }
             },
             githubApiBase = gh.url("/").toString().trimEnd('/'),
             envProvider = { k -> if (k == "GITHUB_TOKEN") envSecret else null },
@@ -162,17 +173,24 @@ class VpsEnvTokenAndWarmGradleTest {
         assertEquals("https://github.com/Suarez1907/coder/pull/99", prUrl)
 
         val pushCmd = recorded.firstOrNull { it.size >= 2 && it[0] == "git" && it[1] == "push" }
-        assertNotNull("git push komutu bekleniyordu", pushCmd)
+            ?: throw AssertionError("git push komutu bekleniyordu")
+        val pushIndex = recorded.indexOf(pushCmd)
         assertEquals(
             listOf(
                 "git",
                 "push",
-                "https://x-access-token:$envSecret@github.com/Suarez1907/coder.git",
+                "https://github.com/Suarez1907/coder.git",
                 "HEAD:refs/heads/fix/vps-runner-env-github-token-and-warm-gradle",
                 "--force",
             ),
             pushCmd,
         )
+        assertFalse(pushCmd.any { it.contains(envSecret) })
+        val authConfig = recordedEnvironments[pushIndex]["GIT_CONFIG_VALUE_0"]
+            ?: throw AssertionError("Komuta özel Git kimlik doğrulaması bekleniyordu")
+        val decodedAuth = java.util.Base64.getDecoder().decode(authConfig.substringAfter("basic "))
+            .toString(Charsets.UTF_8)
+        assertEquals("x-access-token:$envSecret", decodedAuth)
 
         val prReq = gh.takeRequest(2, TimeUnit.SECONDS)
         assertNotNull("GitHub Draft PR isteği bekleniyordu", prReq)

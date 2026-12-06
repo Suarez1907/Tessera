@@ -6,11 +6,17 @@ import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.ArchitectEditor
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
+import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.e2e.FakeWorld
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.tools.GitHub
 import com.suarez.coder.tools.ToolRegistry
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +28,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -85,6 +92,230 @@ class CiRepairAndDraftPrTest {
         assertFalse(Regex("""\d{4}-\d{2}-\d{2}T""").containsMatchIn(a))
         assertFalse(OrchestratorBase.ALLOW_AUTO_MERGE)
         assertEquals(2, OrchestratorBase.MAX_CI_REPAIR_ROUNDS)
+    }
+
+    @Test
+    fun hybridWatchdogIsLimitedToConfiguredHybridFeatureBranchesAndThreeRepairs() {
+        assertTrue(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, true, "feat/ci-watch"))
+        assertTrue(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, true, "evo/ci-watch"))
+        assertTrue(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, true, "fix/ci-watch"))
+        assertFalse(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.ZERO_VPS_ACTIONS, true, "feat/ci-watch"))
+        assertFalse(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, false, "feat/ci-watch"))
+        assertFalse(OrchestratorBase.isHybridCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, true, "main"))
+        assertEquals(3, OrchestratorBase.MAX_HYBRID_CI_REPAIR_CYCLES)
+        assertEquals(10 * 60_000L, OrchestratorBase.HYBRID_CI_WATCHDOG_TIMEOUT_MS)
+        assertEquals(25_000L, OrchestratorBase.HYBRID_CI_POLL_INTERVAL_MS)
+        assertFalse(OrchestratorBase.ALLOW_AUTO_MERGE)
+    }
+
+    @Test
+    fun hybridCommitOpensDraftPrBeforeCheckingActionsEvenWithoutRequiresCi() = runBlocking {
+        val savedApi = GitHub.API
+        val savedPoll = ToolRegistry.CI_POLL_MS
+        val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
+        val (gateServer, gateRequests) = newGateServer(
+            """{"ok":true,"blocked":false,"findings":[{"tool":"gitleaks","status":"pass"},{"tool":"actionlint","status":"skipped"},{"tool":"ktlint","status":"skipped"}],"checklist":"## Security & Lint Gate\\n- Gitleaks: pass"}""",
+        )
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            ToolRegistry.CI_POLL_MS = 1L
+            world.ci = {
+                assertTrue("Draft PR must exist before the Hybrid Actions watchdog starts", world.pulls.isNotEmpty())
+                "success" to "BUILD SUCCESSFUL"
+            }
+            val agent = agent(world).apply {
+                settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+                settings.sandboxUrl = gateServer.url("/").toString().trimEnd('/')
+                settings.sandboxToken = "gate-test-token"
+            }
+            val runner = object : ContractDagRunner(agent, hooks()) {
+                override suspend fun work(
+                    local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask,
+                    handoffs: List<String>, originals: MutableMap<String, String?>,
+                    state: MutableMap<String, String?>, outputs: StringBuilder,
+                ): ArchitectEditor.Outcome {
+                    originals["Foo.kt"] = "package demo\nfun foo() = 1\n"
+                    state["Foo.kt"] = "package demo\nfun foo() = 2\n"
+                    return ArchitectEditor.Outcome(true, "changed Foo.kt")
+                }
+            }
+            val noRequiresCi = ciPlan(world.repo, "feat/hybrid-ci").copy(
+                tasks = ciPlan(world.repo, "feat/hybrid-ci").tasks.map { it.copy(requiresCi = false) },
+            )
+            val history = mutableListOf<ChatMessage>()
+            val result = runner.run(history, quietUi(), noRequiresCi)
+            val delivery = history.filterIsInstance<ChatMessage.Assistant>().last().text
+            assertEquals(PlanState.DONE, result.state)
+            assertTrue(world.pulls.single().getBoolean("draft"))
+            assertTrue(delivery.contains("CI: GREEN"))
+            assertTrue(delivery.contains("Foo.kt"))
+            assertTrue(delivery.contains("NPU tasarrufu"))
+            assertTrue(delivery.contains("https://github.com/${world.repo}/pull/1"))
+            assertEquals(0, world.merges)
+            assertEquals(1, gateRequests.count { it.path == "/v2/jobs/tools/security-gate" })
+            val gateRequest = gateRequests.single { it.path == "/v2/jobs/tools/security-gate" }
+            assertEquals("/v2/jobs/tools/security-gate", gateRequest.path)
+            assertEquals("POST", gateRequest.method)
+            assertEquals("main", JSONObject(gateRequest.body.readUtf8()).getString("baseBranch"))
+        } finally {
+            ToolRegistry.CI_POLL_MS = savedPoll
+            GitHub.API = savedApi
+            gateServer.shutdown()
+            world.shutdown()
+        }
+    }
+
+    @Test
+    fun hybridSecurityGateBlocksDraftPrAndPausesPlan() = runBlocking {
+        val savedApi = GitHub.API
+        val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
+        val (gateServer, gateRequests) = newGateServer(
+            """{"ok":false,"blocked":true,"findings":[{"tool":"gitleaks","status":"fail","detail":"secret detected"},{"tool":"actionlint","status":"skipped"},{"tool":"ktlint","status":"skipped"}],"checklist":"## Security & Lint Gate\\n- Gitleaks: fail"}""",
+        )
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            val agent = agent(world).apply {
+                settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+                settings.sandboxUrl = gateServer.url("/").toString().trimEnd('/')
+                settings.sandboxToken = "gate-test-token"
+            }
+            val runner = object : ContractDagRunner(agent, hooks()) {
+                override suspend fun work(
+                    local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask,
+                    handoffs: List<String>, originals: MutableMap<String, String?>,
+                    state: MutableMap<String, String?>, outputs: StringBuilder,
+                ): ArchitectEditor.Outcome {
+                    originals["Foo.kt"] = "package demo\nfun foo() = 1\n"
+                    state["Foo.kt"] = "package demo\nfun foo() = 2\n"
+                    return ArchitectEditor.Outcome(true, "changed Foo.kt")
+                }
+            }
+            val history = mutableListOf<ChatMessage>()
+            val result = runner.run(history, quietUi(), ciPlan(world.repo, "feat/security-blocked"))
+
+            assertEquals(PlanState.PAUSED, result.state)
+            assertTrue(result.note.orEmpty().contains("security gate blocked", ignoreCase = true))
+            assertTrue(world.pulls.isEmpty())
+            assertEquals(0, world.merges)
+            assertEquals(1, gateRequests.count { it.path == "/v2/jobs/tools/security-gate" })
+            val request = gateRequests.single { it.path == "/v2/jobs/tools/security-gate" }
+            assertEquals("POST", request.method)
+            assertEquals("/v2/jobs/tools/security-gate", request.path)
+            assertEquals("Bearer gate-test-token", request.getHeader("Authorization"))
+            assertTrue(history.filterIsInstance<ChatMessage.Assistant>().last().text.contains("security gate: BLOCKED"))
+        } finally {
+            GitHub.API = savedApi
+            gateServer.shutdown()
+            world.shutdown()
+        }
+    }
+
+    @Test
+    fun malformedHybridSecurityGateResultFailsClosed() = runBlocking {
+        val savedApi = GitHub.API
+        val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
+        val (gateServer, gateRequests) = newGateServer("""{"ok":true,"blocked":false}""")
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            val agent = agent(world).apply {
+                settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+                settings.sandboxUrl = gateServer.url("/").toString().trimEnd('/')
+                settings.sandboxToken = "gate-test-token"
+            }
+            val runner = object : ContractDagRunner(agent, hooks()) {
+                override suspend fun work(
+                    local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask,
+                    handoffs: List<String>, originals: MutableMap<String, String?>,
+                    state: MutableMap<String, String?>, outputs: StringBuilder,
+                ): ArchitectEditor.Outcome {
+                    originals["Foo.kt"] = "package demo\nfun foo() = 1\n"
+                    state["Foo.kt"] = "package demo\nfun foo() = 2\n"
+                    return ArchitectEditor.Outcome(true, "changed Foo.kt")
+                }
+            }
+
+            val result = runner.run(mutableListOf(), quietUi(), ciPlan(world.repo, "feat/malformed-gate"))
+
+            assertEquals(PlanState.PAUSED, result.state)
+            assertTrue(result.note.orEmpty().contains("security gate blocked", ignoreCase = true))
+            assertTrue(world.pulls.isEmpty())
+            assertEquals(1, gateRequests.count { it.path == "/v2/jobs/tools/security-gate" })
+        } finally {
+            GitHub.API = savedApi
+            gateServer.shutdown()
+            world.shutdown()
+        }
+    }
+
+    @Test
+    fun hybridDraftPrFailurePausesAndSkipsActionsWatchdog() = runBlocking {
+        val savedApi = GitHub.API
+        val savedPoll = ToolRegistry.CI_POLL_MS
+        val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).apply {
+            pullRequestCreateStatusCode = 422
+        }.start()
+        val (gateServer, gateRequests) = newGateServer(
+            """{"ok":true,"blocked":false,"findings":[{"tool":"gitleaks","status":"pass"},{"tool":"actionlint","status":"skipped"},{"tool":"ktlint","status":"skipped"}],"checklist":"## Security & Lint Gate\\n- Gitleaks: pass"}""",
+        )
+        val ciCalls = AtomicInteger()
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            ToolRegistry.CI_POLL_MS = 1L
+            world.ci = {
+                ciCalls.incrementAndGet()
+                "success" to "BUILD SUCCESSFUL"
+            }
+            val agent = agent(world).apply {
+                settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+                settings.sandboxUrl = gateServer.url("/").toString().trimEnd('/')
+                settings.sandboxToken = "gate-test-token"
+            }
+            val runner = object : ContractDagRunner(agent, hooks()) {
+                override suspend fun work(
+                    local: MutableList<ChatMessage>, ui: AgentUi, plan: OrchestratorPlan, t: SubTask,
+                    handoffs: List<String>, originals: MutableMap<String, String?>,
+                    state: MutableMap<String, String?>, outputs: StringBuilder,
+                ): ArchitectEditor.Outcome {
+                    originals["Foo.kt"] = "package demo\nfun foo() = 1\n"
+                    state["Foo.kt"] = "package demo\nfun foo() = 2\n"
+                    return ArchitectEditor.Outcome(true, "changed Foo.kt")
+                }
+            }
+            val history = mutableListOf<ChatMessage>()
+            val result = runner.run(history, quietUi(), ciPlan(world.repo, "feat/pr-failure"))
+
+            assertEquals(PlanState.PAUSED, result.state)
+            assertTrue(result.note.orEmpty().contains("Draft PR açılamadı"))
+            assertTrue(result.note.orEmpty().contains("watchdog başlatılmadı"))
+            assertTrue(world.pulls.isEmpty())
+            assertEquals(0, ciCalls.get())
+            assertEquals(1, gateRequests.count { it.path == "/v2/jobs/tools/security-gate" })
+            assertTrue(history.filterIsInstance<ChatMessage.Notice>().any { it.text.contains("CI watchdog başlatılmadı") })
+        } finally {
+            ToolRegistry.CI_POLL_MS = savedPoll
+            GitHub.API = savedApi
+            gateServer.shutdown()
+            world.shutdown()
+        }
+    }
+
+    @Test
+    fun zeroMarginalEndpointsDoNotTriggerBudgetPauseButPaidEndpointsStillDo() {
+        val world = FakeWorld().start()
+        try {
+            val agent = agent(world)
+            val history = listOf(ChatMessage.UsageRecord("paid-model", "agent", com.suarez.coder.llm.Usage(), actualUsd = 25.0))
+            assertTrue(agent.budgetPauseRequired(history, ModelRef(Provider.DEEPSEEK, "paid-model")))
+            assertFalse(agent.budgetPauseRequired(history, ModelRef(Provider.QWEN, "qwen4-max")))
+            assertFalse(agent.budgetPauseRequired(history, ModelRef(Provider.NVIDIA_NIM, "meta/llama")))
+            assertFalse(agent.budgetPauseRequired(history, ModelRef(Provider.OPENROUTER, "coarena/zero-cost")))
+        } finally {
+            world.shutdown()
+        }
     }
 
     @Test
@@ -260,6 +491,23 @@ class CiRepairAndDraftPrTest {
 
     private class Probe(agent: Agent, hooks: OrchestratorHooks) : OrchestratorBase(agent, hooks) {
         suspend fun open(plan: OrchestratorPlan, summary: String) = ensureDraftPrOpened(plan, summary)
+    }
+
+    private fun newGateServer(body: String): Pair<MockWebServer, CopyOnWriteArrayList<RecordedRequest>> {
+        val requests = CopyOnWriteArrayList<RecordedRequest>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                return when (request.path) {
+                    "/v2/jobs/health" -> MockResponse().setResponseCode(200).setBody("""{"installedTools":[]}""")
+                    "/v2/jobs/tools/security-gate" -> MockResponse().setResponseCode(200).setBody(body)
+                    else -> MockResponse().setResponseCode(404).setBody("""{"error":"not found"}""")
+                }
+            }
+        }
+        server.start()
+        return server to requests
     }
 
     private fun hooks() = object : OrchestratorHooks {

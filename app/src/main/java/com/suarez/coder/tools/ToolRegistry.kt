@@ -3,6 +3,7 @@ package com.suarez.coder.tools
 import com.suarez.coder.ci.LogFilter
 import com.suarez.coder.context.FileFilter
 import com.suarez.coder.validate.CodeValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import com.suarez.coder.data.Settings
 import com.suarez.coder.diff.SearchReplace
@@ -388,6 +389,23 @@ class ToolRegistry(private val settings: Settings) {
         "VPS sıcak Gradle üzerinde Compose/Roborazzi ekran testlerini (<20 sn) koşturur ve görsel kalite denetimi (VisualQaGate) döndürür.",
         obj("repo" to str(repoDesc), "branch" to str("Branch"), "test_filter" to str("Örn. *ScreenshotTest*"),
             required = emptyList()))
+    private val vpsRunShellSpec = ToolSpec("vps_run_shell",
+        "Komutu yalnızca yapılandırılmış HYBRID VPS sandbox'ında çalıştırır; telefon/yerel shell fallback'i yoktur.",
+        obj("repo" to str(repoDesc), "branch" to str("Sandbox worktree branch'i"),
+            "command" to str("VPS sandbox worktree'sinde çalıştırılacak komut"),
+            "timeoutSec" to int("1..600 saniye arası shell zaman aşımı"),
+            required = listOf("repo", "branch", "command", "timeoutSec")))
+    private val vpsVerifyWebUiSpec = ToolSpec("vps_verify_web_ui",
+        "Web UI doğrulamasını yalnızca HYBRID VPS sandbox'ında çalıştırır; sandbox erişilemezse yerel tarayıcıya düşmez.",
+        obj("repo" to str(repoDesc), "branch" to str("Sandbox worktree branch'i"),
+            "target" to str("Doğrulanacak localhost UI URL'si veya worktree içindeki HTML dosyası"),
+            "captureOcr" to bool("Ekran görüntüsünde OCR metni yakala"),
+            required = listOf("repo", "branch", "target", "captureOcr")))
+    private val vpsSecurityGateSpec = ToolSpec("vps_security_gate",
+        "Güvenlik kapısını yalnızca HYBRID VPS sandbox'ında çalıştırır; sandbox erişilemezse yerel komut çalıştırılmaz.",
+        obj("repo" to str(repoDesc), "branch" to str("Sandbox worktree branch'i"),
+            "baseBranch" to str("Güvenlik karşılaştırmasının hedef taban dalı; varsayılan main"),
+            required = listOf("repo", "branch")))
     private val fetchMdSpec = ToolSpec("fetch_md",
         "Verilen URL'yi önce Sıcak VPS (/v1/fetch_md) üzerinden SSRF korumalı temiz Markdown'a çevirir, VPS kapalıysa yerel HTTP fallback kullanır.",
         obj("url" to str("Tam http(s) URL"), required = listOf("url")))
@@ -479,14 +497,22 @@ class ToolRegistry(private val settings: Settings) {
         name in setOf("github_list_symbols", "github_find_impact", "find_references",
             "read_symbol", "semantic_search", "lsp_query", "parallel_subagents") -> "intel"
         name in setOf("fetch_live_docs", "lookup_docs", "fetch_md", "research_load_skill", "research_save_report") -> "docs"
-        name in setOf("run_cloud_tool", "vps_visual_qa") -> "cloud"
+        name in setOf("run_cloud_tool", "vps_visual_qa", "vps_run_shell", "vps_verify_web_ui", "vps_security_gate") -> "cloud"
         name == "browser_action" -> "browser"
         else -> "core"
     }
 
+    private fun hybridVpsBridgeEnabled(): Boolean =
+        settings.executionMode == com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS &&
+            settings.sandboxUrl.isNotBlank() && activeBotProfile?.sanitized()?.readOnly != true
+
+    private fun hybridVpsBridgeSpecs(): List<ToolSpec> = if (hybridVpsBridgeEnabled()) {
+        listOf(vpsRunShellSpec, vpsVerifyWebUiSpec, vpsSecurityGateSpec)
+    } else emptyList()
+
     val specs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, patchFile, applyDiff, replaceLines, writeFiles,
         createBranch, createPr, mergePr, releases, runWorkflow, searchCode, ciWait, ciErrors, githubApi, loadSkill, runCloudTool,
-        lintSpec, buildApkSpec, discoverTools, stateUpdateSpec, readMemoryPageSpec, searchMemoryPagesSpec, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true)
+        lintSpec, buildApkSpec, discoverTools, stateUpdateSpec, readMemoryPageSpec, searchMemoryPagesSpec, browserActionSpec, runBatchScriptSpec, vpsVisualQaSpec) + extraSpecs(true) + hybridVpsBridgeSpecs()
 
     /** Tools the architect may use while planning (github_api is restricted to GET at run time). */
     val readOnlySpecs: List<ToolSpec> get() = listOf(webSearch, webFetch, listRepos, getTree, readFile, readFiles, searchCode, ciErrors,
@@ -612,7 +638,8 @@ class ToolRegistry(private val settings: Settings) {
         /** Tools that change files, run things or change the repository. */
         val WRITE_TOOLS = setOf("github_write_files", "patch_file", "github_apply_diff", "replace_lines", "github_create_branch", "github_create_pull_request",
             "github_merge_pull_request", "github_run_workflow", "ci_wait", "run_cloud_tool", "codemod", "mutation_test", "build_apk",
-            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa", "parallel_swarm")
+            "code_mod_rename_symbol", "code_mod_update_imports", "code_mod_move_file", "run_batch_script", "vps_visual_qa", "parallel_swarm",
+            "vps_run_shell", "vps_verify_web_ui", "vps_security_gate")
 
         /** Hard guard for planning roles: only read tools, and github_api only with GET. */
         fun architectDenied(name: String, method: String?): String? {
@@ -652,7 +679,8 @@ class ToolRegistry(private val settings: Settings) {
             call.name == "github_run_workflow" || call.name == "run_cloud_tool" || call.name == "codemod" ||
             call.name == "mutation_test" || call.name == "code_mod_rename_symbol" ||
             call.name == "code_mod_update_imports" || call.name == "code_mod_move_file" ||
-            call.name == "run_batch_script" || call.name == "parallel_swarm" -> true
+            call.name == "run_batch_script" || call.name == "parallel_swarm" || call.name == "vps_run_shell" ||
+            call.name == "vps_verify_web_ui" || call.name == "vps_security_gate" -> true
         call.name == "github_api" -> call.args.optString("method", "GET").uppercase() != "GET"
         else -> false
     }
@@ -908,6 +936,9 @@ class ToolRegistry(private val settings: Settings) {
                 ?: (semantic ?: throw ToolException("Anlamsal arama bu oturumda kullanılamıyor.")).search(repo(), s("ref"), req("query"))
             "run_cloud_tool" -> runCloud(repo(), req("tool"), req("script_path"), s("output_dir"), s("branch"), s("blender_version"),
                 listOf("app_dir", "composition", "requirements").mapNotNull { k -> s(k)?.let { k to it } }.toMap())
+            "vps_run_shell" -> runHybridVpsTool("run_shell", a)
+            "vps_verify_web_ui" -> runHybridVpsTool("verify_web_ui", a)
+            "vps_security_gate" -> runHybridVpsTool("security_gate", a)
             "browser_action" -> runBrowserAction(
                 sessionId = s("session_id") ?: "default",
                 action = req("action"),
@@ -1784,6 +1815,36 @@ class ToolRegistry(private val settings: Settings) {
         settings.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS &&
             settings.executionBackend == "sandbox" &&
             settings.sandboxUrl.isNotBlank()
+
+    private suspend fun runHybridVpsTool(endpoint: String, payload: JSONObject): String {
+        if (!hybridVpsBridgeEnabled()) {
+            throw ToolException("VPS bridge araçları yalnızca yapılandırılmış HYBRID_PHONE_VPS oturumunda kullanılabilir.")
+        }
+        return try {
+            val result = com.suarez.coder.execution.PersistentVpsRunnerClient(
+                settings.sandboxUrl,
+                settings.sandboxToken,
+            ).callTool(endpoint, payload)
+            val body = result.body
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (endpoint == "security_gate" && json?.has("findings") == true) return body.take(8_000)
+            if (json != null && json.has("ok") && !json.optBoolean("ok", true)) {
+                val error = listOf("error", "message", "output", "report", "feedback", "checklist")
+                    .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() } }
+                    ?: body
+                "VPS tool $endpoint failed: ${error.take(700)}"
+            } else {
+                listOf("output", "result", "message", "summary", "report", "feedback", "checklist")
+                    .firstNotNullOfOrNull { key -> json?.optString(key)?.takeIf { it.isNotBlank() } }
+                    ?: body.takeIf { it.isNotBlank() }
+                    ?: "VPS tool $endpoint completed without output."
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            "VPS tool $endpoint unavailable (${e.message.orEmpty().take(220)}); no local shell or fallback was attempted."
+        }
+    }
 
     /** Yeni HotSandboxBackend; testlerde sandboxHttpFactory kullanılır. */
     internal fun hotBackend(): com.suarez.coder.execution.HotSandboxBackend =

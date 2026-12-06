@@ -19,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -303,6 +304,47 @@ class VpsWheelJobRunnerTest {
     }
 
     @Test
+    fun isolatedToolMirrorKeepsGithubTokenOutOfRemoteUrlAndArguments() {
+        val root = File(tempRoot, "isolated-token")
+        val calls = CopyOnWriteArrayList<List<String>>()
+        val authEnvironments = CopyOnWriteArrayList<Map<String, String>>()
+        val runner = object : VpsLocalTools.CommandRunner {
+            override fun run(args: List<String>, workdir: File): VpsLocalTools.CommandResult =
+                run(args, workdir, emptyMap())
+
+            override fun run(
+                args: List<String>,
+                workdir: File,
+                environment: Map<String, String>,
+            ): VpsLocalTools.CommandResult {
+                calls += args
+                if (args.contains("clone") || args.contains("fetch")) authEnvironments += environment
+                return VpsLocalTools.CommandResult(0, "")
+            }
+        }
+        val tools = VpsLocalTools(root, commandRunner = runner)
+        val jobTools = VpsLocalTools(File(tempRoot, "job-token"), commandRunner = runner)
+        val token = "ghp_fixture_token_123456"
+        val cleanUrl = "https://github.com/Suarez1907/Tessera.git"
+
+        tools.prepareIsolatedToolWorktree("Suarez1907/Tessera", "feat/token-safe", token)
+        jobTools.prepareWorktree("Suarez1907/Tessera", "main", token, targetBranch = "feat/token-safe")
+
+        val networkCommands = calls.filter { args ->
+            args.contains("clone") || args.contains("fetch")
+        }
+        assertTrue("clone/fetch commands expected: $calls", networkCommands.isNotEmpty())
+        assertTrue(networkCommands.all { args -> args.contains(cleanUrl) })
+        assertTrue("raw token leaked to git args: $networkCommands", networkCommands.none { args -> args.any { it.contains(token) } })
+        val expectedHeader = "AUTHORIZATION: basic " +
+            Base64.getEncoder().encodeToString("x-access-token:$token".toByteArray(Charsets.UTF_8))
+        assertTrue(authEnvironments.all { it["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader" })
+        assertTrue(authEnvironments.all { it["GIT_CONFIG_VALUE_0"] == expectedHeader })
+        assertTrue(authEnvironments.all { it["GIT_CONFIG_COUNT"] == "1" })
+        assertTrue(calls.none { args -> args.any { it.contains(expectedHeader) } })
+    }
+
+    @Test
     fun worktree_uzak_pr_dali_yoksa_base_branch_secilir() {
         val root = File(tempRoot, "wt-missing").apply { mkdirs() }
         val log = CopyOnWriteArrayList<List<String>>()
@@ -340,7 +382,11 @@ class VpsWheelJobRunnerTest {
         val log = CopyOnWriteArrayList<List<String>>()
         val tools = VpsLocalTools(root, commandRunner = { args, _ ->
             log += args
-            VpsLocalTools.CommandResult(0, "")
+            if (args.contains("fetch") && args.lastOrNull() == "feat/vps-test") {
+                VpsLocalTools.CommandResult(1, "remote feature branch not found")
+            } else {
+                VpsLocalTools.CommandResult(0, "")
+            }
         })
         tools.prepareWorktree("r/x", "main", "", targetBranch = "feat/vps-test")
         val worktreeAdd = log.first { it.contains("worktree") && it.contains("add") }
@@ -775,16 +821,27 @@ class VpsWheelJobRunnerTest {
     fun git_push_token_auth_ve_mirror_unset_kullanilir() = runBlocking {
         val workdir = File(tempRoot, "push-auth").apply { mkdirs() }
         val recorded = CopyOnWriteArrayList<List<String>>()
+        val recordedEnvironments = CopyOnWriteArrayList<Map<String, String>>()
         val secretToken = "***REDACTED***tPushToken987654"
         val tools = VpsLocalTools(
             root = workdir,
-            commandRunner = { args, _ ->
-                recorded += args
-                when {
-                    // remote.origin.mirror tanımlı değilse git config --unset-all exit=5 döner; hata yutulmalı.
-                    args.size >= 4 && args[1] == "config" && args[2] == "--unset-all" ->
-                        VpsLocalTools.CommandResult(5, "")
-                    else -> VpsLocalTools.CommandResult(0, "")
+            commandRunner = object : VpsLocalTools.CommandRunner {
+                override fun run(args: List<String>, workdir: File): VpsLocalTools.CommandResult =
+                    run(args, workdir, emptyMap())
+
+                override fun run(
+                    args: List<String>,
+                    workdir: File,
+                    environment: Map<String, String>,
+                ): VpsLocalTools.CommandResult {
+                    recorded += args
+                    recordedEnvironments += environment
+                    return when {
+                        // remote.origin.mirror tanımlı değilse git config --unset-all exit=5 döner; hata yutulmalı.
+                        args.size >= 4 && args[1] == "config" && args[2] == "--unset-all" ->
+                            VpsLocalTools.CommandResult(5, "")
+                        else -> VpsLocalTools.CommandResult(0, "")
+                    }
                 }
             },
             githubApiBase = github.url("/").toString().trimEnd('/'),
@@ -812,12 +869,18 @@ class VpsWheelJobRunnerTest {
             listOf(
                 "git",
                 "push",
-                "https://x-access-token:$secretToken@github.com/Suarez1907/coder.git",
+                "https://github.com/Suarez1907/coder.git",
                 "HEAD:refs/heads/fix/vps-runner-git-push-auth",
                 "--force",
             ),
             recorded[pushIdx],
         )
+        assertFalse(recorded[pushIdx].any { it.contains(secretToken) })
+        val authConfig = recordedEnvironments[pushIdx]["GIT_CONFIG_VALUE_0"]
+            ?: throw AssertionError("Komuta özel Git kimlik doğrulaması bekleniyordu")
+        val decodedAuth = Base64.getDecoder().decode(authConfig.substringAfter("basic "))
+            .toString(Charsets.UTF_8)
+        assertEquals("x-access-token:$secretToken", decodedAuth)
 
         // Token boşsa origin hedefine düşer.
         recorded.clear()

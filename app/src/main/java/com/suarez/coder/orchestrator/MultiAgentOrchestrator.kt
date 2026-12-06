@@ -147,7 +147,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 val p0 = plan
                 kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).async { evaluateSafely(history, ui, p0) }
             } else null
-            if (plan.tasks.any { it.requiresCi } && changes.isNotEmpty()) {
+            if (plan.tasks.any { it.requiresCi } && changes.isNotEmpty() && !hybridCiWatchdogEnabled(plan)) {
                 val (failed, report) = waitCi(plan)
                 history += ChatMessage.Notice(if (failed) "❌ CI başarısız" else "🟢 CI geçti", report, isError = failed)
                 ui.update()
@@ -196,8 +196,19 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" } +
                 recoveryText
             val (text, prUrl) = draftPrSummary(plan, doneSummary)
+            val hybridCiFailed = lastHybridCiGreen == false
+            val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
+            val pausedForMissingPr = hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true
             history += ChatMessage.Assistant(text, model = "coder")
-            return save(plan.copy(state = PlanState.DONE, note = prUrl), ui)
+            return save(plan.copy(
+                state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
+                note = when {
+                    hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
+                    pausedForMissingPr -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
+                    hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                    else -> prUrl
+                },
+            ), ui)
         }
     }
 

@@ -9,6 +9,7 @@ import com.suarez.coder.data.Settings
 import com.suarez.coder.orchestrator.ContractDagRunner
 import com.suarez.coder.orchestrator.MultiAgentOrchestrator
 import com.suarez.coder.orchestrator.OrchestratorHooks
+import com.suarez.coder.orchestrator.OrchestratorBase
 import com.suarez.coder.orchestrator.OrchestratorMode
 import com.suarez.coder.orchestrator.OrchestratorPlan
 import com.suarez.coder.orchestrator.OrchestratorPlanner
@@ -1020,6 +1021,20 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val dag = if (plan.mode == OrchestratorMode.CONTRACT_DAG) ContractDagRunner(this, hooks) else null
         val runner = if (plan.mode == OrchestratorMode.FULL_MULTI_AGENT) MultiAgentOrchestrator(this, hooks) else null
         val seq = if (runner == null && dag == null) SequentialOrchestrator(this, hooks) else null
+        val hybridForegroundContext = hooks.notificationContext().takeIf {
+            OrchestratorBase.isHybridCiWatchdogBranch(settings.executionMode, settings.sandboxUrl.isNotBlank(), plan.branch)
+        }
+        hybridForegroundContext?.let { ctx ->
+            com.suarez.coder.notifications.CoderMissionService.start(
+                ctx,
+                com.suarez.coder.notifications.MissionSnapshot(
+                    repo = plan.repo,
+                    stage = "Hybrid · CI ve onarım izleniyor",
+                    costUsd = sessionCost(history),
+                    phase = com.suarez.coder.notifications.MissionSnapshot.Phase.RUNNING,
+                ),
+            )
+        }
         try {
             when {
                 dag != null -> dag.run(history, ui, plan)
@@ -1041,23 +1056,38 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             if (!last.state.finished) hooks.save(last.copy(state = PlanState.PAUSED, note = "Durduruldu: ${e.message ?: e.javaClass.simpleName}".take(200),
                 tasks = last.tasks.map { if (it.status == TaskStatus.RUNNING) it.copy(status = TaskStatus.PENDING) else it }))
             throw e
+        } finally {
+            if (hybridForegroundContext != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { com.suarez.coder.notifications.CoderMissionService.stop(hybridForegroundContext) }
+                }
+            }
         }
     }
 
-    private suspend fun checkBudget(history: List<ChatMessage>, ui: AgentUi) {
+    private suspend fun checkBudget(history: List<ChatMessage>, ui: AgentUi, ref: ModelRef) {
         if (budgetDeferred) return
-        val budget = settings.budgetUsd
-        if (budget <= 0) return
+        if (!budgetPauseRequired(history, ref)) return
         val cost = sessionCost(history)
-        val limit = maxOf(budget, budgetApprovedUpTo)
-        if (cost < limit) return
+        val limit = maxOf(settings.budgetUsd, budgetApprovedUpTo)
         val ok = ui.confirm(
             "Bütçe eşiği aşıldı",
             "Bu sohbetin maliyeti ${money(cost)}, eşik ${money(limit)}.\nYeni API isteği gönderilsin mi?",
             "Devam et", "Durdur",
         )
         if (!ok) throw StopException("Bütçe eşiğinde durduruldu (${money(cost)}).")
-        budgetApprovedUpTo = cost + budget
+        budgetApprovedUpTo = cost + settings.budgetUsd
+    }
+
+    /** Zero-dollar endpoints must not inherit a low-dollar pause caused by earlier paid turns. */
+    internal fun isZeroMarginalCostEndpoint(ref: ModelRef): Boolean =
+        isFreeModel(ref) || ref.model.contains("qwen4-max", ignoreCase = true) ||
+            ref.model.contains("coarena", ignoreCase = true)
+
+    internal fun budgetPauseRequired(history: List<ChatMessage>, ref: ModelRef): Boolean {
+        val budget = settings.budgetUsd
+        return budget > 0.0 && !isZeroMarginalCostEndpoint(ref) &&
+            sessionCost(history) >= maxOf(budget, budgetApprovedUpTo)
     }
 
     // ---- Prompts ----
@@ -1278,7 +1308,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             flooredMaxOut.coerceAtMost(GeminiClient.MAX_OUTPUT_TOKENS_CEILING)
         } else flooredMaxOut
         beforeCall?.invoke()
-        checkBudget(history, ui)
+        checkBudget(history, ui, ref)
         val chosenKey = activeKeyFor(ref.provider)
         var client = client(ref, chosenKey)
         val prefix = stable?.let { listOf(ChatMessage.User(it), ChatMessage.Assistant(STABLE_ACK)) } ?: emptyList()
