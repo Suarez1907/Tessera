@@ -38,6 +38,12 @@ jobs:
         shell: bash
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
       - name: Set up Gradle caching
         uses: gradle/actions/setup-gradle@v4
 
@@ -134,6 +140,13 @@ jobs:
               -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
               -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
               "$RUNNER_TEMP/gradle-errors.txt" | head -n 35 >> "$RUNNER_TEMP/tessera-verify-summary.txt"
+            echo '::group::Redacted Gradle log tail'
+            tail -n 80 "$RUNNER_TEMP/gradle-verify.log" | sed -E \
+              -e 's/(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/[REDACTED]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+/\1[REDACTED]/Ig' \
+              -e 's/^/| /'
+            echo '::endgroup::'
           fi
           exit "$status"
 
