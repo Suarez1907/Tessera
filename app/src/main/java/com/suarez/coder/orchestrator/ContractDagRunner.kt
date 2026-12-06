@@ -384,7 +384,7 @@ open class ContractDagRunner(
         }
         var ciFailed = false
         var ciReport = ""
-        if (plan.tasks.any { it.requiresCi } && !hybridCiWatchdogEnabled(plan)) {
+        if (plan.tasks.any { it.requiresCi } && !actionsCiWatchdogEnabled(plan)) {
             val (failed, report) = waitCi(plan)
             ciFailed = failed
             ciReport = report
@@ -422,13 +422,15 @@ open class ContractDagRunner(
         val (text, prUrl) = draftPrSummary(plan, summary, history, ui)
         val hybridCiFailed = lastHybridCiGreen == false
         val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
+        val ciFailureDetail = if (hybridCiFailed) extractActionableCiError(text, 1_200) else ""
         plan = save(plan.copy(
             tasks = plan.tasks.map { if (it.status == TaskStatus.SKIPPED) it else it.copy(status = TaskStatus.DONE) },
             state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
             note = when {
                 hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
-                hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
-                hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                hybridCiFailed && prUrl == null -> "Draft PR açılamadı; GitHub Actions CI watchdog başlatılmadı."
+                hybridCiFailed -> "GitHub Actions CI is not green after $MAX_ZERO_VPS_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}" +
+                    ciFailureDetail.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
                 else -> prUrl
             },
         ), ui)

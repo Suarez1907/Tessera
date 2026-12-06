@@ -109,6 +109,22 @@ class CiRepairAndDraftPrTest {
     }
 
     @Test
+    fun zeroVpsWatchdogHandlesExplicitModeOrMissingSandboxAndCapsRepairsAtThree() {
+        assertTrue(OrchestratorBase.isZeroVpsCiWatchdogBranch(ExecutionMode.ZERO_VPS_ACTIONS, true, "feat/ci-watch"))
+        assertTrue(OrchestratorBase.isZeroVpsCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, false, "fix/no-vps"))
+        assertFalse(OrchestratorBase.isZeroVpsCiWatchdogBranch(ExecutionMode.HYBRID_PHONE_VPS, true, "feat/has-vps"))
+        assertFalse(OrchestratorBase.isZeroVpsCiWatchdogBranch(ExecutionMode.ZERO_VPS_ACTIONS, true, "main"))
+        assertFalse(OrchestratorBase.isZeroVpsCiWatchdogBranch(ExecutionMode.ZERO_VPS_ACTIONS, true, "master"))
+        assertEquals(3, OrchestratorBase.zeroVpsRepairCycleLimit(30))
+        assertEquals(2, OrchestratorBase.zeroVpsRepairCycleLimit(2))
+        assertEquals(0, OrchestratorBase.zeroVpsRepairCycleLimit(-1))
+        assertEquals(12 * 60_000L, OrchestratorBase.ZERO_VPS_CI_WATCHDOG_TIMEOUT_MS)
+        assertEquals(25_000L, OrchestratorBase.ZERO_VPS_CI_POLL_INTERVAL_MS)
+        assertEquals("tessera-verify.yml", OrchestratorBase.ZERO_VPS_VERIFY_WORKFLOW)
+        assertFalse(OrchestratorBase.ALLOW_AUTO_MERGE)
+    }
+
+    @Test
     fun hybridCommitOpensDraftPrBeforeCheckingActionsEvenWithoutRequiresCi() = runBlocking {
         val savedApi = GitHub.API
         val savedPoll = ToolRegistry.CI_POLL_MS
@@ -327,12 +343,13 @@ class CiRepairAndDraftPrTest {
             GitHub.ReadCache.clear()
             val agent = agent(world)
             val probe = Probe(agent, hooks())
-            val feature = plan(world.repo, "feat/draft-pr", "main")
+            val feature = plan(world.repo, "feat/draft-pr", "develop")
             val first = probe.open(feature, "özet")
             assertEquals("https://github.com/${world.repo}/pull/1", first)
             assertEquals(1, world.pulls.size)
             assertTrue(world.pulls[0].getBoolean("draft"))
             assertEquals("feat/draft-pr", world.pulls[0].getJSONObject("head").getString("ref"))
+            assertEquals("main", world.pulls[0].getJSONObject("base").getString("ref"))
             assertEquals(0, world.merges)
             val second = probe.open(feature, "özet")
             assertEquals(first, second)
@@ -340,6 +357,39 @@ class CiRepairAndDraftPrTest {
             assertNull(probe.open(plan(world.repo, "main", "develop"), "no"))
             assertNull(probe.open(plan(world.repo, "develop", "develop"), "no"))
             assertEquals(1, world.pulls.size)
+        } finally {
+            GitHub.API = savedApi
+            world.shutdown()
+        }
+    }
+
+    @Test
+    fun ensureDraftPrDoesNotReuseWrongBaseAndFailsClosedForReadyMainPr() = runBlocking {
+        val savedApi = GitHub.API
+        val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            val probe = Probe(agent(world), hooks())
+            val feature = plan(world.repo, "feat/pr-base", "develop")
+            world.pulls += JSONObject()
+                .put("number", 1)
+                .put("title", "existing other-base PR")
+                .put("html_url", "https://github.com/${world.repo}/pull/1")
+                .put("state", "open")
+                .put("draft", true)
+                .put("head", JSONObject().put("ref", "feat/pr-base"))
+                .put("base", JSONObject().put("ref", "develop"))
+
+            val created = probe.open(feature, "özet")
+
+            assertEquals("https://github.com/${world.repo}/pull/2", created)
+            assertEquals("main", world.pulls[1].getJSONObject("base").getString("ref"))
+            assertTrue(world.pulls[1].getBoolean("draft"))
+            world.pulls[1].put("draft", false)
+            assertNull(probe.open(feature, "özet"))
+            assertEquals(2, world.pulls.size)
+            assertEquals(0, world.merges)
         } finally {
             GitHub.API = savedApi
             world.shutdown()
@@ -429,12 +479,17 @@ class CiRepairAndDraftPrTest {
             val history = mutableListOf<ChatMessage>()
             val result = runner.run(history, quietUi(), ciPlan(world.repo, "feat/ci-stuck"))
             assertEquals(PlanState.PAUSED, result.state)
-            assertTrue(result.note!!.contains("AssertionError"))
+            assertTrue(
+                "Expected actionable CI failure summary, got: ${result.note}\nHistory: ${history.joinToString("\n")}\nMock errors: ${world.errors.joinToString { it.message.orEmpty() }}",
+                result.note!!.contains("AssertionError"),
+            )
             assertFalse(result.note!!.contains("Post job cleanup"))
             val assistants = history.filterIsInstance<ChatMessage.Assistant>().joinToString("\n") { it.text }
             assertFalse(assistants.contains("Kontratlı DAG tamamlandı"))
             assertTrue(assistants.contains("tamamlanmış sayılmadı"))
-            assertTrue(world.pulls.isEmpty())
+            assertEquals(1, world.pulls.size)
+            assertTrue(world.pulls.single().getBoolean("draft"))
+            assertEquals("main", world.pulls.single().getJSONObject("base").getString("ref"))
             assertEquals(0, world.merges)
         } finally {
             ToolRegistry.CI_POLL_MS = savedPoll
@@ -458,7 +513,10 @@ class CiRepairAndDraftPrTest {
             world.script += { FakeWorld.reply(FakeWorld.diff("T1.kt", "fun t1() = 1", "fun t1() = 2")) }
             world.script += { FakeWorld.reply(FakeWorld.diff("T2.kt", "fun t2() = 1", "fun t2() = 2")) }
             world.fallback = { FakeWorld.reply("PASS") }
-            val agent = agent(world)
+            val agent = agent(world).apply {
+                settings.executionMode = ExecutionMode.VPS_PERSISTENT
+                settings.sandboxUrl = "https://vps.invalid"
+            }
             val plan = OrchestratorPlan(
                 mode = OrchestratorMode.CONTRACT_DAG,
                 request = "t1 ve t2",

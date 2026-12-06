@@ -34,6 +34,9 @@ data class CiCheckPayload(
     val statusJson: String? = null,
 )
 
+/** Result of one authenticated GitHub REST request. Bodies may be empty (for example HTTP 204). */
+data class GitHubApiResponse(val statusCode: Int, val body: String = "")
+
 /**
  * Lightweight read-only GitHub helper. [fetch] returns the response body of an authenticated GET.
  * Parsing is deterministic and has no merge, write, or token side effects.
@@ -41,6 +44,126 @@ data class CiCheckPayload(
 class GitHub(
     private val fetch: suspend (path: String) -> String,
 ) {
+    /** Optional write/status-aware transport. Read-only users can keep using [fetch] alone. */
+    var apiRequest: (suspend (method: String, path: String, body: String?) -> GitHubApiResponse)? = null
+
+    private suspend fun requestApi(method: String, path: String, body: String? = null): GitHubApiResponse {
+        apiRequest?.let { return it(method, path, body) }
+        if (method.equals("GET", ignoreCase = true)) {
+            return try {
+                GitHubApiResponse(200, fetch(path))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                GitHubApiResponse(500, e.message.orEmpty())
+            }
+        }
+        return GitHubApiResponse(501, "GitHub write transport is not configured")
+    }
+
+    /** Ask GitHub to synchronize a PR branch server-side; no VPS checkout or local rebase is required. */
+    suspend fun updatePullRequestBranch(repo: String, prNumber: Int) {
+        require(prNumber > 0) { "PR numarası pozitif olmalı" }
+        val path = "/repos/${encodeRepo(repo)}/pulls/$prNumber/update-branch"
+        val response = requestApi("PUT", path)
+        if (response.statusCode !in 200..299) {
+            throw IllegalStateException("GitHub update-branch HTTP ${response.statusCode}: ${redactSecrets(response.body).take(500)}")
+        }
+    }
+
+    /** Dispatch the reusable verifier. A 404 means the repo has no such workflow; callers can watch repo CI instead. */
+    suspend fun triggerWorkflowDispatch(repo: String, workflowFile: String, ref: String): Boolean {
+        require(workflowFile.isNotBlank()) { "Workflow dosyası boş olamaz" }
+        require(ref.isNotBlank()) { "Workflow ref boş olamaz" }
+        val repoPath = encodeRepo(repo)
+        val workflowPath = encode(workflowFile.trim('/'))
+        val response = requestApi(
+            "POST",
+            "/repos/$repoPath/actions/workflows/$workflowPath/dispatches",
+            JSONObject().put("ref", ref).put("inputs", JSONObject().put("branch", ref)).toString(),
+        )
+        if (response.statusCode == 404) return false
+        if (response.statusCode !in 200..299) {
+            throw IllegalStateException("GitHub workflow_dispatch HTTP ${response.statusCode}: ${redactSecrets(response.body).take(500)}")
+        }
+        return true
+    }
+
+    /**
+     * Compact failure context from Checks annotations and failed Actions job steps. Secrets are redacted and
+     * the final payload is capped at [MAX_FAILURE_SUMMARY_CHARS] so it can be fed back into a repair prompt.
+     */
+    suspend fun getFailingCheckLogsSummary(repo: String, headSha: String): String {
+        require(headSha.isNotBlank()) { "headSha boş olamaz" }
+        val repoPath = encodeRepo(repo)
+        val out = StringBuilder()
+        fun add(line: String) {
+            if (line.isBlank() || out.length >= MAX_FAILURE_SUMMARY_CHARS * 2) return
+            out.append(line.trim()).append('\n')
+        }
+        val checksResponse = requestApi("GET", "/repos/$repoPath/commits/${encode(headSha)}/check-runs?per_page=100")
+        if (checksResponse.statusCode in 200..299) {
+            val runs = runCatching { JSONObject(checksResponse.body).optJSONArray("check_runs") }.getOrNull()
+            if (runs != null) for (i in 0 until runs.length()) {
+                val run = runs.optJSONObject(i) ?: continue
+                val conclusion = run.optString("conclusion").lowercase()
+                if (run.optString("status") != "completed" || conclusion in SUCCESS_CONCLUSIONS) continue
+                val name = run.optString("name").ifBlank { "check" }
+                add("Check failed: $name (conclusion=$conclusion)")
+                run.optJSONObject("output")?.optString("summary")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { add(it) }
+                val checkId = run.optLong("id")
+                if (checkId > 0L) {
+                    val annotations = requestApi("GET", "/repos/$repoPath/check-runs/$checkId/annotations?per_page=100")
+                    if (annotations.statusCode in 200..299) {
+                        val rows = runCatching { JSONArray(annotations.body) }.getOrNull()
+                        if (rows != null) for (j in 0 until rows.length()) {
+                            val annotation = rows.optJSONObject(j) ?: continue
+                            val location = listOf(annotation.optString("path"), annotation.optString("start_line").takeIf { it != "0" })
+                                .filterNotNull().filter { it.isNotBlank() }.joinToString(":")
+                            add("${annotation.optString("annotation_level")} ${location}: ${annotation.optString("message")}")
+                        }
+                    }
+                }
+            }
+        } else {
+            add("Check-runs unavailable (HTTP ${checksResponse.statusCode}).")
+        }
+
+        val actionsResponse = requestApi("GET", "/repos/$repoPath/actions/runs?head_sha=${encode(headSha)}&per_page=20")
+        if (actionsResponse.statusCode in 200..299) {
+            val workflowRuns = runCatching { JSONObject(actionsResponse.body).optJSONArray("workflow_runs") }.getOrNull()
+            if (workflowRuns != null) for (i in 0 until workflowRuns.length()) {
+                val workflow = workflowRuns.optJSONObject(i) ?: continue
+                val conclusion = workflow.optString("conclusion").lowercase()
+                if (workflow.optString("status") != "completed" || conclusion in SUCCESS_CONCLUSIONS) continue
+                val runId = workflow.optLong("id")
+                add("Workflow failed: ${workflow.optString("name")} (run=$runId, conclusion=$conclusion)")
+                if (runId <= 0L) continue
+                val jobsResponse = requestApi("GET", "/repos/$repoPath/actions/runs/$runId/jobs?per_page=50")
+                if (jobsResponse.statusCode !in 200..299) continue
+                val jobs = runCatching { JSONObject(jobsResponse.body).optJSONArray("jobs") }.getOrNull() ?: continue
+                for (j in 0 until jobs.length()) {
+                    val job = jobs.optJSONObject(j) ?: continue
+                    val jobConclusion = job.optString("conclusion").lowercase()
+                    if (jobConclusion.isNotBlank() && jobConclusion in SUCCESS_CONCLUSIONS) continue
+                    add("Failed job: ${job.optString("name")} (conclusion=$jobConclusion)")
+                    val steps = job.optJSONArray("steps") ?: continue
+                    for (k in 0 until steps.length()) {
+                        val step = steps.optJSONObject(k) ?: continue
+                        val stepConclusion = step.optString("conclusion").lowercase()
+                        if (stepConclusion.isBlank() || stepConclusion in SUCCESS_CONCLUSIONS) continue
+                        add("Failed step: ${step.optString("name")} (conclusion=$stepConclusion)")
+                    }
+                }
+            }
+        }
+        val summary = redactSecrets(out.toString()).trim()
+        return summary.take(MAX_FAILURE_SUMMARY_CHARS).ifBlank {
+            "GitHub Actions reported a failure for ${headSha.take(12)}, but no check annotation or failed job-step summary was available."
+        }
+    }
+
     /**
      * Open pull requests on [repo] (`owner/name`), newest-updated first, at most [limit] (default 8).
      * Each row carries combined CI status and the names of failing checks.
@@ -69,6 +192,17 @@ class GitHub(
     }
 
     companion object {
+        const val MAX_FAILURE_SUMMARY_CHARS = 6_000
+        private val SUCCESS_CONCLUSIONS = setOf("success", "neutral", "skipped")
+        private val SECRET_TOKEN = Regex("(?i)\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16})\\b")
+        private val BEARER_SECRET = Regex("(?i)(authorization\\s*[:=]\\s*bearer\\s+|bearer\\s+)[^\\s,;]+")
+        private val ASSIGNED_SECRET = Regex("(?i)((?:api[_-]?key|access[_-]?token|token|secret|password|client[_-]?secret)\\s*[:=]\\s*)[^\\s,;]+")
+
+        fun redactSecrets(text: String): String = text
+            .replace(SECRET_TOKEN, "[REDACTED]")
+            .replace(BEARER_SECRET) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(ASSIGNED_SECRET) { "${it.groupValues[1]}[REDACTED]" }
+
         fun parseOpenPullRequestsWithChecks(
             pullsJson: String,
             checksBySha: Map<String, CiCheckPayload> = emptyMap(),

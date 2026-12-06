@@ -11,6 +11,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.memory.MemoryRuntime
+import kotlinx.coroutines.NonCancellable
 import com.suarez.coder.notifications.CoderMissionNotification
 import com.suarez.coder.notifications.TaskNotificationOutcome
 import kotlinx.coroutines.CancellationException
@@ -34,15 +35,18 @@ class AgentBotWorker(
 ) {
     suspend fun run(mission: BotMission, profile: BotProfile, chat: MissionChat) {
         val settings = Settings(context)
-        val safe = profile.sanitized()
+        val safe = profile.sanitized().let { candidate ->
+            if (candidate.id == ResearcherBotProfile.BOT_ID) candidate.copy(readOnly = true) else candidate
+        }
+        val readOnly = safe.readOnly
         val repo = mission.repo.ifBlank { safe.defaultRepo }
-        if (!safe.readOnly && safe.preferVpsPersistent) {
+        if (!readOnly && safe.preferVpsPersistent) {
             val handled = tryPersistentVps(settings, safe, mission, repo, chat)
             if (handled) return
         }
         val agent = Agent(settings, context.filesDir)
         agent.unattended = true
-        agent.forcedReadOnly = safe.readOnly
+        agent.forcedReadOnly = readOnly
         agent.botProfile = safe
         agent.memoryStore = MemoryRuntime.store(context)
         agent.tools.repoOverride = repo
@@ -56,7 +60,7 @@ class AgentBotWorker(
         agent.tools.researchEvolutionBridge = evoBridge
         agent.context.repoOverride = repo
         agent.tools.github.writeGuard = { _, branch ->
-            if (safe.readOnly || safe.id == ResearcherBotProfile.BOT_ID) {
+            if (readOnly) {
                 "ResearcherBot salt-okunurdur (readOnly=true); repo değişikliği yapamaz."
             } else {
                 CiRadarMission.branchWriteError(safe, mission.branchName, branch)
@@ -153,10 +157,23 @@ class AgentBotWorker(
             }
             override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean {
                 if (title.startsWith("Bütçe")) return true
-                return !safe.readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
+                return !readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
             }
         }
 
+        val holdZeroVpsForeground = !readOnly &&
+            (settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS || settings.sandboxUrl.isBlank())
+        if (holdZeroVpsForeground) {
+            com.suarez.coder.notifications.CoderMissionService.start(
+                context,
+                com.suarez.coder.notifications.MissionSnapshot(
+                    repo = repo,
+                    stage = "Sıfır VPS · GitHub Actions görevi sürüyor",
+                    costUsd = spent,
+                    phase = com.suarez.coder.notifications.MissionSnapshot.Phase.RUNNING,
+                ),
+            )
+        }
         val outcome = try {
             withTimeout(AGENT_TIMEOUT_MS) { agent.run(history, ui) }
             null
@@ -164,6 +181,10 @@ class AgentBotWorker(
             e.message ?: "Durduruldu"
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             "Zaman aşımı"
+        } finally {
+            if (holdZeroVpsForeground) withContext(NonCancellable) {
+                runCatching { com.suarez.coder.notifications.CoderMissionService.stop(context) }
+            }
         }
         outcome?.let { history += ChatMessage.Notice(it, isError = true) }
         chat.syncFrom(history.toList())
@@ -180,7 +201,7 @@ class AgentBotWorker(
                 else -> ""
             }
         }
-        if (safe.readOnly && researchReportStore != null) {
+        if (readOnly && researchReportStore != null) {
             val answer = delta.filterIsInstance<ChatMessage.Assistant>().lastOrNull()?.text.orEmpty()
             val alreadySaved = delta.filterIsInstance<ChatMessage.ToolResult>().any { it.name == "research_save_report" && !it.isError }
             if (answer.isNotBlank() && !alreadySaved) {
@@ -198,7 +219,7 @@ class AgentBotWorker(
             }
         }
         val pr = Regex("https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+").findAll(text).lastOrNull()?.value
-        if (!safe.readOnly && pr != null && history.none { it is ChatMessage.Notice && it.text.contains(pr) }) {
+        if (!readOnly && pr != null && history.none { it is ChatMessage.Notice && it.text.contains(pr) }) {
             chat.append(ChatMessage.Notice("PR açıldı: $pr"))
         }
     }
@@ -215,7 +236,7 @@ class AgentBotWorker(
         repo: String,
         chat: MissionChat,
     ): Boolean {
-        if (safe.readOnly || !safe.preferVpsPersistent) return false
+        if (safe.readOnly || safe.id == ResearcherBotProfile.BOT_ID || !safe.preferVpsPersistent) return false
         val vpsUrl = settings.sandboxUrl.trim().trimEnd('/')
         if (vpsUrl.isBlank()) {
             chat.append(

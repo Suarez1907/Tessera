@@ -494,15 +494,24 @@ class GitHub(private val token: () -> String) {
 
     /** The Git Data API does not work on an empty repo, so the first files go through the contents API. */
     private suspend fun commitToEmptyRepo(repo: String, branch: String, message: String, files: List<FileChange>): String {
-        val out = StringBuilder("Repo boştu; dosyalar tek tek eklendi:\n")
-        for (f in files.filter { !it.delete }) {
-            val b64 = if (f.base64) f.content ?: "" else Base64.encodeToString((f.content ?: "").toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            json("PUT", "/repos/$repo/contents/${encPath(f.path)}",
-                JSONObject().put("message", message).put("content", b64).put("branch", branch))
-            out.append("+ ").append(f.path).append('\n')
+        val entries = JSONArray()
+        for (f in files.filterNot { it.delete }) {
+            val entry = JSONObject().put("path", f.path.trim('/')).put("mode", "100644").put("type", "blob")
+            if (f.base64) {
+                entry.put("sha", json("POST", "/repos/$repo/git/blobs",
+                    JSONObject().put("content", f.content ?: "").put("encoding", "base64")).getString("sha"))
+            } else {
+                entry.put("content", f.content ?: "")
+            }
+            entries.put(entry)
         }
+        if (entries.length() == 0) throw ToolException("Boş repoda silinecek dosya yok.")
+        val treeSha = json("POST", "/repos/$repo/git/trees", JSONObject().put("tree", entries)).getString("sha")
+        val commitSha = json("POST", "/repos/$repo/git/commits", JSONObject()
+            .put("message", message).put("tree", treeSha).put("parents", JSONArray())).getString("sha")
+        json("POST", "/repos/$repo/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", commitSha))
         ReadCache.invalidate(repo)
-        return out.toString()
+        return "Boş repo için atomik commit oluşturuldu: ${commitSha.take(7)} on $branch (${entries.length()} dosya)\nhttps://github.com/$repo/commit/$commitSha"
     }
 
     /** Creates [branch] pointing at an exact commit (exam runs start from the task's original base). */
@@ -544,13 +553,16 @@ class GitHub(private val token: () -> String) {
         return releaseSummary(r.body, limit)
     }
 
-    /** The newest workflow_dispatch run of [workflowFile] on [branch] created at or after [sinceMs], or null. */
-    suspend fun dispatchedRun(repo: String, workflowFile: String, branch: String, sinceMs: Long): Run? {
+    /** The newest workflow_dispatch run of [workflowFile] on [branch] created at or after [sinceMs], optionally for [headSha]. */
+    suspend fun dispatchedRun(repo: String, workflowFile: String, branch: String, sinceMs: Long, headSha: String? = null): Run? {
         val r = call("GET", "/repos/$repo/actions/workflows/${enc(workflowFile)}/runs?event=workflow_dispatch&branch=${enc(branch)}&per_page=5")
         if (r.code !in 200..299) return null
         val arr = JSONObject(r.body).optJSONArray("workflow_runs") ?: return null
         return (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { o -> runCatching { java.time.Instant.parse(o.optString("created_at")).toEpochMilli() }.getOrDefault(0L) >= sinceMs - 60_000 }
+            .filter { o ->
+                runCatching { java.time.Instant.parse(o.optString("created_at")).toEpochMilli() }.getOrDefault(0L) >= sinceMs - 60_000 &&
+                    (headSha.isNullOrBlank() || o.optString("head_sha") == headSha)
+            }
             .maxByOrNull { it.optString("created_at") }
             ?.let { o -> Run(o.getLong("id"), o.optString("name"), o.optString("status"),
                 o.optString("conclusion").takeIf { !o.isNull("conclusion") && it.isNotBlank() }, o.optString("html_url")) }
@@ -617,7 +629,14 @@ class GitHub(private val token: () -> String) {
         }
     }
 
-    data class PrInfo(val number: Int, val title: String, val head: String, val url: String)
+    data class PrInfo(
+        val number: Int,
+        val title: String,
+        val head: String,
+        val url: String,
+        val baseBranch: String = "",
+        val draft: Boolean = false,
+    )
 
     suspend fun openPullRequests(repo: String): List<PrInfo> {
         val r = call("GET", "/repos/$repo/pulls?state=open&per_page=50")
@@ -625,7 +644,14 @@ class GitHub(private val token: () -> String) {
         val arr = JSONArray(r.body)
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            PrInfo(o.getInt("number"), o.optString("title"), o.optJSONObject("head")?.optString("ref").orEmpty(), o.optString("html_url"))
+            PrInfo(
+                number = o.getInt("number"),
+                title = o.optString("title"),
+                head = o.optJSONObject("head")?.optString("ref").orEmpty(),
+                url = o.optString("html_url"),
+                baseBranch = o.optJSONObject("base")?.optString("ref").orEmpty(),
+                draft = o.optBoolean("draft", false),
+            )
         }
     }
 
@@ -665,6 +691,49 @@ class GitHub(private val token: () -> String) {
         json("POST", "/repos/$repo/actions/workflows/${enc(workflow)}/dispatches", body)
         return "Workflow '$workflow' $branch üzerinde başlatıldı. Sonucu görmek için ci_wait(ref=\"$branch\") çağır."
     }
+
+    /** Actions API helper used by the Zero-VPS watchdog; false means the reusable workflow is absent (HTTP 404). */
+    suspend fun triggerWorkflowDispatch(repo: String, workflowFile: String, ref: String): Boolean {
+        checkWrite(repo, null)
+        return actionsApi().triggerWorkflowDispatch(repo, workflowFile, ref)
+    }
+
+    /** Update a behind PR branch using GitHub's server-side update-branch endpoint; never merges the PR. */
+    suspend fun updatePullRequestBranch(repo: String, prNumber: Int) {
+        checkWrite(repo, null)
+        actionsApi().updatePullRequestBranch(repo, prNumber)
+    }
+
+    /** Failing checks plus annotations and failed Actions job/step names, secret-redacted and capped at 6,000 chars. */
+    suspend fun getFailingCheckLogsSummary(repo: String, headSha: String): String =
+        actionsApi().getFailingCheckLogsSummary(repo, headSha)
+
+    /** Synchronize only when the PR head is behind its base. Returns true if a server-side update was requested. */
+    suspend fun updatePullRequestBranchIfBehind(repo: String, prNumber: Int): Boolean {
+        val pull = json("GET", "/repos/$repo/pulls/$prNumber")
+        val baseSha = pull.optJSONObject("base")?.optJSONObject("sha")?.optString("sha").orEmpty()
+        val headSha = pull.optJSONObject("head")?.optJSONObject("sha")?.optString("sha").orEmpty()
+        if (baseSha.isBlank() || headSha.isBlank()) return false
+        val comparison = json("GET", "/repos/$repo/compare/${enc(baseSha)}...${enc(headSha)}")
+        if (comparison.optInt("behind_by", 0) <= 0) return false
+        updatePullRequestBranch(repo, prNumber)
+        return true
+    }
+
+    private fun actionsApi(): com.suarez.coder.github.GitHub =
+        com.suarez.coder.github.GitHub { path ->
+            val response = call("GET", path)
+            if (response.code !in 200..299) throw ToolException("GitHub HTTP ${response.code}: ${response.body.take(180)}")
+            response.body
+        }.apply {
+            apiRequest = { method, path, body ->
+                val payload: Any? = body?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { JSONObject(it) }.getOrElse { _ -> throw ToolException("GitHub API body geçerli JSON değil") }
+                }
+                val response = this@GitHub.call(method, path, payload)
+                com.suarez.coder.github.GitHubApiResponse(response.code, response.body)
+            }
+        }
 
     // ---- GitHub Actions ----
 

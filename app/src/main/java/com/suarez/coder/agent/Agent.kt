@@ -123,6 +123,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     val npuImpact: NpuImpactTelemetry = NpuImpactTelemetry.shared(
         filesDir?.let { java.io.File(it, "npu_impact_telemetry.json") },
     )
+    /** Baseline is captured before local Zero-VPS prefetch so the final delivery card includes its savings. */
+    internal var npuImpactRunStartSnapshot: NpuImpactTelemetry.Snapshot? = null
+    private var lastZeroVpsPrefetchKey: String? = null
     /** Canlı Tekerlek telemetrisi dinleyicisi (UI / ChatViewModel). */
     var onWheelTelemetry: ((com.suarez.coder.wheel.WheelTelemetrySnapshot) -> Unit)? = null
 
@@ -998,8 +1001,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         flexDisabledForRun = false
         val start = history.size
         val runStartMs = System.currentTimeMillis()
+        npuImpact.beginRun()
+        if (npuImpactRunStartSnapshot == null) npuImpactRunStartSnapshot = npuImpact.liveSnapshot()
         activeWatchdog = ExecutionWatchdog(onProgressUpdated = { ts -> ui.meaningfulProgress(ts) })
         try {
+            prepareZeroVpsNpuContext(history, plan.repo, plan.request)
             history += ChatMessage.Notice("▶️ Plan ${if (plan.state == PlanState.AWAITING_APPROVAL) "başlatıldı" else "devam ediyor"}: ${plan.tasks.count { it.status != TaskStatus.DONE }} alt görev kaldı")
             ui.update()
             runPlanSteps(history, ui, plan)
@@ -1008,6 +1014,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             tools.onToolHeartbeat = null
             val durationMs = (System.currentTimeMillis() - runStartMs).coerceAtLeast(0L)
             usageSummary(history, start, durationMs)?.let { history += it }
+            val npuKv = NpuImpactTelemetry.kvCachePercent(
+                history.drop(start).filterIsInstance<ChatMessage.UsageRecord>(),
+            )
+            val npuSeal = npuImpact.endRun(npuKv)
+            if (npuSeal.freshlySealed) npuSeal.run?.badgeLine?.let { history += ChatMessage.Notice(NpuImpactTelemetry.badgeNotice(it)) }
             ui.update()
         }
     }
@@ -1021,15 +1032,17 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val dag = if (plan.mode == OrchestratorMode.CONTRACT_DAG) ContractDagRunner(this, hooks) else null
         val runner = if (plan.mode == OrchestratorMode.FULL_MULTI_AGENT) MultiAgentOrchestrator(this, hooks) else null
         val seq = if (runner == null && dag == null) SequentialOrchestrator(this, hooks) else null
-        val hybridForegroundContext = hooks.notificationContext().takeIf {
-            OrchestratorBase.isHybridCiWatchdogBranch(settings.executionMode, settings.sandboxUrl.isNotBlank(), plan.branch)
+        val actionsForegroundContext = hooks.notificationContext().takeIf {
+            OrchestratorBase.isHybridCiWatchdogBranch(settings.executionMode, settings.sandboxUrl.isNotBlank(), plan.branch) ||
+                OrchestratorBase.isZeroVpsCiWatchdogBranch(settings.executionMode, settings.sandboxUrl.isNotBlank(), plan.branch)
         }
-        hybridForegroundContext?.let { ctx ->
+        actionsForegroundContext?.let { ctx ->
+            val zeroVps = settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS || settings.sandboxUrl.isBlank()
             com.suarez.coder.notifications.CoderMissionService.start(
                 ctx,
                 com.suarez.coder.notifications.MissionSnapshot(
                     repo = plan.repo,
-                    stage = "Hybrid · CI ve onarım izleniyor",
+                    stage = if (zeroVps) "Sıfır VPS · GitHub Actions CI ve onarım izleniyor" else "Hybrid · CI ve onarım izleniyor",
                     costUsd = sessionCost(history),
                     phase = com.suarez.coder.notifications.MissionSnapshot.Phase.RUNNING,
                 ),
@@ -1057,9 +1070,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 tasks = last.tasks.map { if (it.status == TaskStatus.RUNNING) it.copy(status = TaskStatus.PENDING) else it }))
             throw e
         } finally {
-            if (hybridForegroundContext != null) {
+            if (actionsForegroundContext != null) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    runCatching { com.suarez.coder.notifications.CoderMissionService.stop(hybridForegroundContext) }
+                    runCatching { com.suarez.coder.notifications.CoderMissionService.stop(actionsForegroundContext) }
                 }
             }
         }
@@ -1658,6 +1671,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         runCompletedFiles.clear()
         runFailedDigests.clear()
         lastCachedDecision = null
+        prefetchedPaths = emptyList()
+        lastZeroVpsPrefetchKey = null
         suppressClarificationForTurn = false
         wheelController.resetRunEffortCounters()
         wheelReadOnlyTurn = true
@@ -1669,6 +1684,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         wheelPlanOrAuditTurn = false
         wheelOuterParallelWorker = false
         npuImpact.beginRun()
+        npuImpactRunStartSnapshot = npuImpact.liveSnapshot()
         tools.memoryMmu.ledger.configureBudget(
             maxTokens = com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_TOKEN_BUDGET,
             maxCostUsd = if (settings.budgetUsd > 0.0) settings.budgetUsd else com.suarez.coder.wheel.NpuVirtualMemoryMmu.DEFAULT_COST_BUDGET_USD,
@@ -1676,36 +1692,39 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val runStartCostUsd = sessionCost(history)
         activeUserGoal = history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
             ?.let { (it as ChatMessage.User).text }.orEmpty().take(240)
-        if (activeUserGoal.isNotBlank() && !isEvolutionSession) {
-            runCatching {
-                wheelBus.publishToHub(
-                    node = com.suarez.coder.wheel.WheelNode.ROUTER,
-                    kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.INTENT,
-                    title = "Kullanıcı Niyeti",
-                    content = activeUserGoal,
-                    files = settings.contextFiles,
-                )
-            }
-        }
-        // Repo skills (.coder/skills/*/SKILL.md), cached for minutes so the catalog line stays stable.
-        tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
         architectOverride = null
         architectThinkingOverride = null
         val start = history.size
         liveHistory = history
         liveUi = ui
         lastComplexity = null
-        if (settings.quickCheck && settings.quickCheckWarm && !unattended && !isEvolutionSession) guards.prewarmQuickCheck(tools.activeRepo())
-        // Overlap: the tree, the repo map and the dependency versions load while routing decides (all cached afterwards).
-        val warm = if (settings.pipelining && !isEvolutionSession) kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
-            val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) } ?: return@launch
-            runCatching { tools.filteredTree(repo, context.ref) }
-            if (settings.riskModel) runCatching { foresight.labelPending() }
-            if (settings.docsLookup) runCatching { requestContext.dependencies() }
-            if (settings.repoMapForArchitect && (settings.architectMode || settings.smartRouting)) runCatching { repoMaps.get(repo, context.ref) }
-        } else null
+        var warm: kotlinx.coroutines.Job? = null
         guards.startRun()
         try {
+            history.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
+                ?.let { prepareZeroVpsNpuContext(history, tools.activeRepo(), (it as ChatMessage.User).text) }
+            if (activeUserGoal.isNotBlank() && !isEvolutionSession) {
+                runCatching {
+                    wheelBus.publishToHub(
+                        node = com.suarez.coder.wheel.WheelNode.ROUTER,
+                        kind = com.suarez.coder.wheel.SemanticWheelBus.HubArtifactKind.INTENT,
+                        title = "Kullanıcı Niyeti",
+                        content = activeUserGoal,
+                        files = settings.contextFiles,
+                    )
+                }
+            }
+            // Repo skills can read GitHub; keep the device-local NPU and episodic lookup ahead of that call.
+            tools.skills?.let { s -> runCatching { kotlinx.coroutines.withTimeout(8_000) { s.refreshRepo(tools.activeRepo()) } } }
+            if (settings.quickCheck && settings.quickCheckWarm && !unattended && !isEvolutionSession) guards.prewarmQuickCheck(tools.activeRepo())
+            // Overlap: the tree, the repo map and the dependency versions load while routing decides (all cached afterwards).
+            warm = if (settings.pipelining && !isEvolutionSession) kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
+                val repo = context.repo.takeIf { it.isNotBlank() }?.let { tools.normalizeRepo(it) } ?: return@launch
+                runCatching { tools.filteredTree(repo, context.ref) }
+                if (settings.riskModel) runCatching { foresight.labelPending() }
+                if (settings.docsLookup) runCatching { requestContext.dependencies() }
+                if (settings.repoMapForArchitect && (settings.architectMode || settings.smartRouting)) runCatching { repoMaps.get(repo, context.ref) }
+            } else null
             val requestIndex = history.indexOfLast { it is ChatMessage.User }
             val request = history.getOrNull(requestIndex) as? ChatMessage.User
             // @-mentions and similar earlier tasks go right after the request (the volatile end, not the cached prefix).
@@ -2118,6 +2137,60 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             architectThinkingOverride = null
             roleOverrides = emptyMap()
             ui.update()
+        }
+    }
+
+    /** Runs local NPU retrieval plus repo-scoped episodic FixMemory before any Zero-VPS cloud/model work. */
+    private suspend fun prepareZeroVpsNpuContext(history: MutableList<ChatMessage>, repoInput: String, requestText: String) {
+        val zeroVps = settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS ||
+            settings.sandboxUrl.isBlank()
+        if (!zeroVps || isEvolutionSession || forcedReadOnly || botProfile?.readOnly == true ||
+            requestText.isBlank() || !ReadOnlyMismatchRecovery.hasWriteIntent(requestText)) return
+        val repoRaw = repoInput.ifBlank { tools.activeRepo() }
+        if (repoRaw.isBlank()) return
+        val repo = tools.normalizeRepo(repoRaw)
+        val key = "${repo.lowercase()}|${requestText.trim()}"
+        if (lastZeroVpsPrefetchKey == key) return
+        lastZeroVpsPrefetchKey = key
+
+        val fixHint = runCatching {
+            val signature = com.suarez.coder.ci.AutoHealer.signature(requestText)
+            fixMemory?.hint(fixMemory.lookup(repo, signature))
+        }.getOrNull()
+
+        val brief = try {
+            kotlinx.coroutines.withTimeout(8_000L) {
+                com.suarez.coder.context.NpuSemanticBriefBuilder(
+                    retriever = hybridCodeRetriever,
+                    wheelBus = wheelBus,
+                    similarTasksHint = { similarFor?.invoke(repo, requestText) },
+                    impactTelemetry = npuImpact,
+                ).build(repoKey = repo, request = requestText)
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        prefetchedPaths = brief?.topFiles?.map { it.path }.orEmpty()
+        val context = buildString {
+            if (!fixHint.isNullOrBlank()) append("EPISODIC FIX MEMORY (verify relevance before reuse):\n").append(fixHint).append("\n\n")
+            if (brief != null) {
+                append("DEVICE-LOCAL ZERO-VPS NPU PREFETCH (0 cloud search calls):\n")
+                if (brief.topFiles.isNotEmpty()) append("Likely files: ").append(brief.topFiles.joinToString { it.path }).append('\n')
+                if (brief.semanticCapsule.isNotBlank()) append(brief.semanticCapsule)
+            }
+        }.trim().take(3_200)
+        if (context.isNotBlank()) {
+            val label = "Zero-VPS NPU prefetch · ${Integer.toHexString(key.hashCode())}"
+            val alreadyPresent = history.filterIsInstance<ChatMessage.ContextBlock>().any { it.label == label }
+            if (!alreadyPresent) {
+                val requestIndex = history.indexOfLast { it is ChatMessage.User && it.text == requestText }
+                val insertAt = if (requestIndex >= 0) requestIndex + 1 else history.size
+                history.add(insertAt.coerceIn(0, history.size), ChatMessage.ContextBlock(context, label))
+            }
         }
     }
 

@@ -51,6 +51,8 @@ class SubtaskAutoRetryTest {
         settings.architectModel = "deepseek/arch"
         settings.editorModel = "deepseek/edit"
         settings.budgetUsd = 1.0
+        settings.executionMode = com.suarez.coder.execution.ExecutionMode.VPS_PERSISTENT
+        settings.sandboxUrl = "https://vps.invalid"
     }
 
     @Test

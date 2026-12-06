@@ -147,7 +147,7 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
                 val p0 = plan
                 kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).async { evaluateSafely(history, ui, p0) }
             } else null
-            if (plan.tasks.any { it.requiresCi } && changes.isNotEmpty() && !hybridCiWatchdogEnabled(plan)) {
+            if (plan.tasks.any { it.requiresCi } && changes.isNotEmpty() && !actionsCiWatchdogEnabled(plan)) {
                 val (failed, report) = waitCi(plan)
                 history += ChatMessage.Notice(if (failed) "❌ CI başarısız" else "🟢 CI geçti", report, isError = failed)
                 ui.update()
@@ -195,17 +195,19 @@ class MultiAgentOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orchestra
             val doneSummary = "✅ Çoklu ajan planı tamamlandı: ${plan.tasks.size} alt görev, ${plan.reviewRound} düzeltme turu.\n\n" +
                 plan.roleCosts.entries.joinToString("\n") { "${it.key}: ${agent.money(it.value)}" } +
                 recoveryText
-            val (text, prUrl) = draftPrSummary(plan, doneSummary)
+            val (text, prUrl) = draftPrSummary(plan, doneSummary, history, ui)
             val hybridCiFailed = lastHybridCiGreen == false
             val hybridSecurityGateBlocked = lastHybridSecurityGatePassed == false
-            val pausedForMissingPr = hybridCiFailed && prUrl == null && lastHybridSecurityGatePassed == true
+            val ciFailureDetail = if (hybridCiFailed) extractActionableCiError(text, 1_200) else ""
+            val pausedForMissingPr = hybridCiFailed && prUrl == null
             history += ChatMessage.Assistant(text, model = "coder")
             return save(plan.copy(
                 state = if (hybridCiFailed || hybridSecurityGateBlocked) PlanState.PAUSED else PlanState.DONE,
                 note = when {
                     hybridSecurityGateBlocked -> "Hybrid pre-PR VPS security gate blocked; Draft PR açılmadı."
-                    pausedForMissingPr -> "Hybrid Draft PR açılamadı; CI watchdog başlatılmadı."
-                    hybridCiFailed -> "Hybrid CI is not green after $MAX_HYBRID_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}"
+                    pausedForMissingPr -> "Draft PR açılamadı; GitHub Actions CI watchdog başlatılmadı."
+                    hybridCiFailed -> "GitHub Actions CI is not green after $MAX_ZERO_VPS_CI_REPAIR_CYCLES repair cycles. PR: ${prUrl.orEmpty()}" +
+                        ciFailureDetail.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
                     else -> prUrl
                 },
             ), ui)
