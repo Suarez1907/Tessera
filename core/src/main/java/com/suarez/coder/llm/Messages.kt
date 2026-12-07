@@ -105,7 +105,19 @@ sealed class ChatMessage {
     data class ContextBlock(val text: String, val label: String) : ChatMessage()
 
     /** Smart-routing decision shown as an info bar; never sent to the model. */
-    data class RouteInfo(val text: String, val detail: String?, val route: String, val canOverride: Boolean) : ChatMessage()
+    data class RouteInfo(
+        val text: String,
+        val detail: String?,
+        val route: String,
+        val canOverride: Boolean,
+        val omniCapability: String? = null,
+        val omniConfidence: Double? = null,
+        val omniBotId: String? = null,
+        val omniReason: String? = null,
+        val omniReadOnly: Boolean = false,
+        val omniOverrideTag: String? = null,
+        val omniFallback: String? = null,
+    ) : ChatMessage()
 
     /** Summary of every model-visible message before it. */
     data class Summary(val text: String) : ChatMessage()
@@ -239,6 +251,13 @@ object MessageJson {
                 is ChatMessage.RouteInfo -> {
                     o.put("t", "route").put("text", m.text).put("route", m.route).put("ov", m.canOverride)
                     m.detail?.let { o.put("detail", it) }
+                    m.omniCapability?.let { o.put("omniCap", it) }
+                    m.omniConfidence?.takeIf { it.isFinite() }?.let { o.put("omniConf", it) }
+                    m.omniBotId?.let { o.put("omniBot", it) }
+                    m.omniReason?.let { o.put("omniReason", it) }
+                    if (m.omniReadOnly) o.put("omniRo", true)
+                    m.omniOverrideTag?.let { o.put("omniTag", it) }
+                    m.omniFallback?.let { o.put("omniFb", it) }
                 }
                 is ChatMessage.UsageRecord -> o.put("t", "usage").put("model", m.model).put("role", m.role)
                     .put("u", usageJson(m.usage)).put("extra", m.extraCostUsd).put("label", m.label).put("disc", m.discount).put("at", m.at)
@@ -275,8 +294,19 @@ object MessageJson {
                     o.optBoolean("hi"))
                 "notice" -> ChatMessage.Notice(o.getString("text"), if (o.has("detail")) o.getString("detail") else null, o.optBoolean("err"))
                 "summary" -> ChatMessage.Summary(o.getString("text"))
-                "route" -> ChatMessage.RouteInfo(o.getString("text"), if (o.has("detail")) o.getString("detail") else null,
-                    o.optString("route"), o.optBoolean("ov"))
+                "route" -> ChatMessage.RouteInfo(
+                    text = o.getString("text"),
+                    detail = if (o.has("detail")) o.getString("detail") else null,
+                    route = o.optString("route"),
+                    canOverride = o.optBoolean("ov"),
+                    omniCapability = o.optString("omniCap").ifBlank { null },
+                    omniConfidence = if (o.has("omniConf") && !o.isNull("omniConf")) o.optDouble("omniConf") else null,
+                    omniBotId = o.optString("omniBot").ifBlank { null },
+                    omniReason = o.optString("omniReason").ifBlank { null },
+                    omniReadOnly = o.optBoolean("omniRo", false),
+                    omniOverrideTag = o.optString("omniTag").ifBlank { null },
+                    omniFallback = o.optString("omniFb").ifBlank { null },
+                )
                 "usage" -> ChatMessage.UsageRecord(o.optString("model"), o.optString("role"), usageFrom(o.optJSONObject("u")),
                     o.optDouble("extra", 0.0), o.optString("label"), o.optDouble("disc", 1.0), o.optLong("at", 0L),
                     if (o.has("usd")) o.optDouble("usd") else null)

@@ -6,7 +6,8 @@ import java.util.UUID
 
 /**
  * Persistent local JSON store for autonomous bot profiles.
- * Seeds 3 built-in templates on first launch and enforces allowAutoMerge = false on every read/write.
+ * Seeds built-in specialist templates + opt-in Unified Omni-Bot (`@tessera`) on first launch
+ * and enforces allowAutoMerge = false on every read/write.
  */
 class BotProfileStore(private val file: File) {
 
@@ -30,12 +31,20 @@ class BotProfileStore(private val file: File) {
             writeAll(seeded)
             return seeded
         }
-        if (parsed.none { it.id == ResearcherBotProfile.BOT_ID }) {
-            val upgraded = parsed + ResearcherBotProfile.create()
-            writeAll(upgraded)
-            return upgraded
+        var upgraded = parsed
+        var needsUpgrade = false
+        if (upgraded.none { it.id == ResearcherBotProfile.BOT_ID }) {
+            upgraded = upgraded + ResearcherBotProfile.create()
+            needsUpgrade = true
         }
-        return parsed
+        if (upgraded.none { it.id == OmniBotProfile.BOT_ID }) {
+            upgraded = upgraded + OmniBotProfile.create()
+            needsUpgrade = true
+        }
+        if (needsUpgrade) {
+            writeAll(upgraded)
+        }
+        return upgraded
     }
 
     @Synchronized
@@ -205,6 +214,7 @@ class BotProfileStore(private val file: File) {
                 allowAutoMerge = false,
             ),
             ResearcherBotProfile.create(),
+            OmniBotProfile.create(),
         )
     }
 }

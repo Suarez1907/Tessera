@@ -84,6 +84,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +98,7 @@ import com.suarez.coder.bots.BotProfile
 import com.suarez.coder.bots.BotSupervisorEngine
 import com.suarez.coder.bots.BotWalletGuard
 import com.suarez.coder.bots.MailMessage
+import com.suarez.coder.bots.OmniBotProfile
 import com.suarez.coder.bots.ProactiveBriefingEngine
 import com.suarez.coder.bots.ResearcherBotProfile
 import com.suarez.coder.bots.SupervisorDecision
@@ -281,7 +283,7 @@ fun BotsScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("bots_lazy_list"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -540,6 +542,26 @@ fun BotsScreen(
                                 )
                             }
                         }
+                        if (selectedBotId == OmniBotProfile.BOT_ID && ideaText.isNotBlank()) {
+                            val omniPreview = remember(ideaText, bots, vm.activeSessionTarget) {
+                                vm.previewOmniRoute(ideaText)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("omni_launch_preview"),
+                            ) {
+                                Text(
+                                    "✦ ${omniPreview.chipSummary()}",
+                                    style = Mono.micro,
+                                    color = TesseraSpatialPalette.PrimaryBlue,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Button(
                                 enabled = ideaText.isNotBlank() && selectedBotId.isNotBlank(),
@@ -548,6 +570,14 @@ fun BotsScreen(
                                     val idea = ideaText.trim()
                                     val repo = vm.settings.defaultRepo
                                     ideaText = ""
+                                    if (OmniBotProfile.isOmni(bot)) {
+                                        vm.launchOmniBotMission(
+                                            idea = idea,
+                                            onOpenChatSession = onOpenChatSession,
+                                        )
+                                        refreshAll()
+                                        return@Button
+                                    }
                                     ioScope.launch(Dispatchers.IO) {
                                         val brief = engine.buildWorkerBrief(bot, idea, repo)
                                         val mission = BotMission(
@@ -620,6 +650,12 @@ fun BotsScreen(
                             withContext(Dispatchers.Main) { refreshAll() }
                         }
                     },
+                    onOpenOmniChat = if (OmniBotProfile.isOmni(bot)) {
+                        {
+                            vm.openOmniChat()
+                            onOpenChatSession(OmniBotProfile.CHAT_SESSION_ID)
+                        }
+                    } else null,
                 )
             }
 
@@ -861,6 +897,7 @@ private fun BotProfileCard(
     onLockApi: () -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onDuplicate: () -> Unit,
+    onOpenOmniChat: (() -> Unit)? = null,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -898,6 +935,9 @@ private fun BotProfileCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         WholeWordPill(bot.handle, TesseraSpatialPalette.PrimaryBlue)
+                        if (OmniBotProfile.isOmni(bot)) {
+                            WholeWordPill("Omni Router", TesseraSpatialPalette.PrimaryBlue)
+                        }
                         if (bot.readOnly) {
                             WholeWordPill("Salt-Okunur", TesseraSpatialPalette.SuccessEmerald)
                         }
@@ -991,6 +1031,18 @@ private fun BotProfileCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (onOpenOmniChat != null) {
+                    OutlinedButton(
+                        onClick = onOpenOmniChat,
+                        border = BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("omni_open_chat_button"),
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = TesseraSpatialPalette.PrimaryBlue, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Omni Sohbet", style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                    }
+                }
                 OutlinedButton(
                     onClick = onLockApi,
                     border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.55f)),

@@ -1327,4 +1327,9 @@ class Settings(context: Context) {
     var konseyConfigJson: String
         get() = str("konsey_config_json", "")
         set(v) = put("konsey_config_json", v)
+
+    /** Opt-in Unified Omni-Bot (@tessera) deterministic capability router in chat sessions. */
+    var omniRouterEnabled: Boolean
+        get() = prefs.getBoolean("omni_router_enabled", false)
+        set(v) = prefs.edit().putBoolean("omni_router_enabled", v).apply()
 }
