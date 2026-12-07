@@ -12,6 +12,9 @@ import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
+import com.suarez.coder.prompt.ImmutablePromptPrefix
+import com.suarez.coder.prompt.PromptCacheMetrics
+import com.suarez.coder.prompt.PromptTailAppender
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
@@ -297,9 +300,19 @@ class VpsWheelJobRunner(
                 )
             }
 
+            // ---- Değişmez Önek: iş başında BİR KEZ dondurulur (KV-cache prefix invariance) ----
+            // Toolkit özeti, NPU ipuçları ve tool şemaları bu anda yakalanır; iş ortasında drift
+            // olsa bile önek değişmez. Tur numarası/hata/sayaç yalnızca dinamik kuyruğa eklenir.
+            val immutablePrefix = ImmutablePromptPrefix.capture(
+                staticPrefix = STATIC_PREFIX,
+                toolkitSummary = VpsToolkitProbe.cachedSummary(),
+                npuHintsBlock = npuHintsBlock,
+                toolSchemas = workerToolDefinitions(spec.readOnly),
+            )
+
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-            val snapshot = bus.broadcastContextSnapshot(effectiveStaticPrefix(), mmu, query = spec.prompt)
+            val snapshot = bus.broadcastContextSnapshot(immutablePrefix.staticPrefix, mmu, query = spec.prompt)
             val planDecision = gearCtl.resolveTurnEffort(
                 WheelGearAndThinkingController.TurnEffortContext(
                     modelId = roles.inner.model,
@@ -311,7 +324,7 @@ class VpsWheelJobRunner(
             )
             val planResult = bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
                 val resp = callLlm(
-                    watchdog, roles.inner, effectiveStaticPrefix() + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision,
+                    watchdog, roles.inner, immutablePrefix.staticPrefix + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision,
                     sse = { type, payload -> ctx.emit(type, payload) },
                 )
                 telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
@@ -341,12 +354,13 @@ class VpsWheelJobRunner(
 
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
             val initialWorkerSnap = bus.broadcastContextSnapshot(
-                effectiveStaticPrefix(), mmu, query = spec.prompt, explicitRoundId = 0,
+                immutablePrefix.staticPrefix, mmu, query = spec.prompt, explicitRoundId = 0,
             )
-            val workerMessages = mutableListOf(
+            // Append-only dinamik kuyruk: sistem mesajı (indeks 0) iş boyunca tek nesne kalır.
+            val workerMessages = PromptTailAppender.of(
                 JSONObject().put("role", "system").put(
                     "content",
-                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
+                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, immutablePrefix.npuHintsBlock, immutablePrefix.toolkitSummary).let { content ->
                         if (spec.readOnly) {
                             "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
                         } else {
@@ -404,6 +418,7 @@ class VpsWheelJobRunner(
                         )
                         val advice = consultArchitect(
                             watchdog, roles, gearCtl, verdict.reason, spec, telemetry,
+                            staticPrefix = immutablePrefix.staticPrefix,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
                         workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
@@ -438,6 +453,7 @@ class VpsWheelJobRunner(
                 val llmResp = callOuterWithInnerFallback(
                     watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
                     readOnly = spec.readOnly,
+                    toolSchemas = immutablePrefix.toolSchemas,
                     sse = { type, payload -> ctx.emit(type, payload) },
                 )
                 if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
@@ -723,6 +739,7 @@ class VpsWheelJobRunner(
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
                             val advice = consultArchitect(
                                 watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
+                                staticPrefix = immutablePrefix.staticPrefix,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                             )
                             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
@@ -907,6 +924,7 @@ class VpsWheelJobRunner(
                                 watchdog = watchdog,
                                 gearCtl = gearCtl,
                                 telemetry = telemetry,
+                                staticPrefix = immutablePrefix.staticPrefix,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                             )
                         }
@@ -1123,6 +1141,7 @@ class VpsWheelJobRunner(
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("draft", heldPrUrl != null)
                     .put("allowAutoMerge", false)
+                    .put("prefixSha256", immutablePrefix.prefixSha256)
                     .put("model", roles.outer.model.ifBlank { roles.inner.model })
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
@@ -1285,6 +1304,7 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog,
         gearCtl: WheelGearAndThinkingController,
         telemetry: JobTelemetry,
+        staticPrefix: String,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): VpsAdversarialReviewer.Result {
         val context = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
@@ -1301,7 +1321,7 @@ class VpsWheelJobRunner(
         val response = callLlm(
             watchdog = watchdog,
             binding = binding,
-            system = effectiveStaticPrefix() + VpsAdversarialReviewer.SYSTEM_PROMPT,
+            system = staticPrefix + VpsAdversarialReviewer.SYSTEM_PROMPT,
             user = context,
             decision = decision,
             sse = sse,
@@ -1321,9 +1341,10 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry,
         includeTools: Boolean = false,
         readOnly: Boolean = false,
+        toolSchemas: JSONArray? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse = try {
-        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, sse).also {
+        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, toolSchemas, sse).also {
             telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
         }
     } catch (ce: CancellationException) {
@@ -1338,7 +1359,7 @@ class VpsWheelJobRunner(
             ),
             recordTelemetry = true,
         )
-        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, sse).also {
+        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, toolSchemas, sse).also {
             telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
         }
     }
@@ -1350,6 +1371,7 @@ class VpsWheelJobRunner(
         errorContext: String,
         spec: VpsJobSpec,
         telemetry: JobTelemetry,
+        staticPrefix: String,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
@@ -1365,7 +1387,7 @@ class VpsWheelJobRunner(
         return try {
             val resp = callLlm(
                 watchdog, roles.architect,
-                effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
+                staticPrefix + ARCHITECT_PROTOCOL,
                 "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
                 decision,
                 sse,
@@ -1405,6 +1427,7 @@ class VpsWheelJobRunner(
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         includeTools: Boolean = false,
         readOnly: Boolean = false,
+        toolSchemas: JSONArray? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
@@ -1417,7 +1440,7 @@ class VpsWheelJobRunner(
             .put("model", binding.model)
             .put("messages", msgArray)
         if (includeTools) {
-            body.put("tools", workerToolDefinitions(readOnly))
+            body.put("tools", toolSchemas ?: workerToolDefinitions(readOnly))
         }
         // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
         // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
@@ -1998,7 +2021,7 @@ class VpsWheelJobRunner(
             val tokIn = Pricing.formatTokens(inputTokens.coerceAtLeast(0L))
             val tokOut = Pricing.formatTokens(outputTokens.coerceAtLeast(0L))
             val tokenPart = if (cachedTokens > 0L && inputTokens > 0L) {
-                val cachePct = ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L)
+                val cachePct = PromptCacheMetrics.cachedTokenRatioPct(cachedTokens, inputTokens)
                 "$tokIn→$tokOut (%$cachePct)"
             } else {
                 "$tokIn→$tokOut"
@@ -2026,7 +2049,7 @@ class VpsWheelJobRunner(
         ): String {
             val elapsedSec = elapsedMs.coerceAtLeast(0L) / 1000L
             val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
-            val cachePct = if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L) else 0L
+            val cachePct = PromptCacheMetrics.cachedTokenRatioPct(cachedTokens, inputTokens)
             val usdStr = when {
                 estimatedUsd <= 0.0 -> "0.00"
                 estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
@@ -2249,12 +2272,15 @@ class VpsWheelJobRunner(
                 ),
             )
 
-        private fun workerToolDefinitions(readOnly: Boolean): JSONArray = JSONArray().apply {
+        private fun workerToolDefinitions(readOnly: Boolean): JSONArray {
+            val filtered = JSONArray()
             for (index in 0 until WORKER_TOOLS.length()) {
                 val definition = WORKER_TOOLS.optJSONObject(index) ?: continue
                 val name = definition.optJSONObject("function")?.optString("name").orEmpty()
-                if (!readOnly || name in READ_ONLY_TOOLS) put(JSONObject(definition.toString()))
+                if (!readOnly || name in READ_ONLY_TOOLS) filtered.put(JSONObject(definition.toString()))
             }
+            // Kanonik sıralı şemalar: ada göre alfabetik + anahtarlar sıralı (KV-cache prefix stabil).
+            return ImmutablePromptPrefix.sortedToolSchemas(filtered)
         }
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */

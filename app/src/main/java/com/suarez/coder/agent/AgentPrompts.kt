@@ -14,6 +14,12 @@ internal class AgentPrompts(private val agent: Agent) {
     private val tools get() = agent.tools
     private val context get() = agent.context
 
+    /**
+     * Oturum başında yakalanan ilk dolu toolkit notu dondurulur. Sonraki health probe drift'i
+     * statik öneki değiştirmez (KV-cache prefix invariance); yeni araçlar dinamik kuyruğa not olur.
+     */
+    @Volatile private var frozenToolkitNote: String? = null
+
     /** Static per mode: no date or other per-request content, so the prompt prefix stays identical across requests. */
     internal fun header(): String {
         val repo = (tools.repoOverride ?: settings.defaultRepo).takeIf { it.isNotBlank() }
@@ -45,7 +51,10 @@ internal class AgentPrompts(private val agent: Agent) {
         if (settings.sandboxUrl.isBlank()) return ""
         if (settings.executionMode != com.suarez.coder.execution.ExecutionMode.HYBRID_PHONE_VPS) return ""
         refreshInstalledToolsInBackground()
-        return com.suarez.coder.execution.PersistentVpsRunnerClient.installedToolkitNote()
+        frozenToolkitNote?.let { return it }
+        val current = com.suarez.coder.execution.PersistentVpsRunnerClient.installedToolkitNote()
+        if (current.isNotBlank()) frozenToolkitNote = current
+        return current
     }
 
     /** Health discovery is best-effort and asynchronous; it must never add latency to normal prompts. */

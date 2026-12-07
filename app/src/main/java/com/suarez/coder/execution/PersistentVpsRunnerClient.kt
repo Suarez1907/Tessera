@@ -595,7 +595,8 @@ class PersistentVpsRunnerClient(
 
         /** Retain the last non-empty snapshot but allow successful health probes to refresh it. */
         fun rememberInstalledTools(tools: List<String>) {
-            val clean = tools.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            // Alfabetik sıralı + tekil: sunucu hangi sırada gönderirse göndersin önek bayt-bayt aynı.
+            val clean = tools.map { it.trim() }.filter { it.isNotBlank() }.distinct().sorted()
             if (clean.isEmpty()) return
             synchronized(toolkitLock) {
                 cachedInstalledTools = clean
@@ -625,7 +626,7 @@ class PersistentVpsRunnerClient(
                 if ("bun" in set || "tsc" in set || "uv" in set || "ruff" in set || "pytest" in set) add("bun/tsc/uv/ruff/pytest")
                 if ("gh" in set) add("gh")
             }
-            val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
+            val hintPart = if (hints.isEmpty()) "" else " hints=${hints.sorted().joinToString(",")}"
             return "VPS toolkit: ${tools.joinToString(",")}.$hintPart"
         }
 

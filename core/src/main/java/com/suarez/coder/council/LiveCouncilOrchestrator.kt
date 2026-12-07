@@ -7,6 +7,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.LlmClient
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.Usage
+import com.suarez.coder.prompt.PromptTailAppender
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -53,7 +54,8 @@ class LiveCouncilOrchestrator(
     )
 
     private class SeatConversationState {
-        val history: MutableList<ChatMessage> = ArrayList()
+        // Append-only dinamik kuyruk: tur yanıtları yalnızca sona eklenir; önek asla yerinde değişmez.
+        val history: PromptTailAppender<ChatMessage> = PromptTailAppender.empty()
         var deliveredEventCursor: Int = 0
         var deliveredInterventionCursor: Int = 0
     }
@@ -68,6 +70,8 @@ class LiveCouncilOrchestrator(
     private val targetRounds = AtomicInteger(KonseyConfig.DEFAULT_DEBATE_ROUNDS)
     private val agendaEvents = ArrayList<AgendaEvent>()
     private val seatConversations = LinkedHashMap<String, SeatConversationState>()
+    /** Koltuk başına bir kez dondurulan sistem öneki (tur boyunca bayt-bayt özdeş, tek nesne). */
+    private val seatSystemPrompts = LinkedHashMap<String, String>()
     private var activeAgendaId: String = initialState.agendaId
     private var activeTopic: String = initialState.topic
     @Volatile
@@ -92,6 +96,7 @@ class LiveCouncilOrchestrator(
                 .forEach { interventions.add(it.text) }
             agendaEvents.clear()
             seatConversations.clear()
+            seatSystemPrompts.clear()
             activeAgendaId = next.agendaId
             activeTopic = next.topic
             targetRounds.set(next.targetRounds.coerceAtLeast(1))
@@ -112,6 +117,7 @@ class LiveCouncilOrchestrator(
             interventions.clear()
             agendaEvents.clear()
             seatConversations.clear()
+            seatSystemPrompts.clear()
             activeAgendaId = ""
             activeTopic = ""
             targetRounds.set(KonseyConfig.DEFAULT_DEBATE_ROUNDS)
@@ -1051,6 +1057,7 @@ class LiveCouncilOrchestrator(
             }
             agendaEvents.clear()
             seatConversations.clear()
+            seatSystemPrompts.clear()
             activeAgendaId = agendaId
             activeTopic = topic
 
@@ -1108,12 +1115,21 @@ class LiveCouncilOrchestrator(
         }
     }
 
-    private fun seatSystemPrompt(seat: KonseySeat): String = buildString {
-        append("Sen Tessera Konseyi üyesisin (${seat.shortLabel()}). ")
-        if (seat.lens.isNotBlank()) {
-            append("Uzmanlık açın: ${seat.lens}. ")
+    /**
+     * Koltuk sistem öneki: ilk çağrıda bir kez kurulup dondurulur. Tur numarası, ajan eleştirisi
+     * veya hata metni içermez; bunlar yalnızca [buildCrossDebateDeltaPrompt] ile dinamik kuyruğa
+     * eklenir. Aynı koltuk için tüm turlarda aynı String nesnesi (referans eşitliği) döner.
+     */
+    private fun seatSystemPrompt(seat: KonseySeat): String = synchronized(stateLock) {
+        seatSystemPrompts.getOrPut(seat.id) {
+            buildString {
+                append("Sen Tessera Konseyi üyesisin (${seat.shortLabel()}). ")
+                if (seat.lens.isNotBlank()) {
+                    append("Uzmanlık açın: ${seat.lens}. ")
+                }
+                append("Görüşlerini Türkçe, somut, öz (en fazla 4–6 kısa madde veya 2 kısa paragraf) ve yapıcı tartışma odaklı paylaş.")
+            }
         }
-        append("Görüşlerini Türkçe, somut, öz (en fazla 4–6 kısa madde veya 2 kısa paragraf) ve yapıcı tartışma odaklı paylaş.")
     }
 
     private fun buildRound1Prompt(

@@ -169,20 +169,31 @@ data class VpsJobSpec(
             val files = hints.optJSONArray("topFiles") ?: JSONArray()
             val capsule = hints.optString("semanticCapsule").trim()
             if (files.length() == 0 && capsule.isBlank()) return ""
+            // Sıralı/tekilleştirilmiş ipucu anlık görüntüsü: dosyalar ada göre, satır aralıkları
+            // başlangıca göre deterministik sıralanır. İstemci dosyaları hangi sırada gönderirse
+            // göndersin önek bayt-bayt aynı kalır (KV-cache prefix invariance).
+            val byPath = LinkedHashMap<String, Triple<String, Double, List<Pair<Int, Int>>>>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val path = f.optString("path").trim()
+                if (path.isBlank()) continue
+                val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
+                val parsed = (0 until ranges.length()).mapNotNull { j ->
+                    val r = ranges.optJSONObject(j) ?: return@mapNotNull null
+                    r.optInt("start", 1) to r.optInt("end", 1)
+                }.distinct().sortedWith(compareBy({ it.first }, { it.second }))
+                val score = f.optDouble("score", 0.0)
+                val prev = byPath[path]
+                if (prev == null || score > prev.second) byPath[path] = Triple(path, score, parsed)
+            }
+            val sortedFiles = byPath.values.sortedBy { it.first }.take(MAX_NPU_HINT_FILES)
             return buildString {
                 appendLine("[NPU SEMANTİK İPUÇLARI — Telefon NPU / EmbeddingGemma 2]")
                 appendLine(NPU_HINTS_INSTRUCTION)
-                for (i in 0 until minOf(files.length(), MAX_NPU_HINT_FILES)) {
-                    val f = files.optJSONObject(i) ?: continue
-                    val path = f.optString("path").trim()
-                    if (path.isBlank()) continue
-                    val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
-                    val rangeText = (0 until ranges.length()).mapNotNull { j ->
-                        val r = ranges.optJSONObject(j) ?: return@mapNotNull null
-                        "${r.optInt("start", 1)}-${r.optInt("end", 1)}"
-                    }.joinToString(", ")
+                for ((path, score, ranges) in sortedFiles) {
+                    val rangeText = ranges.joinToString(", ") { "${it.first}-${it.second}" }
                     append("- ").append(path)
-                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", f.optDouble("score", 0.0)))
+                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", score))
                     if (rangeText.isNotBlank()) append("; satır aralıkları: ").append(rangeText)
                     appendLine(")")
                 }
