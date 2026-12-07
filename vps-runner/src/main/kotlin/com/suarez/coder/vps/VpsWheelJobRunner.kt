@@ -4,6 +4,7 @@ import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
@@ -176,6 +177,29 @@ class VpsWheelJobRunner(
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
+        // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
+        val handoffSecrets = listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey }
+        val handoffLedger = HandoffLedger(
+            goal = spec.prompt,
+            lockedConstraints = buildList {
+                add("allowAutoMerge=false")
+                add("main/master dalına push yok; hedef yalnızca ${spec.newBranch}")
+                add("applicationId com.suarez.coder ve app/coder.keystore değişmez")
+                if (spec.readOnly) add("readOnly=true: dosya yazma/commit/push yok")
+            },
+        )
+        fun emitHandoff(from: String, to: String, packet: ModelHandoffPacket) {
+            val json = packet.toJson()
+            ctx.emit(
+                "handoff",
+                JSONObject()
+                    .put("from", from)
+                    .put("to", to)
+                    .put("chars", json.length)
+                    .put("packet", json)
+                    .put("message", "Handoff · $from → $to"),
+            )
+        }
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -276,6 +300,12 @@ class VpsWheelJobRunner(
             val initialWorkerSnap = bus.broadcastContextSnapshot(
                 effectiveStaticPrefix(), mmu, query = spec.prompt, explicitRoundId = 0,
             )
+            // Planner -> Worker: plan kararları + kilitli kısıtlar downstream'e taşınır.
+            val plannerHandoff = handoffLedger.packet(
+                nextAction = "Planı uygula: dosya listesi ve kabul ölçütlerine göre kodu yaz, sonra run_gradle ile doğrula.",
+                sensitiveValues = handoffSecrets,
+            )
+            emitHandoff("PLANNER", "WORKER", plannerHandoff)
             val workerMessages = mutableListOf(
                 JSONObject().put("role", "system").put(
                     "content",
@@ -287,7 +317,7 @@ class VpsWheelJobRunner(
                         }
                     },
                 ),
-                JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
+                JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary())),
             )
 
             var hasBackpressure = false
@@ -335,10 +365,17 @@ class VpsWheelJobRunner(
                                 .put("reason", verdict.reason)
                                 .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
                         )
+                        val watchdogHandoff = handoffLedger.packet(
+                            nextAction = "Watchdog stagnation: kök nedeni analiz et ve cerrahi düzeltme planı ver.",
+                            sensitiveValues = handoffSecrets,
+                        )
+                        emitHandoff("WORKER", "ARCHITECT", watchdogHandoff)
                         val advice = consultArchitect(
                             watchdog, roles, gearCtl, verdict.reason, spec, telemetry,
+                            handoff = watchdogHandoff,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
+                        handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                         workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
                         hasBackpressure = true
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
@@ -401,7 +438,12 @@ class VpsWheelJobRunner(
                         )
                         toolStep++
                         outputs += "[${tc.name}] $out"
-                        if (didWrite && path.isNotBlank()) touched += path
+                        if (didWrite && path.isNotBlank()) {
+                            touched += path
+                            handoffLedger.recordTouch(path, "${tc.name} · tur #$turn")
+                        } else if (out.startsWith("ARAÇ HATASI") && (tc.name in WRITE_TOOLS || tc.name == "apply_patch")) {
+                            handoffLedger.recordFailedEdit("${tc.name} $path: ${out.take(160)}")
+                        }
                         history += ChatMessage.ToolResult(tc.id, tc.name, out)
                         // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                         workerMessages += JSONObject()
@@ -443,7 +485,12 @@ class VpsWheelJobRunner(
                     )
                     toolStep++
                     outputs += "[$tool] $out"
-                    if (didWrite && path.isNotBlank()) touched += path
+                    if (didWrite && path.isNotBlank()) {
+                        touched += path
+                        handoffLedger.recordTouch(path, "$tool · tur #$turn")
+                    } else if (out.startsWith("ARAÇ HATASI") && (tool in WRITE_TOOLS || tool == "apply_patch")) {
+                        handoffLedger.recordFailedEdit("$tool $path: ${out.take(160)}")
+                    }
                     history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
                     ctx.emit(
                         "tool",
@@ -533,6 +580,8 @@ class VpsWheelJobRunner(
                     gateBlockFeedback = null
                     verified = true
                     gradleSummary = passedSummary
+                    handoffLedger.recordVerifiedFact("Gradle geçti · $gradleTask · exit=0")
+                    handoffLedger.clearOpenFailures("gradle")
                     bus.markVerifierPassed()
                     bus.publishToHub(WheelNode.VERIFIER, SemanticWheelBus.HubArtifactKind.AUDIT, "Doğrulama geçti", gradle.output.take(1_500))
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
@@ -540,6 +589,7 @@ class VpsWheelJobRunner(
                 } else {
                     gradleStreak++
                     watchdog.recordFailure(gradle.output.take(200))
+                    firstErrorLines(gradle.output).forEach { handoffLedger.recordOpenFailure("gradle", it) }
                     val resolution = bus.routeVerifierFailure(
                         findings = firstErrorLines(gradle.output),
                         affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
@@ -570,10 +620,17 @@ class VpsWheelJobRunner(
                                     .put("message", "FailureChord · Mimara cerrahi devir (tur $turn)"),
                             )
                             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
+                            val architectHandoff = handoffLedger.packet(
+                                nextAction = "Kök nedeni analiz et ve işçiye tek turluk cerrahi düzeltme planı ver.",
+                                sensitiveValues = handoffSecrets,
+                            )
+                            emitHandoff("WORKER", "ARCHITECT", architectHandoff)
                             val advice = consultArchitect(
                                 watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
+                                handoff = architectHandoff,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                             )
+                            handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                             bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
                             gradleStreak = 0
                             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
@@ -738,6 +795,11 @@ class VpsWheelJobRunner(
                         JSONObject().put("status", "RUNNING")
                             .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
                     )
+                    val criticHandoff = handoffLedger.packet(
+                        nextAction = "Bağımsız inceleme: diff ve bağlamı denetle; HIGH/CRITICAL bulguları JSON ile bildir.",
+                        sensitiveValues = handoffSecrets,
+                    )
+                    emitHandoff("WORKER", "CRITIC", criticHandoff)
                     val review = try {
                         withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
                             runAdversarialReview(
@@ -749,6 +811,7 @@ class VpsWheelJobRunner(
                                 watchdog = watchdog,
                                 gearCtl = gearCtl,
                                 telemetry = telemetry,
+                                handoff = criticHandoff,
                                 sse = { type, payload -> ctx.emit(type, payload) },
                             )
                         }
@@ -806,14 +869,22 @@ class VpsWheelJobRunner(
                                     "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
                                 ),
                         )
+                        blockers.forEach { handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}") }
+                        val repairHandoff = handoffLedger.packet(
+                            nextAction = "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, sonra run_gradle ile doğrula.",
+                            sensitiveValues = handoffSecrets,
+                        )
+                        emitHandoff("CRITIC", "WORKER", repairHandoff)
                         workerMessages += JSONObject()
                             .put("role", "user")
-                            .put("content", adversarialReviewer.repairMessage(blockers))
+                            .put("content", repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers))
                         criticRepairCycles = repairCycle
                         verified = false
                         deliveryPass = true
                         continue@delivery
                     }
+                    handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
+                    handoffLedger.clearOpenFailures("critic")
                     criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
                     ctx.emit(
                         "critic_review",
@@ -1019,9 +1090,13 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog,
         gearCtl: WheelGearAndThinkingController,
         telemetry: JobTelemetry,
+        handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): VpsAdversarialReviewer.Result {
-        val context = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
+        val context = buildString {
+            handoff?.renderSummary()?.takeIf { it.isNotBlank() }?.let { appendLine(it); appendLine() }
+            append(reviewer.assembleContext(tools, baseBranch, sensitiveValues))
+        }
         val decision = gearCtl.resolveTurnEffort(
             WheelGearAndThinkingController.TurnEffortContext(
                 modelId = binding.model,
@@ -1084,6 +1159,7 @@ class VpsWheelJobRunner(
         errorContext: String,
         spec: VpsJobSpec,
         telemetry: JobTelemetry,
+        handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
@@ -1100,7 +1176,10 @@ class VpsWheelJobRunner(
             val resp = callLlm(
                 watchdog, roles.architect,
                 effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
-                "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
+                buildString {
+                    handoff?.renderSummary()?.takeIf { it.isNotBlank() }?.let { appendLine(it); appendLine() }
+                    append("Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.")
+                },
                 decision,
                 sse,
             )
@@ -1463,10 +1542,17 @@ class VpsWheelJobRunner(
         append(spec.prompt.take(6_000))
     }
 
-    private fun workerUser(spec: VpsJobSpec, plan: String, feedback: String, mmu: NpuVirtualMemoryMmu): String = buildString {
+    private fun workerUser(
+        spec: VpsJobSpec,
+        plan: String,
+        feedback: String,
+        mmu: NpuVirtualMemoryMmu,
+        handoffBlock: String = "",
+    ): String = buildString {
         appendLine("Görev: ${spec.prompt.take(3_000)}")
         appendLine("Plan:\n${plan.take(2_500)}")
         appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
+        if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
         if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
     }
 
