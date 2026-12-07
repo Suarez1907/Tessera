@@ -1,0 +1,302 @@
+package com.suarez.coder.cost
+
+import com.suarez.coder.llm.Usage
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class PricingTest {
+    private var tempDir: File? = null
+
+    @Before
+    fun setUp() {
+        Pricing.clearDynamicPrices()
+        PricingCatalogSync.resetForTest()
+        tempDir = Files.createTempDirectory("pricing-sync-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        Pricing.clearDynamicPrices()
+        PricingCatalogSync.resetForTest()
+        tempDir?.deleteRecursively()
+        tempDir = null
+    }
+
+    @Test
+    fun usageCostTakesPriorityOverTableEstimateWhenPositive() {
+        val reported =
+            Usage(
+                input = 100_000L,
+                output = 10_000L,
+                cached = 0L,
+                thoughts = 0L,
+                actualUsd = 0.04215,
+            )
+        val tablePrice = Price(input = 15.0, output = 60.0, cachedInput = 3.75)
+        assertEquals(0.04215, Pricing.cost(reported, tablePrice), 1e-12)
+
+        // Zero or negative reported cost falls back to the table calculation.
+        val zeroReported = reported.copy(actualUsd = 0.0)
+        assertEquals(1.5 + 0.6, Pricing.cost(zeroReported, tablePrice), 1e-9)
+
+        val negativeReported = reported.copy(actualUsd = -1.0)
+        assertEquals(1.5 + 0.6, Pricing.cost(negativeReported, tablePrice), 1e-9)
+    }
+
+    @Test
+    fun usageParseCostUsdSupportsCostAndTotalCost() {
+        val withCost = JSONObject().put("prompt_tokens", 10).put("cost", 0.00314)
+        assertEquals(0.00314, Usage.parseCostUsd(withCost)!!, 1e-12)
+
+        val withTotalCost = JSONObject().put("prompt_tokens", 10).put("total_cost", 0.0195)
+        assertEquals(0.0195, Usage.parseCostUsd(withTotalCost)!!, 1e-12)
+
+        val zeroCost = JSONObject().put("cost", 0.0)
+        assertEquals(null, Usage.parseCostUsd(zeroCost))
+
+        val negativeCost = JSONObject().put("total_cost", -0.5)
+        assertEquals(null, Usage.parseCostUsd(negativeCost))
+
+        val summed = Usage(input = 10, actualUsd = 0.01) + Usage(output = 20, actualUsd = 0.025)
+        assertEquals(0.035, summed.actualUsd!!, 1e-12)
+    }
+
+    @Test
+    fun parsesOpenRouterCatalogJsonAndConvertsPerTokenToPerMillion() {
+        val body =
+            JSONObject()
+                .put(
+                    "data",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("id", "anthropic/claude-sonnet-4.6")
+                                .put(
+                                    "pricing",
+                                    JSONObject()
+                                        .put("prompt", "0.000003")
+                                        .put("completion", "0.000015")
+                                        .put("input_cache_read", "0.0000003"),
+                                ),
+                        ).put(
+                            JSONObject()
+                                .put("id", "custom/no-cache-price")
+                                .put(
+                                    "pricing",
+                                    JSONObject()
+                                        .put("prompt", 0.000002)
+                                        .put("completion", 0.000008),
+                                ),
+                        ).put(
+                            JSONObject()
+                                .put("id", "openrouter/auto")
+                                .put(
+                                    "pricing",
+                                    JSONObject()
+                                        .put("prompt", "-1")
+                                        .put("completion", "-1"),
+                                ),
+                        ).put(
+                            JSONObject()
+                                .put("id", "meta-llama/llama-4-maverick:free")
+                                .put(
+                                    "pricing",
+                                    JSONObject()
+                                        .put("prompt", "0")
+                                        .put("completion", "0"),
+                                ),
+                        ),
+                ).toString()
+
+        val parsed = PricingCatalogSync.parseOpenRouterModelsJson(body)
+
+        assertEquals(3, parsed.size)
+        val claude = parsed.getValue("anthropic/claude-sonnet-4.6")
+        assertEquals(3.0, claude.input, 1e-9)
+        assertEquals(15.0, claude.output, 1e-9)
+        assertEquals(0.30, claude.cachedInput, 1e-9)
+
+        val noCache = parsed.getValue("custom/no-cache-price")
+        assertEquals(2.0, noCache.input, 1e-9)
+        assertEquals(8.0, noCache.output, 1e-9)
+        assertEquals(2.0, noCache.cachedInput, 1e-9)
+
+        assertFalse("Dynamic sentinel -1 must be skipped", parsed.containsKey("openrouter/auto"))
+        val free = parsed.getValue("meta-llama/llama-4-maverick:free")
+        assertEquals(0.0, free.input, 1e-9)
+        assertEquals(0.0, free.output, 1e-9)
+    }
+
+    @Test
+    fun syncIfNeededFetchesUnauthenticatedCaches24hAndFailsSilentlyOffline() =
+        runBlocking {
+            val server = MockWebServer()
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    JSONObject()
+                        .put(
+                            "data",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "vendor/dynamic-model-x")
+                                    .put(
+                                        "pricing",
+                                        JSONObject()
+                                            .put("prompt", "0.0000012")
+                                            .put("completion", "0.0000048")
+                                            .put("input_cache_read", "0.00000012"),
+                                    ),
+                            ),
+                        ).toString(),
+                ),
+            )
+            server.start()
+            try {
+                val cacheFile = File(tempDir!!, "pricing_cache.json")
+                val t0 = 1_700_000_000_000L
+
+                val first =
+                    PricingCatalogSync.syncIfNeeded(
+                        catalogUrl = server.url("/api/v1/models").toString(),
+                        httpClient = OkHttpClient(),
+                        cacheFile = cacheFile,
+                        nowMs = t0,
+                    )
+                assertTrue(first.ok)
+                assertFalse(first.fromCache)
+                assertEquals(1, first.modelCount)
+                assertEquals(1.2, Pricing.defaultFor("vendor/dynamic-model-x").input, 1e-9)
+                assertEquals(4.8, Pricing.defaultFor("vendor/dynamic-model-x").output, 1e-9)
+                assertEquals(0.12, Pricing.defaultFor("vendor/dynamic-model-x").cachedInput, 1e-9)
+                val recorded = server.takeRequest()
+                assertEquals("GET", recorded.method)
+                assertEquals(null, recorded.getHeader("Authorization"))
+
+                // Within 24h TTL: uses memory cache without hitting network.
+                val second =
+                    PricingCatalogSync.syncIfNeeded(
+                        catalogUrl = server.url("/api/v1/models").toString(),
+                        httpClient = OkHttpClient(),
+                        cacheFile = cacheFile,
+                        nowMs = t0 + 60_000L,
+                    )
+                assertTrue(second.ok)
+                assertTrue(second.fromCache)
+                assertEquals(1, server.requestCount)
+
+                // After memory reset, disk cache still warms dynamic prices within 24h without network.
+                Pricing.clearDynamicPrices()
+                PricingCatalogSync.resetForTest()
+                val third =
+                    PricingCatalogSync.syncIfNeeded(
+                        catalogUrl = server.url("/api/v1/models").toString(),
+                        httpClient = OkHttpClient(),
+                        cacheFile = cacheFile,
+                        nowMs = t0 + 120_000L,
+                    )
+                assertTrue(third.ok)
+                assertTrue(third.fromCache)
+                assertEquals(1.2, Pricing.defaultFor("vendor/dynamic-model-x").input, 1e-9)
+                assertEquals(1, server.requestCount)
+
+                // Server error / offline fails silently without throwing or wiping existing dynamic prices.
+                server.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+                val failed =
+                    PricingCatalogSync.syncIfNeeded(
+                        catalogUrl = server.url("/api/v1/models").toString(),
+                        httpClient = OkHttpClient(),
+                        cacheFile = cacheFile,
+                        forceRefresh = true,
+                        nowMs = t0 + PricingCatalogSync.CACHE_TTL_MS + 1_000L,
+                    )
+                assertFalse(failed.ok)
+                assertEquals(1.2, Pricing.defaultFor("vendor/dynamic-model-x").input, 1e-9)
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
+    fun normalizesRegionalProviderAndVersionPrefixesAndSeedsBedrockAndNim() {
+        // Seeded Bedrock fallbacks
+        for (ergoId in listOf("amazon.ergo-1.0", "global.amazon.ergo-1.0-v1:0", "us.amazon.ergo-1.0")) {
+            val p = Pricing.defaultFor(ergoId)
+            assertEquals("input mismatch for $ergoId", 1.00, p.input, 1e-9)
+            assertEquals("output mismatch for $ergoId", 3.00, p.output, 1e-9)
+            assertEquals("cached mismatch for $ergoId", 0.03, p.cachedInput, 1e-9)
+        }
+        for (novaProId in listOf("amazon.nova-pro", "us.amazon.nova-pro-v1:0", "eu.amazon.nova-pro")) {
+            val p = Pricing.defaultFor(novaProId)
+            assertEquals(0.80, p.input, 1e-9)
+            assertEquals(3.20, p.output, 1e-9)
+            assertEquals(0.20, p.cachedInput, 1e-9)
+        }
+        for (nova2LiteId in listOf("amazon.nova-2-lite", "apac.amazon.nova-2-lite-v1:0", "global.amazon.nova-2-lite")) {
+            val p = Pricing.defaultFor(nova2LiteId)
+            assertEquals(0.06, p.input, 1e-9)
+            assertEquals(0.24, p.output, 1e-9)
+            assertEquals(0.015, p.cachedInput, 1e-9)
+        }
+
+        // Cross-provider normalization: Bedrock/Direct/Vertex/OpenRouter forms
+        val claudeSonnet = Pricing.defaultFor("us.anthropic.claude-sonnet-4-6-v1:0")
+        assertEquals(3.00, claudeSonnet.input, 1e-9)
+        assertEquals(15.00, claudeSonnet.output, 1e-9)
+
+        val claudeHaiku = Pricing.defaultFor("global.anthropic.claude-haiku-4-5-20251001-v1:0")
+        assertEquals(1.00, claudeHaiku.input, 1e-9)
+        assertEquals(5.00, claudeHaiku.output, 1e-9)
+
+        val gpt = Pricing.defaultFor("openai.gpt-5.4-20251101")
+        assertEquals(2.50, gpt.input, 1e-9)
+        assertEquals(10.00, gpt.output, 1e-9)
+
+        val gem = Pricing.defaultFor("models/gemini-2.5-pro")
+        assertEquals(1.25, gem.input, 1e-9)
+        assertEquals(10.00, gem.output, 1e-9)
+
+        val ds = Pricing.defaultFor("deepseek.deepseek-chat")
+        assertEquals(0.14, ds.input, 1e-9)
+
+        // Seeded NIM zero-cost model remains $0 even when dynamic catalog has nemotron-3-ultra
+        Pricing.registerDynamicPrices(mapOf("nvidia/nemotron-3-ultra" to Price(0.60, 1.80, 0.60)))
+        val nimZero = Pricing.defaultFor("nvidia/nemotron-3-ultra-550b")
+        assertEquals(0.0, nimZero.input, 1e-9)
+        assertEquals(0.0, nimZero.output, 1e-9)
+        assertTrue(Pricing.isFreeModel("nvidia/nemotron-3-ultra-550b", nimZero))
+    }
+
+    @Test
+    fun pricingLayersSettingsOverridesOverDynamicOverBuiltIn() {
+        Pricing.registerDynamicPrices(
+            mapOf(
+                "anthropic/claude-sonnet-4.6" to Price(2.80, 14.00, 0.28),
+                "amazon/nova-pro" to Price(0.70, 2.80, 0.175),
+            ),
+        )
+        // Dynamic layer overrides built-in fallback (including Bedrock regional variant)
+        assertEquals(2.80, Pricing.defaultFor("us.anthropic.claude-sonnet-4-6-v1:0").input, 1e-9)
+        assertEquals(0.70, Pricing.defaultFor("us.amazon.nova-pro-v1:0").input, 1e-9)
+
+        // Settings overrides still take highest priority
+        val overrides = Pricing.parseOverrides("claude-sonnet-4-6 = 9.0, 27.0, 0.9")
+        assertEquals(9.0, Pricing.priceFor("us.anthropic.claude-sonnet-4-6-v1:0", overrides).input, 1e-9)
+
+        // :free models stay zero-cost even when base model is in dynamic catalog
+        val freePrice = Pricing.defaultFor("anthropic/claude-sonnet-4.6:free")
+        assertEquals(0.0, freePrice.input, 1e-9)
+        assertEquals(0.0, freePrice.output, 1e-9)
+    }
+}

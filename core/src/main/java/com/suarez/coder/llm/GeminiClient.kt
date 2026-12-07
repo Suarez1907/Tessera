@@ -84,7 +84,16 @@ class GeminiClient(
                     for (i in 0 until p.length()) parts.put(p.get(i))
                 }
                 h.optJSONObject("usageMetadata")?.let { u ->
-                    u.keys().forEach { k -> if (u.opt(k) is Number) usage.put(k, usage.optLong(k) + u.optLong(k)) }
+                    u.keys().forEach { k ->
+                        if (u.opt(k) is Number) {
+                            if (k == "cost" || k == "total_cost") {
+                                val next = usage.optDouble(k, 0.0) + u.optDouble(k, 0.0)
+                                if (next.isFinite()) usage.put(k, next)
+                            } else {
+                                usage.put(k, usage.optLong(k) + u.optLong(k))
+                            }
+                        }
+                    }
                 }
             }
             val last = hops.last()
@@ -344,6 +353,7 @@ class GeminiClient(
                 totalUsage,
                 truncated = finish == "MAX_TOKENS" || finish == "CONTINUATION",
                 serviceTier = tier,
+                costUsd = totalUsage.actualUsd,
             )
         }
     }
@@ -424,6 +434,7 @@ class GeminiClient(
             output = u.optLong("candidatesTokenCount"),
             cached = u.optLong("cachedContentTokenCount"),
             thoughts = u.optLong("thoughtsTokenCount"),
+            actualUsd = Usage.parseCostUsd(u),
         )
     }
 

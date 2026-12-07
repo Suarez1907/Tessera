@@ -214,8 +214,9 @@ class VpsWheelJobRunner(
             inputTokens += usage.input.coerceAtLeast(0L)
             outputTokens += usage.output.coerceAtLeast(0L)
             cachedTokens += usage.cached.coerceAtLeast(0L)
-            if (!isZeroMarginalCostEndpoint(binding.baseUrl)) {
-                estimatedUsd += Pricing.cost(usage, Pricing.defaultFor(binding.model))
+            if (!isZeroMarginalCostEndpoint(binding.baseUrl, binding.model, binding.provider)) {
+                val reported = usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 }
+                estimatedUsd += reported ?: Pricing.cost(usage, Pricing.defaultFor(binding.model))
             }
         }
     }
@@ -554,7 +555,14 @@ class VpsWheelJobRunner(
                             readOnly = spec.readOnly,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
-                    if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
+                    if (shouldStopForBudget(
+                            baseUrl = roles.outer.baseUrl,
+                            spentUsd = telemetry.estimatedUsd,
+                            maxBudgetUsd = spec.maxBudgetUsd,
+                            model = roles.outer.model,
+                            provider = roles.outer.provider,
+                        )
+                    ) {
                         throw StopException(
                             "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd),
                         )
@@ -1724,6 +1732,11 @@ class VpsWheelJobRunner(
             JSONObject()
                 .put("model", binding.model)
                 .put("messages", msgArray)
+        if (binding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
+            binding.provider.trim().equals("openrouter", ignoreCase = true)
+        ) {
+            body.put("usage", JSONObject().put("include", true))
+        }
         if (includeTools) {
             body.put("tools", workerToolDefinitions(readOnly))
         }
@@ -1830,25 +1843,7 @@ class VpsWheelJobRunner(
         return out
     }
 
-    private fun parseUsage(u: JSONObject?): Usage {
-        if (u == null) return Usage()
-        val input = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
-        val output = u.optLong("completion_tokens", u.optLong("output_tokens", 0L)).coerceAtLeast(0L)
-        val promptDetails = u.optJSONObject("prompt_tokens_details")
-        val cached =
-            (
-                promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
-                    ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
-                    ?: u.optLong("cached_tokens", 0L)
-            ).coerceAtLeast(0L)
-        val compDetails = u.optJSONObject("completion_tokens_details")
-        val thoughts =
-            (
-                compDetails?.optLong("reasoning_tokens", -1L)?.takeIf { it >= 0L }
-                    ?: u.optLong("reasoning_tokens", 0L)
-            ).coerceAtLeast(0L)
-        return Usage(input = input, output = output, cached = cached, thoughts = thoughts)
-    }
+    private fun parseUsage(u: JSONObject?): Usage = parseUsageJson(u)
 
     private suspend fun executeToolGuarded(
         tools: VpsLocalTools,
@@ -2425,17 +2420,58 @@ class VpsWheelJobRunner(
                 }
             }
 
-        /** `aliyuncs.com` (Alibaba DashScope) istekleri marjinal USD maliyetinde 0 sayılır. */
-        fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean = baseUrl.lowercase().contains("aliyuncs.com")
+        /** Parses OpenAI/OpenRouter/Anthropic-shaped usage JSON including optional provider-reported USD cost. */
+        fun parseUsageJson(u: JSONObject?): Usage {
+            if (u == null) return Usage()
+            val input = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
+            val output = u.optLong("completion_tokens", u.optLong("output_tokens", 0L)).coerceAtLeast(0L)
+            val promptDetails = u.optJSONObject("prompt_tokens_details")
+            val cached =
+                (
+                    promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
+                        ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
+                        ?: u.optLong("cached_tokens", 0L)
+                ).coerceAtLeast(0L)
+            val compDetails = u.optJSONObject("completion_tokens_details")
+            val thoughts =
+                (
+                    compDetails?.optLong("reasoning_tokens", -1L)?.takeIf { it >= 0L }
+                        ?: u.optLong("reasoning_tokens", 0L)
+                ).coerceAtLeast(0L)
+            val actualUsd = Usage.parseCostUsd(u)
+            return Usage(input = input, output = output, cached = cached, thoughts = thoughts, actualUsd = actualUsd)
+        }
+
+        /** `aliyuncs.com` (Alibaba DashScope) and NVIDIA NIM (`integrate.api.nvidia.com`) have 0 marginal USD cost. */
+        fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean {
+            val u = baseUrl.lowercase()
+            return u.contains("aliyuncs.com") || u.contains("integrate.api.nvidia.com")
+        }
+
+        /** Full zero-marginal-cost check including `nvidia_nim` provider and `:free` / `qwen4-max` / `coarena` models. */
+        fun isZeroMarginalCostEndpoint(
+            baseUrl: String,
+            model: String,
+            provider: String = "",
+        ): Boolean {
+            if (isZeroMarginalCostEndpoint(baseUrl)) return true
+            if (provider.trim().equals("nvidia_nim", ignoreCase = true)) return true
+            val m = model.trim()
+            return m.endsWith(":free", ignoreCase = true) ||
+                m.contains("qwen4-max", ignoreCase = true) ||
+                m.contains("coarena", ignoreCase = true)
+        }
 
         /** Paid endpoints stop at [maxBudgetUsd]. FREE_ONLY (`0`) and zero-marginal hosts never do. */
         fun shouldStopForBudget(
             baseUrl: String,
             spentUsd: Double,
             maxBudgetUsd: Double,
+            model: String = "",
+            provider: String = "",
         ): Boolean {
             if (maxBudgetUsd <= 0.0) return false
-            if (isZeroMarginalCostEndpoint(baseUrl)) return false
+            if (isZeroMarginalCostEndpoint(baseUrl, model, provider)) return false
             return spentUsd >= maxBudgetUsd
         }
 

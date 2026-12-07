@@ -986,6 +986,7 @@ class LiveCouncilOrchestrator(
 
     private fun resolveCallCost(modelId: String, usage: Usage, apiCostUsd: Double?): Double {
         if (apiCostUsd != null && apiCostUsd >= 0.0) return apiCostUsd
+        usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
         val price = priceLookup.priceFor(modelId)
         return Pricing.cost(usage, price)
     }

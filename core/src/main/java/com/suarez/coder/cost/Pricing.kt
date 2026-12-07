@@ -2,6 +2,7 @@ package com.suarez.coder.cost
 
 import com.suarez.coder.llm.Usage
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /** Prices in USD per 1M tokens. */
 data class Price(val input: Double, val output: Double, val cachedInput: Double, val storagePerHour: Double = 0.0)
@@ -67,8 +68,75 @@ object Pricing {
         "moonshotai/kimi-k2" to Price(0.50, 2.00, 0.15),
         "mistralai/devstral-medium" to Price(0.40, 2.00, 0.40),
         "nvidia/nemotron-3-ultra" to Price(0.60, 1.80, 0.60),
+        "nvidia/nemotron-3-ultra-550b" to Price(0.0, 0.0, 0.0),
         "meta-llama/llama-4-maverick" to Price(0.20, 0.60, 0.20),
+        // ---- AWS Bedrock & Flagship Offline Fallbacks ----
+        "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03),
+        "amazon.nova-pro" to Price(0.80, 3.20, 0.20),
+        "amazon.nova-2-lite" to Price(0.06, 0.24, 0.015),
     )
+
+    private val REGIONAL_PREFIX_REGEX = Regex("^(?:global|us|eu|apac|ap)\\.")
+    private val VERSION_COLON_SUFFIX_REGEX = Regex(":\\d+$")
+    private val VERSION_TAG_SUFFIX_REGEX = Regex("-v\\d+(?:\\.\\d+)?$")
+    private val DATE_COMPACT_SUFFIX_REGEX = Regex("-\\d{8}$")
+    private val DATE_ISO_SUFFIX_REGEX = Regex("-\\d{4}-\\d{2}-\\d{2}$")
+    private val HYPHEN_MINOR_VERSION_REGEX = Regex("(?<=-\\d)-(?=\\d(?:$|[-:]))")
+    private val DOT_MINOR_VERSION_REGEX = Regex("(?<=-\\d)\\.(?=\\d(?:$|[-:]))")
+
+    private val DOT_PROVIDER_SLASH_MAP: Map<String, String> = mapOf(
+        "anthropic." to "anthropic/",
+        "openai." to "openai/",
+        "amazon." to "amazon/",
+        "deepseek." to "deepseek/",
+        "google." to "google/",
+        "qwen." to "qwen/",
+        "nvidia." to "nvidia/",
+        "meta." to "meta-llama/",
+        "mistral." to "mistralai/",
+        "cohere." to "cohere/",
+        "xai." to "x-ai/",
+    )
+
+    private val TABLE_BARE: Map<String, Price> = LinkedHashMap<String, Price>().apply {
+        for ((k, v) in TABLE) {
+            if (k.endsWith(":free")) continue
+            val bare = when {
+                k.contains('/') -> k.substringAfter('/')
+                DOT_PROVIDER_SLASH_MAP.keys.any { k.startsWith(it) } -> k.substringAfter('.')
+                else -> continue
+            }
+            if (bare.isNotBlank() && bare !in TABLE) putIfAbsent(bare, v)
+        }
+    }
+
+    /** Thread-safe live catalog pricing layer (Settings overrides > Dynamic > Built-in). */
+    private val DYNAMIC_TABLE = ConcurrentHashMap<String, Price>()
+    private val DYNAMIC_BARE_TABLE = ConcurrentHashMap<String, Price>()
+
+    fun registerDynamicPrices(prices: Map<String, Price>) {
+        for ((rawKey, price) in prices) {
+            val key = rawKey.trim().lowercase()
+            if (key.isBlank()) continue
+            if (!isValidPrice(price)) continue
+            DYNAMIC_TABLE[key] = price
+            if (key.contains('/') && !key.endsWith(":free") && !key.startsWith("openrouter/")) {
+                val bare = key.substringAfter('/')
+                if (bare.isNotBlank()) DYNAMIC_BARE_TABLE[bare] = price
+            }
+        }
+    }
+
+    fun clearDynamicPrices() {
+        DYNAMIC_TABLE.clear()
+        DYNAMIC_BARE_TABLE.clear()
+    }
+
+    fun dynamicPriceCount(): Int = DYNAMIC_TABLE.size
+
+    private fun isValidPrice(p: Price): Boolean =
+        p.input.isFinite() && p.output.isFinite() && p.cachedInput.isFinite() && p.storagePerHour.isFinite() &&
+            p.input >= 0.0 && p.output >= 0.0 && p.cachedInput >= 0.0 && p.storagePerHour >= 0.0
 
     /** A published future price (from the provider's announcement), applied from [effectiveMs]. */
     data class ScheduledPrice(val model: String, val effectiveMs: Long, val price: Price, val source: String)
@@ -103,12 +171,118 @@ object Pricing {
     /** True when the price comes from the published table (not a guess). */
     fun isKnown(model: String) = lookupTable(model) != null
 
+    private fun startsWithAtBoundary(candidate: String, prefix: String): Boolean {
+        if (!candidate.startsWith(prefix)) return false
+        if (candidate.length == prefix.length) return true
+        val next = candidate[prefix.length]
+        return next == '-' || next == '.' || next == ':' || next == '/' || next == '_'
+    }
+
+    /**
+     * Generates normalized lookup keys from most specific to least specific, stripping
+     * `models/`, regional prefixes (`global.`, `us.`, `eu.`, `apac.`), provider prefixes
+     * (`anthropic.`, `openai.`, `amazon.`, `deepseek.`), version/date suffixes (`-v1:0`, `-20251101`),
+     * and minor-version separator differences (`4-6` ↔ `4.6`).
+     */
+    internal fun normalizeModelCandidates(model: String): List<String> {
+        val raw = model.trim().lowercase().removePrefix("models/").removePrefix("~")
+        if (raw.isBlank()) return emptyList()
+
+        val seeds = LinkedHashSet<String>()
+        fun addSeed(s: String) {
+            val clean = s.trim().removePrefix("models/").removePrefix("~")
+            if (clean.isNotBlank()) seeds += clean
+        }
+
+        addSeed(raw)
+        if (raw.startsWith("openrouter/") && raw.removePrefix("openrouter/").contains('/')) {
+            addSeed(raw.removePrefix("openrouter/"))
+        }
+        val currentSeeds = seeds.toList()
+        for (s in currentSeeds) {
+            val noRegion = s.replace(REGIONAL_PREFIX_REGEX, "")
+            if (noRegion != s) addSeed(noRegion)
+        }
+
+        // Iteratively strip trailing version/date suffixes, preserving intermediate forms (e.g. -v1).
+        val baseForms = seeds.toList()
+        for (base in baseForms) {
+            var cur = base
+            repeat(4) {
+                val stripped = cur
+                    .replace(VERSION_COLON_SUFFIX_REGEX, "")
+                    .let { if (it == cur) cur.replace(VERSION_TAG_SUFFIX_REGEX, "") else it }
+                    .let { if (it == cur) cur.replace(DATE_COMPACT_SUFFIX_REGEX, "") else it }
+                    .let { if (it == cur) cur.replace(DATE_ISO_SUFFIX_REGEX, "") else it }
+                if (stripped == cur || stripped.isBlank()) return@repeat
+                addSeed(stripped)
+                cur = stripped
+            }
+        }
+
+        val expanded = LinkedHashSet<String>()
+        fun addWithVersionVariants(s: String) {
+            if (s.isBlank()) return
+            expanded += s
+            val dotted = s.replace(HYPHEN_MINOR_VERSION_REGEX, ".")
+            if (dotted != s) expanded += dotted
+            val hyphened = s.replace(DOT_MINOR_VERSION_REGEX, "-")
+            if (hyphened != s) expanded += hyphened
+        }
+
+        for (form in seeds) {
+            addWithVersionVariants(form)
+            val withoutRegion = form.replace(REGIONAL_PREFIX_REGEX, "")
+            if (withoutRegion != form) addWithVersionVariants(withoutRegion)
+
+            for ((dotPrefix, slashPrefix) in DOT_PROVIDER_SLASH_MAP) {
+                if (withoutRegion.startsWith(dotPrefix)) {
+                    val tail = withoutRegion.removePrefix(dotPrefix)
+                    addWithVersionVariants("$slashPrefix$tail")
+                    if (!tail.endsWith(":free")) addWithVersionVariants(tail)
+                }
+            }
+            if (withoutRegion.contains('/')) {
+                val bare = withoutRegion.substringAfter('/')
+                if (bare.isNotBlank() && !withoutRegion.endsWith(":free")) {
+                    addWithVersionVariants(bare)
+                }
+            }
+        }
+        return expanded.toList()
+    }
+
     private fun lookupTable(model: String, now: Long = System.currentTimeMillis()): Price? {
-        val m = model.lowercase().removePrefix("models/").removePrefix("~")
-        SCHEDULED.filter { m.startsWith(it.model) && it.effectiveMs <= now }.maxByOrNull { it.effectiveMs }?.let { return it.price }
-        TABLE[m]?.let { return it }
-        // Versioned or preview ids, e.g. gemini-2.5-flash-preview-09-2025 → longest matching prefix.
-        return TABLE.entries.filter { m.startsWith(it.key) }.maxByOrNull { it.key.length }?.value
+        val candidates = normalizeModelCandidates(model)
+        if (candidates.isEmpty()) return null
+        SCHEDULED.filter { sched ->
+            sched.effectiveMs <= now && candidates.any { startsWithAtBoundary(it, sched.model) }
+        }.maxByOrNull { it.effectiveMs }?.let { return it.price }
+
+        for (c in candidates) DYNAMIC_TABLE[c]?.let { return it }
+        for (c in candidates) DYNAMIC_BARE_TABLE[c]?.let { return it }
+        for (c in candidates) TABLE[c]?.let { return it }
+        for (c in candidates) TABLE_BARE[c]?.let { return it }
+
+        var bestDynamicKeyLen = -1
+        var bestDynamicPrice: Price? = null
+        for ((k, v) in DYNAMIC_TABLE) {
+            if (k.length > bestDynamicKeyLen && candidates.any { startsWithAtBoundary(it, k) }) {
+                bestDynamicKeyLen = k.length
+                bestDynamicPrice = v
+            }
+        }
+        if (bestDynamicPrice != null) return bestDynamicPrice
+
+        var bestTableKeyLen = -1
+        var bestTablePrice: Price? = null
+        for ((k, v) in TABLE) {
+            if (k.length > bestTableKeyLen && candidates.any { startsWithAtBoundary(it, k) }) {
+                bestTableKeyLen = k.length
+                bestTablePrice = v
+            }
+        }
+        return bestTablePrice
     }
 
     /** True when the model is tagged `:free` (OpenRouter) or has $0 input and output price. */
@@ -161,8 +335,10 @@ object Pricing {
     fun blended(p: Price) = p.input * 0.9 + p.output * 0.1
 
     fun cost(u: Usage, p: Price): Double {
+        u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
         val fresh = (u.input - u.cached).coerceAtLeast(0)
-        return (fresh * p.input + u.cached * p.cachedInput + (u.output + u.thoughts) * p.output) / 1_000_000.0
+        return ((fresh * p.input + u.cached * p.cachedInput + (u.output + u.thoughts) * p.output) / 1_000_000.0)
+            .coerceAtLeast(0.0)
     }
 
     fun inputCost(tokens: Long, p: Price) = tokens * p.input / 1_000_000.0

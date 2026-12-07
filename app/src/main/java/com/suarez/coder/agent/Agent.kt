@@ -1442,7 +1442,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val servedFlex = resp.serviceTier?.contains("flex") ?: (o.serviceTier == "flex" && !flexDisabledForRun)
             val usageRec = ChatMessage.UsageRecord(
                 ref.model, role, resp.usage,
-                label = if (servedFlex) "flex" else "", discount = if (servedFlex) 0.5 else 1.0, actualUsd = resp.costUsd,
+                label = if (servedFlex) "flex" else "", discount = if (servedFlex) 0.5 else 1.0,
+                actualUsd = resp.costUsd ?: resp.usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 },
             )
             history += usageRec
             if (!resp.truncated && role in ADAPTIVE_ROLES) runCatching { outputStats?.add(role, resp.usage.output + resp.usage.thoughts) }

@@ -13,8 +13,47 @@ data class ToolCall(
 )
 
 /** Token usage of one API call. [input] includes [cached]; [output] excludes [thoughts]. */
-data class Usage(val input: Long = 0, val output: Long = 0, val cached: Long = 0, val thoughts: Long = 0) {
-    operator fun plus(o: Usage) = Usage(input + o.input, output + o.output, cached + o.cached, thoughts + o.thoughts)
+data class Usage(
+    val input: Long = 0,
+    val output: Long = 0,
+    val cached: Long = 0,
+    val thoughts: Long = 0,
+    /** Provider-reported USD cost (`usage.cost` / `usage.total_cost`), when positive and finite. */
+    val actualUsd: Double? = null,
+) {
+    operator fun plus(o: Usage): Usage {
+        val leftUsd = actualUsd?.takeIf { it.isFinite() && it > 0.0 }
+        val rightUsd = o.actualUsd?.takeIf { it.isFinite() && it > 0.0 }
+        val combinedUsd = when {
+            leftUsd != null && rightUsd != null -> leftUsd + rightUsd
+            leftUsd != null -> leftUsd
+            rightUsd != null -> rightUsd
+            else -> null
+        }
+        return Usage(
+            input = input + o.input,
+            output = output + o.output,
+            cached = cached + o.cached,
+            thoughts = thoughts + o.thoughts,
+            actualUsd = combinedUsd,
+        )
+    }
+
+    companion object {
+        private val COST_KEYS = listOf("cost", "total_cost")
+
+        /** Parses a positive, finite provider-reported USD cost from `cost` or `total_cost`. */
+        fun parseCostUsd(u: JSONObject?): Double? {
+            if (u == null) return null
+            for (key in COST_KEYS) {
+                if (u.has(key) && !u.isNull(key)) {
+                    val v = u.optDouble(key, -1.0)
+                    if (v.isFinite() && v > 0.0) return v
+                }
+            }
+            return null
+        }
+    }
 }
 
 sealed class ChatMessage {
@@ -162,9 +201,24 @@ data class ModelRef(val provider: Provider, val model: String) {
 }
 
 object MessageJson {
-    private fun usageJson(u: Usage) = JSONObject().put("i", u.input).put("o", u.output).put("c", u.cached).put("th", u.thoughts)
-    private fun usageFrom(o: JSONObject?) = if (o == null) Usage() else
-        Usage(o.optLong("i"), o.optLong("o"), o.optLong("c"), o.optLong("th"))
+    private fun usageJson(u: Usage) = JSONObject()
+        .put("i", u.input)
+        .put("o", u.output)
+        .put("c", u.cached)
+        .put("th", u.thoughts)
+        .also { j -> u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { j.put("usd", it) } }
+
+    private fun usageFrom(o: JSONObject?) = if (o == null) Usage() else Usage(
+        input = o.optLong("i"),
+        output = o.optLong("o"),
+        cached = o.optLong("c"),
+        thoughts = o.optLong("th"),
+        actualUsd = if (o.has("usd") && !o.isNull("usd")) {
+            o.optDouble("usd", -1.0).takeIf { it.isFinite() && it > 0.0 }
+        } else {
+            null
+        },
+    )
 
     fun toJson(list: List<ChatMessage>): String = JSONArray().also { arr -> list.forEach { arr.put(encode(it)) } }.toString()
 

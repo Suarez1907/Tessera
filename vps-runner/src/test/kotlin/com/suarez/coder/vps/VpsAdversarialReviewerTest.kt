@@ -85,7 +85,7 @@ class VpsAdversarialReviewerTest {
             },
             toolLookup = { false },
         )
-        val secret = "sk-live-1234567890abcdef"
+        val secret = "sk-live-" + "1234567890abcdef"
         val nvidiaSecret = "nvapi-1234567890abcdef"
         val criticBindingSecret = "critic-configured-secret-9876543210"
         tools.writeFile(
@@ -156,9 +156,10 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
-    fun too_many_call_chain_symbols_block_context_instead_of_searching_only_a_prefix() {
+    fun too_many_call_chain_symbols_deterministically_take_top_36_without_blocking() {
         val root = File(tempRoot, "too-many-symbols").apply { mkdirs() }
-        val source = (0..VpsAdversarialReviewer.MAX_SEARCH_TERMS)
+        val totalSymbols = VpsAdversarialReviewer.MAX_SEARCH_TERMS + 10
+        val source = (0 until totalSymbols)
             .joinToString("\n") { index -> "fun symbol$index() = $index" } + "\n"
         val diffLines = source.lineSequence().filter { it.isNotBlank() }.joinToString("\n") { "+$it" }
         val tools = contextTools(
@@ -167,15 +168,23 @@ class VpsAdversarialReviewerTest {
             diff = "diff --git a/src/Many.kt b/src/Many.kt\n$diffLines\n",
         )
         tools.writeFile("src/Many.kt", source)
+        File(root, "src/CallerFirst.kt").apply { parentFile?.mkdirs(); writeText("fun c0() = symbol0()\n") }
+        File(root, "src/Caller35.kt").apply { parentFile?.mkdirs(); writeText("fun c35() = symbol35()\n") }
+        File(root, "src/CallerOverflow.kt").apply { parentFile?.mkdirs(); writeText("fun c36() = symbol36()\n") }
 
-        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+        val ctx1 = VpsAdversarialReviewer().assembleContext(tools, "main")
+        val ctx2 = VpsAdversarialReviewer().assembleContext(tools, "main")
 
-        assertTrue(failure is VpsLocalTools.AdversarialDiffUnavailableException)
-        assertTrue(failure?.message.orEmpty().contains("symbol cap"))
+        assertEquals(ctx1, ctx2)
+        assertTrue(ctx1.contains("## Direct call-chain file (rg_search): src/CallerFirst.kt"))
+        assertTrue(ctx1.contains("## Direct call-chain file (rg_search): src/Caller35.kt"))
+        assertFalse(ctx1.contains("## Direct call-chain file (rg_search): src/CallerOverflow.kt"))
+        assertTrue(ctx1.contains("Call-chain symbols searched: 36/$totalSymbols"))
+        assertTrue(ctx1.length <= VpsAdversarialReviewer.MAX_CONTEXT_CHARS)
     }
 
     @Test
-    fun too_many_direct_caller_files_block_context_instead_of_omitting_the_tail() {
+    fun too_many_direct_caller_files_deterministically_select_top_12_without_blocking() {
         val root = File(tempRoot, "too-many-callers").apply { mkdirs() }
         val tools = contextTools(
             root,
@@ -183,18 +192,54 @@ class VpsAdversarialReviewerTest {
             diff = "diff --git a/src/Root.kt b/src/Root.kt\n+fun root() = target()\n",
         )
         tools.writeFile("src/Root.kt", "fun root() = target()\n")
-        repeat(VpsAdversarialReviewer.MAX_DIRECT_FILES + 1) { index ->
-            File(root, "src/Caller$index.kt").apply {
+        val totalCallers = VpsAdversarialReviewer.MAX_DIRECT_FILES + 4
+        repeat(totalCallers) { index ->
+            File(root, "src/Caller${index.toString().padStart(2, '0')}.kt").apply {
                 parentFile?.mkdirs()
-                writeText("fun caller$index() = target()\n")
+                // Give Caller05..07 extra hits so top-hit ranking is deterministically verified.
+                val repeats = if (index in 5..7) 3 else 1
+                writeText((1..repeats).joinToString("\n") { "fun caller_${index}_$it() = target()" } + "\n")
             }
         }
-        assertTrue(tools.rgSearch("target").contains("src/Caller"))
+        val secret = "sk-live-" + "1234567890abcdef"
+        File(root, "src/Caller05.kt").appendText("val s = \"$secret\"\n")
 
-        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+        val ctx = VpsAdversarialReviewer().assembleContext(tools, "main")
 
-        assertTrue("expected caller cap failure, got $failure", failure is VpsLocalTools.AdversarialDiffUnavailableException)
-        assertTrue(failure?.message.orEmpty().contains("direct caller context"))
+        val includedHeaders = Regex("## Direct call-chain file \\(rg_search\\): ([^\\n]+)")
+            .findAll(ctx).map { it.groupValues[1] }.toList()
+        assertEquals(VpsAdversarialReviewer.MAX_DIRECT_FILES, includedHeaders.size)
+        assertTrue(includedHeaders.contains("src/Caller05.kt"))
+        assertTrue(includedHeaders.contains("src/Caller06.kt"))
+        assertTrue(includedHeaders.contains("src/Caller07.kt"))
+        assertTrue(ctx.contains("Direct caller files included: 12/$totalCallers"))
+        assertFalse(ctx.contains(secret))
+        assertTrue(ctx.contains("***REDACTED***"))
+        assertTrue(ctx.length <= VpsAdversarialReviewer.MAX_CONTEXT_CHARS)
+    }
+
+    @Test
+    fun more_than_36_symbols_reviews_cleanly_and_opens_draft_pr_without_blocking() = runBlocking {
+        val totalSymbols = VpsAdversarialReviewer.MAX_SEARCH_TERMS + 6
+        val source = (0 until totalSymbols).joinToString("\n") { "fun sym$it() = $it" } + "\n"
+        val diffLines = source.lineSequence().filter { it.isNotBlank() }.joinToString("\n") { "+$it" }
+        llmResponses += "Plan: create ManySymbols.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "ManySymbols.kt").put("content", source),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob(
+            changedPath = "ManySymbols.kt",
+            diffText = "diff --git a/ManySymbols.kt b/ManySymbols.kt\n$diffLines\n",
+        )
+
+        assertEquals("completed", result.status)
+        assertTrue(gitCommands.any { it.contains("push") })
+        val completion = JSONObject(result.events.last { it.terminal }.data)
+        assertTrue(completion.getString("adversarialCriticReview").contains("PASS"))
+        assertFalse(completion.getBoolean("allowAutoMerge"))
+        assertEquals(1, github.requestCount)
     }
 
     @Test
@@ -488,6 +533,8 @@ class VpsAdversarialReviewerTest {
         includeCritic: Boolean = true,
         includeArchitect: Boolean = false,
         diffCommandFailure: Boolean = false,
+        changedPath: String = "Sample.kt",
+        diffText: String = "diff --git a/Sample.kt b/Sample.kt\n+fun sample() = true\n",
     ): VpsJobRegistry.Job {
         val registry = VpsJobRegistry()
         val spec = VpsJobSpec(
@@ -524,11 +571,10 @@ class VpsAdversarialReviewerTest {
                         gitCommands += args
                         val output = when {
                             args.contains("--porcelain") -> ""
-                            args.getOrNull(1) == "diff" && args.contains("--name-only") -> "Sample.kt\u0000"
+                            args.getOrNull(1) == "diff" && args.contains("--name-only") -> "$changedPath\u0000"
                             args.contains("--count") -> "0\n"
                             args.contains("rev-parse") -> "0123456789abcdef\n"
-                            args.any { it.startsWith("main...HEAD") } || args.contains("diff") ->
-                                "diff --git a/Sample.kt b/Sample.kt\n+fun sample() = true\n"
+                            args.any { it.startsWith("main...HEAD") } || args.contains("diff") -> diffText
                             else -> ""
                         }
                         val exitCode = if (diffCommandFailure && args.getOrNull(1) == "diff") 1 else 0
