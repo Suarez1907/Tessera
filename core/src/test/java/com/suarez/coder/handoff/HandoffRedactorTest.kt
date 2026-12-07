@@ -7,7 +7,6 @@ import org.junit.Test
 
 /** Sır maskeleme: kalıplar, atamalar, birebir değerler, idempotentlik. Yalnızca sahte dizeler. */
 class HandoffRedactorTest {
-
     @Test
     fun masksKnownTokenPatterns() {
         val fakeGhp = "ghp_" + "A1b2C3d4".repeat(5)

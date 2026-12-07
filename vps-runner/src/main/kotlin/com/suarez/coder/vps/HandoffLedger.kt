@@ -22,7 +22,10 @@ class HandoffLedger(
     private val failedEdits = LinkedHashSet<String>()
 
     /** Dosya değişikliği: yol + tek satırlık özet (aynı yolun son özeti kazanır). */
-    fun recordTouch(path: String, summary: String) {
+    fun recordTouch(
+        path: String,
+        summary: String,
+    ) {
         val p = path.trim().replace('\\', '/').removePrefix("./")
         if (p.isBlank()) return
         touched[p] = summary.trim().ifBlank { "değiştirildi" }
@@ -34,7 +37,10 @@ class HandoffLedger(
     }
 
     /** Açık başarısızlık: kaynak + birebir hata satırı (ör. Gradle test hatası, Critic bulgusu). */
-    fun recordOpenFailure(source: String, exactLine: String) {
+    fun recordOpenFailure(
+        source: String,
+        exactLine: String,
+    ) {
         val line = exactLine.trim()
         if (line.isBlank()) return
         val src = source.trim()
@@ -70,7 +76,10 @@ class HandoffLedger(
     fun touchedPaths(): List<String> = touched.keys.toList()
 
     /** Güncel birikimden maskeli + bütçeli devir paketi üretir. */
-    fun packet(nextAction: String, sensitiveValues: Collection<String> = emptyList()): ModelHandoffPacket =
+    fun packet(
+        nextAction: String,
+        sensitiveValues: Collection<String> = emptyList(),
+    ): ModelHandoffPacket =
         ModelHandoffPacket.create(
             goal = goal,
             lockedConstraints = lockedConstraints,

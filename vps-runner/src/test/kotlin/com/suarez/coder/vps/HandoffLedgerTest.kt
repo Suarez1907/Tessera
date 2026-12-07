@@ -8,11 +8,11 @@ import org.junit.Test
 
 /** HandoffLedger birikimi, başarısız düzenleme kara listesi ve paket üretimi. */
 class HandoffLedgerTest {
-
-    private fun ledger() = HandoffLedger(
-        goal = "Hello.kt düzelt",
-        lockedConstraints = listOf("allowAutoMerge=false"),
-    )
+    private fun ledger() =
+        HandoffLedger(
+            goal = "Hello.kt düzelt",
+            lockedConstraints = listOf("allowAutoMerge=false"),
+        )
 
     @Test
     fun accumulatesTouchedFilesVerifiedFactsAndOpenFailures() {

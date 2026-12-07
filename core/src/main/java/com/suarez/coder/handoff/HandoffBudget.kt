@@ -13,7 +13,6 @@ package com.suarez.coder.handoff
  * eşit tavanla küçülür. Merdiven sonunda sığmazsa yalnızca goal + nextAction kalır.
  */
 object HandoffBudget {
-
     const val MAX_CHARS = 6_000
 
     /** Garanti edilen alt taban paketinin yaklaşık boyutu; bunun altındaki bütçe anlamsızdır. */
@@ -23,7 +22,10 @@ object HandoffBudget {
      * [packet] kanonik JSON'u [maxChars] karaktere sığacak şekilde deterministik küçültür.
      * Zaten sığıyorsa paket aynen döner (identity).
      */
-    fun fit(packet: ModelHandoffPacket, maxChars: Int = MAX_CHARS): ModelHandoffPacket {
+    fun fit(
+        packet: ModelHandoffPacket,
+        maxChars: Int = MAX_CHARS,
+    ): ModelHandoffPacket {
         val cap = maxChars.coerceAtLeast(MIN_FLOOR)
         if (packet.canonicalJson().length <= cap) return packet
         var p = packet
@@ -49,18 +51,21 @@ object HandoffBudget {
         nextCap: Int,
         itemCap: Int,
         listCap: Int,
-    ): ModelHandoffPacket = p.copy(
-        goal = p.goal.ellipsize(goalCap),
-        nextAction = p.nextAction.ellipsize(nextCap),
-        lockedConstraints = p.lockedConstraints.take(listCap).map { it.ellipsize(itemCap) },
-        verifiedFacts = p.verifiedFacts.take(listCap).map { it.ellipsize(itemCap) },
-        touchedFiles = p.touchedFiles.take(listCap).map {
-            TouchedFile(it.path.ellipsize(itemCap), it.summary.ellipsize(itemCap))
-        },
-        openFailures = p.openFailures.take(listCap).map {
-            OpenFailure(it.source.ellipsize(itemCap), it.exactLine.ellipsize(itemCap))
-        },
-    )
+    ): ModelHandoffPacket =
+        p.copy(
+            goal = p.goal.ellipsize(goalCap),
+            nextAction = p.nextAction.ellipsize(nextCap),
+            lockedConstraints = p.lockedConstraints.take(listCap).map { it.ellipsize(itemCap) },
+            verifiedFacts = p.verifiedFacts.take(listCap).map { it.ellipsize(itemCap) },
+            touchedFiles =
+                p.touchedFiles.take(listCap).map {
+                    TouchedFile(it.path.ellipsize(itemCap), it.summary.ellipsize(itemCap))
+                },
+            openFailures =
+                p.openFailures.take(listCap).map {
+                    OpenFailure(it.source.ellipsize(itemCap), it.exactLine.ellipsize(itemCap))
+                },
+        )
 
     /** [cap] karaktere kısaltır; kesildiyse son karakteri … yapar. Surrogate çifti bölünmez. */
     internal fun String.ellipsize(cap: Int): String {

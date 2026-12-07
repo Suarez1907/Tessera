@@ -12,17 +12,17 @@ import org.junit.Test
  * :app, :vps-runner ile aynı çekirdek paketi tüketir (applicationId / keystore / allowAutoMerge değişmez).
  */
 class HandoffSmokeTest {
-
     @Test
     fun packet_roundTrips_onAppClasspath() {
-        val p = ModelHandoffPacket.create(
-            goal = "ChatScreen handoff bağla",
-            lockedConstraints = listOf("allowAutoMerge=false", "applicationId com.suarez.coder değişmez"),
-            touchedFiles = listOf(TouchedFile("app/src/main/java/com/suarez/coder/ui/ChatScreen.kt", "devir bloğu enjekte edildi")),
-            verifiedFacts = listOf("testDebugUnitTest geçti"),
-            openFailures = listOf(OpenFailure("gradle", "e: ChatScreen.kt:42: unresolved reference: handoff")),
-            nextAction = "handoff çağrısını düzelt",
-        )
+        val p =
+            ModelHandoffPacket.create(
+                goal = "ChatScreen handoff bağla",
+                lockedConstraints = listOf("allowAutoMerge=false", "applicationId com.suarez.coder değişmez"),
+                touchedFiles = listOf(TouchedFile("app/src/main/java/com/suarez/coder/ui/ChatScreen.kt", "devir bloğu enjekte edildi")),
+                verifiedFacts = listOf("testDebugUnitTest geçti"),
+                openFailures = listOf(OpenFailure("gradle", "e: ChatScreen.kt:42: unresolved reference: handoff")),
+                nextAction = "handoff çağrısını düzelt",
+            )
         val json = p.toJson()
         assertEquals(6, JSONObject(json).length())
         assertEquals(p, ModelHandoffPacket.fromJson(json))
@@ -32,11 +32,12 @@ class HandoffSmokeTest {
     @Test
     fun packet_redactsSecrets_andCapsOversizedInput() {
         val fakeSk = "sk-" + "fake-app-smoke-1234567890"
-        val p = ModelHandoffPacket.create(
-            goal = "apiKey=$fakeSk ile bağlan " + "g".repeat(20_000),
-            nextAction = "devam " + "n".repeat(20_000),
-            sensitiveValues = listOf(fakeSk),
-        )
+        val p =
+            ModelHandoffPacket.create(
+                goal = "apiKey=$fakeSk ile bağlan " + "g".repeat(20_000),
+                nextAction = "devam " + "n".repeat(20_000),
+                sensitiveValues = listOf(fakeSk),
+            )
         val json = p.toJson()
         assertFalse(json.contains(fakeSk))
         assertTrue(json.contains(HandoffRedactor.MASK))
