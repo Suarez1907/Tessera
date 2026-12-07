@@ -169,20 +169,28 @@ data class VpsJobSpec(
             val files = hints.optJSONArray("topFiles") ?: JSONArray()
             val capsule = hints.optString("semanticCapsule").trim()
             if (files.length() == 0 && capsule.isBlank()) return ""
+            // Deterministik önek: dosyalar yol adına göre alfabetik sıralanır + tekilleştirilir,
+            // satır aralıkları başlangıca göre sıralanır. Böylece ipucu sırası KV-cache önekini bozmaz.
+            val entries = ArrayList<Triple<String, Double, String>>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val path = f.optString("path").trim()
+                if (path.isBlank()) continue
+                val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
+                val rangeText =
+                    (0 until ranges.length())
+                        .mapNotNull { j -> ranges.optJSONObject(j) }
+                        .sortedBy { it.optInt("start", 1) }
+                        .joinToString(", ") { "${it.optInt("start", 1)}-${it.optInt("end", 1)}" }
+                entries += Triple(path, f.optDouble("score", 0.0), rangeText)
+            }
+            val sortedFiles = entries.sortedBy { it.first }.distinctBy { it.first }.take(MAX_NPU_HINT_FILES)
             return buildString {
                 appendLine("[NPU SEMANTİK İPUÇLARI — Telefon NPU / EmbeddingGemma 2]")
                 appendLine(NPU_HINTS_INSTRUCTION)
-                for (i in 0 until minOf(files.length(), MAX_NPU_HINT_FILES)) {
-                    val f = files.optJSONObject(i) ?: continue
-                    val path = f.optString("path").trim()
-                    if (path.isBlank()) continue
-                    val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
-                    val rangeText = (0 until ranges.length()).mapNotNull { j ->
-                        val r = ranges.optJSONObject(j) ?: return@mapNotNull null
-                        "${r.optInt("start", 1)}-${r.optInt("end", 1)}"
-                    }.joinToString(", ")
+                for ((path, score, rangeText) in sortedFiles) {
                     append("- ").append(path)
-                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", f.optDouble("score", 0.0)))
+                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", score))
                     if (rangeText.isNotBlank()) append("; satır aralıkları: ").append(rangeText)
                     appendLine(")")
                 }
