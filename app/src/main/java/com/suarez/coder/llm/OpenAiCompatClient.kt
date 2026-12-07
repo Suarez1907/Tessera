@@ -258,14 +258,15 @@ class OpenAiCompatClient(
         }
         val json = JSONObject(res.body)
         val u = json.optJSONObject("usage")
+        val cost = Usage.parseCostUsd(u)
         // prompt_tokens includes cache hits; completion_tokens already includes reasoning tokens.
         val usage = if (u == null) Usage() else Usage(
             input = u.optLong("prompt_tokens"),
             output = u.optLong("completion_tokens"),
             cached = u.optLong("prompt_cache_hit_tokens", u.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens") ?: 0L),
+            actualUsd = cost,
         )
         val finish = json.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") ?: ""
-        val cost = u?.takeIf { it.has("cost") && !it.isNull("cost") }?.optDouble("cost")?.takeIf { !it.isNaN() && it >= 0 }
         return LlmResponse(parse(json), usage, truncated = finish == "length", costUsd = cost)
     }
 
@@ -417,10 +418,7 @@ class OpenAiCompatClient(
                                     val json = JSONObject(data)
                                     json.optJSONObject("usage")?.let { u ->
                                         usage = usageOf(json)
-                                        u.takeIf { it.has("cost") && !it.isNull("cost") }
-                                            ?.optDouble("cost")
-                                            ?.takeIf { !it.isNaN() && it >= 0 }
-                                            ?.let { costUsd = it }
+                                        Usage.parseCostUsd(u)?.let { costUsd = it }
                                     }
                                     val choice0 = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                                     if (!choice0.isNull("finish_reason")) {
@@ -513,14 +511,14 @@ class OpenAiCompatClient(
             input = u.optLong("prompt_tokens"),
             output = u.optLong("completion_tokens"),
             cached = u.optLong("prompt_cache_hit_tokens", u.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens") ?: 0L),
+            actualUsd = Usage.parseCostUsd(u),
         )
     }
 
     private fun responseOf(json: JSONObject, message: ChatMessage.Assistant): LlmResponse {
-        val u = json.optJSONObject("usage")
+        val usage = usageOf(json)
         val finish = json.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") ?: ""
-        val cost = u?.takeIf { it.has("cost") && !it.isNull("cost") }?.optDouble("cost")?.takeIf { !it.isNaN() && it >= 0 }
-        return LlmResponse(message, usageOf(json), truncated = finish == "length", costUsd = cost)
+        return LlmResponse(message, usage, truncated = finish == "length", costUsd = usage.actualUsd)
     }
 
     private fun errorMessage(body: String): String =

@@ -414,6 +414,7 @@ class AnthropicClient(
         var inputTokens = 0L
         var outputTokens = 0L
         var cachedTokens = 0L
+        var actualUsd: Double? = null
         var stopReason: String? = null
         var cutByWatchdog = false
         var lastProgressAt = 0L
@@ -453,6 +454,7 @@ class AnthropicClient(
                         val baseInput = usage.optLong("input_tokens", 0L)
                         inputTokens = baseInput + cacheCreate + cacheRead
                         cachedTokens = cacheRead
+                        Usage.parseCostUsd(usage)?.let { actualUsd = it }
                     }
                 }
                 "content_block_start" -> {
@@ -482,7 +484,7 @@ class AnthropicClient(
                                         verdict.reason!!,
                                         verdict.consumedChars,
                                         watchdog.captured().ifBlank { textBuf.toString() },
-                                        Usage(input = inputTokens, output = outputTokens, cached = cachedTokens),
+                                        Usage(input = inputTokens, output = outputTokens, cached = cachedTokens, actualUsd = actualUsd),
                                     )
                                 }
                                 emitProgress()
@@ -515,6 +517,7 @@ class AnthropicClient(
                     val usage = event.optJSONObject("usage")
                     if (usage != null) {
                         outputTokens = usage.optLong("output_tokens", outputTokens)
+                        Usage.parseCostUsd(usage)?.let { actualUsd = it }
                     }
                 }
                 "error" -> {
@@ -548,11 +551,13 @@ class AnthropicClient(
             input = inputTokens,
             output = outputTokens,
             cached = cachedTokens,
+            actualUsd = actualUsd,
         )
         return LlmResponse(
             message = message,
             usage = usage,
             truncated = stopReason == "max_tokens" || cutByWatchdog,
+            costUsd = actualUsd,
         )
     }
 

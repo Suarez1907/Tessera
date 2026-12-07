@@ -17,6 +17,7 @@ fun main() {
         host = host,
         token = token,
         engine = VpsWheelJobRunner(),
+        enablePricingCatalogSync = true,
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=${if (token.isBlank()) "kapalı" else "açık"})")

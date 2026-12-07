@@ -37,6 +37,7 @@ import com.suarez.coder.execution.ExecutionMode
 import com.suarez.coder.execution.ExecutionModeResolver
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.cost.PricingCatalogSync
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.decision.Route
@@ -549,6 +550,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             initLedger()
             refreshEvolution()
+            if (settings.openrouterMeta.isNotBlank()) {
+                val cachedOr = OpenRouterCatalog.fromMeta(settings.openrouterMeta)
+                if (cachedOr.isNotEmpty()) {
+                    Pricing.registerDynamicPrices(cachedOr.mapValues { it.value.price })
+                }
+            }
+            if (!isRobolectricRuntime()) {
+                PricingCatalogSync.launchBackgroundSync(
+                    scope = viewModelScope,
+                    cacheFile = File(app.filesDir, "pricing_catalog_cache.json"),
+                )
+            }
             // New crashes and, after a self-update, a crash spike (rolled back at level 3).
             val cycle = com.suarez.coder.evolution.WeeklyCycle(app, settings, evoStore)
             cycle.watchCrashes()
@@ -1075,6 +1088,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun activeSingleModelOverride(a: Agent = agent): ModelRef? = when {
+        a.modelOverride != null -> a.singleRef()
+        !settings.architectMode -> a.singleRef()
+        else -> null
+    }
+
+    internal fun buildVpsCreateJobRequest(
+        a: Agent,
+        repo: String,
+        baseBranch: String,
+        prompt: String,
+        npuSemanticHints: org.json.JSONObject? = null,
+    ): PersistentVpsRunnerClient.CreateJobRequest {
+        val singleOverride = activeSingleModelOverride(a)
+        return PersistentVpsRunnerClient.CreateJobRequest(
+            repo = repo,
+            baseBranch = baseBranch,
+            prompt = prompt,
+            modelBindings = PersistentVpsRunnerClient.collectModelBindings(
+                settings = settings,
+                singleModelOverride = singleOverride,
+            ),
+            redLines = PersistentVpsRunnerClient.RedLines(
+                allowAutoMerge = false,
+                blockMain = true,
+                lockedArchitectModel = PersistentVpsRunnerClient.resolveLockedArchitectModel(
+                    settings = settings,
+                    singleModelOverride = singleOverride,
+                ),
+            ),
+            npuSemanticHints = npuSemanticHints,
+        )
+    }
+
     private fun buildPersistentRunnerClient(baseUrl: String): PersistentVpsRunnerClient {
         val factory = testPersistentRunnerFactoryOverride ?: persistentRunnerClientFactory
         return factory?.invoke(baseUrl, settings.sandboxToken)
@@ -1174,16 +1221,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             throw ce
         } catch (_: Throwable) {
         }
-        val req = PersistentVpsRunnerClient.CreateJobRequest(
+        val req = buildVpsCreateJobRequest(
+            a = a,
             repo = repo,
             baseBranch = baseBranch,
             prompt = promptText,
-            modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings),
-            redLines = PersistentVpsRunnerClient.RedLines(
-                allowAutoMerge = false,
-                blockMain = true,
-                lockedArchitectModel = settings.architectModel,
-            ),
         )
         val created = try {
             withContext(Dispatchers.IO) { client.createJob(req) }
@@ -1252,16 +1294,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 throw ce
             } catch (_: Throwable) {
             }
-            val req = PersistentVpsRunnerClient.CreateJobRequest(
+            val req = buildVpsCreateJobRequest(
+                a = a,
                 repo = repo,
                 baseBranch = baseBranch,
                 prompt = promptText,
-                modelBindings = PersistentVpsRunnerClient.collectModelBindings(settings),
-                redLines = PersistentVpsRunnerClient.RedLines(
-                    allowAutoMerge = false,
-                    blockMain = true,
-                    lockedArchitectModel = settings.architectModel,
-                ),
                 npuSemanticHints = hints?.toJson(),
             )
             val created = try {
@@ -1614,7 +1651,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (snap.hasUsage && !usageRecorded) {
                             usageRecorded = true
                             work += ChatMessage.UsageRecord(
-                                model = snap.model.ifBlank { settings.modelFor(settings.provider) },
+                                model = snap.model.ifBlank { activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider) },
                                 role = "vps",
                                 usage = com.suarez.coder.llm.Usage(
                                     input = snap.inputTokens,
@@ -1657,7 +1694,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val snap = terminal.telemetry
         if (!usageAlreadyRecorded && snap != null && snap.hasUsage) {
             work += ChatMessage.UsageRecord(
-                model = snap.model.ifBlank { settings.modelFor(settings.provider) },
+                model = snap.model.ifBlank { activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider) },
                 role = "vps",
                 usage = com.suarez.coder.llm.Usage(
                     input = snap.inputTokens,
@@ -4582,7 +4619,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val client = agent.client(agent.singleRef(provider))
         if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()
         // OpenRouter lists hundreds of models with prices: keep those that can call tools and remember their prices.
-        val models = withContext(Dispatchers.IO) { OpenRouterCatalog.parse(client.modelsBody()) }.filter { it.tools }
+        val allModels = withContext(Dispatchers.IO) { OpenRouterCatalog.parse(client.modelsBody()) }
+        if (allModels.isNotEmpty()) {
+            Pricing.registerDynamicPrices(allModels.associate { it.id to it.price })
+        }
+        val models = allModels.filter { it.tools }
         settings.openrouterMeta = OpenRouterCatalog.toMeta(models)
         return models.map { it.id }.sorted()
     }
@@ -4613,9 +4654,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var catalogStatus by mutableStateOf<String?>(null)
         private set
 
+    private fun isRobolectricRuntime(): Boolean =
+        "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
+
     /** Fetches model lists from every provider that has a key, so both dropdowns can mix providers. */
     fun refreshCatalog(quiet: Boolean = false) {
         viewModelScope.launch {
+            if (!isRobolectricRuntime()) {
+                PricingCatalogSync.launchBackgroundSync(
+                    scope = viewModelScope,
+                    cacheFile = File(getApplication<Application>().filesDir, "pricing_catalog_cache.json"),
+                    forceRefresh = !quiet,
+                )
+            }
             if (quiet && Provider.entries.none { settings.keyFor(it).isNotBlank() }) return@launch
             val parts = ArrayList<String>()
             for (p in Provider.entries) {

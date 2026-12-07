@@ -52,26 +52,22 @@ class VpsAdversarialReviewer(
         }
         val changedFiles = changedPaths.map { path -> path to tools.adversarialFileContents(path, baseBranch) }
 
-        val searchTerms = LinkedHashSet<String>()
+        val allSearchTerms = LinkedHashSet<String>()
         val declaration = Regex("\\b(?:class|interface|object|fun|def|function|const|let|var|type)\\s+([A-Za-z_$][A-Za-z0-9_$]*)")
         val invocation = Regex("\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(")
         changedFiles.forEach { (_, content) ->
-            declaration.findAll(content).forEach { searchTerms += it.groupValues[1] }
-            // Calls found in the added/changed lines lead reviewers to nearby callees as well.
-            diff.lineSequence().filter { it.startsWith("+") && !it.startsWith("+++") }.forEach { line ->
-                invocation.findAll(line).forEach { match ->
-                    val name = match.groupValues[1]
-                    if (name !in NON_SYMBOL_CALLS) searchTerms += name
-                }
+            declaration.findAll(content).forEach { allSearchTerms += it.groupValues[1] }
+        }
+        // Calls found in the added/changed lines lead reviewers to nearby callees as well.
+        diff.lineSequence().filter { it.startsWith("+") && !it.startsWith("+++") }.forEach { line ->
+            invocation.findAll(line).forEach { match ->
+                val name = match.groupValues[1]
+                if (name !in NON_SYMBOL_CALLS) allSearchTerms += name
             }
         }
-        if (searchTerms.size > MAX_SEARCH_TERMS) {
-            throw VpsLocalTools.AdversarialDiffUnavailableException(
-                "Required Critic call-chain search exceeds the $MAX_SEARCH_TERMS-symbol cap; incomplete review blocked.",
-            )
-        }
+        val searchTerms = allSearchTerms.take(MAX_SEARCH_TERMS)
 
-        val directFiles = LinkedHashMap<String, Int>()
+        val directFileHits = LinkedHashMap<String, Pair<Int, Int>>()
         for (term in searchTerms) {
             val hits = try {
                 tools.rgSearch("\\b${Regex.escape(term)}\\b")
@@ -95,14 +91,18 @@ class VpsAdversarialReviewer(
                 val path = match.groupValues[1].trim()
                 val lineNo = match.groupValues[2].toIntOrNull() ?: continue
                 if (path.isBlank() || path in changedSet || path.startsWith(".git/")) continue
-                if (path !in directFiles && directFiles.size >= MAX_DIRECT_FILES) {
-                    throw VpsLocalTools.AdversarialDiffUnavailableException(
-                        "Required Critic direct caller context exceeds the $MAX_DIRECT_FILES-file cap; incomplete review blocked.",
-                    )
+                val existing = directFileHits[path]
+                directFileHits[path] = if (existing == null) {
+                    1 to lineNo
+                } else {
+                    (existing.first + 1) to minOf(existing.second, lineNo)
                 }
-                directFiles.putIfAbsent(path, lineNo)
             }
         }
+        val directFiles = directFileHits.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Pair<Int, Int>>> { it.value.first }.thenBy { it.key })
+            .take(MAX_DIRECT_FILES)
+            .associate { it.key to it.value.second }
         val callerFiles = directFiles.map { (path, lineNo) ->
             val content = try {
                 tools.readFile(path)
@@ -121,6 +121,12 @@ class VpsAdversarialReviewer(
             truncated = appendBounded(out, untrusted, max, sectionBudget) || truncated
         }
         appendContext("## Review target\nBase branch: $baseBranch\nChanged files: ${changedPaths.joinToString(", ").ifBlank { "(none detected)" }}\n")
+        if (allSearchTerms.size > MAX_SEARCH_TERMS) {
+            appendContext("Call-chain symbols searched: ${searchTerms.size}/${allSearchTerms.size} (top $MAX_SEARCH_TERMS)\n")
+        }
+        if (directFileHits.size > MAX_DIRECT_FILES) {
+            appendContext("Direct caller files included: ${directFiles.size}/${directFileHits.size} (top $MAX_DIRECT_FILES)\n")
+        }
         appendContext("\n## Full git diff (base...HEAD plus index and worktree)\n")
         val contextReserve = minOf(max / 4, 12_000)
         appendContext(diff, sectionBudget = (max - out.length - contextReserve).coerceAtLeast(0))

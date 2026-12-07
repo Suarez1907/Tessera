@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.cost.PricingCatalogSync
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
@@ -39,6 +40,7 @@ class VpsHttpServer(
     private val envProvider: (String) -> String? = System::getenv,
     private val toolWorkspacesRoot: File = File("/opt/workspaces/tool-endpoints"),
     private val toolWorktreeFactory: ((String, String, File) -> VpsLocalTools)? = null,
+    private val enablePricingCatalogSync: Boolean = false,
 ) {
     val registry = VpsJobRegistry()
 
@@ -52,6 +54,12 @@ class VpsHttpServer(
 
     fun start() {
         VpsToolkitProbe.installedTools()
+        if (enablePricingCatalogSync) {
+            PricingCatalogSync.launchBackgroundSync(
+                scope = scope,
+                cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
+            )
+        }
         val s = HttpServer.create(InetSocketAddress(host, requestedPort), 0)
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
@@ -169,6 +177,12 @@ class VpsHttpServer(
             return
         }
         val job = registry.create(spec, jobId)
+        if (enablePricingCatalogSync && PricingCatalogSync.isStale()) {
+            PricingCatalogSync.launchBackgroundSync(
+                scope = scope,
+                cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
+            )
+        }
         job.coroutine = scope.launch {
             job.status = "running"
             job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))

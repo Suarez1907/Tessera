@@ -4,6 +4,7 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Settings
 import com.suarez.coder.llm.Http
+import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.RoleBindingResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -705,13 +706,53 @@ class PersistentVpsRunnerClient(
             lockedArchitectModel = raw.lockedArchitectModel.trim(),
         )
 
+        /**
+         * Resolves `redLines.lockedArchitectModel` for a VPS job.
+         * When a single-model override is active, only an explicitly locked Architect binding
+         * (`RoleRoutingMatrix` with `locked = true`) is forwarded; otherwise returns `""`.
+         */
+        fun resolveLockedArchitectModel(
+            settings: Settings,
+            singleModelOverride: ModelRef? = null,
+        ): String {
+            val explicitArch = settings.roleBindingFor(AgentRole.ARCHITECT)
+            if (singleModelOverride != null) {
+                return if (explicitArch?.locked == true) {
+                    explicitArch.toModelRef()?.key ?: settings.architectModel.trim()
+                } else {
+                    ""
+                }
+            }
+            return if (explicitArch != null && !explicitArch.locked) {
+                ""
+            } else {
+                explicitArch?.toModelRef()?.key ?: settings.architectModel.trim()
+            }
+        }
+
         /** Aktif rol yönlendirmelerinden bellek içi model bağlamalarını toplar (diske yazmaz). */
-        fun collectModelBindings(settings: Settings): List<ModelBindingPayload> =
-            AgentRole.entries.mapNotNull { role ->
-                val resolved = runCatching { RoleBindingResolver.resolve(settings, role) }.getOrNull()
-                    ?: return@mapNotNull null
-                val isLocked = RoleBindingResolver.isLocked(settings, role) ||
-                    (role == AgentRole.ARCHITECT && settings.architectModel.isNotBlank())
+        fun collectModelBindings(
+            settings: Settings,
+            singleModelOverride: ModelRef? = null,
+        ): List<ModelBindingPayload> {
+            val effectiveSingle = singleModelOverride?.takeIf { it.model.isNotBlank() }
+            val payloads = AgentRole.entries.mapNotNull { role ->
+                val candidate = if (effectiveSingle != null &&
+                    (role == AgentRole.IMPLEMENTER || role == AgentRole.PLANNER || role == AgentRole.AGENT)
+                ) {
+                    effectiveSingle
+                } else {
+                    null
+                }
+                val resolved = runCatching {
+                    RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                }.getOrNull() ?: return@mapNotNull null
+                val explicitBinding = settings.roleBindingFor(role)
+                val isLocked = when {
+                    role == AgentRole.ARCHITECT && effectiveSingle != null -> explicitBinding?.locked == true
+                    role == AgentRole.ARCHITECT -> RoleBindingResolver.isLocked(settings, role) || settings.architectModel.isNotBlank()
+                    else -> RoleBindingResolver.isLocked(settings, role)
+                }
                 ModelBindingPayload(
                     // Tessera's configured Verifier is the independent Critic in VPS jobs.
                     role = if (role == AgentRole.VERIFIER) "critic" else role.id,
@@ -722,5 +763,15 @@ class PersistentVpsRunnerClient(
                     locked = isLocked,
                 )
             }
+            if (effectiveSingle == null) return payloads
+            val implementer = payloads.firstOrNull { it.role == AgentRole.IMPLEMENTER.id }
+                ?: payloads.firstOrNull { it.role == AgentRole.AGENT.id }
+                ?: return payloads
+            return if (payloads.any { it.role == "worker" }) {
+                payloads
+            } else {
+                payloads + implementer.copy(role = "worker")
+            }
+        }
     }
 }
