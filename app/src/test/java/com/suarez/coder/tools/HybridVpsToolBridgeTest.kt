@@ -134,7 +134,8 @@ class HybridVpsToolBridgeTest {
         PersistentVpsRunnerClient.rememberInstalledTools(listOf(" ktlint ", "gh", "ktlint"))
         val hybrid = AgentPrompts(Agent(settings())).header()
         val toolkitLine = PersistentVpsRunnerClient.installedToolkitNote()
-        assertEquals("VPS toolkit: ktlint,gh. hints=ktlint,gh", toolkitLine)
+        // Deterministik KV-cache öneki: tool listesi ada göre alfabetik sıralanır (gh,ktlint).
+        assertEquals("VPS toolkit: gh,ktlint. hints=ktlint,gh", toolkitLine)
         assertTrue(hybrid.contains(toolkitLine))
 
         val forcedReadOnly = Agent(settings()).apply { forcedReadOnly = true }

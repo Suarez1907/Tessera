@@ -627,7 +627,7 @@ class PersistentVpsRunnerClient(
                 if ("gh" in set) add("gh")
             }
             val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
-            return "VPS toolkit: ${tools.joinToString(",")}.$hintPart"
+            return "VPS toolkit: ${tools.sorted().joinToString(",")}.$hintPart"
         }
 
         fun readInstalledTools(obj: JSONObject?): List<String> {
