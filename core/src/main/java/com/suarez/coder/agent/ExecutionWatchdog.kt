@@ -399,3 +399,122 @@ class ExecutionWatchdog(
         return null
     }
 }
+
+/**
+ * Detects repeated identical non-zero git failures (e.g., 3x consecutive `exit=128 | fatal: refusing
+ * to fetch into branch ...`) so the runner can immediately inject a targeted recovery hint instead
+ * of burning turns until Watchdog stagnation fires.
+ */
+class GitErrorLoopDetector(
+    private val threshold: Int = DEFAULT_THRESHOLD,
+) {
+    data class RecoveryHint(
+        val exitCode: Int,
+        val count: Int,
+        val signature: String,
+        val message: String,
+    )
+
+    private var lastSignature: String = ""
+    private var consecutiveCount: Int = 0
+
+    fun reset() {
+        lastSignature = ""
+        consecutiveCount = 0
+    }
+
+    fun recordShellOutcome(
+        command: String,
+        exitCode: Int,
+        output: String,
+    ): RecoveryHint? {
+        if (exitCode == 0) {
+            reset()
+            return null
+        }
+        if (!isGitRelatedFailure(command, exitCode, output)) {
+            reset()
+            return null
+        }
+        val rawErrorLine = extractPrimaryGitErrorLine(output)
+        val normalizedLine = normalizeGitErrorLine(rawErrorLine.ifBlank { output })
+        if (normalizedLine.isBlank()) {
+            reset()
+            return null
+        }
+        val signature = "$exitCode:$normalizedLine"
+        if (signature == lastSignature) {
+            consecutiveCount++
+        } else {
+            lastSignature = signature
+            consecutiveCount = 1
+        }
+        if (consecutiveCount < threshold.coerceAtLeast(1)) return null
+        val hitCount = consecutiveCount
+        consecutiveCount = 0
+        return RecoveryHint(
+            exitCode = exitCode,
+            count = hitCount,
+            signature = signature,
+            message = buildHintMessage(exitCode, hitCount, rawErrorLine),
+        )
+    }
+
+    private fun isGitRelatedFailure(
+        command: String,
+        exitCode: Int,
+        output: String,
+    ): Boolean {
+        val cmdHit = Regex("""(?:^|[\s;|&`/("'])\bgit\b""", RegexOption.IGNORE_CASE).containsMatchIn(command)
+        val outLower = output.lowercase(Locale.US)
+        val outHit =
+            outLower.contains("fatal:") ||
+                outLower.contains("refusing to fetch") ||
+                outLower.contains("not a git repository") ||
+                (exitCode == 128 && outLower.contains("git"))
+        return cmdHit || outHit
+    }
+
+    private fun extractPrimaryGitErrorLine(output: String): String {
+        val lines =
+            output
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("exit=") }
+                .toList()
+        return lines.firstOrNull { line ->
+            val l = line.lowercase(Locale.US)
+            l.startsWith("fatal:") || l.startsWith("error:") || l.contains("refusing to fetch")
+        } ?: lines.firstOrNull().orEmpty()
+    }
+
+    private fun normalizeGitErrorLine(line: String): String =
+        line
+            .lowercase(Locale.US)
+            .replace(Regex("""duration_ms=\d+"""), "")
+            .replace(Regex("""/opt/workspaces/worktrees/[^\s'"]+"""), "<worktree>")
+            .replace(Regex("""[a-z]:\\[^\s'"]+"""), "<path>")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun buildHintMessage(
+        exitCode: Int,
+        count: Int,
+        rawErrorLine: String,
+    ): String {
+        val lower = rawErrorLine.lowercase(Locale.US)
+        return if (lower.contains("refusing to fetch into branch") || lower.contains("checked out at")) {
+            "RECOVERY HINT (${count}x repeated git exit=$exitCode): Do NOT run 'git fetch origin <src>:<dst>' " +
+                "targeting a branch checked out in this worktree. Use 'git fetch origin <branch>' " +
+                "(without ':<dst>' refspec) or proceed directly with edits / 'run_gradle'."
+        } else {
+            val preview = rawErrorLine.take(180).ifBlank { "exit=$exitCode" }
+            "RECOVERY HINT (${count}x repeated git exit=$exitCode): Stop repeating the identical failing " +
+                "git command ('$preview'). Run 'git status' or inspect current branch refs once and change strategy."
+        }
+    }
+
+    companion object {
+        const val DEFAULT_THRESHOLD = 3
+    }
+}

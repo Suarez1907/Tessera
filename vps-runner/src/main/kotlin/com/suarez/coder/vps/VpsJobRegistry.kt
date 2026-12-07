@@ -39,6 +39,7 @@ class VpsJobRegistry {
                 val body = JSONObject(payload.toString())
                 if (!body.has("type")) body.put("type", type)
                 if (!body.has("status")) body.put("status", status)
+                if (!body.has("ts")) body.put("ts", System.currentTimeMillis())
                 if (isTerminal) body.put("terminal", true)
                 if (body.optString("message").isBlank() && body.optString("summary").isBlank()) {
                     formatFallbackMessage(type, body)?.let { body.put("message", it) }

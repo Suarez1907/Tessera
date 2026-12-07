@@ -144,7 +144,9 @@ object Pricing {
             DYNAMIC_TABLE[key] = price
             if (key.contains('/') && !key.endsWith(":free") && !key.startsWith("openrouter/")) {
                 val bare = key.substringAfter('/')
-                if (bare.isNotBlank()) DYNAMIC_BARE_TABLE[bare] = price
+                if (bare.isNotBlank() && (price.input > 0.0 || price.output > 0.0)) {
+                    DYNAMIC_BARE_TABLE[bare] = price
+                }
             }
         }
     }
@@ -261,6 +263,11 @@ object Pricing {
             addWithVersionVariants(slug)
             if (slug.startsWith("kimi-")) {
                 addWithVersionVariants("moonshotai/$slug")
+            } else if (slug.startsWith("deepseek-")) {
+                addWithVersionVariants("deepseek/$slug")
+            } else if (slug.startsWith("ergo-") || slug.startsWith("nova-")) {
+                addWithVersionVariants("amazon.$slug")
+                addWithVersionVariants("amazon/$slug")
             } else if (slug.startsWith("mai-")) {
                 addWithVersionVariants("microsoft/$slug")
                 if (slug == "mai-thinking-1") {
@@ -338,9 +345,12 @@ object Pricing {
         lookupTable(model)?.let { return it }
         return when {
             m.contains("decision") -> Price(0.10, 0.0, 0.10)
-            // DeepSeek V4 standard rates as reported in November 2026 (V4-Pro / V4-Flash); override in Settings if they differ.
-            m.contains("deepseek") && (m.contains("reason") || m.contains("pro")) -> Price(0.435, 0.87, 0.0036)
+            m.contains("deepseek") && (m.contains("v4.1") || m.contains("v4-1") || m.contains("flash")) -> Price(0.20, 0.60, 0.02)
+            m.contains("deepseek") && (m.contains("reason") || m.contains("pro") || m.contains("v4")) -> Price(0.60, 2.40, 0.14)
             m.contains("deepseek") -> Price(0.14, 0.28, 0.014)
+            m.contains("ergo") -> Price(1.00, 3.00, 0.03)
+            m.contains("nova") && m.contains("lite") -> Price(0.06, 0.24, 0.015)
+            m.contains("nova") -> Price(0.80, 3.20, 0.20)
             m.contains("claude") && m.contains("opus") -> Price(5.00, 25.00, 0.50)
             m.contains("claude") && m.contains("haiku") -> Price(1.00, 5.00, 0.10)
             m.contains("claude") -> Price(3.00, 15.00, 0.30)

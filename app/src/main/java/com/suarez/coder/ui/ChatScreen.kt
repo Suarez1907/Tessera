@@ -2169,7 +2169,7 @@ private fun RunningRow(vm: ChatViewModel) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = coder.architect)
         Spacer(Modifier.width(8.dp))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
-        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.lastMeaningfulProgressMs, vm.status) {
+        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.lastMeaningfulProgressMs, vm.liveStepCount, vm.liveToolName, vm.status) {
             while (true) {
                 now = System.currentTimeMillis()
                 kotlinx.coroutines.delay(1_000L)

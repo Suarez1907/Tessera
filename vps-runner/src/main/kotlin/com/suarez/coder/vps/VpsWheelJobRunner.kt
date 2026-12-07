@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.agent.ExecutionWatchdog
+import com.suarez.coder.agent.GitErrorLoopDetector
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
@@ -294,6 +295,7 @@ class VpsWheelJobRunner(
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
+        val gitErrorLoopDetector = GitErrorLoopDetector()
         val readDeduplicator = SessionReadDeduplicator()
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
@@ -713,6 +715,7 @@ class VpsWheelJobRunner(
                     if (llmResp.toolCalls.isNotEmpty()) {
                         usedNativeToolCalls = true
                         var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+                        var batchGitHint: GitErrorLoopDetector.RecoveryHint? = null
                         for (tc in llmResp.toolCalls) {
                             ctx.checkpoint()
                             val normName = tc.name.trim()
@@ -736,6 +739,9 @@ class VpsWheelJobRunner(
                             toolStep = nextToolStep
                             outputs += "[${tc.name}] $safeOut"
                             val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                            if (isFileEdit) {
+                                gitErrorLoopDetector.reset()
+                            }
                             if (isFileEdit && path.isNotBlank()) {
                                 touched += path
                                 handoffLedger.recordTouch(path, "$normName · tur #$turn")
@@ -746,6 +752,13 @@ class VpsWheelJobRunner(
                                 safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
                             ) {
                                 watchdog.recordFailure(extractGradleRootCause(safeOut))
+                            }
+                            if (normName == "run_shell") {
+                                parseExitCode(safeOut)?.let { code ->
+                                    gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
+                                        batchGitHint = hint
+                                    }
+                                }
                             }
                             val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
                             if (shellDecision.action.severity > batchShellDecision.action.severity) {
@@ -815,6 +828,22 @@ class VpsWheelJobRunner(
                                 hasBackpressure = false
                             }
                         }
+                        if (batchGitHint != null) {
+                            ctx.emit(
+                                "loop_breaker",
+                                JSONObject()
+                                    .put("tool", "run_shell")
+                                    .put("gitExitCode", batchGitHint!!.exitCode)
+                                    .put("count", batchGitHint!!.count)
+                                    .put("hardStop", false)
+                                    .put("message", batchGitHint!!.message),
+                            )
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put("content", batchGitHint!!.message)
+                            hasBackpressure = true
+                        }
                         continue
                     }
 
@@ -825,6 +854,7 @@ class VpsWheelJobRunner(
                         .takeIf { it.isNotBlank() }
                         ?.let { selfReview = it.take(2_000) }
                     var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+                    var legacyGitHint: GitErrorLoopDetector.RecoveryHint? = null
                     for (action in reply.actions) {
                         ctx.checkpoint()
                         val tool = action.optString("tool")
@@ -849,6 +879,9 @@ class VpsWheelJobRunner(
                         toolStep = nextToolStep
                         outputs += "[$tool] $safeOut"
                         val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                        if (isFileEdit) {
+                            gitErrorLoopDetector.reset()
+                        }
                         if (isFileEdit && path.isNotBlank()) {
                             touched += path
                             handoffLedger.recordTouch(path, "$normName · tur #$turn")
@@ -859,6 +892,13 @@ class VpsWheelJobRunner(
                             safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
                         ) {
                             watchdog.recordFailure(extractGradleRootCause(safeOut))
+                        }
+                        if (normName == "run_shell") {
+                            parseExitCode(safeOut)?.let { code ->
+                                gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
+                                    legacyGitHint = hint
+                                }
+                            }
                         }
                         val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
                         if (shellDecision.action.severity > legacyShellDecision.action.severity) {
@@ -936,6 +976,22 @@ class VpsWheelJobRunner(
                         } else {
                             hasBackpressure = false
                         }
+                        if (legacyGitHint != null) {
+                            ctx.emit(
+                                "loop_breaker",
+                                JSONObject()
+                                    .put("tool", "run_shell")
+                                    .put("gitExitCode", legacyGitHint!!.exitCode)
+                                    .put("count", legacyGitHint!!.count)
+                                    .put("hardStop", false)
+                                    .put("message", legacyGitHint!!.message),
+                            )
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put("content", legacyGitHint!!.message)
+                            hasBackpressure = true
+                        }
                         continue
                     }
 
@@ -995,6 +1051,16 @@ class VpsWheelJobRunner(
                                     .put("content", securityGateFeedback(gate.feedback))
                             hasBackpressure = true
                             continue
+                        }
+                        if (gate.ktlintAutoFormatted) {
+                            ctx.emit(
+                                "security_gate",
+                                JSONObject()
+                                    .put("blocked", false)
+                                    .put("round", turn)
+                                    .put("ktlintAutoFormatted", true)
+                                    .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
+                            )
                         }
                         gateBlockFeedback = null
                         verified = true
@@ -1232,6 +1298,15 @@ class VpsWheelJobRunner(
                                 .put("message", "Security & Lint Gate · push engellendi"),
                         )
                         throw StopException(securityGateFeedback(finalGate.feedback))
+                    }
+                    if (finalGate.ktlintAutoFormatted) {
+                        ctx.emit(
+                            "security_gate",
+                            JSONObject()
+                                .put("blocked", false)
+                                .put("ktlintAutoFormatted", true)
+                                .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
+                        )
                     }
                     heldSecurity = finalGate.checklist
                     if (spec.enableCriticReview && !spec.readOnly) {
@@ -2765,6 +2840,13 @@ class VpsWheelJobRunner(
             if (isZeroMarginalCostEndpoint(baseUrl, model, provider)) return false
             return spentUsd >= maxBudgetUsd
         }
+
+        private fun parseExitCode(output: String): Int? =
+            Regex("""^exit=(-?\d+)\b""")
+                .find(output)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
 
         /** True while another red-CI repair push is still inside the cap (default 3, max 5). */
         fun shouldStartCiRepair(
