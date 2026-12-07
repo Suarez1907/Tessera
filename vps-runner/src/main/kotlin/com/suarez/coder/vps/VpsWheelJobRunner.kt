@@ -11,6 +11,11 @@ import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
+import com.suarez.coder.prompt.AppendOnlyTail
+import com.suarez.coder.prompt.CanonicalJson
+import com.suarez.coder.prompt.ImmutablePrefix
+import com.suarez.coder.prompt.JobStartSnapshot
+import com.suarez.coder.prompt.PrefixInvariants
 import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
@@ -358,9 +363,20 @@ class VpsWheelJobRunner(
                 )
             }
 
+            // ---- Değişmez Önek (Immutable Prefix): iş başında BİR KEZ dondurulur ----
+            // Toolkit probe süreç boyunca önbelleklidir; yine de önek iş başında tek kez yakalanır ki
+            // plan/işçi/mimar/critic tüm roller aynı bayt dizilimini kullansın (KV-cache öneki sabit).
+            val jobStaticPrefix = effectiveStaticPrefix()
+            val jobStartSnapshot =
+                JobStartSnapshot.capture(
+                    staticPrefix = jobStaticPrefix,
+                    toolkitSummary = VpsToolkitProbe.cachedSummary(),
+                    npuHintsBlock = npuHintsBlock,
+                )
+
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-            val snapshot = bus.broadcastContextSnapshot(effectiveStaticPrefix(), mmu, query = spec.prompt)
+            val snapshot = bus.broadcastContextSnapshot(jobStaticPrefix, mmu, query = spec.prompt)
             val planDecision =
                 gearCtl.resolveTurnEffort(
                     WheelGearAndThinkingController.TurnEffortContext(
@@ -377,8 +393,8 @@ class VpsWheelJobRunner(
                         callLlm(
                             watchdog,
                             roles.inner,
-                            effectiveStaticPrefix() + PLAN_PROTOCOL,
-                            planUser(spec, snapshot),
+                            jobStaticPrefix + PLAN_PROTOCOL,
+                            planUser(spec, snapshot, npuHintsBlock),
                             planDecision,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
@@ -410,7 +426,7 @@ class VpsWheelJobRunner(
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
             val initialWorkerSnap =
                 bus.broadcastContextSnapshot(
-                    effectiveStaticPrefix(),
+                    jobStaticPrefix,
                     mmu,
                     query = spec.prompt,
                     explicitRoundId = 0,
@@ -423,19 +439,34 @@ class VpsWheelJobRunner(
                 )
             emitHandoff("PLANNER", "WORKER", plannerHandoff)
             val workerMessages =
-                mutableListOf(
-                    JSONObject().put("role", "system").put(
-                        "content",
-                        composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
-                            if (spec.readOnly) {
-                                "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
-                            } else {
-                                content
-                            }
-                        },
+                AppendOnlyTail.of(
+                    listOf(
+                        JSONObject().put("role", "system").put(
+                            "content",
+                            composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
+                                if (spec.readOnly) {
+                                    "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
+                                } else {
+                                    content
+                                }
+                            },
+                        ),
+                        JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary())),
                     ),
-                    JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary())),
                 )
+            // Değişmez önek parmak izi: sıralı tool şemaları + dondurulmuş sistem metni.
+            val workerPrefix =
+                ImmutablePrefix.of(
+                    workerMessages[0].getString("content"),
+                    workerToolDefinitions(spec.readOnly),
+                )
+            ctx.emit(
+                "prefix",
+                JSONObject()
+                    .put("prefixSha256", workerPrefix.sha256)
+                    .put("snapshotSha256", jobStartSnapshot.sha256)
+                    .put("message", "Değişmez önek donduruldu · ${workerPrefix.sha256.take(12)}"),
+            )
 
             var hasBackpressure = false
             var gradleStreak = 0
@@ -543,6 +574,17 @@ class VpsWheelJobRunner(
                             gear = gearCtl.currentGear,
                         ),
                     )
+                    // Önek değişmezliği denetimi: sistem + ilk kullanıcı mesajı bayt bazında sabit kalmalı.
+                    val prefixReport = workerMessages.verify()
+                    if (!prefixReport.ok) {
+                        ctx.emit(
+                            "prefix_invariant",
+                            JSONObject()
+                                .put("round", turn)
+                                .put("violations", JSONArray(prefixReport.violations))
+                                .put("message", "Önek değişmezliği ihlali · tur $turn"),
+                        )
+                    }
                     val llmResp =
                         callOuterWithInnerFallback(
                             watchdog,
@@ -555,6 +597,17 @@ class VpsWheelJobRunner(
                             readOnly = spec.readOnly,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
+                    // Tur bazlı cached-token oranı raporlaması (güvenli bölme; input<=0 → %0).
+                    val turnCachePct = PrefixInvariants.cachePercent(llmResp.usage.cached, llmResp.usage.input)
+                    ctx.emit(
+                        "cache",
+                        JSONObject()
+                            .put("round", turn)
+                            .put("inputTokens", llmResp.usage.input)
+                            .put("cachedTokens", llmResp.usage.cached)
+                            .put("cachePct", turnCachePct)
+                            .put("message", "KV-cache · tur $turn · %$turnCachePct"),
+                    )
                     if (shouldStopForBudget(
                             baseUrl = roles.outer.baseUrl,
                             spentUsd = telemetry.estimatedUsd,
@@ -1765,7 +1818,7 @@ class VpsWheelJobRunner(
                 .url(url)
                 .header("Authorization", "Bearer ${binding.apiKey}")
                 .header("Accept", "application/json")
-                .post(body.toString().toRequestBody(Http.JSON))
+                .post(CanonicalJson.write(body).toRequestBody(Http.JSON))
         if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
             reqBuilder.header("api-key", binding.apiKey)
         }
@@ -2187,13 +2240,13 @@ class VpsWheelJobRunner(
     private fun planUser(
         spec: VpsJobSpec,
         snapshot: SemanticWheelBus.WheelContextSnapshot,
+        npuHintsBlock: String,
     ): String =
         buildString {
             appendLine(snapshot.renderedSharedPrefix.take(6_000))
             appendLine("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}")
-            val npuBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
-            if (npuBlock.isNotBlank()) {
-                appendLine(npuBlock.take(3_000))
+            if (npuHintsBlock.isNotBlank()) {
+                appendLine(npuHintsBlock.take(3_000))
             }
             appendLine("Görev:")
             append(spec.prompt.take(6_000))
@@ -2772,14 +2825,17 @@ class VpsWheelJobRunner(
                     ),
                 )
 
-        private fun workerToolDefinitions(readOnly: Boolean): JSONArray =
-            JSONArray().apply {
-                for (index in 0 until WORKER_TOOLS.length()) {
-                    val definition = WORKER_TOOLS.optJSONObject(index) ?: continue
-                    val name = definition.optJSONObject("function")?.optString("name").orEmpty()
-                    if (!readOnly || name in READ_ONLY_TOOLS) put(JSONObject(definition.toString()))
-                }
-            }
+        private fun workerToolDefinitions(readOnly: Boolean): JSONArray {
+            // Tool şemaları ada göre alfabetik sıralanır (KV-cache öneki kayan tool sırasından bozulmaz).
+            val filtered =
+                (0 until WORKER_TOOLS.length())
+                    .mapNotNull { WORKER_TOOLS.optJSONObject(it) }
+                    .filter { definition ->
+                        val name = definition.optJSONObject("function")?.optString("name").orEmpty()
+                        !readOnly || name in READ_ONLY_TOOLS
+                    }.sortedBy { it.optJSONObject("function")?.optString("name").orEmpty() }
+            return JSONArray().apply { filtered.forEach { put(JSONObject(it.toString())) } }
+        }
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =

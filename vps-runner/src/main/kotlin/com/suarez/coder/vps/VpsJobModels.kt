@@ -91,11 +91,12 @@ data class VpsJobSpec(
         fun resolveGithubToken(
             rawToken: String = "",
             envProvider: (String) -> String? = System::getenv,
-        ): String = rawToken.trim().ifBlank {
-            envProvider("GITHUB_TOKEN")?.trim().orEmpty().ifBlank {
-                envProvider("GH_TOKEN")?.trim().orEmpty()
+        ): String =
+            rawToken.trim().ifBlank {
+                envProvider("GITHUB_TOKEN")?.trim().orEmpty().ifBlank {
+                    envProvider("GH_TOKEN")?.trim().orEmpty()
+                }
             }
-        }
 
         /** `modelBindings` hem JSONArray hem JSONObject (role -> binding) kabul edilir. */
         fun fromJson(
@@ -109,6 +110,7 @@ data class VpsJobSpec(
                     val b = raw.optJSONObject(i) ?: continue
                     bindings += bindingFrom(b.optString("role"), b)
                 }
+
                 is JSONObject -> for (role in raw.keys()) {
                     val b = raw.optJSONObject(role) ?: continue
                     bindings += bindingFrom(role, b)
@@ -116,10 +118,17 @@ data class VpsJobSpec(
             }
             val redLines = o.optJSONObject("redLines") ?: JSONObject()
             val base = o.optString("baseBranch").trim()
-            val newBr = o.optString("newBranch").ifBlank { o.optString("branch") }.trim()
-                .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
-            val rawGithubToken = o.optString("githubToken").trim()
-                .ifBlank { o.optString("ghToken").trim() }
+            val newBr =
+                o
+                    .optString("newBranch")
+                    .ifBlank { o.optString("branch") }
+                    .trim()
+                    .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
+            val rawGithubToken =
+                o
+                    .optString("githubToken")
+                    .trim()
+                    .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
             val budget = o.optDouble("maxBudgetUsd", 0.0)
             return VpsJobSpec(
@@ -138,12 +147,18 @@ data class VpsJobSpec(
                 autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
                 waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
                 enableCriticReview = o.optBoolean("enableCriticReview", true),
-                maxCriticReviewCycles = o.optInt("maxCriticReviewCycles", DEFAULT_CRITIC_REVIEW_CYCLES)
-                    .coerceIn(0, MAX_CRITIC_REVIEW_CYCLES),
-                maxCiRepairCycles = o.optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
-                    .coerceIn(0, MAX_CI_REPAIR_CYCLES),
-                maxRebaseRetries = o.optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
-                    .coerceIn(0, MAX_REBASE_RETRIES),
+                maxCriticReviewCycles =
+                    o
+                        .optInt("maxCriticReviewCycles", DEFAULT_CRITIC_REVIEW_CYCLES)
+                        .coerceIn(0, MAX_CRITIC_REVIEW_CYCLES),
+                maxCiRepairCycles =
+                    o
+                        .optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
+                        .coerceIn(0, MAX_CI_REPAIR_CYCLES),
+                maxRebaseRetries =
+                    o
+                        .optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
+                        .coerceIn(0, MAX_REBASE_RETRIES),
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
                 maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
@@ -151,14 +166,23 @@ data class VpsJobSpec(
         }
 
         /** `npu_semantic_hints` JSONObject veya JSON string olarak kabul edilir; bozuk veri null sayılır. */
-        fun parseNpuSemanticHints(raw: Any?): JSONObject? = when (raw) {
-            is JSONObject -> raw.takeIf { it.length() > 0 }
-            is String -> runCatching {
-                val t = raw.trim()
-                if (t.startsWith("{")) JSONObject(t).takeIf { it.length() > 0 } else null
-            }.getOrNull()
-            else -> null
-        }
+        fun parseNpuSemanticHints(raw: Any?): JSONObject? =
+            when (raw) {
+                is JSONObject -> {
+                    raw.takeIf { it.length() > 0 }
+                }
+
+                is String -> {
+                    runCatching {
+                        val t = raw.trim()
+                        if (t.startsWith("{")) JSONObject(t).takeIf { it.length() > 0 } else null
+                    }.getOrNull()
+                }
+
+                else -> {
+                    null
+                }
+            }
 
         /**
          * İşçi sistem/başlangıç bağlamına enjekte edilen deterministik NPU ipucu bloğu.
@@ -169,20 +193,28 @@ data class VpsJobSpec(
             val files = hints.optJSONArray("topFiles") ?: JSONArray()
             val capsule = hints.optString("semanticCapsule").trim()
             if (files.length() == 0 && capsule.isBlank()) return ""
+            // Deterministik önek: dosyalar yol adına göre alfabetik sıralanır + tekilleştirilir,
+            // satır aralıkları başlangıca göre sıralanır. Böylece ipucu sırası KV-cache önekini bozmaz.
+            val entries = ArrayList<Triple<String, Double, String>>()
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val path = f.optString("path").trim()
+                if (path.isBlank()) continue
+                val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
+                val rangeText =
+                    (0 until ranges.length())
+                        .mapNotNull { j -> ranges.optJSONObject(j) }
+                        .sortedBy { it.optInt("start", 1) }
+                        .joinToString(", ") { "${it.optInt("start", 1)}-${it.optInt("end", 1)}" }
+                entries += Triple(path, f.optDouble("score", 0.0), rangeText)
+            }
+            val sortedFiles = entries.sortedBy { it.first }.distinctBy { it.first }.take(MAX_NPU_HINT_FILES)
             return buildString {
                 appendLine("[NPU SEMANTİK İPUÇLARI — Telefon NPU / EmbeddingGemma 2]")
                 appendLine(NPU_HINTS_INSTRUCTION)
-                for (i in 0 until minOf(files.length(), MAX_NPU_HINT_FILES)) {
-                    val f = files.optJSONObject(i) ?: continue
-                    val path = f.optString("path").trim()
-                    if (path.isBlank()) continue
-                    val ranges = f.optJSONArray("matchedLineRanges") ?: JSONArray()
-                    val rangeText = (0 until ranges.length()).mapNotNull { j ->
-                        val r = ranges.optJSONObject(j) ?: return@mapNotNull null
-                        "${r.optInt("start", 1)}-${r.optInt("end", 1)}"
-                    }.joinToString(", ")
+                for ((path, score, rangeText) in sortedFiles) {
                     append("- ").append(path)
-                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", f.optDouble("score", 0.0)))
+                    append(" (skor=").append(String.format(java.util.Locale.US, "%.3f", score))
                     if (rangeText.isNotBlank()) append("; satır aralıkları: ").append(rangeText)
                     appendLine(")")
                 }
@@ -193,7 +225,11 @@ data class VpsJobSpec(
                 val backend = hints.optString("npuBackend").trim()
                 val latencyMs = hints.optLong("latencyMs", 0L)
                 if (backend.isNotBlank() || latencyMs > 0L) {
-                    append("Backend: ").append(backend.ifBlank { "NPU" }).append(" · ").append(latencyMs).append(" ms")
+                    append("Backend: ")
+                        .append(backend.ifBlank { "NPU" })
+                        .append(" · ")
+                        .append(latencyMs)
+                        .append(" ms")
                 }
             }.trimEnd()
         }
@@ -210,14 +246,18 @@ data class VpsJobSpec(
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
                 "kör repo taraması yapmak yerine önce bunları windowed read_file (start_line/end_line) ile incele."
 
-        private fun bindingFrom(role: String, b: JSONObject): VpsModelBinding = VpsModelBinding(
-            role = role.trim().lowercase(),
-            provider = b.optString("provider").trim().lowercase(),
-            model = b.optString("model").trim(),
-            baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
-            apiKey = b.optString("apiKey"),
-            locked = b.optBoolean("locked", false),
-        )
+        private fun bindingFrom(
+            role: String,
+            b: JSONObject,
+        ): VpsModelBinding =
+            VpsModelBinding(
+                role = role.trim().lowercase(),
+                provider = b.optString("provider").trim().lowercase(),
+                model = b.optString("model").trim(),
+                baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
+                apiKey = b.optString("apiKey"),
+                locked = b.optBoolean("locked", false),
+            )
     }
 }
 

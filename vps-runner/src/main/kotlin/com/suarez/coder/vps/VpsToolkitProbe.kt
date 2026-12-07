@@ -7,12 +7,43 @@ import java.io.File
  * The summary is four deterministic lines and is appended to the Wheel static prefix.
  */
 object VpsToolkitProbe {
-    val PROBE_ORDER: List<String> = listOf(
-        "git", "gh", "rg", "fd", "sg", "jq", "yq", "ktlint", "actionlint", "yamllint",
-        "gitleaks", "playwright", "tesseract", "ffmpeg", "duckdb", "hyperfine", "uv",
-        "ruff", "pytest", "mypy", "node", "npm", "pnpm", "tsc", "tsx", "bun", "go",
-        "shellcheck", "cloc", "ctags", "http", "sqlite3", "pdftotext", "convert",
-    )
+    val PROBE_ORDER: List<String> =
+        listOf(
+            "git",
+            "gh",
+            "rg",
+            "fd",
+            "sg",
+            "jq",
+            "yq",
+            "ktlint",
+            "actionlint",
+            "yamllint",
+            "gitleaks",
+            "playwright",
+            "tesseract",
+            "ffmpeg",
+            "duckdb",
+            "hyperfine",
+            "uv",
+            "ruff",
+            "pytest",
+            "mypy",
+            "node",
+            "npm",
+            "pnpm",
+            "tsc",
+            "tsx",
+            "bun",
+            "go",
+            "shellcheck",
+            "cloc",
+            "ctags",
+            "http",
+            "sqlite3",
+            "pdftotext",
+            "convert",
+        )
 
     private val lock = Any()
 
@@ -59,9 +90,9 @@ object VpsToolkitProbe {
         val set = LinkedHashSet<String>()
         for (name in PROBE_ORDER) if (name in installed) set += name
         for (name in installed) if (name.isNotBlank()) set += name
-        val listed = if (set.isEmpty()) "(none)" else set.joinToString(",")
-        fun mark(vararg names: String): String =
-            if (names.any { it in set }) " [installed]" else " [missing]"
+        val listed = if (set.isEmpty()) "(none)" else set.sorted().joinToString(",")
+
+        fun mark(vararg names: String): String = if (names.any { it in set }) " [installed]" else " [missing]"
         return buildString {
             append("INSTALLED_TOOLKIT_SUMMARY")
             append('\n')

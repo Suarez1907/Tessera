@@ -11,7 +11,6 @@ import java.io.File
  * 3) Hibrit `github_write_files` kesik dosya kurtarma yönlendirmesi.
  */
 class StressTestPolishWiringTest {
-
     private fun repoRoot(): File {
         var cur: File? = File(".").canonicalFile
         while (cur != null) {
@@ -29,7 +28,9 @@ class StressTestPolishWiringTest {
 
         assertTrue(clientKt.contains("onReconnected: (suspend (lastEventId: String?) -> Unit)? = null"))
         assertTrue(clientKt.contains("streamHttp.connectionPool.evictAll()"))
-        assertTrue(clientKt.contains("line.startsWith(\":\") -> notifyReconnectedOnce()"))
+        // ktlint when-entry-bracing: ":" SSE yorum satırı notifyReconnectedOnce'u blok içinde çağırır.
+        assertTrue(clientKt.contains("line.startsWith(\":\") -> {"))
+        assertTrue(clientKt.contains("notifyReconnectedOnce()"))
         assertTrue(chatVmKt.contains("onReconnected = {"))
         assertTrue(chatVmKt.contains("VPS'e yeniden bağlandı · çalışıyor"))
     }

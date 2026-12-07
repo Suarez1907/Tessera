@@ -58,7 +58,9 @@ class PersistentVpsRunnerClient(
         return update
     }
 
-    enum class JobControlAction(val wire: String) {
+    enum class JobControlAction(
+        val wire: String,
+    ) {
         PAUSE("pause"),
         RESUME("resume"),
         CANCEL("cancel"),
@@ -72,13 +74,14 @@ class PersistentVpsRunnerClient(
         val apiKey: String,
         val locked: Boolean,
     ) {
-        fun toJson(): JSONObject = JSONObject()
-            .put("role", role)
-            .put("provider", provider)
-            .put("model", model)
-            .put("baseUrl", baseUrl)
-            .put("apiKey", apiKey)
-            .put("locked", locked)
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("role", role)
+                .put("provider", provider)
+                .put("model", model)
+                .put("baseUrl", baseUrl)
+                .put("apiKey", apiKey)
+                .put("locked", locked)
     }
 
     data class RedLines(
@@ -147,17 +150,19 @@ class PersistentVpsRunnerClient(
         val data: String,
         val json: JSONObject? = null,
     ) {
-        private val effectiveType: String = type.lowercase().ifBlank {
-            json?.optString("type").orEmpty().lowercase()
-        }
+        private val effectiveType: String =
+            type.lowercase().ifBlank {
+                json?.optString("type").orEmpty().lowercase()
+            }
 
         private val effectiveStatus: String = json?.optString("status").orEmpty().lowercase()
 
         val message: String
-            get() = json?.optString("message")?.takeIf { it.isNotBlank() }
-                ?: json?.optString("summary")?.takeIf { it.isNotBlank() }
-                ?: json?.optString("text")?.takeIf { it.isNotBlank() }
-                ?: data
+            get() =
+                json?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: json?.optString("summary")?.takeIf { it.isNotBlank() }
+                    ?: json?.optString("text")?.takeIf { it.isNotBlank() }
+                    ?: data
 
         val isTelemetry: Boolean
             get() = effectiveType in TELEMETRY_EVENT_TYPES
@@ -175,9 +180,10 @@ class PersistentVpsRunnerClient(
             get() = effectiveType in CANCELLED_EVENT_TYPES || effectiveStatus in CANCELLED_EVENT_TYPES
 
         val isTerminal: Boolean
-            get() = json?.optBoolean("terminal", false) == true ||
-                effectiveType in TERMINAL_EVENT_TYPES ||
-                effectiveStatus in TERMINAL_EVENT_TYPES
+            get() =
+                json?.optBoolean("terminal", false) == true ||
+                    effectiveType in TERMINAL_EVENT_TYPES ||
+                    effectiveStatus in TERMINAL_EVENT_TYPES
     }
 
     data class ControlResult(
@@ -188,32 +194,48 @@ class PersistentVpsRunnerClient(
         val message: String = "",
     )
 
-    data class ToolResult(val tool: String, val code: Int, val body: String)
+    data class ToolResult(
+        val tool: String,
+        val code: Int,
+        val body: String,
+    )
 
-    class PersistentRunnerException(val code: Int, message: String) : IOException(message)
+    class PersistentRunnerException(
+        val code: Int,
+        message: String,
+    ) : IOException(message)
 
     /** Wake sonrası benimsenen adres. [notice] yalnızca sslip.io IP değişiminde doludur. */
-    data class WakeUrlUpdate(val url: String, val notice: String?)
+    data class WakeUrlUpdate(
+        val url: String,
+        val notice: String?,
+    )
 
     fun buildCreateJobPayload(req: CreateJobRequest): JSONObject {
         val safeRedLines = enforceRedLines(req.redLines)
-        val redLinesJson = JSONObject()
-            .put("allowAutoMerge", false)
-            .put("blockMain", true)
+        val redLinesJson =
+            JSONObject()
+                .put("allowAutoMerge", false)
+                .put("blockMain", true)
         if (safeRedLines.lockedArchitectModel.isNotBlank()) {
             redLinesJson.put("lockedArchitectModel", safeRedLines.lockedArchitectModel)
         }
-        val bindingsArr = JSONArray().apply {
-            req.modelBindings.forEach { put(it.toJson()) }
-        }
-        val payload = JSONObject()
-            .put("repo", req.repo.trim())
-            .put("baseBranch", req.baseBranch.trim())
-            .put("prompt", req.prompt)
-            .put("modelBindings", bindingsArr)
-            .put("redLines", redLinesJson)
+        val bindingsArr =
+            JSONArray().apply {
+                req.modelBindings.forEach { put(it.toJson()) }
+            }
+        val payload =
+            JSONObject()
+                .put("repo", req.repo.trim())
+                .put("baseBranch", req.baseBranch.trim())
+                .put("prompt", req.prompt)
+                .put("modelBindings", bindingsArr)
+                .put("redLines", redLinesJson)
         req.npuSemanticHints?.let { payload.put("npu_semantic_hints", it) }
-        req.newBranch?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("newBranch", it) }
+        req.newBranch
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { payload.put("newBranch", it) }
         req.maxWorkerTurns?.takeIf { it > 0 }?.let { payload.put("maxWorkerTurns", it) }
         payload.put("autoRebase", req.autoRebase)
         payload.put("waitForCi", req.waitForCi)
@@ -221,24 +243,31 @@ class PersistentVpsRunnerClient(
         payload.put("maxCriticReviewCycles", req.maxCriticReviewCycles.coerceIn(0, 3))
         payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))
         if (req.maxBudgetUsd > 0.0) payload.put("maxBudgetUsd", req.maxBudgetUsd)
-        req.branchPrefix.trim().takeIf { it.isNotBlank() }?.let { payload.put("branchPrefix", it) }
+        req.branchPrefix
+            .trim()
+            .takeIf { it.isNotBlank() }
+            ?.let { payload.put("branchPrefix", it) }
         return payload
     }
 
     /** `GET /v2/jobs/health`; failures preserve the last successfully cached toolkit snapshot. */
     suspend fun refreshInstalledTools(): List<String> {
         if (cleanBaseUrl.isBlank()) return installedTools()
-        val req = Request.Builder()
-            .url("$cleanBaseUrl/v2/jobs/health")
-            .header("Accept", "application/json")
-            .withAuth()
-            .get()
-            .build()
-        val client = http.newBuilder()
-            .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/health")
+                .header("Accept", "application/json")
+                .withAuth()
+                .get()
+                .build()
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
         val res = runCatching { Http.execute(req, client) }.getOrNull() ?: return installedTools()
         if (res.code !in 200..299) return installedTools()
         val obj = runCatching { JSONObject(res.body) }.getOrNull() ?: return installedTools()
@@ -247,25 +276,33 @@ class PersistentVpsRunnerClient(
     }
 
     /** POST an app-side Hybrid tool request to the authenticated VPS runner; never executes locally. */
-    suspend fun callTool(tool: String, payload: JSONObject): ToolResult {
+    suspend fun callTool(
+        tool: String,
+        payload: JSONObject,
+    ): ToolResult {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
-        val endpoint = when (tool) {
-            "run_shell" -> "shell"
-            "verify_web_ui" -> "verify-web-ui"
-            "security_gate" -> "security-gate"
-            else -> throw IllegalArgumentException("Unsupported VPS tool: $tool")
-        }
-        val req = Request.Builder()
-            .url("$cleanBaseUrl/v2/jobs/tools/$endpoint")
-            .header("Accept", "application/json")
-            .withAuth()
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        val client = http.newBuilder()
-            .callTimeout(TOOL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val endpoint =
+            when (tool) {
+                "run_shell" -> "shell"
+                "verify_web_ui" -> "verify-web-ui"
+                "security_gate" -> "security-gate"
+                else -> throw IllegalArgumentException("Unsupported VPS tool: $tool")
+            }
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/tools/$endpoint")
+                .header("Accept", "application/json")
+                .withAuth()
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(TOOL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
         val res = Http.execute(req, client)
         val expectedBlockedGate = endpoint == "security-gate" && res.code == 422
         if (res.code !in 200..299 && !expectedBlockedGate) {
@@ -278,22 +315,27 @@ class PersistentVpsRunnerClient(
     suspend fun createJob(req: CreateJobRequest): CreatedJob {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
         val payload = buildCreateJobPayload(req)
-        val b = Request.Builder()
-            .url("$cleanBaseUrl/v2/jobs")
-            .header("Accept", "application/json")
-            .withAuth()
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-        val client = http.newBuilder()
-            .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val b =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs")
+                .header("Accept", "application/json")
+                .withAuth()
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
         val res = Http.execute(b.build(), client)
         if (res.code !in 200..299) {
             throw PersistentRunnerException(res.code, "VPS /v2/jobs hatası (${res.code}): ${res.body.take(300)}")
         }
-        val obj = runCatching { JSONObject(res.body) }.getOrNull()
-            ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs JSON yanıtı")
+        val obj =
+            runCatching { JSONObject(res.body) }.getOrNull()
+                ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs JSON yanıtı")
         val jobId = obj.optString("jobId").ifBlank { obj.optString("job_id") }.ifBlank { obj.optString("id") }
         if (jobId.isBlank()) {
             throw PersistentRunnerException(res.code, "VPS /v2/jobs yanıtında jobId eksik")
@@ -323,20 +365,24 @@ class PersistentVpsRunnerClient(
         // En az 1 yeniden bağlanma olduktan sonra ilk canlı sinyalde (HTTP 200 / keepalive / event) bir kez tetiklenir.
         var reconnectedSignalPending = false
 
-        val streamHttp = http.newBuilder()
-            .readTimeout(idleTimeoutMs.coerceAtLeast(1_000L), TimeUnit.MILLISECONDS)
-            .callTimeout(0, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val streamHttp =
+            http
+                .newBuilder()
+                .readTimeout(idleTimeoutMs.coerceAtLeast(1_000L), TimeUnit.MILLISECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
 
         while (true) {
             currentCoroutineContext().ensureActive()
-            val reqBuilder = Request.Builder()
-                .url(eventsUrl)
-                .header("Accept", "text/event-stream")
-                .header("Cache-Control", "no-cache")
-                .withAuth()
+            val reqBuilder =
+                Request
+                    .Builder()
+                    .url(eventsUrl)
+                    .header("Accept", "text/event-stream")
+                    .header("Cache-Control", "no-cache")
+                    .withAuth()
             lastEventId?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Last-Event-ID", it) }
 
             var receivedAnyInAttempt = false
@@ -344,106 +390,121 @@ class PersistentVpsRunnerClient(
             var terminalEvent: JobEvent? = null
 
             try {
-                terminalEvent = withContext(Dispatchers.IO) {
-                    suspend fun notifyReconnectedOnce() {
-                        if (reconnectedSignalPending) {
-                            reconnectedSignalPending = false
-                            onReconnected?.invoke(lastEventId)
+                terminalEvent =
+                    withContext(Dispatchers.IO) {
+                        suspend fun notifyReconnectedOnce() {
+                            if (reconnectedSignalPending) {
+                                reconnectedSignalPending = false
+                                onReconnected?.invoke(lastEventId)
+                            }
                         }
-                    }
-                    val call = streamHttp.newCall(reqBuilder.build())
-                    val job = coroutineContext[kotlinx.coroutines.Job]
-                    val cancelHandle = job?.invokeOnCompletion { cause ->
-                        if (cause != null) call.cancel()
-                    }
-                    try {
-                        call.execute().use { resp ->
-                            if (resp.code in 400..499) {
-                                val errBody = resp.body?.string().orEmpty()
-                                throw PersistentRunnerException(
-                                    resp.code,
-                                    "VPS SSE istemci hatası (${resp.code}): ${errBody.take(240)}",
-                                )
+                        val call = streamHttp.newCall(reqBuilder.build())
+                        val job = coroutineContext[kotlinx.coroutines.Job]
+                        val cancelHandle =
+                            job?.invokeOnCompletion { cause ->
+                                if (cause != null) call.cancel()
                             }
-                            if (resp.code !in 200..299) {
-                                failureReason = "HTTP ${resp.code}"
-                                return@withContext null
-                            }
-                            val bodyStream = resp.body?.byteStream() ?: run {
-                                failureReason = "Boş SSE akışı"
-                                return@withContext null
-                            }
-                            // HTTP 200 açıldı: reconnect sonrası ilk canlı sinyal.
-                            notifyReconnectedOnce()
-                            val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
-                            var curId: String? = null
-                            var curType: String = ""
-                            val curData = StringBuilder()
-
-                            suspend fun flushBuffer(): JobEvent? {
-                                if (curData.isEmpty() && curType.isBlank() && curId == null) return null
-                                val dataStr = curData.toString().trimEnd('\n')
-                                val evtJson = runCatching {
-                                    if (dataStr.trimStart().startsWith("{")) JSONObject(dataStr) else null
-                                }.getOrNull()
-                                val resolvedId = curId?.takeIf { it.isNotBlank() }
-                                    ?: evtJson?.optString("id")?.takeIf { it.isNotBlank() }
-                                val evt = JobEvent(
-                                    id = resolvedId,
-                                    type = curType.ifBlank { evtJson?.optString("type").orEmpty().ifBlank { "message" } },
-                                    data = dataStr,
-                                    json = evtJson,
-                                )
-                                curId = null
-                                curType = ""
-                                curData.setLength(0)
-
-                                receivedAnyInAttempt = true
-                                consecutiveDisconnects = 0
-                                if (!evt.id.isNullOrBlank()) {
-                                    lastEventId = evt.id
+                        try {
+                            call.execute().use { resp ->
+                                if (resp.code in 400..499) {
+                                    val errBody = resp.body?.string().orEmpty()
+                                    throw PersistentRunnerException(
+                                        resp.code,
+                                        "VPS SSE istemci hatası (${resp.code}): ${errBody.take(240)}",
+                                    )
                                 }
-                                onEvent(evt)
-                                return if (evt.isTerminal) evt else null
-                            }
+                                if (resp.code !in 200..299) {
+                                    failureReason = "HTTP ${resp.code}"
+                                    return@withContext null
+                                }
+                                val bodyStream =
+                                    resp.body?.byteStream() ?: run {
+                                        failureReason = "Boş SSE akışı"
+                                        return@withContext null
+                                    }
+                                // HTTP 200 açıldı: reconnect sonrası ilk canlı sinyal.
+                                notifyReconnectedOnce()
+                                val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
+                                var curId: String? = null
+                                var curType: String = ""
+                                val curData = StringBuilder()
 
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val line = reader.readLine() ?: break
-                                when {
-                                    line.isEmpty() -> {
-                                        flushBuffer()?.let { return@withContext it }
+                                suspend fun flushBuffer(): JobEvent? {
+                                    if (curData.isEmpty() && curType.isBlank() && curId == null) return null
+                                    val dataStr = curData.toString().trimEnd('\n')
+                                    val evtJson =
+                                        runCatching {
+                                            if (dataStr.trimStart().startsWith("{")) JSONObject(dataStr) else null
+                                        }.getOrNull()
+                                    val resolvedId =
+                                        curId?.takeIf { it.isNotBlank() }
+                                            ?: evtJson?.optString("id")?.takeIf { it.isNotBlank() }
+                                    val evt =
+                                        JobEvent(
+                                            id = resolvedId,
+                                            type = curType.ifBlank { evtJson?.optString("type").orEmpty().ifBlank { "message" } },
+                                            data = dataStr,
+                                            json = evtJson,
+                                        )
+                                    curId = null
+                                    curType = ""
+                                    curData.setLength(0)
+
+                                    receivedAnyInAttempt = true
+                                    consecutiveDisconnects = 0
+                                    if (!evt.id.isNullOrBlank()) {
+                                        lastEventId = evt.id
                                     }
-                                    line.startsWith(":") -> notifyReconnectedOnce() // `: keepalive` canlı sinyal
-                                    line.startsWith("id:") -> {
-                                        curId = line.removePrefix("id:").trim()
-                                    }
-                                    line.startsWith("event:") -> {
-                                        curType = line.removePrefix("event:").trim()
-                                    }
-                                    line.startsWith("data:") -> {
-                                        val piece = line.removePrefix("data:").let {
-                                            if (it.startsWith(" ")) it.substring(1) else it
+                                    onEvent(evt)
+                                    return if (evt.isTerminal) evt else null
+                                }
+
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val line = reader.readLine() ?: break
+                                    when {
+                                        line.isEmpty() -> {
+                                            flushBuffer()?.let { return@withContext it }
                                         }
-                                        if (curData.isNotEmpty()) curData.append('\n')
-                                        curData.append(piece)
-                                    }
-                                    else -> {
-                                        if (line.trimStart().startsWith("{")) {
+
+                                        line.startsWith(":") -> {
+                                            notifyReconnectedOnce()
+                                        }
+
+                                        // `: keepalive` canlı sinyal
+                                        line.startsWith("id:") -> {
+                                            curId = line.removePrefix("id:").trim()
+                                        }
+
+                                        line.startsWith("event:") -> {
+                                            curType = line.removePrefix("event:").trim()
+                                        }
+
+                                        line.startsWith("data:") -> {
+                                            val piece =
+                                                line.removePrefix("data:").let {
+                                                    if (it.startsWith(" ")) it.substring(1) else it
+                                                }
                                             if (curData.isNotEmpty()) curData.append('\n')
-                                            curData.append(line)
+                                            curData.append(piece)
+                                        }
+
+                                        else -> {
+                                            if (line.trimStart().startsWith("{")) {
+                                                if (curData.isNotEmpty()) curData.append('\n')
+                                                curData.append(line)
+                                            }
                                         }
                                     }
                                 }
+                                flushBuffer()?.let { return@withContext it }
+                                failureReason = "Akış tamamlanmadan kapandı (EOF)"
+                                null
                             }
-                            flushBuffer()?.let { return@withContext it }
-                            failureReason = "Akış tamamlanmadan kapandı (EOF)"
-                            null
+                        } finally {
+                            cancelHandle?.dispose()
                         }
-                    } finally {
-                        cancelHandle?.dispose()
                     }
-                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (pe: PersistentRunnerException) {
@@ -476,21 +537,28 @@ class PersistentVpsRunnerClient(
     }
 
     /** `POST {sandboxUrl}/v2/jobs/{jobId}/control`: `pause` / `resume` / `cancel` komutu yollar. */
-    suspend fun control(jobId: String, action: JobControlAction): ControlResult {
+    suspend fun control(
+        jobId: String,
+        action: JobControlAction,
+    ): ControlResult {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
         val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
         val payload = JSONObject().put("action", action.wire).toString()
-        val req = Request.Builder()
-            .url("$cleanBaseUrl/v2/jobs/$encodedId/control")
-            .header("Accept", "application/json")
-            .withAuth()
-            .post(payload.toRequestBody(JSON_MEDIA))
-            .build()
-        val client = http.newBuilder()
-            .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        val req =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl/v2/jobs/$encodedId/control")
+                .header("Accept", "application/json")
+                .withAuth()
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
         val res = Http.execute(req, client)
         val obj = runCatching { JSONObject(res.body) }.getOrNull()
         val ok = res.code in 200..299 && (obj?.optBoolean("ok", true) ?: true)
@@ -500,17 +568,21 @@ class PersistentVpsRunnerClient(
     }
 
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
+
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
+
     suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
 
-    private fun Request.Builder.withAuth(): Request.Builder = apply {
-        if (token.isNotBlank()) header("Authorization", "Bearer $token")
-    }
+    private fun Request.Builder.withAuth(): Request.Builder =
+        apply {
+            if (token.isNotBlank()) header("Authorization", "Bearer $token")
+        }
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+
         // `vps_run_shell` accepts up to 600 seconds; allow the remote command to finish plus a small response margin.
         const val TOOL_TIMEOUT_MS = 11 * 60_000L
         const val DEFAULT_MAX_RECONNECTS = 20
@@ -521,7 +593,10 @@ class PersistentVpsRunnerClient(
          * Yumuşak üstel geri çekilme: `base -> 2*base -> 4*base -> ... -> max 15s`.
          * Testlerin verdiği özel küçük `reconnectBackoffMs` değerleri aynen korunur (üstel büyür, tavan 15 sn).
          */
-        fun reconnectDelayMs(attempt: Int, baseMs: Long = DEFAULT_RECONNECT_BACKOFF_MS): Long {
+        fun reconnectDelayMs(
+            attempt: Int,
+            baseMs: Long = DEFAULT_RECONNECT_BACKOFF_MS,
+        ): Long {
             if (baseMs <= 0L) return 0L
             if (baseMs >= MAX_RECONNECT_BACKOFF_MS) return MAX_RECONNECT_BACKOFF_MS
             val shift = (attempt - 1).coerceIn(0, 16)
@@ -538,21 +613,23 @@ class PersistentVpsRunnerClient(
             val outputTokens = json.optLong("outputTokens", 0L).coerceAtLeast(0L)
             val cachedTokens = json.optLong("cachedTokens", 0L).coerceAtLeast(0L)
             val hasUsd = json.has("estimatedUsd")
-            val estimatedUsd = json.optDouble("estimatedUsd", 0.0).let {
-                if (it.isNaN() || it < 0.0) 0.0 else it
-            }
+            val estimatedUsd =
+                json.optDouble("estimatedUsd", 0.0).let {
+                    if (it.isNaN() || it < 0.0) 0.0 else it
+                }
             val model = json.optString("model").ifBlank { json.optString("outerModel") }.trim()
             val footer = json.optString("footer").trim()
-            val snap = TelemetrySnapshot(
-                durationMs = durationMs,
-                inputTokens = inputTokens,
-                outputTokens = outputTokens,
-                cachedTokens = cachedTokens,
-                estimatedUsd = estimatedUsd,
-                hasEstimatedUsd = hasUsd,
-                model = model,
-                footer = footer,
-            )
+            val snap =
+                TelemetrySnapshot(
+                    durationMs = durationMs,
+                    inputTokens = inputTokens,
+                    outputTokens = outputTokens,
+                    cachedTokens = cachedTokens,
+                    estimatedUsd = estimatedUsd,
+                    hasEstimatedUsd = hasUsd,
+                    model = model,
+                    footer = footer,
+                )
             return snap.takeIf { it.hasAny }
         }
 
@@ -562,36 +639,41 @@ class PersistentVpsRunnerClient(
             val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
             val tokIn = Pricing.formatTokens(snap.inputTokens.coerceAtLeast(0L))
             val tokOut = Pricing.formatTokens(snap.outputTokens.coerceAtLeast(0L))
-            val tokenPart = if (snap.cachedTokens > 0L && snap.inputTokens > 0L) {
-                val pct = ((snap.cachedTokens * 100L) / snap.inputTokens).coerceIn(0L, 100L)
-                "$tokIn→$tokOut (%$pct)"
-            } else {
-                "$tokIn→$tokOut"
-            }
-            val usdStr = when {
-                snap.estimatedUsd <= 0.0 -> "0.00"
-                snap.estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", snap.estimatedUsd)
-                else -> String.format(Locale.US, "%.2f", snap.estimatedUsd)
-            }
+            val tokenPart =
+                if (snap.cachedTokens > 0L && snap.inputTokens > 0L) {
+                    val pct = ((snap.cachedTokens * 100L) / snap.inputTokens).coerceIn(0L, 100L)
+                    "$tokIn→$tokOut (%$pct)"
+                } else {
+                    "$tokIn→$tokOut"
+                }
+            val usdStr =
+                when {
+                    snap.estimatedUsd <= 0.0 -> "0.00"
+                    snap.estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", snap.estimatedUsd)
+                    else -> String.format(Locale.US, "%.2f", snap.estimatedUsd)
+                }
             return "($dur · $tokenPart · \$$usdStr)"
         }
+
         private val FAILED_EVENT_TYPES = setOf("failed", "error", "hard_stop")
         private val CANCELLED_EVENT_TYPES = setOf("cancelled", "canceled")
-        private val TERMINAL_EVENT_TYPES = setOf(
-            "completed",
-            "done",
-            "failed",
-            "error",
-            "cancelled",
-            "canceled",
-            "hard_stop",
-            "watchdog_stagnation",
-            "stalled",
-        )
+        private val TERMINAL_EVENT_TYPES =
+            setOf(
+                "completed",
+                "done",
+                "failed",
+                "error",
+                "cancelled",
+                "canceled",
+                "hard_stop",
+                "watchdog_stagnation",
+                "stalled",
+            )
 
         private val toolkitLock = Any()
 
         @Volatile private var cachedInstalledTools: List<String>? = null
+
         @Volatile private var cachedInstalledToolsAtMs: Long = 0L
 
         /** Retain the last non-empty snapshot but allow successful health probes to refresh it. */
@@ -605,6 +687,7 @@ class PersistentVpsRunnerClient(
         }
 
         fun installedTools(): List<String> = cachedInstalledTools ?: emptyList()
+
         fun installedToolsCacheIsStale(nowMs: Long = System.currentTimeMillis()): Boolean =
             cachedInstalledTools.isNullOrEmpty() || nowMs - cachedInstalledToolsAtMs >= INSTALLED_TOOLS_REFRESH_MS
 
@@ -616,18 +699,19 @@ class PersistentVpsRunnerClient(
             val tools = installedTools()
             if (tools.isEmpty()) return ""
             val set = tools.toSet()
-            val hints = buildList {
-                if ("ktlint" in set) add("ktlint")
-                if ("sg" in set) add("sg")
-                if ("actionlint" in set || "yamllint" in set) add("actionlint/yamllint")
-                if ("gitleaks" in set) add("gitleaks")
-                if ("playwright" in set) add("playwright")
-                if ("tesseract" in set) add("tesseract")
-                if ("bun" in set || "tsc" in set || "uv" in set || "ruff" in set || "pytest" in set) add("bun/tsc/uv/ruff/pytest")
-                if ("gh" in set) add("gh")
-            }
+            val hints =
+                buildList {
+                    if ("ktlint" in set) add("ktlint")
+                    if ("sg" in set) add("sg")
+                    if ("actionlint" in set || "yamllint" in set) add("actionlint/yamllint")
+                    if ("gitleaks" in set) add("gitleaks")
+                    if ("playwright" in set) add("playwright")
+                    if ("tesseract" in set) add("tesseract")
+                    if ("bun" in set || "tsc" in set || "uv" in set || "ruff" in set || "pytest" in set) add("bun/tsc/uv/ruff/pytest")
+                    if ("gh" in set) add("gh")
+                }
             val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
-            return "VPS toolkit: ${tools.joinToString(",")}.$hintPart"
+            return "VPS toolkit: ${tools.sorted().joinToString(",")}.$hintPart"
         }
 
         fun readInstalledTools(obj: JSONObject?): List<String> {
@@ -638,9 +722,10 @@ class PersistentVpsRunnerClient(
         const val URL_UPDATED_NOTICE_PREFIX = "VPS yeni IP'ye güncellendi: "
         const val INSTALLED_TOOLS_REFRESH_MS = 5 * 60_000L
 
-        private val SSLIP_HOST = Regex(
-            "^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.sslip\\.io$",
-        )
+        private val SSLIP_HOST =
+            Regex(
+                "^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.sslip\\.io$",
+            )
 
         /**
          * Wake JSON alan önceliği: `sandbox_url`, `sandboxUrl`, `url`, sonra `ip`
@@ -661,7 +746,10 @@ class PersistentVpsRunnerClient(
          * Kayıtlı adresten farklı bir wake URL'si varsa onu döner.
          * Bildirim yalnızca yeni adres `https://<ipv4>.sslip.io` biçimindeyse üretilir.
          */
-        fun describeWakeUrlChange(body: String, storedUrl: String): WakeUrlUpdate? {
+        fun describeWakeUrlChange(
+            body: String,
+            storedUrl: String,
+        ): WakeUrlUpdate? {
             val parsed = parseWakeSandboxUrl(body) ?: return null
             val normalized = parsed.trim().trimEnd('/')
             val previous = storedUrl.trim().trimEnd('/')
@@ -700,11 +788,12 @@ class PersistentVpsRunnerClient(
         }
 
         /** Her zaman `allowAutoMerge=false` ve `blockMain=true` kırmızı çizgilerini zorlar. */
-        fun enforceRedLines(raw: RedLines): RedLines = RedLines(
-            allowAutoMerge = false,
-            blockMain = true,
-            lockedArchitectModel = raw.lockedArchitectModel.trim(),
-        )
+        fun enforceRedLines(raw: RedLines): RedLines =
+            RedLines(
+                allowAutoMerge = false,
+                blockMain = true,
+                lockedArchitectModel = raw.lockedArchitectModel.trim(),
+            )
 
         /**
          * Resolves `redLines.lockedArchitectModel` for a VPS job.
@@ -736,37 +825,51 @@ class PersistentVpsRunnerClient(
             singleModelOverride: ModelRef? = null,
         ): List<ModelBindingPayload> {
             val effectiveSingle = singleModelOverride?.takeIf { it.model.isNotBlank() }
-            val payloads = AgentRole.entries.mapNotNull { role ->
-                val candidate = if (effectiveSingle != null &&
-                    (role == AgentRole.IMPLEMENTER || role == AgentRole.PLANNER || role == AgentRole.AGENT)
-                ) {
-                    effectiveSingle
-                } else {
-                    null
+            val payloads =
+                AgentRole.entries.mapNotNull { role ->
+                    val candidate =
+                        if (effectiveSingle != null &&
+                            (role == AgentRole.IMPLEMENTER || role == AgentRole.PLANNER || role == AgentRole.AGENT)
+                        ) {
+                            effectiveSingle
+                        } else {
+                            null
+                        }
+                    val resolved =
+                        runCatching {
+                            RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
+                        }.getOrNull() ?: return@mapNotNull null
+                    val explicitBinding = settings.roleBindingFor(role)
+                    val isLocked =
+                        when {
+                            role == AgentRole.ARCHITECT && effectiveSingle != null -> {
+                                explicitBinding?.locked == true
+                            }
+
+                            role == AgentRole.ARCHITECT -> {
+                                RoleBindingResolver.isLocked(settings, role) ||
+                                    settings.architectModel.isNotBlank()
+                            }
+
+                            else -> {
+                                RoleBindingResolver.isLocked(settings, role)
+                            }
+                        }
+                    ModelBindingPayload(
+                        // Tessera's configured Verifier is the independent Critic in VPS jobs.
+                        role = if (role == AgentRole.VERIFIER) "critic" else role.id,
+                        provider = resolved.ref.provider.name,
+                        model = resolved.ref.model,
+                        baseUrl = resolved.baseUrl,
+                        apiKey = resolved.apiKey,
+                        locked = isLocked,
+                    )
                 }
-                val resolved = runCatching {
-                    RoleBindingResolver.resolve(settings, role, candidateOverride = candidate)
-                }.getOrNull() ?: return@mapNotNull null
-                val explicitBinding = settings.roleBindingFor(role)
-                val isLocked = when {
-                    role == AgentRole.ARCHITECT && effectiveSingle != null -> explicitBinding?.locked == true
-                    role == AgentRole.ARCHITECT -> RoleBindingResolver.isLocked(settings, role) || settings.architectModel.isNotBlank()
-                    else -> RoleBindingResolver.isLocked(settings, role)
-                }
-                ModelBindingPayload(
-                    // Tessera's configured Verifier is the independent Critic in VPS jobs.
-                    role = if (role == AgentRole.VERIFIER) "critic" else role.id,
-                    provider = resolved.ref.provider.name,
-                    model = resolved.ref.model,
-                    baseUrl = resolved.baseUrl,
-                    apiKey = resolved.apiKey,
-                    locked = isLocked,
-                )
-            }
             if (effectiveSingle == null) return payloads
-            val implementer = payloads.firstOrNull { it.role == AgentRole.IMPLEMENTER.id }
-                ?: payloads.firstOrNull { it.role == AgentRole.AGENT.id }
-                ?: return payloads
+            val implementer =
+                payloads.firstOrNull { it.role == AgentRole.IMPLEMENTER.id }
+                    ?: payloads.firstOrNull { it.role == AgentRole.AGENT.id }
+                    ?: return payloads
             return if (payloads.any { it.role == "worker" }) {
                 payloads
             } else {
