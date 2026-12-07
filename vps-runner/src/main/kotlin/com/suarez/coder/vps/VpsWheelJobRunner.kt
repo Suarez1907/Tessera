@@ -5,6 +5,7 @@ import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
@@ -64,7 +65,6 @@ class VpsWheelJobRunner(
     private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
 ) : VpsJobEngine {
-
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
         val inner: VpsModelBinding,
@@ -72,7 +72,11 @@ class VpsWheelJobRunner(
         val architect: VpsModelBinding,
     )
 
-    private data class WorkerReply(val actions: List<JSONObject>, val done: Boolean, val summary: String)
+    private data class WorkerReply(
+        val actions: List<JSONObject>,
+        val done: Boolean,
+        val summary: String,
+    )
 
     private data class ToolCallSpec(
         val id: String,
@@ -136,7 +140,13 @@ class VpsWheelJobRunner(
         private val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
         private val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
     ) {
-        enum class Action(val severity: Int) { NONE(0), STEER(1), HARD_STOP(2) }
+        enum class Action(
+            val severity: Int,
+        ) {
+            NONE(0),
+            STEER(1),
+            HARD_STOP(2),
+        }
 
         data class Decision(
             val action: Action,
@@ -147,7 +157,10 @@ class VpsWheelJobRunner(
         var consecutiveShellCalls: Int = 0
             private set
 
-        fun onToolCall(toolName: String, didEditFile: Boolean): Decision {
+        fun onToolCall(
+            toolName: String,
+            didEditFile: Boolean,
+        ): Decision {
             val norm = toolName.trim()
             if (norm in FILE_EDIT_TOOLS && didEditFile) {
                 consecutiveShellCalls = 0
@@ -182,7 +195,9 @@ class VpsWheelJobRunner(
         }
     }
 
-    private class JobTelemetry(val startedAtMs: Long = System.currentTimeMillis()) {
+    private class JobTelemetry(
+        val startedAtMs: Long = System.currentTimeMillis(),
+    ) {
         var innerTurns: Int = 0
         var outerTurns: Int = 0
         var inputTokens: Long = 0L
@@ -190,7 +205,11 @@ class VpsWheelJobRunner(
         var cachedTokens: Long = 0L
         var estimatedUsd: Double = 0.0
 
-        fun record(ring: WheelRing, binding: VpsModelBinding, usage: Usage) {
+        fun record(
+            ring: WheelRing,
+            binding: VpsModelBinding,
+            usage: Usage,
+        ) {
             if (ring == WheelRing.INNER_STRATEGY) innerTurns++ else outerTurns++
             inputTokens += usage.input.coerceAtLeast(0L)
             outputTokens += usage.output.coerceAtLeast(0L)
@@ -226,23 +245,55 @@ class VpsWheelJobRunner(
         val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
         val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu)
         val gearCtl = WheelGearAndThinkingController()
-        val watchdog = ExecutionWatchdog(
-            hardStopStagnationMs = watchdogHardStopMs,
-            clock = watchdogClock,
-        )
+        val watchdog =
+            ExecutionWatchdog(
+                hardStopStagnationMs = watchdogHardStopMs,
+                clock = watchdogClock,
+            )
         val recovery = AutoRecoveryPolicy()
         val workdir = File(workspacesRoot, ctx.jobId)
-        val tools = toolsFactory?.invoke(spec, workdir)
-            ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+        val tools =
+            toolsFactory?.invoke(spec, workdir)
+                ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
-        val sensitiveValues = (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
-            .filter { it.isNotBlank() }
-            .distinct()
+        val sensitiveValues =
+            (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
+                .filter { it.isNotBlank() }
+                .distinct()
         var allowWipCheckpointOnStop = true
         var telemetryFlushed = false
+        // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
+        val handoffLedger =
+            HandoffLedger(
+                goal = spec.prompt,
+                lockedConstraints =
+                    buildList {
+                        add("allowAutoMerge=false")
+                        add("main/master dalına push yok; hedef yalnızca ${spec.newBranch}")
+                        add("applicationId com.suarez.coder ve app/coder.keystore değişmez")
+                        if (spec.readOnly) add("readOnly=true: dosya yazma/commit/push yok")
+                    },
+            )
+
+        fun emitHandoff(
+            from: String,
+            to: String,
+            packet: ModelHandoffPacket,
+        ) {
+            val json = packet.toJson()
+            ctx.emit(
+                "handoff",
+                JSONObject()
+                    .put("from", from)
+                    .put("to", to)
+                    .put("chars", json.length)
+                    .put("packet", json)
+                    .put("message", "Handoff · $from → $to"),
+            )
+        }
         try {
             ctx.checkpoint()
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
@@ -260,9 +311,10 @@ class VpsWheelJobRunner(
                     .put("message", "Worktree hazır · ${spec.baseBranch}"),
             )
 
-            val gear = gearCtl.selectGear(
-                WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = 0, requestText = spec.prompt),
-            )
+            val gear =
+                gearCtl.selectGear(
+                    WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = 0, requestText = spec.prompt),
+                )
             ctx.emit(
                 "gear",
                 JSONObject()
@@ -276,17 +328,25 @@ class VpsWheelJobRunner(
             val npuHintsBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
             if (npuHintsBlock.isNotBlank()) {
                 val hintFiles = spec.npuSemanticHints?.optJSONArray("topFiles") ?: JSONArray()
-                val hintPaths = (0 until hintFiles.length()).mapNotNull {
-                    hintFiles.optJSONObject(it)?.optString("path")?.trim()?.takeIf { p -> p.isNotBlank() }
-                }
+                val hintPaths =
+                    (0 until hintFiles.length()).mapNotNull {
+                        hintFiles
+                            .optJSONObject(it)
+                            ?.optString("path")
+                            ?.trim()
+                            ?.takeIf { p -> p.isNotBlank() }
+                    }
                 val hintLatencyMs = spec.npuSemanticHints?.optLong("latencyMs", 0L) ?: 0L
                 mmu.ledger.recordNpuSemanticHints(
                     "EmbeddingGemma 2 · ${hintPaths.size} dosya · $hintLatencyMs ms · " +
                         "önce windowed read_file ile incele: ${hintPaths.take(10).joinToString(", ")}",
                 )
                 bus.publishToHub(
-                    WheelNode.ROUTER, SemanticWheelBus.HubArtifactKind.INTENT,
-                    "NPU semantik ipuçları", npuHintsBlock.take(2_400), hintPaths,
+                    WheelNode.ROUTER,
+                    SemanticWheelBus.HubArtifactKind.INTENT,
+                    "NPU semantik ipuçları",
+                    npuHintsBlock.take(2_400),
+                    hintPaths,
                 )
                 ctx.emit(
                     "npu_hints",
@@ -300,23 +360,30 @@ class VpsWheelJobRunner(
             // ---- İç Halka (Strateji): plan turu + hiperçark önek yayını ----
             gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
             val snapshot = bus.broadcastContextSnapshot(effectiveStaticPrefix(), mmu, query = spec.prompt)
-            val planDecision = gearCtl.resolveTurnEffort(
-                WheelGearAndThinkingController.TurnEffortContext(
-                    modelId = roles.inner.model,
-                    activeRing = WheelRing.INNER_STRATEGY,
-                    wheelNode = WheelNode.PLANNER,
-                    isPlanOrAuditTurn = true,
-                ),
-                recordTelemetry = true,
-            )
-            val planResult = bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                val resp = callLlm(
-                    watchdog, roles.inner, effectiveStaticPrefix() + PLAN_PROTOCOL, planUser(spec, snapshot), planDecision,
-                    sse = { type, payload -> ctx.emit(type, payload) },
+            val planDecision =
+                gearCtl.resolveTurnEffort(
+                    WheelGearAndThinkingController.TurnEffortContext(
+                        modelId = roles.inner.model,
+                        activeRing = WheelRing.INNER_STRATEGY,
+                        wheelNode = WheelNode.PLANNER,
+                        isPlanOrAuditTurn = true,
+                    ),
+                    recordTelemetry = true,
                 )
-                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
-                resp.text
-            }
+            val planResult =
+                bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
+                    val resp =
+                        callLlm(
+                            watchdog,
+                            roles.inner,
+                            effectiveStaticPrefix() + PLAN_PROTOCOL,
+                            planUser(spec, snapshot),
+                            planDecision,
+                            sse = { type, payload -> ctx.emit(type, payload) },
+                        )
+                    telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
+                    resp.text
+                }
             if (planResult.bypassed) {
                 gearCtl.stepDownGear(planResult.reason)
                 ctx.emit(
@@ -340,22 +407,34 @@ class VpsWheelJobRunner(
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
 
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
-            val initialWorkerSnap = bus.broadcastContextSnapshot(
-                effectiveStaticPrefix(), mmu, query = spec.prompt, explicitRoundId = 0,
-            )
-            val workerMessages = mutableListOf(
-                JSONObject().put("role", "system").put(
-                    "content",
-                    composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
-                        if (spec.readOnly) {
-                            "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
-                        } else {
-                            content
-                        }
-                    },
-                ),
-                JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu)),
-            )
+            val initialWorkerSnap =
+                bus.broadcastContextSnapshot(
+                    effectiveStaticPrefix(),
+                    mmu,
+                    query = spec.prompt,
+                    explicitRoundId = 0,
+                )
+            // Planner -> Worker: plan kararları + kilitli kısıtlar downstream'e taşınır.
+            val plannerHandoff =
+                handoffLedger.packet(
+                    nextAction = "Planı uygula: dosya listesi ve kabul ölçütlerine göre kodu yaz, sonra run_gradle ile doğrula.",
+                    sensitiveValues = sensitiveValues,
+                )
+            emitHandoff("PLANNER", "WORKER", plannerHandoff)
+            val workerMessages =
+                mutableListOf(
+                    JSONObject().put("role", "system").put(
+                        "content",
+                        composeWorkerSystemContent(initialWorkerSnap.renderedSharedPrefix, npuHintsBlock).let { content ->
+                            if (spec.readOnly) {
+                                "$content\n\n[READ-ONLY MODE] Inspect and report only. Do not modify files, run shell/Gradle, commit, push, or open a PR.\n"
+                            } else {
+                                content
+                            }
+                        },
+                    ),
+                    JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary())),
+                )
 
             var hasBackpressure = false
             var gradleStreak = 0
@@ -378,122 +457,276 @@ class VpsWheelJobRunner(
             var heldSecurity = ""
             var heldProof = ""
             var heldStopNote = ""
-            var criticReviewSummary = if (!spec.enableCriticReview) "SKIPPED — devre dışı" else "SKIPPED — uygun bağımsız Critic binding yok"
+            var criticReviewSummary =
+                if (!spec.enableCriticReview) {
+                    "SKIPPED — devre dışı"
+                } else {
+                    "SKIPPED — uygun bağımsız Critic binding yok"
+                }
             var criticRepairCycles = 0
             val fixedCriticFindings = ArrayList<VpsAdversarialReviewer.Finding>()
             var forceWithLeasePush = false
-            val ciWatch = ciWatcher ?: VpsGitHubCiWatcher(
-                httpClient = httpClient,
-                githubApiBase = githubApiBase,
-                envProvider = envProvider,
-                commandRunner = VpsLocalTools.CommandRunner { args, _ -> tools.runCommand(args) },
-            )
+            val ciWatch =
+                ciWatcher ?: VpsGitHubCiWatcher(
+                    httpClient = httpClient,
+                    githubApiBase = githubApiBase,
+                    envProvider = envProvider,
+                    commandRunner = VpsLocalTools.CommandRunner { args, _ -> tools.runCommand(args) },
+                )
             delivery@ while (deliveryPass) {
-            deliveryPass = false
-            while (turn < turnBudget && !verified) {
-                turn++
-                ctx.checkpoint()
-                when (val verdict = watchdog.evaluate()) {
-                    is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
-                        ctx.emit(
-                            "watchdog",
-                            JSONObject()
-                                .put("level", 2)
-                                .put("reason", verdict.reason)
-                                .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
+                deliveryPass = false
+                while (turn < turnBudget && !verified) {
+                    turn++
+                    ctx.checkpoint()
+                    when (val verdict = watchdog.evaluate()) {
+                        is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
+                            ctx.emit(
+                                "watchdog",
+                                JSONObject()
+                                    .put("level", 2)
+                                    .put("reason", verdict.reason)
+                                    .put("message", "Watchdog Seviye 2 · Mimara devredildi"),
+                            )
+                            val watchdogHandoff =
+                                handoffLedger.packet(
+                                    nextAction = "Watchdog stagnation: kök nedeni analiz et ve cerrahi düzeltme planı ver.",
+                                    sensitiveValues = sensitiveValues,
+                                )
+                            emitHandoff("WORKER", "ARCHITECT", watchdogHandoff)
+                            val advice =
+                                consultArchitect(
+                                    watchdog,
+                                    roles,
+                                    gearCtl,
+                                    verdict.reason,
+                                    spec,
+                                    telemetry,
+                                    handoff = watchdogHandoff,
+                                    sse = { type, payload -> ctx.emit(type, payload) },
+                                )
+                            handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
+                            workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
+                            hasBackpressure = true
+                            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
+                        }
+
+                        is ExecutionWatchdog.Verdict.HardStopStagnation -> {
+                            throw WatchdogStagnationException(verdict.rootCause3Lines, verdict.stagnantMs)
+                        }
+
+                        ExecutionWatchdog.Verdict.Healthy -> {
+                            Unit
+                        }
+                    }
+
+                    bus.consumeBroadcastSnapshot("worker-$turn")
+                    val effort =
+                        gearCtl.resolveTurnEffort(
+                            WheelGearAndThinkingController.TurnEffortContext(
+                                modelId = roles.outer.model,
+                                touchedFileCount = tools.changedPaths().size,
+                                isFirstCompileOrTestFailure = gradleStreak == 1,
+                                isVerifierBackpressure = hasBackpressure,
+                                repeatedErrorCount = gradleStreak,
+                                wheelNode = WheelNode.WORKER,
+                                activeRing = gearCtl.currentRing,
+                            ),
+                            recordTelemetry = true,
                         )
-                        val advice = consultArchitect(
-                            watchdog, roles, gearCtl, verdict.reason, spec, telemetry,
+                    bus.sendRingHandoff(
+                        SemanticWheelBus.WheelHandoffPacket(
+                            fromNode = WheelNode.PLANNER,
+                            toNode = WheelNode.WORKER,
+                            taskSummary = "Tur #$turn: ${spec.prompt.take(300)}",
+                            changedFiles = tools.changedPaths(),
+                            gear = gearCtl.currentGear,
+                        ),
+                    )
+                    val llmResp =
+                        callOuterWithInnerFallback(
+                            watchdog,
+                            roles,
+                            gearCtl,
+                            workerMessages,
+                            effort,
+                            telemetry,
+                            includeTools = true,
+                            readOnly = spec.readOnly,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
-                        workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
-                        hasBackpressure = true
-                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
-                    }
-                    is ExecutionWatchdog.Verdict.HardStopStagnation ->
-                        throw WatchdogStagnationException(verdict.rootCause3Lines, verdict.stagnantMs)
-                    ExecutionWatchdog.Verdict.Healthy -> Unit
-                }
-
-                bus.consumeBroadcastSnapshot("worker-$turn")
-                val effort = gearCtl.resolveTurnEffort(
-                    WheelGearAndThinkingController.TurnEffortContext(
-                        modelId = roles.outer.model,
-                        touchedFileCount = tools.changedPaths().size,
-                        isFirstCompileOrTestFailure = gradleStreak == 1,
-                        isVerifierBackpressure = hasBackpressure,
-                        repeatedErrorCount = gradleStreak,
-                        wheelNode = WheelNode.WORKER,
-                        activeRing = gearCtl.currentRing,
-                    ),
-                    recordTelemetry = true,
-                )
-                bus.sendRingHandoff(
-                    SemanticWheelBus.WheelHandoffPacket(
-                        fromNode = WheelNode.PLANNER, toNode = WheelNode.WORKER,
-                        taskSummary = "Tur #$turn: ${spec.prompt.take(300)}",
-                        changedFiles = tools.changedPaths(), gear = gearCtl.currentGear,
-                    ),
-                )
-                val llmResp = callOuterWithInnerFallback(
-                    watchdog, roles, gearCtl, workerMessages, effort, telemetry, includeTools = true,
-                    readOnly = spec.readOnly,
-                    sse = { type, payload -> ctx.emit(type, payload) },
-                )
-                if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
-                    throw StopException(
-                        "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd),
-                    )
-                }
-
-                // Her turda choices[0].message (role="assistant", content, tool_calls) eksiksiz korunarak eklenir.
-                val assistantMsg = JSONObject(llmResp.rawMessage.toString())
-                if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
-                workerMessages += assistantMsg
-
-                history += ChatMessage.User("tur #$turn")
-                history += ChatMessage.Assistant(llmResp.text.ifBlank { assistantMsg.toString() }, model = roles.outer.model)
-                llmResp.text.trim().takeIf { it.isNotBlank() }?.let { selfReview = it.take(2_000) }
-
-                val outputs = ArrayList<String>()
-                val touched = ArrayList<String>()
-
-                if (llmResp.toolCalls.isNotEmpty()) {
-                    usedNativeToolCalls = true
-                    var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
-                    for (tc in llmResp.toolCalls) {
-                        ctx.checkpoint()
-                        val normName = tc.name.trim()
-                        val path = toolTarget(tc.args)
-                        val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
-                        val (out, didWrite) = executeToolGuarded(
-                            tools, mmu, readSearchCounts, gradleGuard, normName, tc.args, readOnly = spec.readOnly,
+                    if (shouldStopForBudget(roles.outer.baseUrl, telemetry.estimatedUsd, spec.maxBudgetUsd)) {
+                        throw StopException(
+                            "Bot bütçesi (\$%.2f) doldu.".format(spec.maxBudgetUsd),
                         )
+                    }
+
+                    // Her turda choices[0].message (role="assistant", content, tool_calls) eksiksiz korunarak eklenir.
+                    val assistantMsg = JSONObject(llmResp.rawMessage.toString())
+                    if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
+                    workerMessages += assistantMsg
+
+                    history += ChatMessage.User("tur #$turn")
+                    history += ChatMessage.Assistant(llmResp.text.ifBlank { assistantMsg.toString() }, model = roles.outer.model)
+                    llmResp.text
+                        .trim()
+                        .takeIf { it.isNotBlank() }
+                        ?.let { selfReview = it.take(2_000) }
+
+                    val outputs = ArrayList<String>()
+                    val touched = ArrayList<String>()
+
+                    if (llmResp.toolCalls.isNotEmpty()) {
+                        usedNativeToolCalls = true
+                        var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+                        for (tc in llmResp.toolCalls) {
+                            ctx.checkpoint()
+                            val normName = tc.name.trim()
+                            val path = toolTarget(tc.args)
+                            val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
+                            val (out, didWrite) =
+                                executeToolGuarded(
+                                    tools,
+                                    mmu,
+                                    readSearchCounts,
+                                    gradleGuard,
+                                    normName,
+                                    tc.args,
+                                    readOnly = spec.readOnly,
+                                )
+                            toolStep++
+                            outputs += "[${tc.name}] $out"
+                            val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                            if (isFileEdit && path.isNotBlank()) {
+                                touched += path
+                                handoffLedger.recordTouch(path, "$normName · tur #$turn")
+                            } else if (out.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                                handoffLedger.recordFailedEdit("$normName $path: ${out.take(160)}")
+                            }
+                            if ((normName == "run_gradle" || normName == "run_shell") &&
+                                out.startsWith("exit=") && !out.startsWith("exit=0")
+                            ) {
+                                watchdog.recordFailure(extractGradleRootCause(out))
+                            }
+                            val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                            if (shellDecision.action.severity > batchShellDecision.action.severity) {
+                                batchShellDecision = shellDecision
+                            }
+                            history += ChatMessage.ToolResult(tc.id, tc.name, out)
+                            // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "tool")
+                                    .put("tool_call_id", tc.id)
+                                    .put("content", out)
+                            val toolPayload =
+                                JSONObject()
+                                    .put("step", toolStep)
+                                    .put("tool", tc.name)
+                                    .put("path", path)
+                                    .put("message", formatToolMessage(toolStep, normName, displayArg))
+                                    .put("result", out.take(500))
+                            if (normName == "run_shell") {
+                                toolPayload.put("command", formatShellPreview(displayArg))
+                            }
+                            ctx.emit("tool", toolPayload)
+                        }
+                        if (touched.isNotEmpty()) {
+                            mmu.ledger.recordModifiedFiles(touched)
+                            bus.publishToHub(
+                                WheelNode.WORKER,
+                                SemanticWheelBus.HubArtifactKind.PATCH,
+                                "Tur #$turn yamaları",
+                                outputs.joinToString("\n").take(2_400),
+                                touched,
+                            )
+                            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
+                        }
+                        mmu.evictEligibleToL2Async(history)
+                        when (batchShellDecision.action) {
+                            RunShellLoopGuard.Action.HARD_STOP -> {
+                                ctx.emit(
+                                    "loop_breaker",
+                                    JSONObject()
+                                        .put("tool", "run_shell")
+                                        .put("count", batchShellDecision.count)
+                                        .put("hardStop", true)
+                                        .put("message", batchShellDecision.message),
+                                )
+                                throw StopException(batchShellDecision.message)
+                            }
+
+                            RunShellLoopGuard.Action.STEER -> {
+                                ctx.emit(
+                                    "loop_breaker",
+                                    JSONObject()
+                                        .put("tool", "run_shell")
+                                        .put("count", batchShellDecision.count)
+                                        .put("hardStop", false)
+                                        .put("message", batchShellDecision.message),
+                                )
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put("content", batchShellDecision.message)
+                                hasBackpressure = true
+                            }
+
+                            RunShellLoopGuard.Action.NONE -> {
+                                hasBackpressure = false
+                            }
+                        }
+                        continue
+                    }
+
+                    // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
+                    val reply = parseWorkerReply(llmResp.text)
+                    reply.summary
+                        .trim()
+                        .takeIf { it.isNotBlank() }
+                        ?.let { selfReview = it.take(2_000) }
+                    var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+                    for (action in reply.actions) {
+                        ctx.checkpoint()
+                        val tool = action.optString("tool")
+                        val normName = tool.trim()
+                        val path = toolTarget(action)
+                        val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
+                        val (out, didWrite) =
+                            executeToolGuarded(
+                                tools,
+                                mmu,
+                                readSearchCounts,
+                                gradleGuard,
+                                normName,
+                                action,
+                                readOnly = spec.readOnly,
+                            )
                         toolStep++
-                        outputs += "[${tc.name}] $out"
+                        outputs += "[$tool] $out"
                         val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                        if (isFileEdit && path.isNotBlank()) touched += path
+                        if (isFileEdit && path.isNotBlank()) {
+                            touched += path
+                            handoffLedger.recordTouch(path, "$normName · tur #$turn")
+                        } else if (out.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                            handoffLedger.recordFailedEdit("$normName $path: ${out.take(160)}")
+                        }
                         if ((normName == "run_gradle" || normName == "run_shell") &&
                             out.startsWith("exit=") && !out.startsWith("exit=0")
                         ) {
                             watchdog.recordFailure(extractGradleRootCause(out))
                         }
                         val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
-                        if (shellDecision.action.severity > batchShellDecision.action.severity) {
-                            batchShellDecision = shellDecision
+                        if (shellDecision.action.severity > legacyShellDecision.action.severity) {
+                            legacyShellDecision = shellDecision
                         }
-                        history += ChatMessage.ToolResult(tc.id, tc.name, out)
-                        // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
-                        workerMessages += JSONObject()
-                            .put("role", "tool")
-                            .put("tool_call_id", tc.id)
-                            .put("content", out)
-                        val toolPayload = JSONObject()
-                            .put("step", toolStep)
-                            .put("tool", tc.name)
-                            .put("path", path)
-                            .put("message", formatToolMessage(toolStep, normName, displayArg))
-                            .put("result", out.take(500))
+                        history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
+                        val toolPayload =
+                            JSONObject()
+                                .put("step", toolStep)
+                                .put("tool", tool)
+                                .put("path", path)
+                                .put("message", formatToolMessage(toolStep, normName, displayArg))
+                                .put("result", out.take(500))
                         if (normName == "run_shell") {
                             toolPayload.put("command", formatShellPreview(displayArg))
                         }
@@ -502,597 +735,622 @@ class VpsWheelJobRunner(
                     if (touched.isNotEmpty()) {
                         mmu.ledger.recordModifiedFiles(touched)
                         bus.publishToHub(
-                            WheelNode.WORKER, SemanticWheelBus.HubArtifactKind.PATCH,
-                            "Tur #$turn yamaları", outputs.joinToString("\n").take(2_400), touched,
+                            WheelNode.WORKER,
+                            SemanticWheelBus.HubArtifactKind.PATCH,
+                            "Tur #$turn yamaları",
+                            outputs.joinToString("\n").take(2_400),
+                            touched,
                         )
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
                     }
                     mmu.evictEligibleToL2Async(history)
-                    when (batchShellDecision.action) {
-                        RunShellLoopGuard.Action.HARD_STOP -> {
-                            ctx.emit(
-                                "loop_breaker",
-                                JSONObject()
-                                    .put("tool", "run_shell")
-                                    .put("count", batchShellDecision.count)
-                                    .put("hardStop", true)
-                                    .put("message", batchShellDecision.message),
-                            )
-                            throw StopException(batchShellDecision.message)
-                        }
-                        RunShellLoopGuard.Action.STEER -> {
-                            ctx.emit(
-                                "loop_breaker",
-                                JSONObject()
-                                    .put("tool", "run_shell")
-                                    .put("count", batchShellDecision.count)
-                                    .put("hardStop", false)
-                                    .put("message", batchShellDecision.message),
-                            )
-                            workerMessages += JSONObject()
-                                .put("role", "user")
-                                .put("content", batchShellDecision.message)
-                            hasBackpressure = true
-                        }
-                        RunShellLoopGuard.Action.NONE -> {
-                            hasBackpressure = false
-                        }
-                    }
-                    continue
-                }
 
-                // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
-                val reply = parseWorkerReply(llmResp.text)
-                reply.summary.trim().takeIf { it.isNotBlank() }?.let { selfReview = it.take(2_000) }
-                var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
-                for (action in reply.actions) {
-                    ctx.checkpoint()
-                    val tool = action.optString("tool")
-                    val normName = tool.trim()
-                    val path = toolTarget(action)
-                    val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
-                    val (out, didWrite) = executeToolGuarded(
-                        tools, mmu, readSearchCounts, gradleGuard, normName, action, readOnly = spec.readOnly,
-                    )
-                    toolStep++
-                    outputs += "[$tool] $out"
-                    val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                    if (isFileEdit && path.isNotBlank()) touched += path
-                    if ((normName == "run_gradle" || normName == "run_shell") &&
-                        out.startsWith("exit=") && !out.startsWith("exit=0")
-                    ) {
-                        watchdog.recordFailure(extractGradleRootCause(out))
-                    }
-                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
-                    if (shellDecision.action.severity > legacyShellDecision.action.severity) {
-                        legacyShellDecision = shellDecision
-                    }
-                    history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
-                    val toolPayload = JSONObject()
-                        .put("step", toolStep)
-                        .put("tool", tool)
-                        .put("path", path)
-                        .put("message", formatToolMessage(toolStep, normName, displayArg))
-                        .put("result", out.take(500))
-                    if (normName == "run_shell") {
-                        toolPayload.put("command", formatShellPreview(displayArg))
-                    }
-                    ctx.emit("tool", toolPayload)
-                }
-                if (touched.isNotEmpty()) {
-                    mmu.ledger.recordModifiedFiles(touched)
-                    bus.publishToHub(
-                        WheelNode.WORKER, SemanticWheelBus.HubArtifactKind.PATCH,
-                        "Tur #$turn yamaları", outputs.joinToString("\n").take(2_400), touched,
-                    )
-                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
-                }
-                mmu.evictEligibleToL2Async(history)
-
-                if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP) {
-                    ctx.emit(
-                        "loop_breaker",
-                        JSONObject()
-                            .put("tool", "run_shell")
-                            .put("count", legacyShellDecision.count)
-                            .put("hardStop", true)
-                            .put("message", legacyShellDecision.message),
-                    )
-                    throw StopException(legacyShellDecision.message)
-                }
-
-                val isJsonObj = looksLikeJsonObject(llmResp.text)
-                val effectiveDone = reply.done || (!isJsonObj && reply.actions.isEmpty() && (usedNativeToolCalls || tools.changedPaths().isNotEmpty()))
-
-                if (reply.actions.isEmpty() && !effectiveDone) {
-                    val msg = "Yanıtında geçerli araç çağrısı yok. Yalnızca araç çağrısı veya JSON protokolüyle yanıtla.\n${reply.summary.take(800)}"
-                    workerMessages += JSONObject().put("role", "user").put("content", msg)
-                    hasBackpressure = true
-                    continue
-                }
-                if (!effectiveDone) {
-                    workerMessages += JSONObject()
-                        .put("role", "user")
-                        .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
-                    if (legacyShellDecision.action == RunShellLoopGuard.Action.STEER) {
+                    if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP) {
                         ctx.emit(
                             "loop_breaker",
                             JSONObject()
                                 .put("tool", "run_shell")
                                 .put("count", legacyShellDecision.count)
-                                .put("hardStop", false)
+                                .put("hardStop", true)
                                 .put("message", legacyShellDecision.message),
                         )
-                        workerMessages += JSONObject()
-                            .put("role", "user")
-                            .put("content", legacyShellDecision.message)
-                        hasBackpressure = true
-                    } else {
-                        hasBackpressure = false
+                        throw StopException(legacyShellDecision.message)
                     }
-                    continue
+
+                    val isJsonObj = looksLikeJsonObject(llmResp.text)
+                    val effectiveDone =
+                        reply.done || (!isJsonObj && reply.actions.isEmpty() && (usedNativeToolCalls || tools.changedPaths().isNotEmpty()))
+
+                    if (reply.actions.isEmpty() && !effectiveDone) {
+                        val msg =
+                            "Yanıtında geçerli araç çağrısı yok. Yalnızca araç çağrısı veya JSON protokolüyle yanıtla.\n" +
+                                reply.summary.take(800)
+                        workerMessages += JSONObject().put("role", "user").put("content", msg)
+                        hasBackpressure = true
+                        continue
+                    }
+                    if (!effectiveDone) {
+                        workerMessages +=
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
+                        if (legacyShellDecision.action == RunShellLoopGuard.Action.STEER) {
+                            ctx.emit(
+                                "loop_breaker",
+                                JSONObject()
+                                    .put("tool", "run_shell")
+                                    .put("count", legacyShellDecision.count)
+                                    .put("hardStop", false)
+                                    .put("message", legacyShellDecision.message),
+                            )
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put("content", legacyShellDecision.message)
+                            hasBackpressure = true
+                        } else {
+                            hasBackpressure = false
+                        }
+                        continue
+                    }
+
+                    if (spec.readOnly) {
+                        verified = true
+                        gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
+                        heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
+                        criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
+                        heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+                        break@delivery
+                    }
+
+                    // ---- Kör Denetçi: Gradle doğrulaması ----
+                    ctx.emit(
+                        "verify",
+                        JSONObject()
+                            .put("task", gradleTask)
+                            .put("round", turn)
+                            .put("message", "Doğrulama · $gradleTask (tur $turn)"),
+                    )
+                    val gradle = tools.runGradle(gradleTask)
+                    mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
+                    ctx.emit(
+                        "gradle",
+                        JSONObject()
+                            .put("exitCode", gradle.exitCode)
+                            .put("output", gradle.output.take(1_200))
+                            .put(
+                                "message",
+                                if (gradle.exitCode == 0) "Gradle geçti · $gradleTask" else "Gradle başarısız (exit=${gradle.exitCode})",
+                            ),
+                    )
+                    if (gradle.exitCode == 0) {
+                        val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                        val gate = tools.runSecurityLintGate(gradleSummary = passedSummary)
+                        if (gate.blocked) {
+                            gateBlockFeedback = gate.feedback
+                            ctx.emit(
+                                "security_gate",
+                                JSONObject()
+                                    .put("blocked", true)
+                                    .put("round", turn)
+                                    .put("feedback", gate.feedback.take(1_500))
+                                    .put("message", "Security & Lint Gate · push engellendi (tur $turn)"),
+                            )
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put("content", securityGateFeedback(gate.feedback))
+                            hasBackpressure = true
+                            continue
+                        }
+                        gateBlockFeedback = null
+                        verified = true
+                        gradleSummary = passedSummary
+                        handoffLedger.recordVerifiedFact("Gradle geçti · $gradleTask · exit=0")
+                        handoffLedger.clearOpenFailures("gradle")
+                        bus.markVerifierPassed()
+                        bus.publishToHub(
+                            WheelNode.VERIFIER,
+                            SemanticWheelBus.HubArtifactKind.AUDIT,
+                            "Doğrulama geçti",
+                            gradle.output.take(1_500),
+                        )
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
+                        if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
+                    } else {
+                        gradleStreak++
+                        watchdog.recordFailure(extractGradleRootCause(gradle.output))
+                        firstErrorLines(gradle.output).forEach { handoffLedger.recordOpenFailure("gradle", it) }
+                        val resolution =
+                            bus.routeVerifierFailure(
+                                findings = firstErrorLines(gradle.output),
+                                affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
+                                fullErrorOrStacktrace = gradle.output.take(6_000),
+                                consecutiveLocalFailures = gradleStreak,
+                                round = turn,
+                                queryForIntent = spec.prompt,
+                            )
+                        val rec = recovery.onBlocked("Gradle derleme hatası: ${gradle.output.take(1_500)}")
+                        val verifyFeedback =
+                            when (resolution) {
+                                is SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
+                                    ctx.emit(
+                                        "backpressure",
+                                        JSONObject()
+                                            .put("round", turn)
+                                            .put("streak", gradleStreak)
+                                            .put("message", "Geri basınç · tur $turn (seri $gradleStreak)"),
+                                    )
+                                    resolution.capsule.renderCompact() + "\n" + rec.feedback
+                                }
+
+                                is SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
+                                    // Ardışık 2 Gradle hatası: ROUTER atlanır, VERIFIER ⇢ PLANNER Hata Kirişi.
+                                    ctx.emit(
+                                        "failure_chord",
+                                        JSONObject()
+                                            .put("round", turn)
+                                            .put("packet", resolution.packet.renderCompact().take(2_000))
+                                            .put("l2PageId", resolution.packet.l2MemoryPageId ?: -1)
+                                            .put("message", "FailureChord · Mimara cerrahi devir (tur $turn)"),
+                                    )
+                                    gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
+                                    val architectHandoff =
+                                        handoffLedger.packet(
+                                            nextAction = "Kök nedeni analiz et ve işçiye tek turluk cerrahi düzeltme planı ver.",
+                                            sensitiveValues = sensitiveValues,
+                                        )
+                                    emitHandoff("WORKER", "ARCHITECT", architectHandoff)
+                                    val advice =
+                                        consultArchitect(
+                                            watchdog,
+                                            roles,
+                                            gearCtl,
+                                            resolution.packet.renderCompact(),
+                                            spec,
+                                            telemetry,
+                                            handoff = architectHandoff,
+                                            sse = { type, payload -> ctx.emit(type, payload) },
+                                        )
+                                    handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
+                                    bus.publishToHub(
+                                        WheelNode.PLANNER,
+                                        SemanticWheelBus.HubArtifactKind.PLAN,
+                                        "FailureChord cerrahi planı",
+                                        advice,
+                                    )
+                                    gradleStreak = 0
+                                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
+                                    advice + "\n" + rec.feedback
+                                }
+                            }
+                        workerMessages +=
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
+                        hasBackpressure = true
+                        if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
+                        gateBlockFeedback = null
+                    }
+                }
+                if (!verified) {
+                    val blocked = gateBlockFeedback
+                    if (blocked != null) allowWipCheckpointOnStop = false
+                    throw StopException(
+                        if (blocked != null) {
+                            securityGateFeedback(blocked)
+                        } else {
+                            "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
+                        },
+                    )
                 }
 
                 if (spec.readOnly) {
-                    verified = true
-                    gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
-                    heldStopNote = "readOnly=true — inspection completed without commit, push, or Draft PR."
-                    criticReviewSummary = "SKIPPED — readOnly=true; Critic/push flow was not run."
-                    heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
-                    break@delivery
-                }
+                    heldSecurity = "SKIPPED — readOnly=true; no delivery security gate was run."
+                    heldProof = "readOnly=true — no files were committed or delivered."
+                    heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
+                } else {
+                    if (spec.effectiveAutoRebase()) {
+                        val rebase = tools.rebaseOntoBase(spec.baseBranch)
+                        ctx.emit(
+                            "rebase",
+                            JSONObject()
+                                .put("kind", rebase.kind.name)
+                                .put(
+                                    "message",
+                                    when (rebase.kind) {
+                                        VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
+                                        VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
+                                        VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
+                                        VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
+                                    },
+                                ),
+                        )
+                        when (rebase.kind) {
+                            VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
+                                forceWithLeasePush = false
+                            }
 
-                // ---- Kör Denetçi: Gradle doğrulaması ----
-                ctx.emit(
-                    "verify",
-                    JSONObject()
-                        .put("task", gradleTask)
-                        .put("round", turn)
-                        .put("message", "Doğrulama · $gradleTask (tur $turn)"),
-                )
-                val gradle = tools.runGradle(gradleTask)
-                mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
-                ctx.emit(
-                    "gradle",
-                    JSONObject()
-                        .put("exitCode", gradle.exitCode)
-                        .put("output", gradle.output.take(1_200))
-                        .put(
-                            "message",
-                            if (gradle.exitCode == 0) "Gradle geçti · $gradleTask" else "Gradle başarısız (exit=${gradle.exitCode})",
-                        ),
-                )
-                if (gradle.exitCode == 0) {
-                    val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
-                    val gate = tools.runSecurityLintGate(gradleSummary = passedSummary)
-                    if (gate.blocked) {
-                        gateBlockFeedback = gate.feedback
+                            VpsLocalTools.RebaseResult.Kind.CLEAN -> {
+                                if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
+                                    heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
+                                    break@delivery
+                                }
+                                forceWithLeasePush = true
+                                if (rebase.codeFilesChanged) {
+                                    ctx.emit(
+                                        "verify",
+                                        JSONObject()
+                                            .put("task", gradleTask)
+                                            .put("message", "Rebase sonrası doğrulama · $gradleTask"),
+                                    )
+                                    val gradle = tools.runGradle(gradleTask)
+                                    mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
+                                    if (gradle.exitCode != 0) {
+                                        watchdog.recordFailure(extractGradleRootCause(gradle.output))
+                                        verified = false
+                                        gradleGuard.onFilesChanged()
+                                        workerMessages +=
+                                            JSONObject()
+                                                .put("role", "user")
+                                                .put(
+                                                    "content",
+                                                    "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($gradleTask). " +
+                                                        "Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n" +
+                                                        gradle.output.take(4_000),
+                                                )
+                                        allowWipCheckpointOnStop = true
+                                        deliveryPass = true
+                                        continue@delivery
+                                    }
+                                    gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                                    val gate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+                                    if (gate.blocked) {
+                                        verified = false
+                                        gradleGuard.onFilesChanged()
+                                        heldSecurity = gate.checklist
+                                        workerMessages +=
+                                            JSONObject()
+                                                .put("role", "user")
+                                                .put("content", securityGateFeedback(gate.feedback))
+                                        allowWipCheckpointOnStop = true
+                                        deliveryPass = true
+                                        continue@delivery
+                                    }
+                                    heldSecurity = gate.checklist
+                                }
+                            }
+
+                            VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
+                                if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
+                                    heldStopNote = rebase.summary
+                                    break@delivery
+                                }
+                                rebaseAttempts++
+                                verified = false
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            VpsLocalTools.rebaseConflictFeedback(
+                                                rebase,
+                                                rebaseAttempts,
+                                                spec.clampedRebaseRetries(),
+                                            ),
+                                        )
+                                allowWipCheckpointOnStop = true
+                                deliveryPass = true
+                                continue@delivery
+                            }
+                        }
+                    }
+
+                    // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
+                    allowWipCheckpointOnStop = false
+                    // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
+                    val original = tools.stagedChanges()
+                    val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
+                    for ((path, _, after) in original) {
+                        if (after == null) continue
+                        val masked = SecretScanner.mask(after)
+                        if (masked != after) tools.writeFile(path, masked)
+                    }
+                    if (realSecrets.isNotEmpty()) {
+                        ctx.emit(
+                            "secret_scan",
+                            JSONObject()
+                                .put("masked", realSecrets.size)
+                                .put("message", "Sır desenleri ***REDACTED*** ile maskelendi; anahtarları iptal edip yenileyin."),
+                        )
+                    }
+                    val invariants = loadInvariants(File(workdir, ".coder/invariants.json"))
+                    val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
+                    if (proof.blocked) throw StopException(proof.blockMessage())
+
+                    // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok.
+                    val finalGate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+                    if (finalGate.blocked) {
                         ctx.emit(
                             "security_gate",
                             JSONObject()
                                 .put("blocked", true)
-                                .put("round", turn)
-                                .put("feedback", gate.feedback.take(1_500))
-                                .put("message", "Security & Lint Gate · push engellendi (tur $turn)"),
+                                .put("feedback", finalGate.feedback.take(1_500))
+                                .put("message", "Security & Lint Gate · push engellendi"),
                         )
-                        workerMessages += JSONObject()
-                            .put("role", "user")
-                            .put("content", securityGateFeedback(gate.feedback))
-                        hasBackpressure = true
-                        continue
+                        throw StopException(securityGateFeedback(finalGate.feedback))
                     }
-                    gateBlockFeedback = null
-                    verified = true
-                    gradleSummary = passedSummary
-                    bus.markVerifierPassed()
-                    bus.publishToHub(WheelNode.VERIFIER, SemanticWheelBus.HubArtifactKind.AUDIT, "Doğrulama geçti", gradle.output.take(1_500))
-                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
-                    if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
-                } else {
-                    gradleStreak++
-                    watchdog.recordFailure(extractGradleRootCause(gradle.output))
-                    val resolution = bus.routeVerifierFailure(
-                        findings = firstErrorLines(gradle.output),
-                        affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
-                        fullErrorOrStacktrace = gradle.output.take(6_000),
-                        consecutiveLocalFailures = gradleStreak,
-                        round = turn,
-                        queryForIntent = spec.prompt,
-                    )
-                    val rec = recovery.onBlocked("Gradle derleme hatası: ${gradle.output.take(1_500)}")
-                    val verifyFeedback = when (resolution) {
-                        is SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
-                            ctx.emit(
-                                "backpressure",
-                                JSONObject()
-                                    .put("round", turn)
-                                    .put("streak", gradleStreak)
-                                    .put("message", "Geri basınç · tur $turn (seri $gradleStreak)"),
-                            )
-                            resolution.capsule.renderCompact() + "\n" + rec.feedback
-                        }
-                        is SemanticWheelBus.VerifierFailureResolution.ArchitecturalChord -> {
-                            // Ardışık 2 Gradle hatası: ROUTER atlanır, VERIFIER ⇢ PLANNER Hata Kirişi.
-                            ctx.emit(
-                                "failure_chord",
-                                JSONObject().put("round", turn)
-                                    .put("packet", resolution.packet.renderCompact().take(2_000))
-                                    .put("l2PageId", resolution.packet.l2MemoryPageId ?: -1)
-                                    .put("message", "FailureChord · Mimara cerrahi devir (tur $turn)"),
-                            )
-                            gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-                            val advice = consultArchitect(
-                                watchdog, roles, gearCtl, resolution.packet.renderCompact(), spec, telemetry,
-                                sse = { type, payload -> ctx.emit(type, payload) },
-                            )
-                            bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "FailureChord cerrahi planı", advice)
-                            gradleStreak = 0
-                            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "failure_chord_handoff")
-                            advice + "\n" + rec.feedback
-                        }
-                    }
-                    workerMessages += JSONObject()
-                        .put("role", "user")
-                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
-                    hasBackpressure = true
-                    if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
-                    gateBlockFeedback = null
-                }
-            }
-            if (!verified) {
-                val blocked = gateBlockFeedback
-                if (blocked != null) allowWipCheckpointOnStop = false
-                throw StopException(
-                    if (blocked != null) {
-                        securityGateFeedback(blocked)
-                    } else {
-                        "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
-                    },
-                )
-            }
-
-            if (spec.readOnly) {
-                heldSecurity = "SKIPPED — readOnly=true; no delivery security gate was run."
-                heldProof = "readOnly=true — no files were committed or delivered."
-                heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
-            } else {
-            if (spec.effectiveAutoRebase()) {
-                val rebase = tools.rebaseOntoBase(spec.baseBranch)
-                ctx.emit(
-                    "rebase",
-                    JSONObject()
-                        .put("kind", rebase.kind.name)
-                        .put(
-                            "message",
-                            when (rebase.kind) {
-                                VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
-                                VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
-                                VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
-                                VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
-                            },
-                        ),
-                )
-                when (rebase.kind) {
-                    VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> forceWithLeasePush = false
-                    VpsLocalTools.RebaseResult.Kind.CLEAN -> {
-                        if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
-                            heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
-                            break@delivery
-                        }
-                        forceWithLeasePush = true
-                        if (rebase.codeFilesChanged) {
-                            ctx.emit(
-                                "verify",
-                                JSONObject()
-                                    .put("task", gradleTask)
-                                    .put("message", "Rebase sonrası doğrulama · $gradleTask"),
-                            )
-                            val gradle = tools.runGradle(gradleTask)
-                            mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
-                            if (gradle.exitCode != 0) {
-                                watchdog.recordFailure(extractGradleRootCause(gradle.output))
-                                verified = false
-                                gradleGuard.onFilesChanged()
-                                workerMessages += JSONObject()
-                                    .put("role", "user")
-                                    .put(
-                                        "content",
-                                        "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($gradleTask). Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n${gradle.output.take(4_000)}",
-                                    )
-                                allowWipCheckpointOnStop = true
-                                deliveryPass = true
-                                continue@delivery
-                            }
-                            gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
-                            val gate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
-                            if (gate.blocked) {
-                                verified = false
-                                gradleGuard.onFilesChanged()
-                                heldSecurity = gate.checklist
-                                workerMessages += JSONObject()
-                                    .put("role", "user")
-                                    .put("content", securityGateFeedback(gate.feedback))
-                                allowWipCheckpointOnStop = true
-                                deliveryPass = true
-                                continue@delivery
-                            }
-                            heldSecurity = gate.checklist
-                        }
-                    }
-                    VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
-                        if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
-                            heldStopNote = rebase.summary
-                            break@delivery
-                        }
-                        rebaseAttempts++
-                        verified = false
-                        workerMessages += JSONObject()
-                            .put("role", "user")
-                            .put(
-                                "content",
-                                VpsLocalTools.rebaseConflictFeedback(
-                                    rebase,
-                                    rebaseAttempts,
-                                    spec.clampedRebaseRetries(),
-                                ),
-                            )
-                        allowWipCheckpointOnStop = true
-                        deliveryPass = true
-                        continue@delivery
-                    }
-                }
-            }
-
-            // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
-            allowWipCheckpointOnStop = false
-            // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
-            val original = tools.stagedChanges()
-            val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
-            for ((path, _, after) in original) {
-                if (after == null) continue
-                val masked = SecretScanner.mask(after)
-                if (masked != after) tools.writeFile(path, masked)
-            }
-            if (realSecrets.isNotEmpty()) {
-                ctx.emit(
-                    "secret_scan",
-                    JSONObject().put("masked", realSecrets.size)
-                        .put("message", "Sır desenleri ***REDACTED*** ile maskelendi; anahtarları iptal edip yenileyin."),
-                )
-            }
-            val invariants = loadInvariants(File(workdir, ".coder/invariants.json"))
-            val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
-            if (proof.blocked) throw StopException(proof.blockMessage())
-
-            // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok.
-            val finalGate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
-            if (finalGate.blocked) {
-                ctx.emit(
-                    "security_gate",
-                    JSONObject()
-                        .put("blocked", true)
-                        .put("feedback", finalGate.feedback.take(1_500))
-                        .put("message", "Security & Lint Gate · push engellendi"),
-                )
-                throw StopException(securityGateFeedback(finalGate.feedback))
-            }
-            heldSecurity = finalGate.checklist
-            if (spec.enableCriticReview && !spec.readOnly) {
-                val criticBinding = resolveCriticBinding(spec, roles)
-                if (criticBinding == null) {
-                    criticReviewSummary = "BLOCKED — critic/architect için farklı ve kullanılabilir bir model binding'i yok."
-                    ctx.emit(
-                        "critic_review",
-                        JSONObject().put("status", "BLOCKED")
-                            .put("message", "Bağımsız Critic binding'i yok; inceleme ve push durduruldu."),
-                    )
-                    throw StopException(
-                        "Adversarial Critic unavailable: independent reviewer binding is required while review is enabled; push blocked.",
-                    )
-                } else {
-                    val reviewSecrets = listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
-                    ctx.emit(
-                        "critic_review",
-                        JSONObject().put("status", "RUNNING")
-                            .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
-                    )
-                    val review = try {
-                        withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
-                            runAdversarialReview(
-                                reviewer = adversarialReviewer,
-                                tools = tools,
-                                baseBranch = spec.baseBranch,
-                                binding = criticBinding,
-                                sensitiveValues = reviewSecrets,
-                                watchdog = watchdog,
-                                gearCtl = gearCtl,
-                                telemetry = telemetry,
-                                sse = { type, payload -> ctx.emit(type, payload) },
-                            )
-                        }
-                    } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
-                        criticReviewSummary = "BLOCKED — Critic bağlamı için gerekli diff toplanamadı."
-                        ctx.emit(
-                            "critic_review",
-                            JSONObject().put("status", "BLOCKED")
-                                .put("message", "Critic inceleme bağlamı eksik; diff toplanamadı ve push engellendi."),
-                        )
-                        throw StopException("Adversarial Critic diff collection failed; push blocked. ${incomplete.message}")
-                    } catch (timeout: TimeoutCancellationException) {
-                        adversarialReviewer.parseResponse("").copy(
-                            warning = "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(timeout.message.orEmpty(), reviewSecrets).take(160)}",
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        adversarialReviewer.parseResponse("").copy(
-                            warning = "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(t.message ?: t.javaClass.simpleName, reviewSecrets).take(160)}",
-                        )
-                    }
-                    if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
-                        criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                        val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
-                        ctx.emit(
-                            "critic_review",
-                            JSONObject().put("status", "BLOCKED")
-                                .put("message", "Bağımsız Critic sonucu doğrulanamadı; push engellendi. $safeWarning"),
-                        )
-                        throw StopException("Adversarial Critic review unavailable; push blocked. $safeWarning")
-                    }
-                    val blockers = review.highOrCritical
-                    if (blockers.isNotEmpty()) {
-                        if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
-                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                            val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                    heldSecurity = finalGate.checklist
+                    if (spec.enableCriticReview && !spec.readOnly) {
+                        val criticBinding = resolveCriticBinding(spec, roles)
+                        if (criticBinding == null) {
+                            criticReviewSummary = "BLOCKED — critic/architect için farklı ve kullanılabilir bir model binding'i yok."
                             ctx.emit(
                                 "critic_review",
-                                JSONObject().put("status", "BLOCKED")
-                                    .put("findings", blockers.size)
-                                    .put("message", "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu."),
+                                JSONObject()
+                                    .put("status", "BLOCKED")
+                                    .put("message", "Bağımsız Critic binding'i yok; inceleme ve push durduruldu."),
                             )
-                            throw StopException("Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary")
+                            throw StopException(
+                                "Adversarial Critic unavailable: independent reviewer binding is required while review is enabled; push blocked.",
+                            )
+                        } else {
+                            val reviewSecrets =
+                                listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", "RUNNING")
+                                    .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
+                            )
+                            val criticHandoff =
+                                handoffLedger.packet(
+                                    nextAction = "Bağımsız inceleme: diff ve bağlamı denetle; HIGH/CRITICAL bulguları JSON ile bildir.",
+                                    sensitiveValues = sensitiveValues,
+                                )
+                            emitHandoff("WORKER", "CRITIC", criticHandoff)
+                            val review =
+                                try {
+                                    withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
+                                        runAdversarialReview(
+                                            reviewer = adversarialReviewer,
+                                            tools = tools,
+                                            baseBranch = spec.baseBranch,
+                                            binding = criticBinding,
+                                            sensitiveValues = reviewSecrets,
+                                            watchdog = watchdog,
+                                            gearCtl = gearCtl,
+                                            telemetry = telemetry,
+                                            handoff = criticHandoff,
+                                            sse = { type, payload -> ctx.emit(type, payload) },
+                                        )
+                                    }
+                                } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
+                                    criticReviewSummary = "BLOCKED — Critic bağlamı için gerekli diff toplanamadı."
+                                    ctx.emit(
+                                        "critic_review",
+                                        JSONObject()
+                                            .put("status", "BLOCKED")
+                                            .put("message", "Critic inceleme bağlamı eksik; diff toplanamadı ve push engellendi."),
+                                    )
+                                    throw StopException("Adversarial Critic diff collection failed; push blocked. ${incomplete.message}")
+                                } catch (timeout: TimeoutCancellationException) {
+                                    adversarialReviewer.parseResponse("").copy(
+                                        warning = "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(
+                                            timeout.message.orEmpty(),
+                                            reviewSecrets,
+                                        ).take(160)}",
+                                    )
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    adversarialReviewer.parseResponse("").copy(
+                                        warning = "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(
+                                            t.message ?: t.javaClass.simpleName,
+                                            reviewSecrets,
+                                        ).take(160)}",
+                                    )
+                                }
+                            if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                                criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
+                                ctx.emit(
+                                    "critic_review",
+                                    JSONObject()
+                                        .put("status", "BLOCKED")
+                                        .put("message", "Bağımsız Critic sonucu doğrulanamadı; push engellendi. $safeWarning"),
+                                )
+                                throw StopException("Adversarial Critic review unavailable; push blocked. $safeWarning")
+                            }
+                            val blockers = review.highOrCritical
+                            if (blockers.isNotEmpty()) {
+                                if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
+                                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                    val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                                    ctx.emit(
+                                        "critic_review",
+                                        JSONObject()
+                                            .put("status", "BLOCKED")
+                                            .put("findings", blockers.size)
+                                            .put(
+                                                "message",
+                                                "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu.",
+                                            ),
+                                    )
+                                    throw StopException(
+                                        "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
+                                    )
+                                }
+                                fixedCriticFindings += blockers
+                                val repairCycle = criticRepairCycles + 1
+                                ctx.emit(
+                                    "critic_review",
+                                    JSONObject()
+                                        .put("status", "FIX_REQUIRED")
+                                        .put("findings", blockers.size)
+                                        .put("cycle", repairCycle)
+                                        .put(
+                                            "message",
+                                            "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
+                                        ),
+                                )
+                                blockers.forEach { handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}") }
+                                val repairHandoff =
+                                    handoffLedger.packet(
+                                        nextAction =
+                                            "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
+                                                "sonra run_gradle ile doğrula.",
+                                        sensitiveValues = sensitiveValues,
+                                    )
+                                emitHandoff("CRITIC", "WORKER", repairHandoff)
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers),
+                                        )
+                                criticRepairCycles = repairCycle
+                                verified = false
+                                allowWipCheckpointOnStop = true
+                                deliveryPass = true
+                                continue@delivery
+                            }
+                            handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
+                            handoffLedger.clearOpenFailures("critic")
+                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", review.verdict.name)
+                                    .put("findings", review.findings.size)
+                                    .put("repairCycles", criticRepairCycles)
+                                    .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
+                            )
                         }
-                        fixedCriticFindings += blockers
-                        val repairCycle = criticRepairCycles + 1
-                        ctx.emit(
-                            "critic_review",
-                            JSONObject().put("status", "FIX_REQUIRED")
-                                .put("findings", blockers.size)
-                                .put("cycle", repairCycle)
-                                .put(
-                                    "message",
-                                    "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
-                                ),
+                    } else if (spec.readOnly) {
+                        criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
+                    }
+                    val pushedUrl =
+                        tools.commitPushAndDraftPr(
+                            message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                            newBranch = spec.newBranch,
+                            baseBranch = spec.baseBranch,
+                            repo = spec.repo,
+                            githubToken = spec.githubToken,
+                            proofSummary = proof.prSummary(),
+                            gradleSummary = gradleSummary,
+                            selfReview = selfReview,
+                            adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
+                            securityChecklist = finalGate.checklist,
+                            securityGate = finalGate,
+                            forceWithLease = forceWithLeasePush,
+                            branchPrefix = spec.branchPrefix,
+                            readOnly = spec.readOnly,
                         )
-                        workerMessages += JSONObject()
-                            .put("role", "user")
-                            .put("content", adversarialReviewer.repairMessage(blockers))
-                        criticRepairCycles = repairCycle
-                        verified = false
-                        allowWipCheckpointOnStop = true
-                        deliveryPass = true
-                        continue@delivery
-                    }
-                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                    ctx.emit(
-                        "critic_review",
-                        JSONObject().put("status", review.verdict.name)
-                            .put("findings", review.findings.size)
-                            .put("repairCycles", criticRepairCycles)
-                            .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
-                    )
-                }
-            } else if (spec.readOnly) {
-                criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
-            }
-            val pushedUrl = tools.commitPushAndDraftPr(
-                message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
-                newBranch = spec.newBranch,
-                baseBranch = spec.baseBranch,
-                repo = spec.repo,
-                githubToken = spec.githubToken,
-                proofSummary = proof.prSummary(),
-                gradleSummary = gradleSummary,
-                selfReview = selfReview,
-                adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
-                securityChecklist = finalGate.checklist,
-                securityGate = finalGate,
-                forceWithLease = forceWithLeasePush,
-                branchPrefix = spec.branchPrefix,
-                readOnly = spec.readOnly,
-            )
-            if (pushedUrl != null) heldPrUrl = pushedUrl
-            if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
-            if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
-            heldProof = proof.prSummary()
+                    if (pushedUrl != null) heldPrUrl = pushedUrl
+                    if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
+                    if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
+                    heldProof = proof.prSummary()
 
-            if (spec.effectiveWaitForCi() && spec.githubToken.isNotBlank() && heldSha.isNotBlank()) {
-                val watched = ciWatch.watch(spec.repo, heldSha, spec.githubToken) { msg ->
-                    ctx.emit(
-                        "ci",
-                        JSONObject()
-                            .put("status", "PENDING")
-                            .put("message", msg),
-                    )
-                }
-                heldCiStatus = watched.status
-                heldFailingChecks = watched.failingChecks
-                when (watched.status) {
-                    VpsGitHubCiWatcher.STATUS_GREEN -> break@delivery
-                    VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
-                        heldStopNote = watched.detail
-                        break@delivery
-                    }
-                    else -> {
-                        if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
-                            heldStopNote = watched.detail
-                            break@delivery
+                    if (spec.effectiveWaitForCi() && spec.githubToken.isNotBlank() && heldSha.isNotBlank()) {
+                        val watched =
+                            ciWatch.watch(spec.repo, heldSha, spec.githubToken) { msg ->
+                                ctx.emit(
+                                    "ci",
+                                    JSONObject()
+                                        .put("status", "PENDING")
+                                        .put("message", msg),
+                                )
+                            }
+                        heldCiStatus = watched.status
+                        heldFailingChecks = watched.failingChecks
+                        when (watched.status) {
+                            VpsGitHubCiWatcher.STATUS_GREEN -> {
+                                break@delivery
+                            }
+
+                            VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
+                                heldStopNote = watched.detail
+                                break@delivery
+                            }
+
+                            else -> {
+                                if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
+                                    heldStopNote = watched.detail
+                                    break@delivery
+                                }
+                                ciRepairs++
+                                verified = false
+                                allowWipCheckpointOnStop = true
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            VpsGitHubCiWatcher.ciRepairFeedback(
+                                                watched.detail,
+                                                ciRepairs,
+                                                spec.clampedCiRepairCycles(),
+                                            ),
+                                        )
+                                deliveryPass = true
+                                continue@delivery
+                            }
                         }
-                        ciRepairs++
-                        verified = false
-                        allowWipCheckpointOnStop = true
-                        workerMessages += JSONObject()
-                            .put("role", "user")
-                            .put(
-                                "content",
-                                VpsGitHubCiWatcher.ciRepairFeedback(
-                                    watched.detail,
-                                    ciRepairs,
-                                    spec.clampedCiRepairCycles(),
-                                ),
-                            )
-                        deliveryPass = true
-                        continue@delivery
                     }
                 }
-            }
-            }
-            break@delivery
+                break@delivery
             }
             val stats = bus.stats()
             val efforts = gearCtl.effortCounts()
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
-            val completionFooter = formatTelemetryFooter(
-                elapsedMs = elapsedMs,
-                inputTokens = telemetry.inputTokens,
-                outputTokens = telemetry.outputTokens,
-                cachedTokens = telemetry.cachedTokens,
-                estimatedUsd = telemetry.estimatedUsd,
-            )
-            val telemetryLine = formatCompletionTelemetry(
-                innerModel = roles.inner.model,
-                innerTurns = telemetry.innerTurns,
-                outerModel = roles.outer.model,
-                outerTurns = telemetry.outerTurns,
-                failureChords = stats.failureChordCount,
-                elapsedMs = elapsedMs,
-                inputTokens = telemetry.inputTokens,
-                outputTokens = telemetry.outputTokens,
-                cachedTokens = telemetry.cachedTokens,
-                estimatedUsd = telemetry.estimatedUsd,
-            )
+            val completionFooter =
+                formatTelemetryFooter(
+                    elapsedMs = elapsedMs,
+                    inputTokens = telemetry.inputTokens,
+                    outputTokens = telemetry.outputTokens,
+                    cachedTokens = telemetry.cachedTokens,
+                    estimatedUsd = telemetry.estimatedUsd,
+                )
+            val telemetryLine =
+                formatCompletionTelemetry(
+                    innerModel = roles.inner.model,
+                    innerTurns = telemetry.innerTurns,
+                    outerModel = roles.outer.model,
+                    outerTurns = telemetry.outerTurns,
+                    failureChords = stats.failureChordCount,
+                    elapsedMs = elapsedMs,
+                    inputTokens = telemetry.inputTokens,
+                    outputTokens = telemetry.outputTokens,
+                    cachedTokens = telemetry.cachedTokens,
+                    estimatedUsd = telemetry.estimatedUsd,
+                )
             val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
             val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
-            val summaryText = VpsGitHubCiWatcher.renderDeliverySummary(
-                prUrl = heldPrUrl,
-                branch = spec.newBranch,
-                headSha = heldSha,
-                ciStatus = heldCiStatus,
-                localTest = gradleSummary,
-                diffStat = diffStat,
-                securityGate = heldSecurity,
-                npuSavings = npuSavings,
-                telemetry = telemetryLine,
-                failingChecks = heldFailingChecks,
-                stopNote = heldStopNote,
-            ) + "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
+            val summaryText =
+                VpsGitHubCiWatcher.renderDeliverySummary(
+                    prUrl = heldPrUrl,
+                    branch = spec.newBranch,
+                    headSha = heldSha,
+                    ciStatus = heldCiStatus,
+                    localTest = gradleSummary,
+                    diffStat = diffStat,
+                    securityGate = heldSecurity,
+                    npuSavings = npuSavings,
+                    telemetry = telemetryLine,
+                    failingChecks = heldFailingChecks,
+                    stopNote = heldStopNote,
+                ) + "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
             val failingArr = JSONArray()
             heldFailingChecks.forEach { failingArr.put(it) }
             ctx.emit(
                 "delivery",
                 JSONObject()
-                    .put("message", if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı")
-                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put(
+                        "message",
+                        if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı",
+                    ).put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("ciStatus", heldCiStatus)
                     .put("branch", spec.newBranch)
                     .put("diffStat", diffStat)
@@ -1137,12 +1395,13 @@ class VpsWheelJobRunner(
         } catch (t: Throwable) {
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
             val failureChords = runCatching { bus.stats().failureChordCount }.getOrDefault(0)
-            val telPayload = buildTelemetryPayload(
-                telemetry = telemetry,
-                roles = roles,
-                failureChords = failureChords,
-                elapsedMs = elapsedMs,
-            )
+            val telPayload =
+                buildTelemetryPayload(
+                    telemetry = telemetry,
+                    roles = roles,
+                    failureChords = failureChords,
+                    elapsedMs = elapsedMs,
+                )
             if (t is CancellationException && t !is TimeoutCancellationException) {
                 if (!telemetryFlushed) {
                     runCatching { ctx.emit("telemetry", telPayload) }
@@ -1150,26 +1409,28 @@ class VpsWheelJobRunner(
                 }
                 throw t
             }
-            val wipEligible = allowWipCheckpointOnStop && !spec.readOnly && (
-                t is WatchdogStagnationException ||
-                    t is StopException ||
-                    t is TimeoutCancellationException ||
-                    t is StreamIdleTimeoutException
+            val wipEligible =
+                allowWipCheckpointOnStop && !spec.readOnly && (
+                    t is WatchdogStagnationException ||
+                        t is StopException ||
+                        t is TimeoutCancellationException ||
+                        t is StreamIdleTimeoutException
                 )
-            val wip = if (wipEligible) {
-                runCatching {
-                    tools.commitAndPushWipCheckpoint(
-                        newBranch = spec.newBranch,
-                        baseBranch = spec.baseBranch,
-                        repo = spec.repo,
-                        githubToken = spec.githubToken,
-                        branchPrefix = spec.branchPrefix,
-                        readOnly = spec.readOnly,
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
+            val wip =
+                if (wipEligible) {
+                    runCatching {
+                        tools.commitAndPushWipCheckpoint(
+                            newBranch = spec.newBranch,
+                            baseBranch = spec.baseBranch,
+                            repo = spec.repo,
+                            githubToken = spec.githubToken,
+                            branchPrefix = spec.branchPrefix,
+                            readOnly = spec.readOnly,
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
             if (wip?.pushed == true) {
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
                 runCatching {
@@ -1191,34 +1452,39 @@ class VpsWheelJobRunner(
                 telemetryFlushed = true
             }
             val footer = telPayload.getString("footer")
-            val rawReason = tools.redactSensitiveText(
-                t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
-                sensitiveValues,
-            )
-            val stopMsg = buildString {
-                append(rawReason)
-                if (wip?.pushed == true) {
-                    val filePreview = wip.changedFiles.take(10).joinToString(", ")
-                    val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
-                    append("\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).")
+            val rawReason =
+                tools.redactSensitiveText(
+                    t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
+                    sensitiveValues,
+                )
+            val stopMsg =
+                buildString {
+                    append(rawReason)
+                    if (wip?.pushed == true) {
+                        val filePreview = wip.changedFiles.take(10).joinToString(", ")
+                        val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
+                        append(
+                            "\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).",
+                        )
+                    }
+                    append("\n").append(footer)
                 }
-                append("\n").append(footer)
-            }
             val terminalType = if (t is WatchdogStagnationException) "hard_stop" else "error"
-            val errorPayload = JSONObject()
-                .put("message", stopMsg)
-                .put("durationMs", elapsedMs)
-                .put("elapsedMs", elapsedMs)
-                .put("inputTokens", telemetry.inputTokens)
-                .put("outputTokens", telemetry.outputTokens)
-                .put("cachedTokens", telemetry.cachedTokens)
-                .put("estimatedUsd", telemetry.estimatedUsd)
-                .put("model", roles.outer.model.ifBlank { roles.inner.model })
-                .put("footer", footer)
-                .put("telemetry", telPayload.getString("telemetry"))
-                .put("branch", spec.newBranch)
-                .put("allowAutoMerge", false)
-                .put("wipCheckpointPushed", wip?.pushed == true)
+            val errorPayload =
+                JSONObject()
+                    .put("message", stopMsg)
+                    .put("durationMs", elapsedMs)
+                    .put("elapsedMs", elapsedMs)
+                    .put("inputTokens", telemetry.inputTokens)
+                    .put("outputTokens", telemetry.outputTokens)
+                    .put("cachedTokens", telemetry.cachedTokens)
+                    .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("model", roles.outer.model.ifBlank { roles.inner.model })
+                    .put("footer", footer)
+                    .put("telemetry", telPayload.getString("telemetry"))
+                    .put("branch", spec.newBranch)
+                    .put("allowAutoMerge", false)
+                    .put("wipCheckpointPushed", wip?.pushed == true)
             if (wip?.pushed == true) {
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
                 errorPayload.put("wipBranch", wip.branch)
@@ -1239,31 +1505,38 @@ class VpsWheelJobRunner(
     fun resolveRoles(spec: VpsJobSpec): ResolvedRoles {
         val byRole = LinkedHashMap<String, VpsModelBinding>()
         for (b in spec.bindings) if (b.model.isNotBlank()) byRole.putIfAbsent(b.role.trim().lowercase(), b)
+
         fun pick(vararg names: String): VpsModelBinding? = names.firstNotNullOfOrNull { byRole[it] }
         val fallback = VpsModelBinding("default", model = spec.model, baseUrl = spec.baseUrl, apiKey = spec.apiKey)
         val inner = pick("planner", "architect", "verifier") ?: fallback
         // Dış Halka hata verirse turlar İç Halkaya düşer; kilitli (locked=true) bağlamalar asla ezilmez.
         val outer = pick("implementer", "worker", "agent") ?: inner
         val architectRaw = pick("architect") ?: inner
-        val architect = if (!architectRaw.locked && spec.lockedArchitectModel.isNotBlank()) {
-            architectRaw.copy(model = spec.lockedArchitectModel)
-        } else {
-            architectRaw
-        }
+        val architect =
+            if (!architectRaw.locked && spec.lockedArchitectModel.isNotBlank()) {
+                architectRaw.copy(model = spec.lockedArchitectModel)
+            } else {
+                architectRaw
+            }
         return ResolvedRoles(inner = inner, outer = outer, architect = architect)
     }
 
-    private fun resolveCriticBinding(spec: VpsJobSpec, roles: ResolvedRoles): VpsModelBinding? {
-        val critic = spec.bindings.firstOrNull { binding ->
-            binding.role.trim().equals("critic", ignoreCase = true) &&
-                reviewerBindingAvailable(binding) && !sameModelBinding(binding, roles.outer)
-        }
+    private fun resolveCriticBinding(
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+    ): VpsModelBinding? {
+        val critic =
+            spec.bindings.firstOrNull { binding ->
+                binding.role.trim().equals("critic", ignoreCase = true) &&
+                    reviewerBindingAvailable(binding) && !sameModelBinding(binding, roles.outer)
+            }
         if (critic != null) return critic
 
         // Only an explicit architect binding is an allowed fallback; never repurpose planner/worker.
-        val explicitArchitect = spec.bindings.any {
-            it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank()
-        }
+        val explicitArchitect =
+            spec.bindings.any {
+                it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank()
+            }
         return roles.architect.takeIf {
             explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer)
         }
@@ -1272,9 +1545,15 @@ class VpsWheelJobRunner(
     private fun reviewerBindingAvailable(binding: VpsModelBinding): Boolean =
         binding.model.isNotBlank() && binding.baseUrl.isNotBlank() && binding.apiKey.isNotBlank()
 
-    private fun sameModelBinding(left: VpsModelBinding, right: VpsModelBinding): Boolean =
+    private fun sameModelBinding(
+        left: VpsModelBinding,
+        right: VpsModelBinding,
+    ): Boolean =
         left.model.trim().equals(right.model.trim(), ignoreCase = true) &&
-            left.baseUrl.trim().trimEnd('/').equals(right.baseUrl.trim().trimEnd('/'), ignoreCase = true)
+            left.baseUrl
+                .trim()
+                .trimEnd('/')
+                .equals(right.baseUrl.trim().trimEnd('/'), ignoreCase = true)
 
     private suspend fun runAdversarialReview(
         reviewer: VpsAdversarialReviewer,
@@ -1285,27 +1564,37 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog,
         gearCtl: WheelGearAndThinkingController,
         telemetry: JobTelemetry,
+        handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): VpsAdversarialReviewer.Result {
-        val context = reviewer.assembleContext(tools, baseBranch, sensitiveValues)
-        val decision = gearCtl.resolveTurnEffort(
-            WheelGearAndThinkingController.TurnEffortContext(
-                modelId = binding.model,
-                activeRing = WheelRing.INNER_STRATEGY,
-                wheelNode = WheelNode.VERIFIER,
-                isPlanOrAuditTurn = true,
-            ),
-            recordTelemetry = true,
-        )
+        val context =
+            buildString {
+                handoff?.renderSummary()?.takeIf { it.isNotBlank() }?.let {
+                    appendLine(it)
+                    appendLine()
+                }
+                append(reviewer.assembleContext(tools, baseBranch, sensitiveValues))
+            }
+        val decision =
+            gearCtl.resolveTurnEffort(
+                WheelGearAndThinkingController.TurnEffortContext(
+                    modelId = binding.model,
+                    activeRing = WheelRing.INNER_STRATEGY,
+                    wheelNode = WheelNode.VERIFIER,
+                    isPlanOrAuditTurn = true,
+                ),
+                recordTelemetry = true,
+            )
         // Critic is an independent, read-only one-shot call: no worker transcript or tools are sent.
-        val response = callLlm(
-            watchdog = watchdog,
-            binding = binding,
-            system = effectiveStaticPrefix() + VpsAdversarialReviewer.SYSTEM_PROMPT,
-            user = context,
-            decision = decision,
-            sse = sse,
-        )
+        val response =
+            callLlm(
+                watchdog = watchdog,
+                binding = binding,
+                system = effectiveStaticPrefix() + VpsAdversarialReviewer.SYSTEM_PROMPT,
+                user = context,
+                decision = decision,
+                sse = sse,
+            )
         telemetry.record(WheelRing.INNER_STRATEGY, binding, response.usage)
         return reviewer.parseResponse(tools.redactSensitiveText(response.text, sensitiveValues))
     }
@@ -1322,26 +1611,28 @@ class VpsWheelJobRunner(
         includeTools: Boolean = false,
         readOnly: Boolean = false,
         sse: ((String, JSONObject) -> Unit)? = null,
-    ): LlmResponse = try {
-        callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, sse).also {
-            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
+    ): LlmResponse =
+        try {
+            callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, sse).also {
+                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
+            val innerEffort =
+                gearCtl.resolveTurnEffort(
+                    WheelGearAndThinkingController.TurnEffortContext(
+                        modelId = roles.inner.model,
+                        isArchitectRecovery = true,
+                        wheelNode = WheelNode.PLANNER,
+                    ),
+                    recordTelemetry = true,
+                )
+            callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, sse).also {
+                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
+            }
         }
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (t: Throwable) {
-        gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-        val innerEffort = gearCtl.resolveTurnEffort(
-            WheelGearAndThinkingController.TurnEffortContext(
-                modelId = roles.inner.model,
-                isArchitectRecovery = true,
-                wheelNode = WheelNode.PLANNER,
-            ),
-            recordTelemetry = true,
-        )
-        callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, sse).also {
-            telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
-        }
-    }
 
     private suspend fun consultArchitect(
         watchdog: ExecutionWatchdog,
@@ -1350,26 +1641,40 @@ class VpsWheelJobRunner(
         errorContext: String,
         spec: VpsJobSpec,
         telemetry: JobTelemetry,
+        handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
-        val decision = gearCtl.resolveTurnEffort(
-            WheelGearAndThinkingController.TurnEffortContext(
-                modelId = roles.architect.model,
-                isArchitectRecovery = true,
-                wheelNode = WheelNode.PLANNER,
-                isPlanOrAuditTurn = true,
-            ),
-            recordTelemetry = true,
-        )
-        return try {
-            val resp = callLlm(
-                watchdog, roles.architect,
-                effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
-                "Görev: ${spec.prompt.take(1_200)}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
-                decision,
-                sse,
+        val decision =
+            gearCtl.resolveTurnEffort(
+                WheelGearAndThinkingController.TurnEffortContext(
+                    modelId = roles.architect.model,
+                    isArchitectRecovery = true,
+                    wheelNode = WheelNode.PLANNER,
+                    isPlanOrAuditTurn = true,
+                ),
+                recordTelemetry = true,
             )
+        return try {
+            val resp =
+                callLlm(
+                    watchdog,
+                    roles.architect,
+                    effectiveStaticPrefix() + ARCHITECT_PROTOCOL,
+                    buildString {
+                        handoff?.renderSummary()?.takeIf { it.isNotBlank() }?.let {
+                            appendLine(it)
+                            appendLine()
+                        }
+                        append(
+                            "Görev: ${spec.prompt.take(
+                                1_200,
+                            )}\n\nKök neden / hata kirişi:\n${errorContext.take(4_000)}\n\nCerrahi düzeltme planı ver.",
+                        )
+                    },
+                    decision,
+                    sse,
+                )
             telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage)
             resp.text.take(4_000)
         } catch (ce: CancellationException) {
@@ -1386,17 +1691,19 @@ class VpsWheelJobRunner(
         user: String,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         sse: ((String, JSONObject) -> Unit)? = null,
-    ): LlmResponse = callLlmMessages(
-        watchdog = watchdog,
-        binding = binding,
-        messages = listOf(
-            JSONObject().put("role", "system").put("content", system),
-            JSONObject().put("role", "user").put("content", user),
-        ),
-        decision = decision,
-        includeTools = false,
-        sse = sse,
-    )
+    ): LlmResponse =
+        callLlmMessages(
+            watchdog = watchdog,
+            binding = binding,
+            messages =
+                listOf(
+                    JSONObject().put("role", "system").put("content", system),
+                    JSONObject().put("role", "user").put("content", user),
+                ),
+            decision = decision,
+            includeTools = false,
+            sse = sse,
+        )
 
     private suspend fun callLlmMessages(
         watchdog: ExecutionWatchdog,
@@ -1413,9 +1720,10 @@ class VpsWheelJobRunner(
         val url = resolveChatCompletionsUrl(binding.baseUrl)
         val msgArray = JSONArray()
         for (m in messages) msgArray.put(JSONObject(m.toString()))
-        val body = JSONObject()
-            .put("model", binding.model)
-            .put("messages", msgArray)
+        val body =
+            JSONObject()
+                .put("model", binding.model)
+                .put("messages", msgArray)
         if (includeTools) {
             body.put("tools", workerToolDefinitions(readOnly))
         }
@@ -1423,15 +1731,28 @@ class VpsWheelJobRunner(
         // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
         if (decision.allowTemperature) body.put("temperature", 0.2)
         if (GeminiClient.isGemini4(binding.model)) {
-            body.put("reasoning_effort", GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let { if (it == "minimal") "low" else it })
+            body.put(
+                "reasoning_effort",
+                GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
+                    if (it ==
+                        "minimal"
+                    ) {
+                        "low"
+                    } else {
+                        it
+                    }
+                },
+            )
         } else {
             body.put("reasoning_effort", decision.wireValue)
         }
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer ${binding.apiKey}")
-            .header("Accept", "application/json")
-            .post(body.toString().toRequestBody(Http.JSON))
+        val reqBuilder =
+            Request
+                .Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${binding.apiKey}")
+                .header("Accept", "application/json")
+                .post(body.toString().toRequestBody(Http.JSON))
         if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
             reqBuilder.header("api-key", binding.apiKey)
         }
@@ -1439,19 +1760,36 @@ class VpsWheelJobRunner(
         // Akışsız derin çıkarım bayt üretmez. 60 sn stream idle bu çağrıları keser.
         val idleMs = if (binding.role == "architect") 300_000L else 180_000L
         return awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
-            val res = watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
-                Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
-            }
+            val res =
+                watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
+                    Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
+                }
             if (res.code !in 200..299) throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
             val json = JSONObject(res.body)
-            val rawMsg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: throw IOException("LLM message eksik (${binding.role})")
+            val rawMsg =
+                json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    ?: throw IOException("LLM message eksik (${binding.role})")
             val content = rawMsg.opt("content")
-            val text = when (content) {
-                is String -> content
-                is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it)?.optString("text") }.joinToString("\n")
-                else -> ""
-            }
+            val text =
+                when (content) {
+                    is String -> {
+                        content
+                    }
+
+                    is JSONArray -> {
+                        (0 until content.length())
+                            .mapNotNull {
+                                content
+                                    .optJSONObject(
+                                        it,
+                                    )?.optString("text")
+                            }.joinToString("\n")
+                    }
+
+                    else -> {
+                        ""
+                    }
+                }
             val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
             if (text.isBlank() && toolCalls.isEmpty()) throw IOException("LLM boş yanıt (${binding.role})")
             val usage = parseUsage(json.optJSONObject("usage"))
@@ -1470,14 +1808,23 @@ class VpsWheelJobRunner(
             val name = fn.optString("name").trim()
             if (name.isBlank()) continue
             val id = item.optString("id").ifBlank { "call_${i + 1}" }
-            val argsObj = when (val rawArgs = fn.opt("arguments")) {
-                is JSONObject -> rawArgs
-                is String -> runCatching {
-                    val t = rawArgs.trim()
-                    if (t.isBlank()) JSONObject() else JSONObject(t)
-                }.getOrDefault(JSONObject())
-                else -> JSONObject()
-            }
+            val argsObj =
+                when (val rawArgs = fn.opt("arguments")) {
+                    is JSONObject -> {
+                        rawArgs
+                    }
+
+                    is String -> {
+                        runCatching {
+                            val t = rawArgs.trim()
+                            if (t.isBlank()) JSONObject() else JSONObject(t)
+                        }.getOrDefault(JSONObject())
+                    }
+
+                    else -> {
+                        JSONObject()
+                    }
+                }
             out += ToolCallSpec(id = id, name = name, args = argsObj)
         }
         return out
@@ -1488,15 +1835,17 @@ class VpsWheelJobRunner(
         val input = u.optLong("prompt_tokens", u.optLong("input_tokens", 0L)).coerceAtLeast(0L)
         val output = u.optLong("completion_tokens", u.optLong("output_tokens", 0L)).coerceAtLeast(0L)
         val promptDetails = u.optJSONObject("prompt_tokens_details")
-        val cached = (
-            promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
-                ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
-                ?: u.optLong("cached_tokens", 0L)
+        val cached =
+            (
+                promptDetails?.optLong("cached_tokens", -1L)?.takeIf { it >= 0L }
+                    ?: u.optLong("prompt_cache_hit_tokens", -1L).takeIf { it >= 0L }
+                    ?: u.optLong("cached_tokens", 0L)
             ).coerceAtLeast(0L)
         val compDetails = u.optJSONObject("completion_tokens_details")
-        val thoughts = (
-            compDetails?.optLong("reasoning_tokens", -1L)?.takeIf { it >= 0L }
-                ?: u.optLong("reasoning_tokens", 0L)
+        val thoughts =
+            (
+                compDetails?.optLong("reasoning_tokens", -1L)?.takeIf { it >= 0L }
+                    ?: u.optLong("reasoning_tokens", 0L)
             ).coerceAtLeast(0L)
         return Usage(input = input, output = output, cached = cached, thoughts = thoughts)
     }
@@ -1532,11 +1881,12 @@ class VpsWheelJobRunner(
         if (normTool == "run_shell" || normTool == "apply_patch") {
             val path = args.optString("path")
             return try {
-                val out = if (normTool == "apply_patch" && path.isNotBlank()) {
-                    mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
-                } else {
-                    executeTool(tools, normTool, args)
-                }
+                val out =
+                    if (normTool == "apply_patch" && path.isNotBlank()) {
+                        mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
+                    } else {
+                        executeTool(tools, normTool, args)
+                    }
                 val mutated = toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {
                     notePotentialFileMutation(
@@ -1562,13 +1912,14 @@ class VpsWheelJobRunner(
             if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
                 return LOOP_BREAKER_WARNING to false
             }
-            val result = try {
-                executeTool(tools, normTool, args)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
-            }
+            val result =
+                try {
+                    executeTool(tools, normTool, args)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
+                }
             val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
             if (existing == null) {
                 readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1)
@@ -1580,11 +1931,12 @@ class VpsWheelJobRunner(
 
         val path = args.optString("path")
         return try {
-            val out = if (normTool in WRITE_TOOLS && path.isNotBlank()) {
-                mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
-            } else {
-                executeTool(tools, normTool, args)
-            }
+            val out =
+                if (normTool in WRITE_TOOLS && path.isNotBlank()) {
+                    mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
+                } else {
+                    executeTool(tools, normTool, args)
+                }
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
                 invalidateReadSearchCache(readSearchCounts, path)
@@ -1607,63 +1959,110 @@ class VpsWheelJobRunner(
         val iter = readSearchCounts.entries.iterator()
         while (iter.hasNext()) {
             val e = iter.next().value
-            val matches = when (e.tool) {
-                "read_file" -> e.targetPath == normMod
-                "rg_search" -> e.targetPath == "." || e.targetPath.isBlank() ||
-                    normMod == e.targetPath || normMod.startsWith("${e.targetPath}/")
-                else -> false
-            }
+            val matches =
+                when (e.tool) {
+                    "read_file" -> {
+                        e.targetPath == normMod
+                    }
+
+                    "rg_search" -> {
+                        e.targetPath == "." || e.targetPath.isBlank() ||
+                            normMod == e.targetPath || normMod.startsWith("${e.targetPath}/")
+                    }
+
+                    else -> {
+                        false
+                    }
+                }
             if (matches) iter.remove()
         }
     }
 
-    private fun executeTool(tools: VpsLocalTools, toolName: String, a: JSONObject): String = when (toolName) {
-        "rg_search" -> tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
-        "read_file" -> tools.readFile(
-            a.optString("path"),
-            a.optInt("start_line", -1).takeIf { it > 0 },
-            a.optInt("end_line", -1).takeIf { it > 0 },
-        )
-        "patch_file" -> tools.patchFile(
-            a.optString("path"),
-            a.optString("old_block").ifBlank { a.optString("oldBlock") },
-            a.optString("new_block").ifBlank { a.optString("newBlock") },
-        )
-        "write_file" -> tools.writeFile(a.optString("path"), a.optString("content"))
-        "delete_file" -> tools.deleteFile(a.optString("path"))
-        "run_shell" -> tools.runShell(
-            a.optString("command").ifBlank { a.optString("cmd") },
-            a.optInt("timeout_sec", a.optInt("timeoutSec", VpsLocalTools.DEFAULT_SHELL_TIMEOUT_SEC)),
-        ).output
-        "list_files" -> tools.listFiles(
-            a.optString("path").ifBlank { "." },
-            a.optString("glob"),
-            a.optInt("max_results", a.optInt("maxResults", VpsLocalTools.DEFAULT_LIST_MAX)),
-        )
-        "apply_patch" -> tools.applyPatch(a.optString("path"), parsePatchHunks(a))
-        "git_inspect" -> tools.gitInspect(
-            a.optString("action").ifBlank { "status" },
-            a.optString("target").ifBlank { a.optString("path") },
-        )
-        "verify_web_ui" -> {
-            val wait = when {
-                a.has("wait_ms") -> a.optInt("wait_ms")
-                a.has("waitMs") -> a.optInt("waitMs")
-                else -> 1_500
+    private fun executeTool(
+        tools: VpsLocalTools,
+        toolName: String,
+        a: JSONObject,
+    ): String =
+        when (toolName) {
+            "rg_search" -> {
+                tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
             }
-            val ocr = when {
-                a.has("capture_ocr") -> a.optBoolean("capture_ocr")
-                a.has("captureOcr") -> a.optBoolean("captureOcr")
-                else -> false
+
+            "read_file" -> {
+                tools.readFile(
+                    a.optString("path"),
+                    a.optInt("start_line", -1).takeIf { it > 0 },
+                    a.optInt("end_line", -1).takeIf { it > 0 },
+                )
             }
-            tools.verifyWebUi(
-                target = a.optString("target").ifBlank { a.optString("path") },
-                waitMs = wait,
-                captureOcr = ocr,
-            )
+
+            "patch_file" -> {
+                tools.patchFile(
+                    a.optString("path"),
+                    a.optString("old_block").ifBlank { a.optString("oldBlock") },
+                    a.optString("new_block").ifBlank { a.optString("newBlock") },
+                )
+            }
+
+            "write_file" -> {
+                tools.writeFile(a.optString("path"), a.optString("content"))
+            }
+
+            "delete_file" -> {
+                tools.deleteFile(a.optString("path"))
+            }
+
+            "run_shell" -> {
+                tools
+                    .runShell(
+                        a.optString("command").ifBlank { a.optString("cmd") },
+                        a.optInt("timeout_sec", a.optInt("timeoutSec", VpsLocalTools.DEFAULT_SHELL_TIMEOUT_SEC)),
+                    ).output
+            }
+
+            "list_files" -> {
+                tools.listFiles(
+                    a.optString("path").ifBlank { "." },
+                    a.optString("glob"),
+                    a.optInt("max_results", a.optInt("maxResults", VpsLocalTools.DEFAULT_LIST_MAX)),
+                )
+            }
+
+            "apply_patch" -> {
+                tools.applyPatch(a.optString("path"), parsePatchHunks(a))
+            }
+
+            "git_inspect" -> {
+                tools.gitInspect(
+                    a.optString("action").ifBlank { "status" },
+                    a.optString("target").ifBlank { a.optString("path") },
+                )
+            }
+
+            "verify_web_ui" -> {
+                val wait =
+                    when {
+                        a.has("wait_ms") -> a.optInt("wait_ms")
+                        a.has("waitMs") -> a.optInt("waitMs")
+                        else -> 1_500
+                    }
+                val ocr =
+                    when {
+                        a.has("capture_ocr") -> a.optBoolean("capture_ocr")
+                        a.has("captureOcr") -> a.optBoolean("captureOcr")
+                        else -> false
+                    }
+                tools.verifyWebUi(
+                    target = a.optString("target").ifBlank { a.optString("path") },
+                    waitMs = wait,
+                    captureOcr = ocr,
+                )
+            }
+
+            else -> {
+                "Bilinmeyen araç: $toolName"
+            }
         }
-        else -> "Bilinmeyen araç: $toolName"
-    }
 
     private fun toolDisplayArg(
         toolName: String,
@@ -1685,25 +2084,27 @@ class VpsWheelJobRunner(
         elapsedMs: Long,
     ): JSONObject {
         val safeElapsed = elapsedMs.coerceAtLeast(0L)
-        val footer = formatTelemetryFooter(
-            elapsedMs = safeElapsed,
-            inputTokens = telemetry.inputTokens,
-            outputTokens = telemetry.outputTokens,
-            cachedTokens = telemetry.cachedTokens,
-            estimatedUsd = telemetry.estimatedUsd,
-        )
-        val telemetryLine = formatCompletionTelemetry(
-            innerModel = roles.inner.model,
-            innerTurns = telemetry.innerTurns,
-            outerModel = roles.outer.model,
-            outerTurns = telemetry.outerTurns,
-            failureChords = failureChords,
-            elapsedMs = safeElapsed,
-            inputTokens = telemetry.inputTokens,
-            outputTokens = telemetry.outputTokens,
-            cachedTokens = telemetry.cachedTokens,
-            estimatedUsd = telemetry.estimatedUsd,
-        )
+        val footer =
+            formatTelemetryFooter(
+                elapsedMs = safeElapsed,
+                inputTokens = telemetry.inputTokens,
+                outputTokens = telemetry.outputTokens,
+                cachedTokens = telemetry.cachedTokens,
+                estimatedUsd = telemetry.estimatedUsd,
+            )
+        val telemetryLine =
+            formatCompletionTelemetry(
+                innerModel = roles.inner.model,
+                innerTurns = telemetry.innerTurns,
+                outerModel = roles.outer.model,
+                outerTurns = telemetry.outerTurns,
+                failureChords = failureChords,
+                elapsedMs = safeElapsed,
+                inputTokens = telemetry.inputTokens,
+                outputTokens = telemetry.outputTokens,
+                cachedTokens = telemetry.cachedTokens,
+                estimatedUsd = telemetry.estimatedUsd,
+            )
         return JSONObject()
             .put("durationMs", safeElapsed)
             .put("elapsedMs", safeElapsed)
@@ -1727,7 +2128,13 @@ class VpsWheelJobRunner(
         }
 
     private fun looksLikeJsonObject(raw: String): Boolean {
-        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val cleaned =
+            raw
+                .trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
         val start = cleaned.indexOf('{')
         val end = cleaned.lastIndexOf('}')
         if (start < 0 || end <= start) return false
@@ -1735,15 +2142,23 @@ class VpsWheelJobRunner(
     }
 
     private fun parseWorkerReply(raw: String): WorkerReply {
-        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val cleaned =
+            raw
+                .trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
         val start = cleaned.indexOf('{')
         val end = cleaned.lastIndexOf('}')
         if (start < 0 || end <= start) return WorkerReply(emptyList(), done = false, summary = raw.take(1_200))
-        val obj = runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull()
-            ?: return WorkerReply(emptyList(), done = false, summary = raw.take(1_200))
-        val actions = obj.optJSONArray("actions")?.let { arr ->
-            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-        } ?: emptyList()
+        val obj =
+            runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull()
+                ?: return WorkerReply(emptyList(), done = false, summary = raw.take(1_200))
+        val actions =
+            obj.optJSONArray("actions")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            } ?: emptyList()
         return WorkerReply(actions, obj.optBoolean("done", false), obj.optString("summary"))
     }
 
@@ -1774,23 +2189,35 @@ class VpsWheelJobRunner(
         }.getOrDefault(emptyList())
     }
 
-    private fun planUser(spec: VpsJobSpec, snapshot: SemanticWheelBus.WheelContextSnapshot): String = buildString {
-        appendLine(snapshot.renderedSharedPrefix.take(6_000))
-        appendLine("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}")
-        val npuBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
-        if (npuBlock.isNotBlank()) {
-            appendLine(npuBlock.take(3_000))
+    private fun planUser(
+        spec: VpsJobSpec,
+        snapshot: SemanticWheelBus.WheelContextSnapshot,
+    ): String =
+        buildString {
+            appendLine(snapshot.renderedSharedPrefix.take(6_000))
+            appendLine("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}")
+            val npuBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
+            if (npuBlock.isNotBlank()) {
+                appendLine(npuBlock.take(3_000))
+            }
+            appendLine("Görev:")
+            append(spec.prompt.take(6_000))
         }
-        appendLine("Görev:")
-        append(spec.prompt.take(6_000))
-    }
 
-    private fun workerUser(spec: VpsJobSpec, plan: String, feedback: String, mmu: NpuVirtualMemoryMmu): String = buildString {
-        appendLine("Görev: ${spec.prompt.take(3_000)}")
-        appendLine("Plan:\n${plan.take(2_500)}")
-        appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
-        if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
-    }
+    private fun workerUser(
+        spec: VpsJobSpec,
+        plan: String,
+        feedback: String,
+        mmu: NpuVirtualMemoryMmu,
+        handoffBlock: String = "",
+    ): String =
+        buildString {
+            appendLine("Görev: ${spec.prompt.take(3_000)}")
+            appendLine("Plan:\n${plan.take(2_500)}")
+            appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
+            if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
+            if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
+        }
 
     companion object {
         const val MAX_WORKER_TURNS = 140
@@ -1815,12 +2242,13 @@ class VpsWheelJobRunner(
          * Google's OpenAI-compatible chat endpoint rejects `thinking_level` (HTTP 400) and
          * rejects `reasoning_effort=minimal`. `minimal` / `none` / `off` become `low`.
          */
-        fun gemini4OpenAiReasoningEffort(model: String, wireValue: String): String =
-            GeminiClient.normalizeGemini4ThinkingLevel(model, wireValue).let { if (it == "minimal") "low" else it }
+        fun gemini4OpenAiReasoningEffort(
+            model: String,
+            wireValue: String,
+        ): String = GeminiClient.normalizeGemini4ThinkingLevel(model, wireValue).let { if (it == "minimal") "low" else it }
 
         /** Architect deep-reasoning waits 300s; every other role waits 180s. The 60s stream idle is too short. */
-        fun nonStreamingLlmIdleMs(role: String): Long =
-            if (role == "architect") 300_000L else 180_000L
+        fun nonStreamingLlmIdleMs(role: String): Long = if (role == "architect") 300_000L else 180_000L
 
         /**
          * Emits a lightweight `progress` keepalive on [intervalMs] while [block] runs.
@@ -1835,22 +2263,24 @@ class VpsWheelJobRunner(
         ): T {
             if (emit == null || intervalMs <= 0L) return block()
             return coroutineScope {
-                val beat = launch {
-                    val payload = JSONObject()
-                        .put("keepalive", true)
-                        .put("role", role)
-                        .put("message", LLM_HEARTBEAT_MESSAGE)
-                    while (isActive) {
-                        delay(intervalMs)
-                        if (!isActive) break
-                        try {
-                            emit(LLM_HEARTBEAT_EVENT, payload)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
+                val beat =
+                    launch {
+                        val payload =
+                            JSONObject()
+                                .put("keepalive", true)
+                                .put("role", role)
+                                .put("message", LLM_HEARTBEAT_MESSAGE)
+                        while (isActive) {
+                            delay(intervalMs)
+                            if (!isActive) break
+                            try {
+                                emit(LLM_HEARTBEAT_EVENT, payload)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
-                }
                 try {
                     block()
                 } finally {
@@ -1858,30 +2288,44 @@ class VpsWheelJobRunner(
                 }
             }
         }
+
         private const val WORKER_ID = "vps-worker-1"
         private val FILE_EDIT_TOOLS = setOf("patch_file", "write_file", "apply_patch", "delete_file")
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
         private val READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")
 
-        private val GRADLE_TASK_NOISE_REGEX = Regex(
-            """^>?\s*Task\s+:?\S*\s+(?:UP-TO-DATE|SKIPPED|NO-SOURCE|FROM-CACHE)\b""",
-            RegexOption.IGNORE_CASE,
-        )
+        private val GRADLE_TASK_NOISE_REGEX =
+            Regex(
+                """^>?\s*Task\s+:?\S*\s+(?:UP-TO-DATE|SKIPPED|NO-SOURCE|FROM-CACHE)\b""",
+                RegexOption.IGNORE_CASE,
+            )
 
         /** Watchdog / Gradle hata özetinden `UP-TO-DATE` / `SKIPPED` gürültüsünü ayıklayıp kök nedeni çıkarır. */
-        fun extractGradleRootCause(output: String, maxChars: Int = 200): String =
-            ExecutionWatchdog.extractRootCauseLine(output, maxChars)
+        fun extractGradleRootCause(
+            output: String,
+            maxChars: Int = 200,
+        ): String = ExecutionWatchdog.extractRootCauseLine(output, maxChars)
 
         /**
          * Gradle failure fallback: up to 35 meaningful lines and 6,000 characters, preferring
          * AssertionError, FAILED, `e: ` and Exception while filtering out `UP-TO-DATE`/`SKIPPED` noise.
          */
-        fun actionableGradleLines(output: String, limit: Int = 35, maxChars: Int = 6_000): List<String> {
+        fun actionableGradleLines(
+            output: String,
+            limit: Int = 35,
+            maxChars: Int = 6_000,
+        ): List<String> {
             val cap = limit.coerceIn(1, 35)
-            val allLines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            val allLines =
+                output
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .toList()
             if (allLines.isEmpty()) return emptyList()
             val lines = allLines.filterNot { GRADLE_TASK_NOISE_REGEX.containsMatchIn(it) }.ifEmpty { allLines }
+
             fun priority(line: String): Boolean =
                 line.contains("AssertionError") ||
                     line.contains("FAILED") ||
@@ -1889,9 +2333,10 @@ class VpsWheelJobRunner(
                     line.contains("e: ") ||
                     line.trimStart().startsWith("e:")
             val ranked = lines.filter { priority(it) }
-            val secondary = lines.filter { line ->
-                line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
-            }
+            val secondary =
+                lines.filter { line ->
+                    line !in ranked && (line.contains("error:", ignoreCase = true) || line.contains("FAILURE"))
+                }
             val picked = (ranked + secondary).distinct()
             val chosen = (if (picked.isNotEmpty()) picked else lines).take(cap)
             val bounded = ArrayList<String>(chosen.size)
@@ -1910,7 +2355,10 @@ class VpsWheelJobRunner(
         }
 
         /** True when a tool call may have changed files in the worktree. */
-        fun toolMayHaveModifiedFiles(tool: String, output: String): Boolean {
+        fun toolMayHaveModifiedFiles(
+            tool: String,
+            output: String,
+        ): Boolean {
             if (output.startsWith("ARAÇ HATASI") || output.contains("\nENGELLENDİ") || output.startsWith("ENGELLENDİ")) {
                 return false
             }
@@ -1948,42 +2396,60 @@ class VpsWheelJobRunner(
             }
         }
 
-        private fun normalizePath(path: String): String =
-            path.trim().replace('\\', '/').removePrefix("./")
+        private fun normalizePath(path: String): String = path.trim().replace('\\', '/').removePrefix("./")
 
-        fun normalizeToolArgs(tool: String, args: JSONObject): String = when (tool.trim()) {
-            "read_file" -> {
-                val p = normalizePath(args.optString("path"))
-                val s = args.optInt("start_line", -1).takeIf { it > 0 }?.toString() ?: ""
-                val e = args.optInt("end_line", -1).takeIf { it > 0 }?.toString() ?: ""
-                "path=$p|start=$s|end=$e"
+        fun normalizeToolArgs(
+            tool: String,
+            args: JSONObject,
+        ): String =
+            when (tool.trim()) {
+                "read_file" -> {
+                    val p = normalizePath(args.optString("path"))
+                    val s = args.optInt("start_line", -1).takeIf { it > 0 }?.toString() ?: ""
+                    val e = args.optInt("end_line", -1).takeIf { it > 0 }?.toString() ?: ""
+                    "path=$p|start=$s|end=$e"
+                }
+
+                "rg_search" -> {
+                    val q = args.optString("query").trim()
+                    val p = normalizePath(args.optString("path")).ifBlank { "." }
+                    "query=$q|path=$p"
+                }
+
+                else -> {
+                    args
+                        .keys()
+                        .asSequence()
+                        .sorted()
+                        .joinToString("|") { k -> "$k=${args.opt(k)}" }
+                }
             }
-            "rg_search" -> {
-                val q = args.optString("query").trim()
-                val p = normalizePath(args.optString("path")).ifBlank { "." }
-                "query=$q|path=$p"
-            }
-            else -> args.keys().asSequence().sorted().joinToString("|") { k -> "$k=${args.opt(k)}" }
-        }
 
         /** `aliyuncs.com` (Alibaba DashScope) istekleri marjinal USD maliyetinde 0 sayılır. */
-        fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean =
-            baseUrl.lowercase().contains("aliyuncs.com")
+        fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean = baseUrl.lowercase().contains("aliyuncs.com")
 
         /** Paid endpoints stop at [maxBudgetUsd]. FREE_ONLY (`0`) and zero-marginal hosts never do. */
-        fun shouldStopForBudget(baseUrl: String, spentUsd: Double, maxBudgetUsd: Double): Boolean {
+        fun shouldStopForBudget(
+            baseUrl: String,
+            spentUsd: Double,
+            maxBudgetUsd: Double,
+        ): Boolean {
             if (maxBudgetUsd <= 0.0) return false
             if (isZeroMarginalCostEndpoint(baseUrl)) return false
             return spentUsd >= maxBudgetUsd
         }
 
         /** True while another red-CI repair push is still inside the cap (default 3, max 5). */
-        fun shouldStartCiRepair(repairsAlreadyStarted: Int, maxCycles: Int): Boolean =
-            repairsAlreadyStarted < maxCycles.coerceIn(0, VpsJobSpec.MAX_CI_REPAIR_CYCLES)
+        fun shouldStartCiRepair(
+            repairsAlreadyStarted: Int,
+            maxCycles: Int,
+        ): Boolean = repairsAlreadyStarted < maxCycles.coerceIn(0, VpsJobSpec.MAX_CI_REPAIR_CYCLES)
 
         /** True while another rebase conflict can be handed back to the worker (default 2). */
-        fun shouldRetryRebase(attemptsUsed: Int, maxRetries: Int): Boolean =
-            attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
+        fun shouldRetryRebase(
+            attemptsUsed: Int,
+            maxRetries: Int,
+        ): Boolean = attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
 
         /** Kısa `(süre · token · $maliyet)` altbilgisi: HARD_STOP/hata ve telemetri olaylarında gösterilir. */
         fun formatTelemetryFooter(
@@ -1997,17 +2463,19 @@ class VpsWheelJobRunner(
             val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
             val tokIn = Pricing.formatTokens(inputTokens.coerceAtLeast(0L))
             val tokOut = Pricing.formatTokens(outputTokens.coerceAtLeast(0L))
-            val tokenPart = if (cachedTokens > 0L && inputTokens > 0L) {
-                val cachePct = ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L)
-                "$tokIn→$tokOut (%$cachePct)"
-            } else {
-                "$tokIn→$tokOut"
-            }
-            val usdStr = when {
-                estimatedUsd <= 0.0 -> "0.00"
-                estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
-                else -> String.format(Locale.US, "%.2f", estimatedUsd)
-            }
+            val tokenPart =
+                if (cachedTokens > 0L && inputTokens > 0L) {
+                    val cachePct = ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L)
+                    "$tokIn→$tokOut (%$cachePct)"
+                } else {
+                    "$tokIn→$tokOut"
+                }
+            val usdStr =
+                when {
+                    estimatedUsd <= 0.0 -> "0.00"
+                    estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
+                    else -> String.format(Locale.US, "%.2f", estimatedUsd)
+                }
             return "($dur · $tokenPart · \$$usdStr)"
         }
 
@@ -2027,11 +2495,12 @@ class VpsWheelJobRunner(
             val elapsedSec = elapsedMs.coerceAtLeast(0L) / 1000L
             val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
             val cachePct = if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).coerceIn(0L, 100L) else 0L
-            val usdStr = when {
-                estimatedUsd <= 0.0 -> "0.00"
-                estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
-                else -> String.format(Locale.US, "%.2f", estimatedUsd)
-            }
+            val usdStr =
+                when {
+                    estimatedUsd <= 0.0 -> "0.00"
+                    estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", estimatedUsd)
+                    else -> String.format(Locale.US, "%.2f", estimatedUsd)
+                }
             return "Wheel v4 (Kotlin :core) · Ic:$innerModel($innerTurns) Dis:$outerModel($outerTurns) Chord:$failureChords · " +
                 "Sure: $dur · Token: ${Pricing.formatTokens(inputTokens)}->${Pricing.formatTokens(outputTokens)} " +
                 "(onbellek %$cachePct) · Tahmini: \$$usdStr"
@@ -2051,7 +2520,10 @@ class VpsWheelJobRunner(
         }
 
         /** Azure AI Foundry / Azure OpenAI uç noktaları için `api-key` başlığını korur. */
-        fun isAzureEndpoint(baseUrl: String, provider: String = ""): Boolean {
+        fun isAzureEndpoint(
+            baseUrl: String,
+            provider: String = "",
+        ): Boolean {
             val u = baseUrl.lowercase()
             val p = provider.trim().lowercase()
             return u.contains("azure.com") || u.contains("services.ai.azure.com") || p == "azure_ai" || p == "azure"
@@ -2066,11 +2538,12 @@ class VpsWheelJobRunner(
             npuHintsBlock: String,
             toolkitSummary: String = VpsToolkitProbe.cachedSummary(),
         ): String {
-            val prefix = if (renderedSharedPrefix.contains("INSTALLED_TOOLKIT_SUMMARY") || toolkitSummary.isBlank()) {
-                renderedSharedPrefix
-            } else {
-                renderedSharedPrefix + "\n" + toolkitSummary.trimEnd() + "\n"
-            }
+            val prefix =
+                if (renderedSharedPrefix.contains("INSTALLED_TOOLKIT_SUMMARY") || toolkitSummary.isBlank()) {
+                    renderedSharedPrefix
+                } else {
+                    renderedSharedPrefix + "\n" + toolkitSummary.trimEnd() + "\n"
+                }
             return if (npuHintsBlock.isBlank()) {
                 prefix + WORKER_PROTOCOL
             } else {
@@ -2078,7 +2551,10 @@ class VpsWheelJobRunner(
             }
         }
 
-        fun formatShellPreview(rawCommand: String, maxChars: Int = RUN_SHELL_PREVIEW_MAX_CHARS): String {
+        fun formatShellPreview(
+            rawCommand: String,
+            maxChars: Int = RUN_SHELL_PREVIEW_MAX_CHARS,
+        ): String {
             val redacted = VpsLocalTools.redactInlineEnvSecrets(VpsLocalTools.redactShellOutput(rawCommand))
             val collapsed = redacted.replace(Regex("\\s+"), " ").trim()
             if (collapsed.isBlank()) return ""
@@ -2088,17 +2564,27 @@ class VpsWheelJobRunner(
         }
 
         /** SSE `tool` olayları için kısa, insan-okunur başlık üretir. */
-        fun formatToolMessage(step: Int, tool: String, path: String = ""): String {
+        fun formatToolMessage(
+            step: Int,
+            tool: String,
+            path: String = "",
+        ): String {
             val name = tool.trim().ifBlank { "tool" }
-            val target = if (name == "run_shell") {
-                formatShellPreview(path)
-            } else {
-                path.trim().substringAfterLast('/').take(60)
-            }
+            val target =
+                if (name == "run_shell") {
+                    formatShellPreview(path)
+                } else {
+                    path.trim().substringAfterLast('/').take(60)
+                }
             return if (target.isNotBlank()) "Adım $step · $name($target)" else "Adım $step · $name"
         }
 
-        private fun toolDef(name: String, description: String, props: JSONObject, required: List<String>): JSONObject =
+        private fun toolDef(
+            name: String,
+            description: String,
+            props: JSONObject,
+            required: List<String>,
+        ): JSONObject =
             JSONObject()
                 .put("type", "function")
                 .put(
@@ -2115,147 +2601,149 @@ class VpsWheelJobRunner(
                         ),
                 )
 
-        private val WORKER_TOOLS: JSONArray = JSONArray()
-            .put(
-                toolDef(
-                    "read_file",
-                    "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
-                    JSONObject()
-                        .put("path", JSONObject().put("type", "string"))
-                        .put("start_line", JSONObject().put("type", "integer"))
-                        .put("end_line", JSONObject().put("type", "integer")),
-                    listOf("path"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "rg_search",
-                    "Çalışma ağacında metin/regex araması yapar.",
-                    JSONObject()
-                        .put("query", JSONObject().put("type", "string"))
-                        .put("path", JSONObject().put("type", "string")),
-                    listOf("query"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "patch_file",
-                    "Dosyadaki benzersiz old_block metnini new_block ile değiştirir.",
-                    JSONObject()
-                        .put("path", JSONObject().put("type", "string"))
-                        .put("old_block", JSONObject().put("type", "string"))
-                        .put("new_block", JSONObject().put("type", "string")),
-                    listOf("path", "old_block", "new_block"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "write_file",
-                    "Dosyayı oluşturur veya üzerine yazar.",
-                    JSONObject()
-                        .put("path", JSONObject().put("type", "string"))
-                        .put("content", JSONObject().put("type", "string")),
-                    listOf("path", "content"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "delete_file",
-                    "Çalışma ağacındaki bir dosyayı siler.",
-                    JSONObject().put("path", JSONObject().put("type", "string")),
-                    listOf("path"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "run_gradle",
-                    "Gradle doğrulama/test görevini çalıştırır.",
-                    JSONObject().put("task", JSONObject().put("type", "string")),
-                    emptyList(),
-                ),
-            )
-            .put(
-                toolDef(
-                    "run_shell",
-                    "Worktree içinde bash -lc çalıştırır (git status/diff, rg, gradle, python3, ktlint). " +
-                        "rm -rf /, sudo, systemctl, main/master push ve sır dosyaları yasaktır.",
-                    JSONObject()
-                        .put("command", JSONObject().put("type", "string"))
-                        .put("timeout_sec", JSONObject().put("type", "integer")),
-                    listOf("command"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "list_files",
-                    "Worktree dizinini veya glob'u listeler (.git, build, .gradle, node_modules hariç).",
-                    JSONObject()
-                        .put("path", JSONObject().put("type", "string"))
-                        .put("glob", JSONObject().put("type", "string"))
-                        .put("max_results", JSONObject().put("type", "integer")),
-                    emptyList(),
-                ),
-            )
-            .put(
-                toolDef(
-                    "apply_patch",
-                    "Tek dosyaya birden fazla old_block/new_block hunk'ını atomik uygular. Biri eşleşmezse hepsi geri alınır.",
-                    JSONObject()
-                        .put("path", JSONObject().put("type", "string"))
-                        .put(
-                            "patches",
-                            JSONObject()
-                                .put("type", "array")
-                                .put(
-                                    "items",
-                                    JSONObject()
-                                        .put("type", "object")
-                                        .put(
-                                            "properties",
-                                            JSONObject()
-                                                .put("old_block", JSONObject().put("type", "string"))
-                                                .put("new_block", JSONObject().put("type", "string")),
-                                        ),
-                                ),
-                        ),
-                    listOf("path", "patches"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "git_inspect",
-                    "Commit öncesi self-review: status, diff, log veya show_stat.",
-                    JSONObject()
-                        .put(
-                            "action",
-                            JSONObject().put("type", "string").put("enum", JSONArray().put("status").put("diff").put("log").put("show_stat")),
-                        )
-                        .put("target", JSONObject().put("type", "string")),
-                    listOf("action"),
-                ),
-            )
-            .put(
-                toolDef(
-                    "verify_web_ui",
-                    "Headless Chromium (Playwright, PLAYWRIGHT_BROWSERS_PATH) ile worktree içindeki bir HTML dosyasını " +
-                        "veya http://127.0.0.1 / http://localhost adresini açar. JS konsol hataları, yakalanmamış sayfa hataları, " +
-                        "HTTP>=400 ve yatay viewport taşmasını toplar. capture_ocr=true ise ekran görüntüsünde tesseract çalışır. " +
-                        "Playwright/Chromium yoksa açık bir mesajla geri döner; dış ağ yasaktır.",
-                    JSONObject()
-                        .put("target", JSONObject().put("type", "string"))
-                        .put("wait_ms", JSONObject().put("type", "integer"))
-                        .put("capture_ocr", JSONObject().put("type", "boolean")),
-                    listOf("target"),
-                ),
-            )
+        private val WORKER_TOOLS: JSONArray =
+            JSONArray()
+                .put(
+                    toolDef(
+                        "read_file",
+                        "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("start_line", JSONObject().put("type", "integer"))
+                            .put("end_line", JSONObject().put("type", "integer")),
+                        listOf("path"),
+                    ),
+                ).put(
+                    toolDef(
+                        "rg_search",
+                        "Çalışma ağacında metin/regex araması yapar.",
+                        JSONObject()
+                            .put("query", JSONObject().put("type", "string"))
+                            .put("path", JSONObject().put("type", "string")),
+                        listOf("query"),
+                    ),
+                ).put(
+                    toolDef(
+                        "patch_file",
+                        "Dosyadaki benzersiz old_block metnini new_block ile değiştirir.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("old_block", JSONObject().put("type", "string"))
+                            .put("new_block", JSONObject().put("type", "string")),
+                        listOf("path", "old_block", "new_block"),
+                    ),
+                ).put(
+                    toolDef(
+                        "write_file",
+                        "Dosyayı oluşturur veya üzerine yazar.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("content", JSONObject().put("type", "string")),
+                        listOf("path", "content"),
+                    ),
+                ).put(
+                    toolDef(
+                        "delete_file",
+                        "Çalışma ağacındaki bir dosyayı siler.",
+                        JSONObject().put("path", JSONObject().put("type", "string")),
+                        listOf("path"),
+                    ),
+                ).put(
+                    toolDef(
+                        "run_gradle",
+                        "Gradle doğrulama/test görevini çalıştırır.",
+                        JSONObject().put("task", JSONObject().put("type", "string")),
+                        emptyList(),
+                    ),
+                ).put(
+                    toolDef(
+                        "run_shell",
+                        "Worktree içinde bash -lc çalıştırır (git status/diff, rg, gradle, python3, ktlint). " +
+                            "rm -rf /, sudo, systemctl, main/master push ve sır dosyaları yasaktır.",
+                        JSONObject()
+                            .put("command", JSONObject().put("type", "string"))
+                            .put("timeout_sec", JSONObject().put("type", "integer")),
+                        listOf("command"),
+                    ),
+                ).put(
+                    toolDef(
+                        "list_files",
+                        "Worktree dizinini veya glob'u listeler (.git, build, .gradle, node_modules hariç).",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("glob", JSONObject().put("type", "string"))
+                            .put("max_results", JSONObject().put("type", "integer")),
+                        emptyList(),
+                    ),
+                ).put(
+                    toolDef(
+                        "apply_patch",
+                        "Tek dosyaya birden fazla old_block/new_block hunk'ını atomik uygular. Biri eşleşmezse hepsi geri alınır.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put(
+                                "patches",
+                                JSONObject()
+                                    .put("type", "array")
+                                    .put(
+                                        "items",
+                                        JSONObject()
+                                            .put("type", "object")
+                                            .put(
+                                                "properties",
+                                                JSONObject()
+                                                    .put("old_block", JSONObject().put("type", "string"))
+                                                    .put("new_block", JSONObject().put("type", "string")),
+                                            ),
+                                    ),
+                            ),
+                        listOf("path", "patches"),
+                    ),
+                ).put(
+                    toolDef(
+                        "git_inspect",
+                        "Commit öncesi self-review: status, diff, log veya show_stat.",
+                        JSONObject()
+                            .put(
+                                "action",
+                                JSONObject()
+                                    .put(
+                                        "type",
+                                        "string",
+                                    ).put(
+                                        "enum",
+                                        JSONArray()
+                                            .put("status")
+                                            .put("diff")
+                                            .put("log")
+                                            .put("show_stat"),
+                                    ),
+                            ).put("target", JSONObject().put("type", "string")),
+                        listOf("action"),
+                    ),
+                ).put(
+                    toolDef(
+                        "verify_web_ui",
+                        "Headless Chromium (Playwright, PLAYWRIGHT_BROWSERS_PATH) ile worktree içindeki bir HTML dosyasını " +
+                            "veya http://127.0.0.1 / http://localhost adresini açar. JS konsol hataları, yakalanmamış sayfa hataları, " +
+                            "HTTP>=400 ve yatay viewport taşmasını toplar. capture_ocr=true ise ekran görüntüsünde tesseract çalışır. " +
+                            "Playwright/Chromium yoksa açık bir mesajla geri döner; dış ağ yasaktır.",
+                        JSONObject()
+                            .put("target", JSONObject().put("type", "string"))
+                            .put("wait_ms", JSONObject().put("type", "integer"))
+                            .put("capture_ocr", JSONObject().put("type", "boolean")),
+                        listOf("target"),
+                    ),
+                )
 
-        private fun workerToolDefinitions(readOnly: Boolean): JSONArray = JSONArray().apply {
-            for (index in 0 until WORKER_TOOLS.length()) {
-                val definition = WORKER_TOOLS.optJSONObject(index) ?: continue
-                val name = definition.optJSONObject("function")?.optString("name").orEmpty()
-                if (!readOnly || name in READ_ONLY_TOOLS) put(JSONObject(definition.toString()))
+        private fun workerToolDefinitions(readOnly: Boolean): JSONArray =
+            JSONArray().apply {
+                for (index in 0 until WORKER_TOOLS.length()) {
+                    val definition = WORKER_TOOLS.optJSONObject(index) ?: continue
+                    val name = definition.optJSONObject("function")?.optString("name").orEmpty()
+                    if (!readOnly || name in READ_ONLY_TOOLS) put(JSONObject(definition.toString()))
+                }
             }
-        }
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
