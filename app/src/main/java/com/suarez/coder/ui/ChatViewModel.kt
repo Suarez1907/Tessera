@@ -1520,9 +1520,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val work = Collections.synchronizedList(ArrayList<ChatMessage>(loaded))
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 if (sid == currentSessionId) {
+                    val reconnectT0 = System.currentTimeMillis()
                     activeVpsJobId = cleanJobId
                     running = true
                     status = "VPS görevine bağlanılıyor ($cleanJobId)…"
+                    if (runStartedAtMs <= 0L) runStartedAtMs = reconnectT0
+                    lastMeaningfulProgressMs = reconnectT0
+                    if (liveStepCount <= 0) liveStepCount = 1
+                    liveToolName = null
                     streamingText = null
                     if (messages.isEmpty()) {
                         messages.addAll(loaded)
@@ -1618,6 +1623,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (sid == currentSessionId) {
                         activeVpsJobId = null
                         activeVpsJobPaused = false
+                        liveToolName = null
                         status = null
                         streamingText = null
                         running = false
@@ -1628,6 +1634,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         vpsJobStreams[sid] = launched
         lastVpsJobStreams[sid] = launched
         return launched
+    }
+
+    internal fun extractVpsEventStep(evt: PersistentVpsRunnerClient.JobEvent): Int? {
+        val j = evt.json
+        if (j != null) {
+            for (key in listOf("step", "stepNumber", "turn", "round")) {
+                val n = j.optInt(key, -1)
+                if (n > 0) return n
+            }
+        }
+        val msgMatch = Regex("""(?:^|\b)Adım\s+(\d+)\b""").find(evt.message)
+        return msgMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private suspend fun streamVpsJobEvents(
@@ -1643,21 +1661,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val streamBuf = StringBuilder()
         var currentStatus = ""
         var usageRecorded = false
+        var observedStepCount = if (sid == currentSessionId) liveStepCount.coerceAtLeast(0) else 0
         return client.streamEvents(
             jobId = jobId,
             initialLastEventId = initialLastEventId,
             onEvent = { evt ->
-                evt.json?.optString("tool")?.takeIf { it.isNotBlank() }?.let { onObservedTool?.invoke(it) }
+                val toolLabel = evt.json?.optString("tool")?.takeIf { it.isNotBlank() }
+                toolLabel?.let { onObservedTool?.invoke(it) }
                 if (!evt.id.isNullOrBlank()) {
                     sessionStore.updateVpsJob(sid, jobId, evt.id, repo)
                 }
                 val kind = evt.type.lowercase()
                 val text = evt.message
+                val incomingStep = extractVpsEventStep(evt)
                 when (kind) {
                     "status", "progress", "phase", "step" -> {
+                        val now = System.currentTimeMillis()
+                        if (incomingStep != null || kind == "step") {
+                            observedStepCount = maxOf(
+                                observedStepCount,
+                                incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
+                            )
+                            agentUi.step(observedStepCount, toolLabel)
+                        }
                         // LLM keepalive: refresh the live clock without a chat row or a status rewrite.
                         if (evt.json?.optBoolean("keepalive") == true) {
-                            agentUi.meaningfulProgress(System.currentTimeMillis())
+                            agentUi.meaningfulProgress(now)
                             return@streamEvents
                         }
                         val clean = text.take(80)
@@ -1665,10 +1694,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             currentStatus = clean
                             agentUi.status(clean)
                         }
-                        evt.json?.optInt("step", -1)?.takeIf { it > 0 }?.let { stepNum ->
-                            agentUi.step(stepNum, evt.json.optString("tool").takeIf { it.isNotBlank() })
+                        agentUi.meaningfulProgress(now)
+                    }
+                    "tool" -> {
+                        val now = System.currentTimeMillis()
+                        observedStepCount = maxOf(
+                            observedStepCount,
+                            incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
+                        )
+                        agentUi.step(observedStepCount, toolLabel ?: text.take(60).takeIf { it.isNotBlank() })
+                        val clean = text.take(80)
+                        if (clean.isNotBlank() && clean != currentStatus) {
+                            currentStatus = clean
+                            agentUi.status(clean)
                         }
-                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                        agentUi.meaningfulProgress(now)
+                        if (!evt.isTerminal && text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
                     }
                     "paused" -> {
                         viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -1681,22 +1725,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             if (sid == currentSessionId) activeVpsJobPaused = false
                         }
+                        agentUi.meaningfulProgress(System.currentTimeMillis())
                         work += ChatMessage.Notice(text.ifBlank { "VPS görevi sürdürüldü." })
                         agentUi.update()
                     }
                     "delta", "token", "stream" -> {
                         streamBuf.append(evt.data)
                         agentUi.streamText(streamBuf.toString())
+                        agentUi.meaningfulProgress(System.currentTimeMillis())
                     }
                     "assistant", "message" -> {
                         streamBuf.setLength(0)
                         agentUi.streamText(null)
+                        agentUi.meaningfulProgress(System.currentTimeMillis())
                         if (text.isNotBlank()) {
                             work += ChatMessage.Assistant(text)
                             agentUi.update()
                         }
                     }
                     "notice", "warning" -> {
+                        agentUi.meaningfulProgress(System.currentTimeMillis())
                         if (text.isNotBlank()) {
                             work += ChatMessage.Notice(text)
                             agentUi.update()
@@ -1723,9 +1771,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     else -> {
-                        if (!evt.isTerminal && text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
+                        if (!evt.isTerminal) {
+                            if (incomingStep != null) {
+                                observedStepCount = maxOf(observedStepCount, incomingStep)
+                                agentUi.step(observedStepCount, toolLabel)
+                            }
+                            val clean = text.take(80)
+                            if (clean.isNotBlank() && clean != currentStatus) {
+                                currentStatus = clean
+                                agentUi.status(clean)
+                            }
+                            agentUi.meaningfulProgress(System.currentTimeMillis())
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
+                                agentUi.update()
+                            }
                         }
                     }
                 }
@@ -1735,7 +1795,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             },
             onReconnected = { _ ->
                 currentStatus = ""
+                agentUi.step(observedStepCount.coerceAtLeast(1), null)
                 agentUi.status("VPS'e yeniden bağlandı · çalışıyor")
+                agentUi.meaningfulProgress(System.currentTimeMillis())
             },
         )
     }

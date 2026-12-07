@@ -912,11 +912,10 @@ internal fun KonseyVerdictCard(
                     color = ink,
                 )
                 if (verdict.consensusSummary.isNotBlank()) {
-                    Text(
-                        verdict.consensusSummary,
-                        style = MaterialTheme.typography.bodySmall,
+                    MarkdownText(
+                        md = verdict.consensusSummary,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                         color = muted,
-                        lineHeight = 19.sp,
                     )
                 }
                 if (verdict.aggregateRankings.isNotEmpty()) {
@@ -969,16 +968,16 @@ internal fun KonseyVerdictCard(
                         color = ink,
                     )
                     verdict.openRisks.forEach { risk ->
+                        val cleanRisk = risk.trimStart().replaceFirst(Regex("""^(?:[-*•]\s+)+"""), "")
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text("•", style = MaterialTheme.typography.bodySmall, color = muted)
-                            Text(
-                                risk,
-                                style = MaterialTheme.typography.bodySmall,
+                            MarkdownText(
+                                md = cleanRisk,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                                 color = muted,
-                                lineHeight = 18.sp,
                             )
                         }
                     }

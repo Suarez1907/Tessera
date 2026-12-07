@@ -64,8 +64,10 @@ object Pricing {
         "minimax/minimax-m2.5" to Price(0.30, 1.20, 0.03),
         "x-ai/grok-4" to Price(3.00, 15.00, 0.75),
         "x-ai/grok-code-fast-1" to Price(0.20, 1.50, 0.02),
+        "moonshotai/kimi-k3.1-pro" to Price(1.20, 4.80, 0.30),
         "moonshotai/kimi-k2.5" to Price(0.60, 2.50, 0.15),
         "moonshotai/kimi-k2" to Price(0.50, 2.00, 0.15),
+        "microsoft/mai-thinking-1" to Price(1.50, 6.00, 0.375),
         "mistralai/devstral-medium" to Price(0.40, 2.00, 0.40),
         "nvidia/nemotron-3-ultra" to Price(0.60, 1.80, 0.60),
         "nvidia/nemotron-3-ultra-550b" to Price(0.0, 0.0, 0.0),
@@ -81,8 +83,24 @@ object Pricing {
     private val VERSION_TAG_SUFFIX_REGEX = Regex("-v\\d+(?:\\.\\d+)?$")
     private val DATE_COMPACT_SUFFIX_REGEX = Regex("-\\d{8}$")
     private val DATE_ISO_SUFFIX_REGEX = Regex("-\\d{4}-\\d{2}-\\d{2}$")
-    private val HYPHEN_MINOR_VERSION_REGEX = Regex("(?<=-\\d)-(?=\\d(?:$|[-:]))")
-    private val DOT_MINOR_VERSION_REGEX = Regex("(?<=-\\d)\\.(?=\\d(?:$|[-:]))")
+    private val HYPHEN_MINOR_VERSION_REGEX = Regex("(?<=-\\d|[a-z]\\d)-(?=\\d(?:$|[-:]))")
+    private val DOT_MINOR_VERSION_REGEX = Regex("(?<=-\\d|[a-z]\\d)\\.(?=\\d(?:$|[-:]))")
+
+    private val CLOUD_PROVIDER_PREFIXES = listOf(
+        "openrouter/",
+        "azure_ai/",
+        "azure-ai/",
+        "azure_foundry/",
+        "azure-foundry/",
+        "foundry/",
+        "azure/",
+        "aws_bedrock/",
+        "aws-bedrock/",
+        "bedrock/",
+        "nvidia_nim/",
+        "nvidia-nim/",
+        "nim/",
+    )
 
     private val DOT_PROVIDER_SLASH_MAP: Map<String, String> = mapOf(
         "anthropic." to "anthropic/",
@@ -96,6 +114,10 @@ object Pricing {
         "mistral." to "mistralai/",
         "cohere." to "cohere/",
         "xai." to "x-ai/",
+        "moonshotai." to "moonshotai/",
+        "moonshot." to "moonshotai/",
+        "microsoft." to "microsoft/",
+        "azure." to "",
     )
 
     private val TABLE_BARE: Map<String, Price> = LinkedHashMap<String, Price>().apply {
@@ -195,8 +217,13 @@ object Pricing {
         }
 
         addSeed(raw)
-        if (raw.startsWith("openrouter/") && raw.removePrefix("openrouter/").contains('/')) {
-            addSeed(raw.removePrefix("openrouter/"))
+        for (prefix in CLOUD_PROVIDER_PREFIXES) {
+            if (raw.startsWith(prefix)) {
+                val stripped = raw.removePrefix(prefix)
+                if (prefix != "openrouter/" || stripped.contains('/')) {
+                    addSeed(stripped)
+                }
+            }
         }
         val currentSeeds = seeds.toList()
         for (s in currentSeeds) {
@@ -230,22 +257,38 @@ object Pricing {
             if (hyphened != s) expanded += hyphened
         }
 
+        fun addVendorAndAliasVariants(slug: String) {
+            addWithVersionVariants(slug)
+            if (slug.startsWith("kimi-")) {
+                addWithVersionVariants("moonshotai/$slug")
+            } else if (slug.startsWith("mai-")) {
+                addWithVersionVariants("microsoft/$slug")
+                if (slug == "mai-thinking-1") {
+                    addWithVersionVariants("mai-1-thinking")
+                    addWithVersionVariants("microsoft/mai-1-thinking")
+                } else if (slug == "mai-1-thinking") {
+                    addWithVersionVariants("mai-thinking-1")
+                    addWithVersionVariants("microsoft/mai-thinking-1")
+                }
+            }
+        }
+
         for (form in seeds) {
-            addWithVersionVariants(form)
+            addVendorAndAliasVariants(form)
             val withoutRegion = form.replace(REGIONAL_PREFIX_REGEX, "")
-            if (withoutRegion != form) addWithVersionVariants(withoutRegion)
+            if (withoutRegion != form) addVendorAndAliasVariants(withoutRegion)
 
             for ((dotPrefix, slashPrefix) in DOT_PROVIDER_SLASH_MAP) {
                 if (withoutRegion.startsWith(dotPrefix)) {
                     val tail = withoutRegion.removePrefix(dotPrefix)
-                    addWithVersionVariants("$slashPrefix$tail")
-                    if (!tail.endsWith(":free")) addWithVersionVariants(tail)
+                    addVendorAndAliasVariants("$slashPrefix$tail")
+                    if (!tail.endsWith(":free")) addVendorAndAliasVariants(tail)
                 }
             }
             if (withoutRegion.contains('/')) {
                 val bare = withoutRegion.substringAfter('/')
                 if (bare.isNotBlank() && !withoutRegion.endsWith(":free")) {
-                    addWithVersionVariants(bare)
+                    addVendorAndAliasVariants(bare)
                 }
             }
         }
@@ -303,6 +346,9 @@ object Pricing {
             m.contains("claude") -> Price(3.00, 15.00, 0.30)
             m.contains("qwen") && m.contains("coder") -> Price(0.30, 1.50, 0.06)
             m.contains("qwen") -> Price(0.40, 1.20, 0.08)
+            m.contains("kimi") && (m.contains("k3") || m.contains("pro")) -> Price(1.20, 4.80, 0.30)
+            m.contains("kimi") -> Price(0.60, 2.50, 0.15)
+            m.contains("mai-thinking") || m.contains("mai-1") -> Price(1.50, 6.00, 0.375)
             m.contains("flash-lite") -> Price(0.30, 2.50, 0.03, 1.0)
             m.contains("flash") -> Price(0.75, 3.75, 0.075, 0.50)
             m.contains("pro") -> Price(2.00, 12.00, 0.20, 4.50)

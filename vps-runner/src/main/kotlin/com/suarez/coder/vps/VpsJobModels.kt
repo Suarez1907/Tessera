@@ -62,6 +62,8 @@ data class VpsJobSpec(
      * Zero-marginal-cost endpoints are never stopped by this value.
      */
     val maxBudgetUsd: Double = 0.0,
+    /** Opt-in remote push for early-stop WIP checkpoints. Local WIP commit remains enabled by default. */
+    val pushWipCheckpoint: Boolean = false,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -147,6 +149,9 @@ data class VpsJobSpec(
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
                 maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
+                pushWipCheckpoint = if (readOnly) false else (
+                    o.optBoolean("pushWipCheckpoint", false) || o.optBoolean("pushWipRemote", false)
+                    ),
             )
         }
 

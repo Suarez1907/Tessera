@@ -2169,16 +2169,16 @@ private fun RunningRow(vm: ChatViewModel) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = coder.architect)
         Spacer(Modifier.width(8.dp))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
-        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.status) {
+        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.lastMeaningfulProgressMs, vm.status) {
             while (true) {
                 now = System.currentTimeMillis()
                 kotlinx.coroutines.delay(1_000L)
             }
         }
         val runStart = vm.runStartedAtMs.takeIf { it > 0L } ?: vm.statusSince.takeIf { it > 0L } ?: now
-        val clockText = DurationFormatter.formatLiveClock(now - runStart)
+        val clockText = DurationFormatter.formatLiveClock((now - runStart).coerceAtLeast(0L))
         val progressRef = vm.lastMeaningfulProgressMs.takeIf { it > 0L } ?: runStart
-        val sinceText = DurationFormatter.formatSinceTr(now - progressRef)
+        val sinceText = DurationFormatter.formatSinceTr((now - progressRef).coerceAtLeast(0L))
         val actionLabel = vm.liveToolName?.takeIf { it.isNotBlank() }
             ?: vm.status?.trim()?.takeIf { it.isNotBlank() }
             ?: "Çalışıyor"

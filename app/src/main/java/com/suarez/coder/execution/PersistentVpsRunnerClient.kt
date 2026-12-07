@@ -116,6 +116,8 @@ class PersistentVpsRunnerClient(
         val maxBudgetUsd: Double = 0.0,
         /** Bot branch prefix allowed for `--force-with-lease`. */
         val branchPrefix: String = "",
+        /** Opt-in remote push for early-stop WIP checkpoints (default false; local WIP commit remains on). */
+        val pushWipCheckpoint: Boolean = false,
     )
 
     data class CreatedJob(
@@ -222,6 +224,7 @@ class PersistentVpsRunnerClient(
         payload.put("maxCiRepairCycles", req.maxCiRepairCycles.coerceIn(0, 5))
         if (req.maxBudgetUsd > 0.0) payload.put("maxBudgetUsd", req.maxBudgetUsd)
         req.branchPrefix.trim().takeIf { it.isNotBlank() }?.let { payload.put("branchPrefix", it) }
+        if (req.pushWipCheckpoint) payload.put("pushWipCheckpoint", true)
         return payload
     }
 

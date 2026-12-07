@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
+import com.suarez.coder.prompt.RtkOutputCompressor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -11,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -71,6 +73,7 @@ class VpsLocalTools(
         val changedFiles: List<String> = emptyList(),
         val commitSha: String = "",
         val skippedReason: String = "",
+        val committed: Boolean = pushed,
     )
 
     /** `git diff --stat` captured by the latest commit attempt. */
@@ -79,6 +82,15 @@ class VpsLocalTools(
 
     /** `git rev-parse HEAD` after a successful push. Blank when the push did not happen. */
     var lastHeadSha: String = ""
+        private set
+
+    var rtkShellBytesSaved: Long = 0L
+        private set
+
+    var rtkShellTokensSaved: Long = 0L
+        private set
+
+    var rtkShellCalls: Int = 0
         private set
 
     private var isolatedToolRef: String? = null
@@ -324,14 +336,28 @@ class VpsLocalTools(
         val cmd = command.trim()
         require(cmd.isNotBlank()) { "Boş komut" }
         val timeout = timeoutSec.coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
-        shellBlockReason(cmd)?.let { reason ->
+        val checkedOutBranches = if (GIT_FETCH_REFSPEC_HINT_REGEX.containsMatchIn(cmd)) {
+            currentCheckedOutBranches()
+        } else {
+            emptySet()
+        }
+        shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
         val raw = shellRunner.run(cmd, root, timeout)
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
-        val capped = capCombinedOutput(redacted)
+        val compressed = RtkOutputCompressor.compress(
+            raw = redacted,
+            command = cmd,
+            exitCode = raw.exitCode,
+            config = RtkOutputCompressor.Config(onEmpty = ""),
+        )
+        rtkShellBytesSaved += compressed.bytesSaved
+        rtkShellTokensSaved += compressed.estimatedTokensSaved
+        rtkShellCalls++
+        val capped = capCombinedOutput(compressed.output)
         return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$capped")
     }
 
@@ -698,7 +724,9 @@ class VpsLocalTools(
         )
         for ((label, args) in diffCommands) {
             val result = runAdversarialCommand("changed paths ($label)", args)
-            result.output.split('\u0000').filter { it.isNotEmpty() }.forEach(paths::add)
+            result.output.split('\u0000')
+                .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+                .forEach(paths::add)
         }
         val status = runAdversarialCommand("untracked/status paths", listOf("git", "status", "--porcelain", "-z"))
         val entries = status.output.split('\u0000')
@@ -708,27 +736,83 @@ class VpsLocalTools(
             if (entry.length >= 4) {
                 val statusCode = entry.substring(0, 2)
                 val path = entry.substring(3)
-                if (path.isNotEmpty()) paths += path
+                if (isReviewableChangedPath(path, allowMissingOnDisk = statusCode != "??" || !path.endsWith("/"))) {
+                    paths += path
+                }
                 if ((statusCode.contains('R') || statusCode.contains('C')) && index + 1 < entries.size) {
                     val priorPath = entries[index + 1]
-                    if (priorPath.isNotEmpty()) paths += priorPath
+                    if (isReviewableChangedPath(priorPath, allowMissingOnDisk = true)) {
+                        paths += priorPath
+                    }
                     index++
                 }
             }
             index++
         }
-        return (staged.paths() + paths).distinct().sorted()
+        return (staged.paths() + paths)
+            .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+            .distinct()
+            .sorted()
     }
 
     fun changedPaths(): List<String> {
         val fromGit = runCatching {
             val r = commandRunner.run(listOf("git", "status", "--porcelain"), root)
             if (r.exitCode != 0) emptyList() else r.output.lineSequence()
-                .map { it.drop(3).trim().removeSurrounding("\"") }
-                .filter { it.isNotBlank() }
+                .mapNotNull { line ->
+                    if (line.length < 4) return@mapNotNull null
+                    val rawPath = line.drop(3).trim().removeSurrounding("\"")
+                    val normalized = rawPath.substringAfterLast(" -> ").trim()
+                    normalized.takeIf { it.isNotBlank() && !it.endsWith("/") }
+                }
+                .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
                 .toList()
         }.getOrDefault(emptyList())
-        return (staged.paths() + fromGit).distinct().sorted()
+        return (staged.paths() + fromGit)
+            .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+            .distinct()
+            .sorted()
+    }
+
+    /**
+     * Filters out directory entries (e.g. `.local/`), symlinks, and non-regular files on disk while
+     * keeping tracked deletions (not present on disk) when [allowMissingOnDisk] is true.
+     */
+    internal fun isReviewableChangedPath(rawPath: String, allowMissingOnDisk: Boolean = true): Boolean {
+        val trimmed = rawPath.trim().removeSurrounding("\"").substringAfterLast(" -> ").trim()
+        if (trimmed.isBlank() || trimmed.endsWith("/") || trimmed.endsWith("\\")) return false
+        if (!isSafeChangedPath(trimmed)) return false
+        val resolved = runCatching { resolve(trimmed) }.getOrNull() ?: return false
+        val nio = resolved.toPath()
+        return if (Files.exists(nio, LinkOption.NOFOLLOW_LINKS)) {
+            Files.isRegularFile(nio, LinkOption.NOFOLLOW_LINKS)
+        } else {
+            allowMissingOnDisk
+        }
+    }
+
+    private fun currentCheckedOutBranches(): Set<String> {
+        val out = LinkedHashSet<String>()
+        runCatching {
+            val head = commandRunner.run(listOf("git", "symbolic-ref", "--short", "-q", "HEAD"), root)
+            if (head.exitCode == 0) {
+                val branch = head.output.trim()
+                if (branch.isNotBlank()) out += branch
+            }
+        }
+        runCatching {
+            val worktrees = commandRunner.run(listOf("git", "worktree", "list", "--porcelain"), root)
+            if (worktrees.exitCode == 0) {
+                for (line in worktrees.output.lineSequence()) {
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("branch refs/heads/")) {
+                        val b = trimmed.removePrefix("branch refs/heads/").trim()
+                        if (b.isNotBlank()) out += b
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun runAdversarialCommand(label: String, args: List<String>): CommandResult {
@@ -899,7 +983,8 @@ class VpsLocalTools(
     /**
      * Erken durma (`HARD_STOP`, zaman aşımı, maksimum tur) anında izole çalışma dalındaki
      * (`feat/`, `evo/`, `fix/` önekli) değişiklikleri kaybetmemek için güvenlik taramasından geçirip
-     * WIP commit + push yapar. `main`/`master` ve `readOnly=true` işlerde kesinlikle engellenir.
+     * yerel WIP commit alır; [pushToRemote] true olarak açıkça istendiyse uzak dala da push yapar.
+     * `main`/`master` ve `readOnly=true` işlerde kesinlikle engellenir.
      */
     fun commitAndPushWipCheckpoint(
         newBranch: String,
@@ -909,23 +994,25 @@ class VpsLocalTools(
         branchPrefix: String = "",
         readOnly: Boolean = false,
         toolLookup: (String) -> Boolean = this.toolLookup,
+        pushToRemote: Boolean = false,
     ): WipCheckpointResult {
         if (readOnly) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true", committed = false)
         }
         if (!isWipCheckpointBranchAllowed(newBranch, baseBranch, branchPrefix)) {
             return WipCheckpointResult(
                 pushed = false,
                 branch = newBranch,
                 skippedReason = "KIRMIZI ÇİZGİ: '$newBranch' dalına WIP checkpoint push yasak",
+                committed = false,
             )
         }
         if (!root.isDirectory) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok", committed = false)
         }
         val files = changedPaths()
         if (files.isEmpty()) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "değişiklik yok")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "değişiklik yok", committed = false)
         }
         for (raw in files) {
             val rel = raw.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/')
@@ -942,6 +1029,7 @@ class VpsLocalTools(
                     branch = newBranch,
                     changedFiles = files,
                     skippedReason = "SecretScanner sır tespit etti; WIP checkpoint push engellendi",
+                    committed = false,
                 )
             }
         }
@@ -953,6 +1041,7 @@ class VpsLocalTools(
                     branch = newBranch,
                     changedFiles = files,
                     skippedReason = "Gitleaks güvenlik kapısı WIP checkpoint push'u engelledi (${scan.kind})",
+                    committed = false,
                 )
             }
         }
@@ -971,27 +1060,30 @@ class VpsLocalTools(
             root,
             "git commit",
         )
-        runCatching {
-            commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        if (pushToRemote) {
+            runCatching {
+                commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+            }
+            val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+            val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+            val pushTarget = if (effectiveToken.isBlank()) "origin" else "https://github.com/$repo.git"
+            checked(
+                listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch"),
+                root,
+                "git push",
+                effectiveToken,
+                gitEnvironment,
+            )
         }
-        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
-        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
-        val pushTarget = if (effectiveToken.isBlank()) "origin" else "https://github.com/$repo.git"
-        checked(
-            listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch"),
-            root,
-            "git push",
-            effectiveToken,
-            gitEnvironment,
-        )
         val sha = normalizeHeadSha(
             runCatching { commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output }.getOrDefault(""),
         )
         return WipCheckpointResult(
-            pushed = true,
+            pushed = pushToRemote,
             branch = newBranch,
             changedFiles = files,
             commitSha = sha,
+            committed = true,
         )
     }
 
@@ -1544,11 +1636,22 @@ class VpsLocalTools(
                 sys.exit(main())
         """.trimIndent()
 
+        private val GIT_FETCH_REFSPEC_HINT_REGEX = Regex(
+            """\bgit\b.*\bfetch\b.*:""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val ENV_ASSIGN_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*$""")
+
         /**
-         * Returns a rejection reason for host-escape / destructive shell commands.
+         * Returns a rejection reason for host-escape / destructive shell commands,
+         * direct push / PR creation bypassing Security & Lint Gate and Critic, or
+         * checked-out branch fetch refspecs that fail with exit=128.
          * Normal dev commands (git status/diff/log, rg, gradle, python3, …) return null.
          */
-        fun shellBlockReason(command: String): String? {
+        fun shellBlockReason(
+            command: String,
+            checkedOutBranches: Collection<String> = emptySet(),
+        ): String? {
             val collapsed = command
                 .replace(Regex("[\\t\\r\\n]+"), " ")
                 .replace(Regex("\\s+"), " ")
@@ -1562,13 +1665,192 @@ class VpsLocalTools(
             if (Regex("""(?:^|[;&|`(])\s*reboot\b""").containsMatchIn(collapsed)) return "reboot yasak"
             if (Regex("""(?:^|[;&|`(])\s*mkfs(?:\b|\.)""").containsMatchIn(collapsed)) return "mkfs yasak"
             if (Regex("""\bdd\s+if=""").containsMatchIn(collapsed)) return "dd if= yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*--force\b""").containsMatchIn(collapsed)) return "git push --force yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*\s-f\b""").containsMatchIn(collapsed)) return "git push -f yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*\b(?:main|master)\b""").containsMatchIn(collapsed)) return "main/master dalına push yasak"
             if (collapsed.contains("/etc/shadow") || collapsed.contains("/root/.ssh")) {
                 return "/etc/shadow veya /root/.ssh okunamaz"
             }
+
+            val segments = splitShellCommandSegments(command)
+            for (rawTokens in segments) {
+                val tokens = stripLeadingEnv(rawTokens)
+                if (tokens.isEmpty()) continue
+                val exe = tokens.first().substringAfterLast('/').lowercase()
+                if (exe == "git") {
+                    val (sub, subArgs) = parseGitSubcommand(tokens.drop(1)) ?: continue
+                    if (sub == "push") {
+                        val lowerArgs = subArgs.map { it.lowercase() }
+                        if ("--force" in lowerArgs || "--force-with-lease" in lowerArgs) return "git push --force yasak"
+                        if (lowerArgs.any { it == "-f" || (it.startsWith("-") && !it.startsWith("--") && 'f' in it.drop(1)) }) {
+                            return "git push -f yasak"
+                        }
+                        if (lowerArgs.any { it == "main" || it == "master" || it.endsWith(":main") || it.endsWith(":master") || it.endsWith(":refs/heads/main") || it.endsWith(":refs/heads/master") }) {
+                            return "main/master dalına push yasak"
+                        }
+                        return "run_shell içinde doğrudan git push yasak; Security & Lint Gate ve Adversarial Critic kapısından geçmek için görevi tamamla (done=true)"
+                    }
+                    if (sub == "fetch" && checkedOutBranches.isNotEmpty()) {
+                        checkedOutFetchConflictReason(subArgs, checkedOutBranches)?.let { return it }
+                    }
+                } else if (exe == "gh") {
+                    val positionals = extractGhPositionals(tokens.drop(1))
+                    if (positionals.size >= 2 &&
+                        positionals[0].equals("pr", ignoreCase = true) &&
+                        (positionals[1].equals("create", ignoreCase = true) || positionals[1].equals("merge", ignoreCase = true))
+                    ) {
+                        return "run_shell içinde doğrudan gh pr ${positionals[1].lowercase()} yasak; Draft PR yalnızca Tessera teslimat kapısı üzerinden açılır (allowAutoMerge=false)"
+                    }
+                } else if ((exe == "bash" || exe == "sh" || exe == "zsh") && tokens.size >= 3) {
+                    val cIdx = tokens.indexOfFirst { it == "-c" || it == "-lc" || it == "-cl" }
+                    if (cIdx >= 0 && cIdx + 1 < tokens.size) {
+                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches)?.let { return it }
+                    }
+                }
+            }
             return null
+        }
+
+        private fun checkedOutFetchConflictReason(
+            fetchArgs: List<String>,
+            checkedOutBranches: Collection<String>,
+        ): String? {
+            val branchSet = checkedOutBranches.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            if (branchSet.isEmpty()) return null
+            for (arg in fetchArgs) {
+                if (arg.startsWith("-")) continue
+                if (arg.contains("://") || Regex("""^[A-Za-z0-9_.-]+@[^:]+:""").containsMatchIn(arg)) continue
+                val colon = arg.indexOf(':')
+                if (colon < 0) continue
+                val dstRaw = arg.substring(colon + 1).trim().removePrefix("+")
+                if (dstRaw.isBlank() || dstRaw.startsWith("refs/remotes/") || dstRaw.startsWith("refs/tags/")) continue
+                val dstBranch = dstRaw.removePrefix("refs/heads/")
+                if (dstBranch in branchSet) {
+                    val src = arg.substring(0, colon).trim().ifBlank { dstBranch }
+                    return "şu an checkout edilmiş dal ('$dstBranch') üzerine 'git fetch ... $arg' yazılamaz (exit=128); yerine 'git fetch origin $src' kullan"
+                }
+            }
+            return null
+        }
+
+        private fun stripLeadingEnv(tokens: List<String>): List<String> {
+            var idx = 0
+            while (idx < tokens.size && ENV_ASSIGN_REGEX.matches(tokens[idx])) idx++
+            if (idx < tokens.size && tokens[idx].substringAfterLast('/').equals("env", ignoreCase = true)) {
+                idx++
+                while (idx < tokens.size && (tokens[idx].startsWith("-") || ENV_ASSIGN_REGEX.matches(tokens[idx]))) idx++
+            }
+            return tokens.drop(idx)
+        }
+
+        private fun parseGitSubcommand(args: List<String>): Pair<String, List<String>>? {
+            var i = 0
+            while (i < args.size) {
+                val tok = args[i]
+                when {
+                    tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--namespace" -> {
+                        i += 2
+                    }
+                    tok.startsWith("-C") || tok.startsWith("-c") || tok.startsWith("-") -> {
+                        i++
+                    }
+                    else -> return tok.lowercase() to args.drop(i + 1)
+                }
+            }
+            return null
+        }
+
+        private fun extractGhPositionals(args: List<String>): List<String> {
+            val positionals = ArrayList<String>(4)
+            var i = 0
+            while (i < args.size) {
+                val tok = args[i]
+                when {
+                    tok == "--" -> {
+                        positionals.addAll(args.drop(i + 1))
+                        break
+                    }
+                    tok in setOf("-R", "--repo", "-H", "--hostname", "-B", "--base", "-H", "--head", "-t", "--title", "-b", "--body", "-F", "--body-file", "-f", "--jq", "-q") -> {
+                        i += 2
+                    }
+                    tok.startsWith("-") -> i++
+                    else -> {
+                        positionals += tok
+                        i++
+                    }
+                }
+            }
+            return positionals
+        }
+
+        private fun splitShellCommandSegments(command: String): List<List<String>> {
+            val segments = ArrayList<List<String>>()
+            var curSegment = ArrayList<String>()
+            val curTok = StringBuilder()
+            var quote: Char = '\u0000'
+            var i = 0
+
+            fun flushTok() {
+                if (curTok.isNotEmpty()) {
+                    curSegment += curTok.toString()
+                    curTok.setLength(0)
+                }
+            }
+
+            fun flushSeg() {
+                flushTok()
+                if (curSegment.isNotEmpty()) {
+                    segments += curSegment
+                    curSegment = ArrayList()
+                }
+            }
+
+            while (i < command.length) {
+                val c = command[i]
+                if (quote != '\u0000') {
+                    if (c == '\\' && quote == '"' && i + 1 < command.length) {
+                        curTok.append(command[i + 1])
+                        i += 2
+                        continue
+                    }
+                    if (c == quote) {
+                        quote = '\u0000'
+                    } else {
+                        curTok.append(c)
+                    }
+                    i++
+                    continue
+                }
+                when (c) {
+                    '\\' -> {
+                        if (i + 1 < command.length) {
+                            curTok.append(command[i + 1])
+                            i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    '\'', '"' -> {
+                        quote = c
+                        i++
+                    }
+                    ';', '\n', '|', '&', '(', ')', '`' -> {
+                        if ((c == '|' || c == '&') && i + 1 < command.length && command[i + 1] == c) {
+                            i += 2
+                        } else {
+                            i++
+                        }
+                        flushSeg()
+                    }
+                    else -> {
+                        if (c.isWhitespace()) {
+                            flushTok()
+                        } else {
+                            curTok.append(c)
+                        }
+                        i++
+                    }
+                }
+            }
+            flushSeg()
+            return segments
         }
 
         private fun isCatastrophicRm(collapsed: String): Boolean {
