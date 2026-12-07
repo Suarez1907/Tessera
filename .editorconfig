@@ -1,0 +1,41 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{kt,kts}]
+indent_size = 4
+max_line_length = off
+
+# Tessera kod tabanı kompakt imza/sarma stilini kullanır (tek satır fonksiyon/sınıf
+# imzaları, bitişik zincir çağrıları, özel import gruplama). ktlint 1.8'in agresif
+# biçimlendirme kuralları bu yerleşik stille çelişir; aşağıdaki kurallar bilinçli
+# olarak kapalıdır. Hijyen kuralları (no-unused-imports, no-wildcard-imports,
+# no-trailing-spaces, final-newline, no-consecutive-blank-lines, no-semi, spacing)
+# açık kalır ve gate tarafından uygulanır.
+ktlint_standard_indent = disabled
+ktlint_standard_function-signature = disabled
+ktlint_standard_class-signature = disabled
+ktlint_standard_multiline-expression-wrapping = disabled
+ktlint_standard_argument-list-wrapping = disabled
+ktlint_standard_parameter-list-wrapping = disabled
+ktlint_standard_chain-method-continuation = disabled
+ktlint_standard_binary-expression-wrapping = disabled
+ktlint_standard_wrapping = disabled
+ktlint_standard_if-else-wrapping = disabled
+ktlint_standard_multiline-if-else = disabled
+ktlint_standard_when-entry-bracing = disabled
+ktlint_standard_blank-line-between-when-conditions = disabled
+ktlint_standard_function-literal = disabled
+ktlint_standard_string-template-indent = disabled
+ktlint_standard_blank-line-before-declaration = disabled
+ktlint_standard_no-empty-first-line-in-class-body = disabled
+ktlint_standard_spacing-between-declarations-with-annotations = disabled
+ktlint_standard_spacing-between-declarations-with-comments = disabled
+ktlint_standard_max-line-length = disabled
+ktlint_standard_trailing-comma-on-call-site = disabled
+ktlint_standard_trailing-comma-on-declaration-site = disabled
+ktlint_standard_import-ordering = disabled
