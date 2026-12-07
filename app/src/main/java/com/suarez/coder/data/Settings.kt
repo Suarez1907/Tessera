@@ -1322,4 +1322,9 @@ class Settings(context: Context) {
         saveProfiles(rest)
         if (id == activeProfileId) activateProfile(rest.first().id)
     }
+
+    /** Pinned Konsey group chat roster + chairman JSON (independent of locked RoleRoutingMatrix bindings). */
+    var konseyConfigJson: String
+        get() = str("konsey_config_json", "")
+        set(v) = put("konsey_config_json", v)
 }

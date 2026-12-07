@@ -64,6 +64,15 @@ class VpsLocalTools(
         enum class Kind { UP_TO_DATE, CLEAN, CONFLICT, ERROR }
     }
 
+    /** Sonuç: erken durma/HARD_STOP öncesi çalışma dalına alınan güvenli WIP checkpoint özeti. */
+    data class WipCheckpointResult(
+        val pushed: Boolean,
+        val branch: String,
+        val changedFiles: List<String> = emptyList(),
+        val commitSha: String = "",
+        val skippedReason: String = "",
+    )
+
     /** `git diff --stat` captured by the latest commit attempt. */
     var lastDiffStat: String = ""
         private set
@@ -887,6 +896,105 @@ class VpsLocalTools(
         return runCatching { JSONObject(res.body).optString("html_url") }.getOrNull()?.ifBlank { null }
     }
 
+    /**
+     * Erken durma (`HARD_STOP`, zaman aşımı, maksimum tur) anında izole çalışma dalındaki
+     * (`feat/`, `evo/`, `fix/` önekli) değişiklikleri kaybetmemek için güvenlik taramasından geçirip
+     * WIP commit + push yapar. `main`/`master` ve `readOnly=true` işlerde kesinlikle engellenir.
+     */
+    fun commitAndPushWipCheckpoint(
+        newBranch: String,
+        baseBranch: String,
+        repo: String,
+        githubToken: String,
+        branchPrefix: String = "",
+        readOnly: Boolean = false,
+        toolLookup: (String) -> Boolean = this.toolLookup,
+    ): WipCheckpointResult {
+        if (readOnly) {
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true")
+        }
+        if (!isWipCheckpointBranchAllowed(newBranch, baseBranch, branchPrefix)) {
+            return WipCheckpointResult(
+                pushed = false,
+                branch = newBranch,
+                skippedReason = "KIRMIZI ÇİZGİ: '$newBranch' dalına WIP checkpoint push yasak",
+            )
+        }
+        if (!root.isDirectory) {
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok")
+        }
+        val files = changedPaths()
+        if (files.isEmpty()) {
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "değişiklik yok")
+        }
+        for (raw in files) {
+            val rel = raw.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/')
+            if (!isSafeChangedPath(rel)) continue
+            val lower = rel.lowercase()
+            if (lower.endsWith(".keystore") || lower.endsWith(".jks") || lower.endsWith(".pfx")) continue
+            val f = runCatching { resolve(rel) }.getOrNull() ?: continue
+            if (!f.isFile || f.length() > 1_000_000L) continue
+            val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            if (text.indexOf('\u0000') >= 0) continue
+            if (com.suarez.coder.orchestrator.SecretScanner.blocking(text, rel).isNotEmpty()) {
+                return WipCheckpointResult(
+                    pushed = false,
+                    branch = newBranch,
+                    changedFiles = files,
+                    skippedReason = "SecretScanner sır tespit etti; WIP checkpoint push engellendi",
+                )
+            }
+        }
+        if (toolLookup("gitleaks")) {
+            val scan = scanWithGitleaks(files, "")
+            if (scan.kind == ScanKind.BLOCKED || scan.kind == ScanKind.INCONCLUSIVE) {
+                return WipCheckpointResult(
+                    pushed = false,
+                    branch = newBranch,
+                    changedFiles = files,
+                    skippedReason = "Gitleaks güvenlik kapısı WIP checkpoint push'u engelledi (${scan.kind})",
+                )
+            }
+        }
+        checked(listOf("git", "add", "-A"), root, "git add")
+        checked(
+            listOf(
+                "git",
+                "-c",
+                "user.name=Tessera VPS",
+                "-c",
+                "user.email=vps@tessera.local",
+                "commit",
+                "-m",
+                WIP_CHECKPOINT_COMMIT_MESSAGE,
+            ),
+            root,
+            "git commit",
+        )
+        runCatching {
+            commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        }
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+        val pushTarget = if (effectiveToken.isBlank()) "origin" else "https://github.com/$repo.git"
+        checked(
+            listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch"),
+            root,
+            "git push",
+            effectiveToken,
+            gitEnvironment,
+        )
+        val sha = normalizeHeadSha(
+            runCatching { commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output }.getOrDefault(""),
+        )
+        return WipCheckpointResult(
+            pushed = true,
+            branch = newBranch,
+            changedFiles = files,
+            commitSha = sha,
+        )
+    }
+
     /** Açık bir PR zaten varsa yeni bir tane açılmaz; mevcut Draft/PR URL'si döner. Merge çağrılmaz. */
     private suspend fun findOpenPullRequest(repo: String, headBranch: String, token: String): String? {
         val owner = repo.substringBefore('/').trim()
@@ -1169,8 +1277,12 @@ class VpsLocalTools(
         private val AUTH_HEADER_REGEX = Regex("""(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+""")
         private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}""")
         private val API_KEY_REGEX = Regex("""(?i)\b(?:sk|ghp|gho|github_pat|xai|nvapi|AIza)[_-][A-Za-z0-9_\-]{8,}""")
+        private val INLINE_ENV_SECRET_REGEX = Regex(
+            """(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|AUTH)[A-Z0-9_]*)=([^\s"'`]+|"[^"]*"|'[^']*')""",
+        )
         private val GRADLE_ARG_REGEX = Regex("[A-Za-z0-9:._=-]+")
         private const val REDACTED = "***REDACTED***"
+        const val WIP_CHECKPOINT_COMMIT_MESSAGE = "wip(vps): checkpoint before stop"
         const val DEFAULT_SHELL_TIMEOUT_SEC = 60
         const val MAX_SHELL_TIMEOUT_SEC = 600
         const val DEFAULT_LIST_MAX = 200
@@ -1479,6 +1591,9 @@ class VpsLocalTools(
             return text.take(headBudget) + marked + tailText
         }
 
+        fun redactInlineEnvSecrets(text: String): String =
+            INLINE_ENV_SECRET_REGEX.replace(text) { m -> "${m.groupValues[1]}=$REDACTED" }
+
         fun redactShellOutput(text: String, secrets: List<String> = emptyList()): String {
             var masked = maskSecret(text)
             for (secret in secrets) {
@@ -1592,6 +1707,9 @@ class VpsLocalTools(
             }
             return prefixes.any { b.startsWith(it, ignoreCase = true) }
         }
+
+        fun isWipCheckpointBranchAllowed(branch: String, baseBranch: String, branchPrefix: String = ""): Boolean =
+            isForceWithLeaseAllowed(branch, baseBranch, branchPrefix)
 
         fun rebaseConflictFeedback(result: RebaseResult, attempt: Int, maxRetries: Int): String {
             val files = result.conflictingFiles.joinToString("\n") { "- $it" }.ifBlank { "- (dosya yolu çıkarılamadı)" }
