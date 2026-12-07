@@ -452,6 +452,7 @@ class BotRunnerPool(
 
     /**
      * Grup odasındaki @mention mesajını ilgili bota yönlendirir, görevi kuyruğa alır ve havuzu uyandırır.
+     * `@tessera` hedeflenirse [OmniBotDispatcher] deterministik yetenek yönlendirmesi ile uzman botu seçer.
      */
     fun dispatchMention(
         message: String,
@@ -460,19 +461,44 @@ class BotRunnerPool(
     ): Pair<BotMentionRouter.MentionMatch, BotMission>? {
         val bots = profileStore.all()
         val match = BotMentionRouter.resolve(message, bots) ?: return null
-        val target = match.bot
+        val dispatch = if (OmniBotProfile.isOmni(match.bot)) {
+            OmniBotDispatcher.route(
+                prompt = match.cleanPrompt,
+                settings = settings,
+                bots = bots,
+                repo = repo,
+            )
+        } else null
+        val target = (dispatch?.targetBot ?: match.bot).let { candidate ->
+            if (dispatch?.effectiveReadOnly == true) {
+                candidate.copy(
+                    readOnly = true,
+                    enableShellTool = false,
+                    preferVpsPersistent = false,
+                    allowAutoMerge = false,
+                ).sanitized()
+            } else {
+                candidate.copy(allowAutoMerge = false).sanitized()
+            }
+        }
+        val cleanPrompt = dispatch?.cleanPrompt ?: match.cleanPrompt
         val targetRepo = repo.ifBlank { target.defaultRepo }
-        val brief = engine.buildWorkerBrief(target, match.cleanPrompt, targetRepo)
+        val brief = engine.buildWorkerBrief(target, cleanPrompt, targetRepo)
+        val decisionSummary = if (dispatch != null) {
+            "${dispatch.decision.chipSummary()} · allowAutoMerge=false"
+        } else {
+            "@mention yönlendirme (${target.handle}): ${brief.length} karakter brif."
+        }
         val mission = BotMission(
             botId = target.id,
-            userIdea = match.cleanPrompt,
+            userIdea = cleanPrompt,
             status = BotMissionStatus.QUEUED,
             repo = targetRepo,
             branchName = "${target.branchPrefix}mention-${System.currentTimeMillis() % 10000}",
             decisionLog = listOf(
                 SupervisorDecision(
                     type = SupervisorDecisionType.CONTINUE,
-                    summary = "@mention yönlendirme (${target.handle}): ${brief.length} karakter brif.",
+                    summary = decisionSummary,
                 ),
             ),
         )
@@ -484,7 +510,11 @@ class BotRunnerPool(
             missionId = mission.missionId,
         )
         runCatching {
-            val seed = listOf(ChatMessage.User(match.cleanPrompt), ChatMessage.Assistant(brief))
+            val seed = buildList {
+                add(ChatMessage.User(cleanPrompt))
+                dispatch?.routeInfo?.let { add(it) }
+                add(ChatMessage.Assistant(brief))
+            }
             sessionStore.save(
                 mission.linkedChatId,
                 seed,
@@ -496,7 +526,7 @@ class BotRunnerPool(
         }
         kick()
         onMissionChanged?.invoke()
-        return match to mission
+        return match.copy(bot = target, cleanPrompt = cleanPrompt) to mission
     }
 
     /** Running job count (for diagnostics/tests). */

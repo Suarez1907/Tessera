@@ -35,8 +35,37 @@ class AgentBotWorker(
 ) {
     suspend fun run(mission: BotMission, profile: BotProfile, chat: MissionChat) {
         val settings = Settings(context)
-        val safe = profile.sanitized().let { candidate ->
+        val initialSafe = profile.sanitized().let { candidate ->
             if (candidate.id == ResearcherBotProfile.BOT_ID) candidate.copy(readOnly = true) else candidate
+        }
+        val omniDispatch = if (OmniBotProfile.isOmni(initialSafe)) {
+            val bots = profileStore?.all().orEmpty()
+            OmniBotDispatcher.route(
+                prompt = mission.userIdea,
+                settings = settings,
+                bots = bots,
+                repo = mission.repo.ifBlank { initialSafe.defaultRepo },
+                branch = mission.branchName,
+            ).also { dispatch ->
+                if (chat.messages.none { it is ChatMessage.RouteInfo && it.omniCapability == dispatch.decision.primaryCapability.name }) {
+                    chat.append(dispatch.routeInfo)
+                }
+            }
+        } else null
+        val safe = (omniDispatch?.targetBot ?: initialSafe).sanitized().let { candidate ->
+            when {
+                candidate.id == ResearcherBotProfile.BOT_ID || omniDispatch?.effectiveReadOnly == true ->
+                    candidate.copy(
+                        readOnly = true,
+                        enableShellTool = false,
+                        preferVpsPersistent = false,
+                        autoRebase = false,
+                        waitForCi = false,
+                        allowedTools = ResearcherBotProfile.ALLOWED_TOOLS,
+                        allowAutoMerge = false,
+                    ).sanitized()
+                else -> candidate.copy(allowAutoMerge = false).sanitized()
+            }
         }
         val readOnly = safe.readOnly
         val repo = mission.repo.ifBlank { safe.defaultRepo }

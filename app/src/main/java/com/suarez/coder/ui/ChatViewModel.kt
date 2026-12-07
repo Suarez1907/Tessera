@@ -174,6 +174,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val ongoingDotStore = com.suarez.coder.bots.OngoingDotScheduler.store(app)
     var botsVersion by mutableStateOf(0)
         private set
+    var lastOmniDecision by mutableStateOf<com.suarez.coder.omni.OmniRoutingDecision?>(null)
+        private set
+    private var omniReadOnlyAgent: Agent? = null
 
     /** Live open-PR snapshot for the Kokpit / Botlar CI radar. Read-only; never merged from here. */
     var openPrRadar by mutableStateOf<List<OpenPullRequestWithChecks>>(emptyList())
@@ -948,6 +951,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 messages += ChatMessage.ContextBlock(frames.take(20).joinToString("\n") { "${it.file}:${it.line} ${it.symbol}" }, "çökme izi")
             }
         }
+        val isOmniTurn = isOmniModeActive() || com.suarez.coder.omni.OmniCapabilityRouter.hasOmniTrigger(masked)
+        val omniDispatch = if (isOmniTurn) {
+            val bots = runCatching { botProfileStore.all() }.getOrDefault(emptyList())
+            com.suarez.coder.bots.OmniBotDispatcher.route(
+                prompt = masked,
+                settings = settings,
+                bots = bots,
+                repo = activeSessionTarget.repo,
+                branch = activeSessionTarget.branch,
+                hasAttachments = images.isNotEmpty(),
+                previousCapability = lastOmniDecision?.primaryCapability,
+            ).also { dispatch ->
+                lastOmniDecision = dispatch.decision
+                messages += dispatch.routeInfo
+            }
+        } else null
         save()
         // "Hayır, olmadı" right after a run is a correction signal for the previous trace.
         lastTraceId?.takeIf { SessionTraceRecorder.isCorrection(text) }?.let { id ->
@@ -960,12 +979,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         lastTraceId = null
+        if (omniDispatch?.useKonsey == true) {
+            openKonsey()
+            sendKonseyMessage(omniDispatch.cleanPrompt)
+            return
+        }
         val mode = com.suarez.coder.orchestrator.OrchestratorMode.of(settings.orchestratorMode)
-        if (com.suarez.coder.session.SpecApprovalGate.needsApproval(settings.specApproval, body, mode)) {
+        val skipSpecForOmni = omniDispatch != null && (
+            omniDispatch.effectiveReadOnly ||
+                omniDispatch.decision.primaryCapability == com.suarez.coder.omni.OmniCapability.DIRECT_CHAT
+            )
+        if (!skipSpecForOmni && com.suarez.coder.session.SpecApprovalGate.needsApproval(settings.specApproval, body, mode)) {
             holdSpec(body)
             return
         }
-        start(null)
+        val omniRouteOverride = when {
+            omniDispatch == null -> null
+            omniDispatch.effectiveReadOnly -> Route.QUESTION_ONLY
+            omniDispatch.decision.primaryCapability == com.suarez.coder.omni.OmniCapability.DIRECT_CHAT -> Route.QUESTION_ONLY
+            else -> null
+        }
+        start(omniRouteOverride, omniDispatch)
     }
 
     /** A document attached to the next message: read on the phone, or converted by markitdown in the cloud. */
@@ -1074,16 +1108,38 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun start(override: Route?) {
+    private fun start(
+        override: Route?,
+        omniDispatch: com.suarez.coder.bots.OmniBotDispatcher.ResolvedOmniDispatch? = null,
+    ) {
         val capturedSid = currentSessionId
         val capturedAgent = agent
         launchRun { target, work, agentUi ->
-            when {
-                override == null && settings.executionMode == ExecutionMode.VPS_PERSISTENT ->
-                    runVpsPersistentOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
-                override == null && settings.executionMode == ExecutionMode.HYBRID_PHONE_VPS && settings.npuGuidedVpsExecution ->
-                    runNpuGuidedHybridVpsOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
-                else -> withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, override) }
+            if (omniDispatch != null && omniDispatch.effectiveReadOnly) {
+                val roBot = omniDispatch.targetBot ?: com.suarez.coder.bots.ResearcherBotProfile.create(target.repo)
+                com.suarez.coder.bots.OmniBotDispatcher.enforceReadOnlyOnAgent(capturedAgent, roBot)
+                omniReadOnlyAgent = capturedAgent
+                withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, Route.QUESTION_ONLY) }
+            } else if (omniDispatch != null &&
+                omniDispatch.decision.primaryCapability == com.suarez.coder.omni.OmniCapability.DIRECT_CHAT
+            ) {
+                if (omniReadOnlyAgent === capturedAgent) {
+                    com.suarez.coder.bots.OmniBotDispatcher.clearReadOnlyOverrideOnAgent(capturedAgent)
+                    omniReadOnlyAgent = null
+                }
+                withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, Route.QUESTION_ONLY) }
+            } else {
+                if (omniDispatch != null || omniReadOnlyAgent === capturedAgent) {
+                    com.suarez.coder.bots.OmniBotDispatcher.clearReadOnlyOverrideOnAgent(capturedAgent)
+                    if (omniReadOnlyAgent === capturedAgent) omniReadOnlyAgent = null
+                }
+                when {
+                    override == null && settings.executionMode == ExecutionMode.VPS_PERSISTENT ->
+                        runVpsPersistentOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
+                    override == null && settings.executionMode == ExecutionMode.HYBRID_PHONE_VPS && settings.npuGuidedVpsExecution ->
+                        runNpuGuidedHybridVpsOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
+                    else -> withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, override) }
+                }
             }
         }
     }
@@ -3960,6 +4016,124 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun isOmniModeActive(): Boolean =
+        settings.omniRouterEnabled ||
+            currentSessionId == com.suarez.coder.bots.OmniBotProfile.CHAT_SESSION_ID ||
+            activeBotHeaderTitle == com.suarez.coder.bots.OmniBotProfile.DISPLAY_NAME
+
+    fun setOmniRouterEnabled(enabled: Boolean) {
+        settings.omniRouterEnabled = enabled
+        settingsVersion++
+    }
+
+    fun openOmniChat() {
+        val bots = runCatching { botProfileStore.all() }.getOrDefault(emptyList())
+        val omni = bots.firstOrNull { com.suarez.coder.bots.OmniBotProfile.isOmni(it) }
+            ?: com.suarez.coder.bots.OmniBotProfile.create(repoNow())
+        openBotChat(omni, null)
+    }
+
+    fun previewOmniRoute(prompt: String): com.suarez.coder.omni.OmniRoutingDecision {
+        val bots = runCatching { botProfileStore.all() }.getOrDefault(emptyList())
+        return com.suarez.coder.bots.OmniBotDispatcher.route(
+            prompt = prompt,
+            settings = settings,
+            bots = bots,
+            repo = activeSessionTarget.repo,
+            branch = activeSessionTarget.branch,
+            hasAttachments = attachments.isNotEmpty(),
+            previousCapability = lastOmniDecision?.primaryCapability,
+        ).decision
+    }
+
+    fun launchOmniBotMission(
+        idea: String,
+        onOpenChatSession: (String) -> Unit,
+        onOpenKonsey: () -> Unit = { openKonsey() },
+    ) {
+        val clean = idea.trim()
+        if (clean.isBlank()) return
+        val repo = repoNow()
+        val bots = runCatching { botProfileStore.all() }.getOrDefault(emptyList())
+        val dispatch = com.suarez.coder.bots.OmniBotDispatcher.route(
+            prompt = clean,
+            settings = settings,
+            bots = bots,
+            repo = repo,
+            branch = activeSessionTarget.branch,
+            hasAttachments = attachments.isNotEmpty(),
+            previousCapability = lastOmniDecision?.primaryCapability,
+        )
+        lastOmniDecision = dispatch.decision
+        if (dispatch.useKonsey) {
+            openKonsey()
+            onOpenKonsey()
+            sendKonseyMessage(dispatch.cleanPrompt)
+            return
+        }
+        if (dispatch.decision.primaryCapability == com.suarez.coder.omni.OmniCapability.DIRECT_CHAT) {
+            openOmniChat()
+            onOpenChatSession(com.suarez.coder.bots.OmniBotProfile.CHAT_SESSION_ID)
+            send(dispatch.cleanPrompt)
+            return
+        }
+        val target = (dispatch.targetBot ?: com.suarez.coder.bots.ResearcherBotProfile.create(repo))
+            .let { bot ->
+                if (dispatch.effectiveReadOnly) {
+                    bot.copy(
+                        readOnly = true,
+                        enableShellTool = false,
+                        preferVpsPersistent = false,
+                        allowAutoMerge = false,
+                    ).sanitized()
+                } else {
+                    bot.copy(allowAutoMerge = false).sanitized()
+                }
+            }
+        val engine = com.suarez.coder.bots.BotSupervisorEngine(
+            profileStore = botProfileStore,
+            playbookStore = botPlaybookStore,
+            walletGuard = botWalletGuard,
+            researchSkillLoader = researchSkillLoader,
+            researchReportStore = researchReportStore,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val brief = engine.buildWorkerBrief(target, dispatch.cleanPrompt, repo)
+            val mission = BotMission(
+                botId = target.id,
+                userIdea = dispatch.cleanPrompt,
+                status = BotMissionStatus.QUEUED,
+                branchName = "${target.branchPrefix}omni-${System.currentTimeMillis() % 10000}",
+                repo = repo,
+                decisionLog = listOf(
+                    SupervisorDecision(
+                        type = SupervisorDecisionType.CONTINUE,
+                        summary = "${dispatch.decision.chipSummary()} · allowAutoMerge=false",
+                    ),
+                ),
+            )
+            botQueueStore.enqueue(mission)
+            botMailbox.post(
+                toBotId = target.id,
+                fromBotId = "user",
+                body = "Omni-Bot (@tessera) yönlendirdi [${dispatch.decision.primaryCapability.badgeTarget}]: ${dispatch.cleanPrompt.take(120)}",
+                missionId = mission.missionId,
+            )
+            withContext(Dispatchers.Main) {
+                createBotChatSession(
+                    linkedChatId = mission.linkedChatId,
+                    userIdea = dispatch.cleanPrompt,
+                    brief = brief,
+                    repo = repo,
+                    branch = mission.branchName,
+                    routeInfo = dispatch.routeInfo,
+                )
+                botsVersion++
+            }
+            botPool.kick()
+        }
+    }
+
     /** Seeds (or reuses) the linked chat session of a bot mission; safe to call repeatedly. */
     fun createBotChatSession(
         linkedChatId: String,
@@ -3968,6 +4142,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         repo: String,
         branch: String = "",
         projectId: String = "",
+        routeInfo: ChatMessage.RouteInfo? = null,
     ) {
         val targetRepo = repo.ifBlank { currentDefaultTarget().repo }
         val project = settings.profiles().firstOrNull { it.repo.equals(targetRepo, ignoreCase = true) }
@@ -3978,9 +4153,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         val existing = runCatching { sessionStore.load(linkedChatId) }.getOrDefault(emptyList())
         if (existing.isEmpty()) {
+            val seed = buildList {
+                add(ChatMessage.User(userIdea))
+                if (routeInfo != null) add(routeInfo)
+                add(ChatMessage.Assistant(brief))
+            }
             sessionStore.save(
                 linkedChatId,
-                listOf(ChatMessage.User(userIdea), ChatMessage.Assistant(brief)),
+                seed,
                 target.repo,
                 0.0,
                 target.branch,
@@ -4014,6 +4194,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 listOf(
                     ChatMessage.User(mission.userIdea),
                     ChatMessage.Assistant("${profile.name} görevi · ${target.repo.ifBlank { "repo seçilmedi" }}${target.branch.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}\n\nGörev sohbeti burada sürdürülür."),
+                )
+            } else if (com.suarez.coder.bots.OmniBotProfile.isOmni(profile)) {
+                listOf(
+                    ChatMessage.Assistant(
+                        "Tessera Omni-Bot (@tessera) hazır. İsteklerini sıfır ağ gecikmesiyle analiz edip en uygun yeteneğe yönlendirir " +
+                            "(Araştırma @arastirmaci, Kod & VPS @kodcu, UI Doğrulama @testci, İnceleme, Konsey @konsey veya Doğrudan Sohbet).\n\n" +
+                            "Açık etiketle yönlendirmeyi her zaman ezebilirsin: ör. `@kodcu`, `@arastirmaci`, `@konsey`, `@playwright`, `@review`.",
+                    ),
                 )
             } else {
                 listOf(ChatMessage.Assistant("${profile.name} için bot sohbeti. Görev geçmişi ve mesajlar burada görüntülenir."))

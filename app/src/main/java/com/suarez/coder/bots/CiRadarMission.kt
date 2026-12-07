@@ -62,13 +62,14 @@ object CiRadarMission {
     fun selectKodcu(bots: List<BotProfile>): BotProfile? {
         val safe = bots.map { it.sanitized() }
         val byId = safe.firstOrNull {
-            it.id == KODCU_ID && !it.readOnly && it.id != ResearcherBotProfile.BOT_ID
+            it.id == KODCU_ID && !it.readOnly && it.id != ResearcherBotProfile.BOT_ID && it.id != OmniBotProfile.BOT_ID
         }
         if (byId != null) return byId
         return safe.firstOrNull {
             it.handle.equals(KODCU_HANDLE, ignoreCase = true) &&
                 !it.readOnly &&
-                it.id != ResearcherBotProfile.BOT_ID
+                it.id != ResearcherBotProfile.BOT_ID &&
+                it.id != OmniBotProfile.BOT_ID
         }
     }
 

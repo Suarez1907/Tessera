@@ -18,12 +18,12 @@ class BotProfileStoreTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun seedsFiveDefaultTemplatesIncludingResearcherBotOnFirstOpen() {
+    fun seedsDefaultTemplatesIncludingResearcherBotAndOmniBotOnFirstOpen() {
         val file = File(tempFolder.root, "bot_profiles.json")
         val store = BotProfileStore(file)
 
         val bots = store.all()
-        assertEquals(5, bots.size)
+        assertEquals(6, bots.size)
 
         val feature = bots.first { it.name == "Feature Builder Bot" }
         assertEquals("@kodcu", feature.handle)
@@ -66,6 +66,43 @@ class BotProfileStoreTest {
         assertFalse(researcher.preferVpsPersistent)
         assertFalse(researcher.enableShellTool)
         assertFalse(researcher.allowAutoMerge)
+
+        val omni = bots.first { it.id == com.suarez.coder.bots.OmniBotProfile.BOT_ID }
+        assertEquals("@tessera", omni.handle)
+        assertFalse(omni.readOnly)
+        assertFalse(omni.allowAutoMerge)
+    }
+
+    @Test
+    fun upgradesLegacyFiveBotStoreToIncludeOmniBotWithoutOverwritingLockedBindings() {
+        val file = File(tempFolder.root, "bot_profiles.json")
+        val legacyFive = BotProfileStore.defaultTemplates()
+            .filterNot { it.id == com.suarez.coder.bots.OmniBotProfile.BOT_ID }
+            .map { bot ->
+                if (bot.handle == "@kodcu") {
+                    bot.copy(
+                        endpointBinding = com.suarez.coder.data.RoleEndpointBinding(
+                            provider = com.suarez.coder.data.Provider.ANTHROPIC,
+                            modelId = "claude-sonnet-4-6",
+                            locked = true,
+                        ),
+                    )
+                } else bot
+            }
+        val arr = org.json.JSONArray()
+        legacyFive.forEach { arr.put(it.sanitized().toJson()) }
+        file.writeText(arr.toString(2))
+
+        val upgraded = BotProfileStore(file).all()
+        assertEquals(6, upgraded.size)
+        val kodcu = upgraded.first { it.handle == "@kodcu" }
+        assertEquals(com.suarez.coder.data.Provider.ANTHROPIC, kodcu.endpointBinding?.provider)
+        assertEquals("claude-sonnet-4-6", kodcu.endpointBinding?.modelId)
+        assertTrue(kodcu.endpointBinding?.locked == true)
+        val omni = upgraded.firstOrNull { it.id == com.suarez.coder.bots.OmniBotProfile.BOT_ID }
+        assertNotNull(omni)
+        assertEquals("@tessera", omni!!.handle)
+        assertFalse(omni.allowAutoMerge)
     }
 
     @Test
