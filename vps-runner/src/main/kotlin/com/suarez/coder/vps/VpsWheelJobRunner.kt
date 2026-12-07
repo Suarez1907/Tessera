@@ -4,6 +4,7 @@ import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
+import com.suarez.coder.context.RepoKnowledgeGraph
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
@@ -16,8 +17,12 @@ import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.prompt.AppendOnlyTail
 import com.suarez.coder.prompt.CanonicalJson
 import com.suarez.coder.prompt.ImmutablePrefix
+import com.suarez.coder.prompt.InMemorySecretMasker
 import com.suarez.coder.prompt.JobStartSnapshot
 import com.suarez.coder.prompt.PrefixInvariants
+import com.suarez.coder.prompt.RtkOutputCompressor
+import com.suarez.coder.prompt.SessionReadDeduplicator
+import com.suarez.coder.prompt.StickyCacheAffinityTracker
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
@@ -69,6 +74,7 @@ class VpsWheelJobRunner(
     private val criticReviewTimeoutMs: Long = CRITIC_REVIEW_TIMEOUT_MS,
     private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
+    private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),
 ) : VpsJobEngine {
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -209,6 +215,29 @@ class VpsWheelJobRunner(
         var outputTokens: Long = 0L
         var cachedTokens: Long = 0L
         var estimatedUsd: Double = 0.0
+        var rtkGradleBytesSaved: Long = 0L
+        var rtkGradleTokensSaved: Long = 0L
+        var readDedupeHits: Int = 0
+        var readDedupeBytesSaved: Long = 0L
+        var readDedupeTokensSaved: Long = 0L
+        var stickyWarmHits: Int = 0
+        var graphIndexedFiles: Int = 0
+        var graphNeighborhoodHits: Int = 0
+
+        fun recordRtkGradleSavings(bytes: Int, tokens: Int) {
+            rtkGradleBytesSaved += bytes.coerceAtLeast(0)
+            rtkGradleTokensSaved += tokens.coerceAtLeast(0)
+        }
+
+        fun recordReadDedupe(bytes: Int, tokens: Int) {
+            readDedupeHits++
+            readDedupeBytesSaved += bytes.coerceAtLeast(0)
+            readDedupeTokensSaved += tokens.coerceAtLeast(0)
+        }
+
+        fun recordStickyDecision(isWarm: Boolean) {
+            if (isWarm) stickyWarmHits++
+        }
 
         fun record(
             ring: WheelRing,
@@ -265,10 +294,13 @@ class VpsWheelJobRunner(
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
+        val readDeduplicator = SessionReadDeduplicator()
+        val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
             (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
                 .filter { it.isNotBlank() }
                 .distinct()
+        val secretMasker = InMemorySecretMasker(knownSecrets = sensitiveValues)
         var allowWipCheckpointOnStop = true
         var telemetryFlushed = false
         // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
@@ -332,16 +364,16 @@ class VpsWheelJobRunner(
 
             // ---- NPU-Guided Hybrid Bridge: telefon NPU ipuçları (isteğe bağlı, geriye uyumlu) ----
             val npuHintsBlock = VpsJobSpec.renderNpuHintsBlock(spec.npuSemanticHints)
+            val hintFiles = spec.npuSemanticHints?.optJSONArray("topFiles") ?: JSONArray()
+            val hintPaths =
+                (0 until hintFiles.length()).mapNotNull {
+                    hintFiles
+                        .optJSONObject(it)
+                        ?.optString("path")
+                        ?.trim()
+                        ?.takeIf { p -> p.isNotBlank() }
+                }
             if (npuHintsBlock.isNotBlank()) {
-                val hintFiles = spec.npuSemanticHints?.optJSONArray("topFiles") ?: JSONArray()
-                val hintPaths =
-                    (0 until hintFiles.length()).mapNotNull {
-                        hintFiles
-                            .optJSONObject(it)
-                            ?.optString("path")
-                            ?.trim()
-                            ?.takeIf { p -> p.isNotBlank() }
-                    }
                 val hintLatencyMs = spec.npuSemanticHints?.optLong("latencyMs", 0L) ?: 0L
                 mmu.ledger.recordNpuSemanticHints(
                     "EmbeddingGemma 2 · ${hintPaths.size} dosya · $hintLatencyMs ms · " +
@@ -362,6 +394,20 @@ class VpsWheelJobRunner(
                         .put("message", "NPU semantik ipuçları yüklendi: ${hintPaths.size} dosya · $hintLatencyMs ms"),
                 )
             }
+
+            // ---- Codebase Knowledge Graph (incremental, keyed by gitHash) ----
+            val graphHashes = runCatching {
+                parseGitLsFilesHashes(tools.runCommand(listOf("git", "ls-files", "-s")).output)
+            }.getOrDefault(emptyMap())
+            val graphStats = runCatching {
+                knowledgeGraph.indexWorktree(workdir, gitHashes = graphHashes)
+            }.getOrNull()
+            telemetry.graphIndexedFiles = graphStats?.totalFiles ?: 0
+            val graphHits = runCatching {
+                knowledgeGraph.queryNeighborhood(spec.prompt, seedPaths = hintPaths, topK = 8, hops = 1)
+            }.getOrDefault(emptyList())
+            telemetry.graphNeighborhoodHits = graphHits.size
+            val graphBlock = knowledgeGraph.renderCompactNeighborhood(graphHits)
 
             // ---- Değişmez Önek (Immutable Prefix): iş başında BİR KEZ dondurulur ----
             // Toolkit probe süreç boyunca önbelleklidir; yine de önek iş başında tek kez yakalanır ki
@@ -394,7 +440,7 @@ class VpsWheelJobRunner(
                             watchdog,
                             roles.inner,
                             jobStaticPrefix + PLAN_PROTOCOL,
-                            planUser(spec, snapshot, npuHintsBlock),
+                            secretMasker.mask(planUser(spec, snapshot, npuHintsBlock, graphBlock)),
                             planDecision,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
@@ -451,7 +497,10 @@ class VpsWheelJobRunner(
                                 }
                             },
                         ),
-                        JSONObject().put("role", "user").put("content", workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary())),
+                        JSONObject().put("role", "user").put(
+                            "content",
+                            workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary(), graphBlock),
+                        ),
                     ),
                 )
             // Değişmez önek parmak izi: sıralı tool şemaları + dondurulmuş sistem metni.
@@ -585,7 +634,17 @@ class VpsWheelJobRunner(
                                 .put("message", "Önek değişmezliği ihlali · tur $turn"),
                         )
                     }
-                    val llmResp =
+                    val affinityKey = "${ctx.jobId}:${workerPrefix.sha256.take(16)}"
+                    val outerRoute = stickyRouteKey(roles.outer)
+                    val innerRoute = stickyRouteKey(roles.inner)
+                    val affinityDecision =
+                        stickyCacheTracker.resolve(
+                            sessionKey = affinityKey,
+                            candidateRoutes = listOf(outerRoute, innerRoute),
+                            nowMs = watchdogClock(),
+                        )
+                    telemetry.recordStickyDecision(affinityDecision.isWarm)
+                    val (llmResp, usedBinding) =
                         callOuterWithInnerFallback(
                             watchdog,
                             roles,
@@ -595,8 +654,21 @@ class VpsWheelJobRunner(
                             telemetry,
                             includeTools = true,
                             readOnly = spec.readOnly,
+                            secretMasker = secretMasker,
+                            immutablePrefixCount = 2,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
+                    val usedRoute = stickyRouteKey(usedBinding)
+                    stickyCacheTracker.recordTurn(
+                        sessionKey = affinityKey,
+                        routeKey = usedRoute,
+                        model = usedBinding.model,
+                        provider = usedBinding.provider,
+                        inputTokens = llmResp.usage.input,
+                        cachedReadTokens = llmResp.usage.cached,
+                        implicitWrite = true,
+                        nowMs = watchdogClock(),
+                    )
                     // Tur bazlı cached-token oranı raporlaması (güvenli bölme; input<=0 → %0).
                     val turnCachePct = PrefixInvariants.cachePercent(llmResp.usage.cached, llmResp.usage.input)
                     ctx.emit(
@@ -606,6 +678,8 @@ class VpsWheelJobRunner(
                             .put("inputTokens", llmResp.usage.input)
                             .put("cachedTokens", llmResp.usage.cached)
                             .put("cachePct", turnCachePct)
+                            .put("stickyWarm", affinityDecision.isWarm)
+                            .put("stickyRoute", usedRoute)
                             .put("message", "KV-cache · tur $turn · %$turnCachePct"),
                     )
                     if (shouldStopForBudget(
@@ -644,6 +718,7 @@ class VpsWheelJobRunner(
                             val normName = tc.name.trim()
                             val path = toolTarget(tc.args)
                             val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
+                            val nextToolStep = toolStep + 1
                             val (out, didWrite) =
                                 executeToolGuarded(
                                     tools,
@@ -653,39 +728,43 @@ class VpsWheelJobRunner(
                                     normName,
                                     tc.args,
                                     readOnly = spec.readOnly,
+                                    readDeduplicator = readDeduplicator,
+                                    currentToolStep = nextToolStep,
+                                    telemetry = telemetry,
                                 )
-                            toolStep++
-                            outputs += "[${tc.name}] $out"
+                            val safeOut = secretMasker.mask(out)
+                            toolStep = nextToolStep
+                            outputs += "[${tc.name}] $safeOut"
                             val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
                             if (isFileEdit && path.isNotBlank()) {
                                 touched += path
                                 handoffLedger.recordTouch(path, "$normName · tur #$turn")
-                            } else if (out.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
-                                handoffLedger.recordFailedEdit("$normName $path: ${out.take(160)}")
+                            } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                                handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
                             }
                             if ((normName == "run_gradle" || normName == "run_shell") &&
-                                out.startsWith("exit=") && !out.startsWith("exit=0")
+                                safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
                             ) {
-                                watchdog.recordFailure(extractGradleRootCause(out))
+                                watchdog.recordFailure(extractGradleRootCause(safeOut))
                             }
                             val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
                             if (shellDecision.action.severity > batchShellDecision.action.severity) {
                                 batchShellDecision = shellDecision
                             }
-                            history += ChatMessage.ToolResult(tc.id, tc.name, out)
+                            history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
                             // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                             workerMessages +=
                                 JSONObject()
                                     .put("role", "tool")
                                     .put("tool_call_id", tc.id)
-                                    .put("content", out)
+                                    .put("content", safeOut)
                             val toolPayload =
                                 JSONObject()
                                     .put("step", toolStep)
                                     .put("tool", tc.name)
                                     .put("path", path)
                                     .put("message", formatToolMessage(toolStep, normName, displayArg))
-                                    .put("result", out.take(500))
+                                    .put("result", safeOut.take(500))
                             if (normName == "run_shell") {
                                 toolPayload.put("command", formatShellPreview(displayArg))
                             }
@@ -752,6 +831,7 @@ class VpsWheelJobRunner(
                         val normName = tool.trim()
                         val path = toolTarget(action)
                         val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
+                        val nextToolStep = toolStep + 1
                         val (out, didWrite) =
                             executeToolGuarded(
                                 tools,
@@ -761,33 +841,37 @@ class VpsWheelJobRunner(
                                 normName,
                                 action,
                                 readOnly = spec.readOnly,
+                                readDeduplicator = readDeduplicator,
+                                currentToolStep = nextToolStep,
+                                telemetry = telemetry,
                             )
-                        toolStep++
-                        outputs += "[$tool] $out"
+                        val safeOut = secretMasker.mask(out)
+                        toolStep = nextToolStep
+                        outputs += "[$tool] $safeOut"
                         val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
                         if (isFileEdit && path.isNotBlank()) {
                             touched += path
                             handoffLedger.recordTouch(path, "$normName · tur #$turn")
-                        } else if (out.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
-                            handoffLedger.recordFailedEdit("$normName $path: ${out.take(160)}")
+                        } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                            handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
                         }
                         if ((normName == "run_gradle" || normName == "run_shell") &&
-                            out.startsWith("exit=") && !out.startsWith("exit=0")
+                            safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
                         ) {
-                            watchdog.recordFailure(extractGradleRootCause(out))
+                            watchdog.recordFailure(extractGradleRootCause(safeOut))
                         }
                         val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
                         if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                             legacyShellDecision = shellDecision
                         }
-                        history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, out)
+                        history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, safeOut)
                         val toolPayload =
                             JSONObject()
                                 .put("step", toolStep)
                                 .put("tool", tool)
                                 .put("path", path)
                                 .put("message", formatToolMessage(toolStep, normName, displayArg))
-                                .put("result", out.take(500))
+                                .put("result", safeOut.take(500))
                         if (normName == "run_shell") {
                             toolPayload.put("command", formatShellPreview(displayArg))
                         }
@@ -872,7 +956,15 @@ class VpsWheelJobRunner(
                             .put("round", turn)
                             .put("message", "Doğrulama · $gradleTask (tur $turn)"),
                     )
-                    val gradle = tools.runGradle(gradleTask)
+                    val rawGradle = tools.runGradle(gradleTask)
+                    val compressedGradle = RtkOutputCompressor.compress(
+                        raw = rawGradle.output,
+                        command = "gradlew $gradleTask",
+                        exitCode = rawGradle.exitCode,
+                        config = RtkOutputCompressor.Config(onEmpty = ""),
+                    )
+                    telemetry.recordRtkGradleSavings(compressedGradle.bytesSaved, compressedGradle.estimatedTokensSaved)
+                    val gradle = VpsLocalTools.GradleResult(rawGradle.exitCode, compressedGradle.output)
                     mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
                     ctx.emit(
                         "gradle",
@@ -1418,6 +1510,8 @@ class VpsWheelJobRunner(
                     .put("npuSavings", npuSavings)
                     .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
             )
+            val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
+            val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
             telemetryFlushed = true
             ctx.complete(
                 "completed",
@@ -1447,6 +1541,15 @@ class VpsWheelJobRunner(
                     .put("outputTokens", telemetry.outputTokens)
                     .put("cachedTokens", telemetry.cachedTokens)
                     .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("rtkBytesSaved", rtkBytesSaved)
+                    .put("rtkTokensSaved", rtkTokensSaved)
+                    .put("readDedupeHits", telemetry.readDedupeHits)
+                    .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
+                    .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
+                    .put("stickyWarmHits", telemetry.stickyWarmHits)
+                    .put("maskedSecretsCount", secretMasker.maskedSecretCount())
+                    .put("graphIndexedFiles", telemetry.graphIndexedFiles)
+                    .put("graphNeighborhoodHits", telemetry.graphNeighborhoodHits)
                     .put("proof", heldProof.ifBlank { "proof beklenmedi" })
                     .put("failureChords", stats.failureChordCount)
                     .put("backpressure", stats.backpressureCount)
@@ -1462,6 +1565,9 @@ class VpsWheelJobRunner(
                     roles = roles,
                     failureChords = failureChords,
                     elapsedMs = elapsedMs,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                    rtkShellTokensSaved = tools.rtkShellTokensSaved,
+                    maskedSecretsCount = secretMasker.maskedSecretCount(),
                 )
             if (t is CancellationException && t !is TimeoutCancellationException) {
                 if (!telemetryFlushed) {
@@ -1487,12 +1593,13 @@ class VpsWheelJobRunner(
                             githubToken = spec.githubToken,
                             branchPrefix = spec.branchPrefix,
                             readOnly = spec.readOnly,
+                            pushToRemote = spec.pushWipCheckpoint,
                         )
                     }.getOrNull()
                 } else {
                     null
                 }
-            if (wip?.pushed == true) {
+            if (wip?.committed == true) {
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
                 runCatching {
                     ctx.emit(
@@ -1500,10 +1607,16 @@ class VpsWheelJobRunner(
                         JSONObject()
                             .put("branch", wip.branch)
                             .put("commitSha", wip.commitSha)
+                            .put("committed", true)
+                            .put("pushed", wip.pushed)
                             .put("files", filesArr)
                             .put(
                                 "message",
-                                "WIP Checkpoint kaydedildi: ${wip.branch} (${wip.changedFiles.size} dosya)",
+                                if (wip.pushed) {
+                                    "WIP Checkpoint kaydedildi: ${wip.branch} (${wip.changedFiles.size} dosya)"
+                                } else {
+                                    "Yerel WIP Checkpoint alındı: ${wip.branch} (${wip.changedFiles.size} dosya; uzak push opt-in kapalı)"
+                                },
                             ),
                     )
                 }
@@ -1521,12 +1634,18 @@ class VpsWheelJobRunner(
             val stopMsg =
                 buildString {
                     append(rawReason)
-                    if (wip?.pushed == true) {
+                    if (wip?.committed == true) {
                         val filePreview = wip.changedFiles.take(10).joinToString(", ")
                         val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
-                        append(
-                            "\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).",
-                        )
+                        if (wip.pushed) {
+                            append(
+                                "\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).",
+                            )
+                        } else {
+                            append(
+                                "\nYerel WIP Checkpoint: dal '${wip.branch}' üzerine commit alındı (uzak push kapalı; ${wip.changedFiles.size} dosya: $filePreview$more).",
+                            )
+                        }
                     }
                     append("\n").append(footer)
                 }
@@ -1540,13 +1659,21 @@ class VpsWheelJobRunner(
                     .put("outputTokens", telemetry.outputTokens)
                     .put("cachedTokens", telemetry.cachedTokens)
                     .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved)
+                    .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved)
+                    .put("readDedupeHits", telemetry.readDedupeHits)
+                    .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
+                    .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
+                    .put("stickyWarmHits", telemetry.stickyWarmHits)
+                    .put("maskedSecretsCount", secretMasker.maskedSecretCount())
                     .put("model", roles.outer.model.ifBlank { roles.inner.model })
                     .put("footer", footer)
                     .put("telemetry", telPayload.getString("telemetry"))
                     .put("branch", spec.newBranch)
                     .put("allowAutoMerge", false)
+                    .put("wipCheckpointCommitted", wip?.committed == true)
                     .put("wipCheckpointPushed", wip?.pushed == true)
-            if (wip?.pushed == true) {
+            if (wip?.committed == true) {
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
                 errorPayload.put("wipBranch", wip.branch)
                 errorPayload.put("wipCommitSha", wip.commitSha)
@@ -1556,7 +1683,8 @@ class VpsWheelJobRunner(
             throw t
         } finally {
             mmu.ledger.releaseFileLocks(WORKER_ID)
-            // Tüm API/GitHub token'ları bellekten temizlenir (diske zaten hiç yazılmadı).
+            // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
+            secretMasker.wipe()
             spec.wipeSecrets()
         }
     }
@@ -1671,12 +1799,24 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry,
         includeTools: Boolean = false,
         readOnly: Boolean = false,
+        secretMasker: InMemorySecretMasker? = null,
+        immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
-    ): LlmResponse =
+    ): Pair<LlmResponse, VpsModelBinding> =
         try {
-            callLlmMessages(watchdog, roles.outer, messages, effort, includeTools, readOnly, sse).also {
+            callLlmMessages(
+                watchdog = watchdog,
+                binding = roles.outer,
+                messages = messages,
+                decision = effort,
+                includeTools = includeTools,
+                readOnly = readOnly,
+                secretMasker = secretMasker,
+                immutablePrefixCount = immutablePrefixCount,
+                sse = sse,
+            ).also {
                 telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
-            }
+            } to roles.outer
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1690,9 +1830,19 @@ class VpsWheelJobRunner(
                     ),
                     recordTelemetry = true,
                 )
-            callLlmMessages(watchdog, roles.inner, messages, innerEffort, includeTools, readOnly, sse).also {
+            callLlmMessages(
+                watchdog = watchdog,
+                binding = roles.inner,
+                messages = messages,
+                decision = innerEffort,
+                includeTools = includeTools,
+                readOnly = readOnly,
+                secretMasker = secretMasker,
+                immutablePrefixCount = immutablePrefixCount,
+                sse = sse,
+            ).also {
                 telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
-            }
+            } to roles.inner
         }
 
     private suspend fun consultArchitect(
@@ -1773,14 +1923,22 @@ class VpsWheelJobRunner(
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         includeTools: Boolean = false,
         readOnly: Boolean = false,
+        secretMasker: InMemorySecretMasker? = null,
+        immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
         val url = resolveChatCompletionsUrl(binding.baseUrl)
+        val outgoingMessages =
+            if (secretMasker != null) {
+                secretMasker.maskAppendOnlyMessages(messages, immutablePrefixCount = immutablePrefixCount)
+            } else {
+                messages
+            }
         val msgArray = JSONArray()
-        for (m in messages) msgArray.put(JSONObject(m.toString()))
+        for (m in outgoingMessages) msgArray.put(JSONObject(m.toString()))
         val body =
             JSONObject()
                 .put("model", binding.model)
@@ -1906,6 +2064,9 @@ class VpsWheelJobRunner(
         toolName: String,
         args: JSONObject,
         readOnly: Boolean = false,
+        readDeduplicator: SessionReadDeduplicator? = null,
+        currentToolStep: Int = 1,
+        telemetry: JobTelemetry? = null,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
@@ -1917,9 +2078,17 @@ class VpsWheelJobRunner(
                 return gradleGuard.loopBreakerMessage() to false
             }
             return try {
-                val g = tools.runGradle(args.optString("task").ifBlank { gradleTask })
-                gradleGuard.recordResult(g)
-                "exit=${g.exitCode}\n${g.output.take(2_000)}" to false
+                val taskName = args.optString("task").ifBlank { gradleTask }
+                val g = tools.runGradle(taskName)
+                val compressed = RtkOutputCompressor.compress(
+                    raw = g.output,
+                    command = "gradlew $taskName",
+                    exitCode = g.exitCode,
+                    config = RtkOutputCompressor.Config(onEmpty = ""),
+                )
+                telemetry?.recordRtkGradleSavings(compressed.bytesSaved, compressed.estimatedTokensSaved)
+                gradleGuard.recordResult(VpsLocalTools.GradleResult(g.exitCode, compressed.output))
+                "exit=${g.exitCode}\n${compressed.output.take(2_000)}" to false
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -1942,8 +2111,14 @@ class VpsWheelJobRunner(
                         output = out,
                         guard = gradleGuard,
                         path = path,
-                        clearReads = { readSearchCounts.clear() },
-                        invalidatePath = { invalidateReadSearchCache(readSearchCounts, it) },
+                        clearReads = {
+                            readSearchCounts.clear()
+                            readDeduplicator?.invalidateAll()
+                        },
+                        invalidatePath = {
+                            invalidateReadSearchCache(readSearchCounts, it)
+                            readDeduplicator?.invalidatePath(it)
+                        },
                     )
                 }
                 out to mutated
@@ -1960,14 +2135,40 @@ class VpsWheelJobRunner(
             if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
                 return LOOP_BREAKER_WARNING to false
             }
+            var dedupedOutcome: SessionReadDeduplicator.DedupeOutcome? = null
             val result =
                 try {
-                    executeTool(tools, normTool, args)
+                    val rawOut = executeTool(tools, normTool, args)
+                    if (normTool == "read_file" && readDeduplicator != null) {
+                        val readPath = args.optString("path")
+                        val fileText = runCatching { tools.resolve(readPath).takeIf { it.isFile }?.readText() }.getOrNull()
+                        if (fileText != null) {
+                            val startLine = args.optInt("start_line", -1).takeIf { it > 0 }
+                            val endLine = args.optInt("end_line", -1).takeIf { it > 0 }
+                            dedupedOutcome =
+                                readDeduplicator.recordOrDeduplicate(
+                                    path = readPath,
+                                    rawFileContent = fileText,
+                                    renderedOutput = rawOut,
+                                    startLine = startLine,
+                                    endLine = endLine,
+                                    step = currentToolStep,
+                                )
+                            dedupedOutcome!!.output
+                        } else {
+                            rawOut
+                        }
+                    } else {
+                        rawOut
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
                     "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
                 }
+            if (dedupedOutcome?.deduplicated == true) {
+                telemetry?.recordReadDedupe(dedupedOutcome!!.bytesSaved, dedupedOutcome!!.estimatedTokensSaved)
+            }
             val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
             if (existing == null) {
                 readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1)
@@ -1988,6 +2189,7 @@ class VpsWheelJobRunner(
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
                 invalidateReadSearchCache(readSearchCounts, path)
+                readDeduplicator?.invalidatePath(path)
                 gradleGuard.onFilesChanged()
             }
             out to didWrite
@@ -2130,6 +2332,9 @@ class VpsWheelJobRunner(
         roles: ResolvedRoles,
         failureChords: Int,
         elapsedMs: Long,
+        rtkShellBytesSaved: Long = 0L,
+        rtkShellTokensSaved: Long = 0L,
+        maskedSecretsCount: Int = 0,
     ): JSONObject {
         val safeElapsed = elapsedMs.coerceAtLeast(0L)
         val footer =
@@ -2160,6 +2365,15 @@ class VpsWheelJobRunner(
             .put("outputTokens", telemetry.outputTokens)
             .put("cachedTokens", telemetry.cachedTokens)
             .put("estimatedUsd", telemetry.estimatedUsd)
+            .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + rtkShellBytesSaved)
+            .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + rtkShellTokensSaved)
+            .put("readDedupeHits", telemetry.readDedupeHits)
+            .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
+            .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
+            .put("stickyWarmHits", telemetry.stickyWarmHits)
+            .put("maskedSecretsCount", maskedSecretsCount)
+            .put("graphIndexedFiles", telemetry.graphIndexedFiles)
+            .put("graphNeighborhoodHits", telemetry.graphNeighborhoodHits)
             .put("model", roles.outer.model.ifBlank { roles.inner.model })
             .put("innerModel", roles.inner.model)
             .put("outerModel", roles.outer.model)
@@ -2237,16 +2451,38 @@ class VpsWheelJobRunner(
         }.getOrDefault(emptyList())
     }
 
+    private fun stickyRouteKey(binding: VpsModelBinding): String =
+        "${binding.provider.ifBlank { "default" }}|${binding.baseUrl}|${binding.model}"
+
+    private fun parseGitLsFilesHashes(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val map = HashMap<String, String>()
+        for (line in raw.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val meta = line.substring(0, tab).trim().split(Regex("\\s+"))
+            if (meta.size < 2) continue
+            val hash = meta[1].trim()
+            val path = line.substring(tab + 1).trim().replace('\\', '/').removePrefix("./")
+            if (hash.length >= 7 && path.isNotBlank()) map[path] = hash
+        }
+        return map
+    }
+
     private fun planUser(
         spec: VpsJobSpec,
         snapshot: SemanticWheelBus.WheelContextSnapshot,
         npuHintsBlock: String,
+        graphBlock: String = "",
     ): String =
         buildString {
             appendLine(snapshot.renderedSharedPrefix.take(6_000))
             appendLine("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}")
             if (npuHintsBlock.isNotBlank()) {
                 appendLine(npuHintsBlock.take(3_000))
+            }
+            if (graphBlock.isNotBlank()) {
+                appendLine(graphBlock.take(1_800))
             }
             appendLine("Görev:")
             append(spec.prompt.take(6_000))
@@ -2258,11 +2494,13 @@ class VpsWheelJobRunner(
         feedback: String,
         mmu: NpuVirtualMemoryMmu,
         handoffBlock: String = "",
+        graphBlock: String = "",
     ): String =
         buildString {
             appendLine("Görev: ${spec.prompt.take(3_000)}")
             appendLine("Plan:\n${plan.take(2_500)}")
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
+            if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
             if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
         }

@@ -25,12 +25,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suarez.coder.ui.motion.pressScale
@@ -69,10 +73,10 @@ private fun splitBlocks(md: String): List<Block> {
     return out
 }
 
-private fun inline(
+internal fun parseInlineMarkdown(
     text: String,
-    codeColor: androidx.compose.ui.graphics.Color,
-    headingSize: androidx.compose.ui.unit.TextUnit,
+    codeColor: Color,
+    headingSize: TextUnit,
 ): AnnotatedString = buildAnnotatedString {
     val lines = text.split("\n")
     lines.forEachIndexed { li, raw ->
@@ -80,49 +84,117 @@ private fun inline(
         var heading = false
         val h = Regex("^#{1,6}\\s+").find(line)
         if (h != null) { heading = true; line = line.substring(h.value.length) }
-        if (Regex("^\\s*[-*]\\s+").containsMatchIn(line)) line = line.replaceFirst(Regex("^(\\s*)[-*]\\s+"), "$1• ")
+        line = line.replaceFirst(Regex("^(\\s*)(?:[-*•]\\s+)+"), "$1• ")
         if (heading) pushStyle(SpanStyle(fontFamily = TesseraFonts.Display, fontWeight = FontWeight.SemiBold, fontSize = headingSize))
-        var i = 0
-        while (i < line.length) {
-            when {
-                line.startsWith("**", i) && line.indexOf("**", i + 2) > 0 -> {
-                    val end = line.indexOf("**", i + 2)
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.substring(i + 2, end)) }
-                    i = end + 2
-                }
-                line[i] == '`' && line.indexOf('`', i + 1) > 0 -> {
-                    val end = line.indexOf('`', i + 1)
-                    withStyle(SpanStyle(fontFamily = TesseraFonts.Mono, fontSize = 13.5.sp, color = codeColor)) {
-                        append(line.substring(i + 1, end))
-                    }
-                    i = end + 1
-                }
-                else -> { append(line[i]); i++ }
-            }
-        }
+        appendStyledMarkdownSegment(line, codeColor)
         if (heading) pop()
         if (li < lines.size - 1) append('\n')
     }
 }
 
+private fun AnnotatedString.Builder.appendStyledMarkdownSegment(
+    text: String,
+    codeColor: Color,
+) {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        appendStyledMarkdownSegment(text.substring(i + 2, end), codeColor)
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text.startsWith("__", i) -> {
+                val end = text.indexOf("__", i + 2)
+                if (end > i + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        appendStyledMarkdownSegment(text.substring(i + 2, end), codeColor)
+                    }
+                    i = end + 2
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontFamily = TesseraFonts.Mono, fontSize = 13.5.sp, color = codeColor)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            text[i] == '*' && i + 1 < text.length && !text[i + 1].isWhitespace() -> {
+                val end = findClosingSingleStar(text, i + 1)
+                if (end > i + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        appendStyledMarkdownSegment(text.substring(i + 1, end), codeColor)
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+            else -> {
+                append(text[i])
+                i++
+            }
+        }
+    }
+}
+
+private fun findClosingSingleStar(text: String, start: Int): Int {
+    var idx = start
+    while (idx < text.length) {
+        if (text[idx] == '*') {
+            val isDouble = (idx + 1 < text.length && text[idx + 1] == '*') || (idx > 0 && text[idx - 1] == '*')
+            if (!isDouble && idx > start && !text[idx - 1].isWhitespace()) {
+                return idx
+            }
+        }
+        idx++
+    }
+    return -1
+}
+
 @Composable
-fun MarkdownText(md: String, modifier: Modifier = Modifier, prose: Boolean = false) {
+fun MarkdownText(
+    md: String,
+    modifier: Modifier = Modifier,
+    prose: Boolean = false,
+    textStyle: TextStyle? = null,
+    color: Color = Color.Unspecified,
+) {
     val clipboard = LocalClipboardManager.current
     val isDark = LocalIsDark.current
     val codeColor = MaterialTheme.colorScheme.primary
     val blocks = remember(md) { splitBlocks(md) }
-    val body = if (prose) {
+    val body = textStyle ?: if (prose) {
         MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp, lineHeight = 27.sp)
     } else {
         MaterialTheme.typography.bodyLarge
     }
     val headingSize = if (prose) 20.sp else 17.5.sp
+    val textColor = if (color != Color.Unspecified) color else MaterialTheme.colorScheme.onSurface
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (prose) 14.dp else 10.dp)) {
         for (b in blocks) {
             when (b) {
                 is Block.Text -> {
-                    val textColor = MaterialTheme.colorScheme.onSurface
-                    val annotated = remember(b.text, codeColor, headingSize) { inline(b.text, codeColor, headingSize) }
+                    val annotated = remember(b.text, codeColor, headingSize) {
+                        parseInlineMarkdown(b.text, codeColor, headingSize)
+                    }
                     SelectionContainer {
                         Text(
                             annotated,

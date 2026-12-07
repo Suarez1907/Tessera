@@ -306,4 +306,76 @@ class VpsPersistentSessionReconnectTest {
             settings.sandboxToken = ""
         }
     }
+
+    @Test
+    fun chatViewModel_reconnectAdvancesLiveStepCountAndLastProgressFromToolAndStepEvents() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val chatsDir = File(app.filesDir, "chats").apply { deleteRecursively(); mkdirs() }
+        val settings = Settings(app).apply {
+            sandboxUrl = server.url("/").toString().trimEnd('/')
+            sandboxToken = "tok-step-reconnect"
+            executionMode = ExecutionMode.VPS_PERSISTENT
+        }
+        val store = SessionStore(chatsDir)
+        var observedStepDuringRun = 0
+        var observedProgressMsDuringRun = 0L
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p == "/health" ->
+                        MockResponse().setResponseCode(200).setBody("""{"ok":true,"persistent_runner":true}""")
+                    p.startsWith("/v1/events") ->
+                        MockResponse().setResponseCode(200).setBody("""{"events":[]}""")
+                    p == "/v2/jobs/job-live-steps/events" -> {
+                        val pipe = okio.Buffer()
+                        pipe.writeUtf8(
+                            "id: e1\nevent: status\ndata: {\"message\":\"Basladi\"}\n\n" +
+                                "id: e2\nevent: tool\ndata: {\"step\":5,\"tool\":\"read_file\",\"message\":\"Adım 5 · read_file(Main.kt)\"}\n\n" +
+                                "id: e3\nevent: step\ndata: {\"step\":6,\"tool\":\"patch_file\",\"message\":\"Adım 6 · patch_file(Main.kt)\"}\n\n" +
+                                "id: e4\nevent: completed\ndata: {\"message\":\"Bitti\",\"terminal\":true}\n\n",
+                        )
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "text/event-stream")
+                            .setBody(pipe)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        try {
+            store.save("sess-live-steps", listOf(ChatMessage.User("Fix Main.kt")), "Suarez1907/Tessera", 0.0)
+            store.updateVpsJob("sess-live-steps", "job-live-steps", "e0", "Suarez1907/Tessera")
+            ChatViewModel.testPersistentRunnerFactoryOverride = { baseUrl, token ->
+                PersistentVpsRunnerClient(baseUrl, token, http = OkHttpClient(), maxReconnectAttempts = 1, reconnectBackoffMs = 5L)
+            }
+
+            val vm = ChatViewModel(app)
+            var streamJob = vm.activeVpsJobStreamForTest("sess-live-steps")
+            var waits = 0
+            while (streamJob == null && waits < 100) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(15L)
+                streamJob = vm.activeVpsJobStreamForTest("sess-live-steps")
+                waits++
+            }
+            assertNotNull(streamJob)
+            streamJob!!.join()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            observedStepDuringRun = vm.liveStepCount
+            observedProgressMsDuringRun = vm.lastMeaningfulProgressMs
+
+            assertTrue("Expected liveStepCount >= 6 after reconnected tool/step events, was $observedStepDuringRun", observedStepDuringRun >= 6)
+            assertTrue("Expected lastMeaningfulProgressMs to be populated after reconnect", observedProgressMsDuringRun > 0L)
+            assertTrue("Expected runStartedAtMs to be initialized on reconnect", vm.runStartedAtMs > 0L)
+        } finally {
+            chatsDir.deleteRecursively()
+            settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+            settings.sandboxUrl = ""
+            settings.sandboxToken = ""
+        }
+    }
 }

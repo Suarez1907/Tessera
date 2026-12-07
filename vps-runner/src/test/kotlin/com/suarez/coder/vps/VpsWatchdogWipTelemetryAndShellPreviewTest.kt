@@ -393,6 +393,7 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
             newBranch = "fix/wip-resume-branch",
             prompt = "Implement wip()",
             enableCriticReview = false,
+            pushWipCheckpoint = true,
             bindings = listOf(binding("planner", "gpt-5.4", locked = true), binding("implementer", "gpt-5.4")),
             githubToken = ghToken,
         )
@@ -430,12 +431,94 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
         assertTrue(terminal.terminal)
         assertEquals("hard_stop", terminal.type)
         val errPayload = JSONObject(terminal.data)
+        assertTrue(errPayload.getBoolean("wipCheckpointCommitted"))
         assertTrue(errPayload.getBoolean("wipCheckpointPushed"))
         assertEquals("fix/wip-resume-branch", errPayload.getString("wipBranch"))
         val msg = errPayload.getString("message")
         assertTrue("Expected pushed WIP branch in message: $msg", msg.contains("fix/wip-resume-branch"))
         assertTrue("Expected changed file DraftFix.kt in message: $msg", msg.contains("DraftFix.kt"))
         assertTrue("Expected telemetry footer in message: $msg", msg.contains("18dk") && msg.contains("$"))
+    }
+
+    @Test
+    fun hardStopCommitsLocalWipCheckpointWithoutRemotePushByDefault() = runBlocking {
+        File(tempRoot, "job-hard-stop-local-wip").apply { mkdirs() }
+        val gitCommands = CopyOnWriteArrayList<List<String>>()
+        val fakeClock = AtomicLong(2_000_000L)
+        val ghToken = "ghp_" + "WipLocalOnly" + "Token4321"
+
+        rawLlmQueue += textResponse("Plan: edit LocalWip.kt", 4_000L, 120L, 0L)
+        rawLlmQueue += toolCallResponse(
+            callId = "call_write_local",
+            toolName = "write_file",
+            argumentsJson = JSONObject().put("path", "LocalWip.kt").put("content", "fun localWip() = 7\n").toString(),
+            promptTokens = 5_000L,
+            completionTokens = 100L,
+            cachedTokens = 2_000L,
+        )
+        rawLlmQueue += toolCallResponse(
+            callId = "call_sh_local",
+            toolName = "run_shell",
+            argumentsJson = JSONObject().put("command", "git status --short").toString(),
+            promptTokens = 6_000L,
+            completionTokens = 80L,
+            cachedTokens = 3_000L,
+        )
+
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot,
+            gradleTask = "testDebugUnitTest",
+            maxWorkerTurns = 8,
+            githubApiBase = github.url("/").toString().trimEnd('/'),
+            watchdogHardStopMs = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
+            watchdogClock = { fakeClock.get() },
+            toolsFactory = { _, dir ->
+                VpsLocalTools(
+                    root = dir,
+                    commandRunner = { args, _ ->
+                        gitCommands += args
+                        when {
+                            args.firstOrNull() == "gitleaks" -> VpsLocalTools.CommandResult(0, "[]")
+                            args.getOrNull(1) == "rev-parse" -> VpsLocalTools.CommandResult(0, "cafe1234567890abcdef1234567890abcdef1234\n")
+                            else -> VpsLocalTools.CommandResult(0, "")
+                        }
+                    },
+                    gradleRunner = { VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
+                    shellRunner = { _, _, _ ->
+                        fakeClock.addAndGet(18 * 60_000L)
+                        VpsLocalTools.CommandResult(0, "done")
+                    },
+                    githubApiBase = github.url("/").toString().trimEnd('/'),
+                    envProvider = { null },
+                    toolLookup = { it == "gitleaks" },
+                )
+            },
+        )
+
+        val spec = VpsJobSpec(
+            repo = "Suarez1907/Tessera",
+            baseBranch = "main",
+            newBranch = "fix/local-wip-default",
+            prompt = "Implement localWip()",
+            enableCriticReview = false,
+            bindings = listOf(binding("planner", "gpt-5.4", locked = true), binding("implementer", "gpt-5.4")),
+            githubToken = ghToken,
+        )
+        assertFalse("Remote WIP push must default to false", spec.pushWipCheckpoint)
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-hard-stop-local-wip")
+
+        val thrown = runCatching { runner.run(VpsJobContext(job, registry)) }.exceptionOrNull()
+        assertTrue("Expected WatchdogStagnationException, got $thrown", thrown is WatchdogStagnationException)
+
+        assertTrue("Local WIP commit must happen by default", gitCommands.any { it.contains("commit") })
+        assertFalse("Remote git push must NOT run by default", gitCommands.any { it.contains("push") })
+
+        val terminal = JSONObject(job.events.last { it.terminal }.data)
+        assertTrue(terminal.getBoolean("wipCheckpointCommitted"))
+        assertFalse(terminal.getBoolean("wipCheckpointPushed"))
+        assertEquals("fix/local-wip-default", terminal.getString("wipBranch"))
+        assertTrue(terminal.getString("message").contains("Yerel WIP Checkpoint"))
     }
 
     @Test

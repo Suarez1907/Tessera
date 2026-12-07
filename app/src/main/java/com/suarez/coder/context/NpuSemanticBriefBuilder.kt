@@ -24,6 +24,7 @@ class NpuSemanticBriefBuilder(
     private val wheelBus: SemanticWheelBus? = null,
     private val similarTasksHint: (suspend () -> String?)? = null,
     private val impactTelemetry: com.suarez.coder.wheel.NpuImpactTelemetry? = null,
+    private val knowledgeGraph: RepoKnowledgeGraph? = null,
 ) {
 
     data class NpuFileHint(
@@ -224,6 +225,20 @@ class NpuSemanticBriefBuilder(
         }
         if (hubRecall.isNotBlank()) {
             sb.append('\n').append(hubRecall.trim()).append('\n')
+        }
+        val graphContext = runCatching {
+            val graph = knowledgeGraph ?: return@runCatching ""
+            if (!graph.hasIndex()) return@runCatching ""
+            val hits = graph.queryNeighborhood(
+                query = request,
+                seedPaths = result.hits.map { it.path },
+                topK = 6,
+                hops = 1,
+            )
+            graph.renderCompactNeighborhood(hits, maxChars = 700)
+        }.getOrDefault("")
+        if (graphContext.isNotBlank()) {
+            sb.append('\n').append(graphContext.trim()).append('\n')
         }
         val similar = try {
             similarTasksHint?.invoke().orEmpty()
