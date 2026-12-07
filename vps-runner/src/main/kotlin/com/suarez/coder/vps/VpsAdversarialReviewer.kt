@@ -38,27 +38,65 @@ class VpsAdversarialReviewer(
         baseBranch: String,
         sensitiveValues: Collection<String> = emptyList(),
     ): String {
-        val changedPaths = tools.adversarialChangedPaths(baseBranch)
-            .map { it.trim().removeSurrounding("\"") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-        val changedSet = changedPaths.toSet()
+        val rawChangedPaths =
+            tools
+                .adversarialChangedPaths(baseBranch)
+                .map { it.trim().removeSurrounding("\"") }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
         val diff = tools.adversarialDiff(baseBranch)
-        if (changedPaths.isEmpty() && Regex("(?m)^diff --git ").containsMatchIn(diff)) {
+        val untrackedSet = runCatching { tools.untrackedPaths() }.getOrDefault(emptySet())
+        val skippedWarnings = ArrayList<String>()
+        val changedFiles = ArrayList<Pair<String, String>>(rawChangedPaths.size)
+        for (path in rawChangedPaths) {
+            if (VpsLocalTools.isExcludedToolOrCachePath(path) || path.endsWith("/")) {
+                System.err.println("WARN [VpsAdversarialReviewer] Skipping excluded tool/cache Critic path '$path'")
+                skippedWarnings += path
+                continue
+            }
+            val normalized = VpsLocalTools.normalizeChangedPath(path)
+            val isUntracked = normalized in untrackedSet || path.trimEnd('/') in untrackedSet
+            val isNonRegularOrUnreadable = tools.isNonRegularOrUnreadableOnDisk(path)
+            val content =
+                try {
+                    tools.adversarialFileContents(path, baseBranch)
+                } catch (e: VpsLocalTools.AdversarialDiffUnavailableException) {
+                    if (isUntracked || isNonRegularOrUnreadable) {
+                        System.err.println(
+                            "WARN [VpsAdversarialReviewer] Skipping unreadable/non-regular untracked Critic context path '$path': " +
+                                "${e.message}",
+                        )
+                        skippedWarnings += path
+                        continue
+                    }
+                    throw e
+                }
+            changedFiles += path to content
+        }
+        val changedPaths = changedFiles.map { it.first }
+        if (changedPaths.isEmpty() && skippedWarnings.isEmpty() && Regex("(?m)^diff --git ").containsMatchIn(diff)) {
             throw VpsLocalTools.AdversarialDiffUnavailableException(
                 "Required Critic changed-file list is empty although the base diff contains changes.",
             )
         }
-        val changedFiles = changedPaths.map { path -> path to tools.adversarialFileContents(path, baseBranch) }
+        val changedSet = changedPaths.toSet()
 
         val allSearchTerms = LinkedHashSet<String>()
         val declaration = Regex("\\b(?:class|interface|object|fun|def|function|const|let|var|type)\\s+([A-Za-z_$][A-Za-z0-9_$]*)")
         val invocation = Regex("\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(")
+        // Tier 1: Declarations touched directly in the diff get top blast-radius priority.
+        diff
+            .lineSequence()
+            .filter { (it.startsWith("+") && !it.startsWith("+++")) || (it.startsWith("-") && !it.startsWith("---")) }
+            .forEach { line ->
+                declaration.findAll(line).forEach { allSearchTerms += it.groupValues[1] }
+            }
+        // Tier 2: Remaining declarations across changed files.
         changedFiles.forEach { (_, content) ->
             declaration.findAll(content).forEach { allSearchTerms += it.groupValues[1] }
         }
-        // Calls found in the added/changed lines lead reviewers to nearby callees as well.
+        // Tier 3: Calls found in the added/changed lines lead reviewers to nearby callees as well.
         diff.lineSequence().filter { it.startsWith("+") && !it.startsWith("+++") }.forEach { line ->
             invocation.findAll(line).forEach { match ->
                 val name = match.groupValues[1]
@@ -121,6 +159,9 @@ class VpsAdversarialReviewer(
             truncated = appendBounded(out, untrusted, max, sectionBudget) || truncated
         }
         appendContext("## Review target\nBase branch: $baseBranch\nChanged files: ${changedPaths.joinToString(", ").ifBlank { "(none detected)" }}\n")
+        if (skippedWarnings.isNotEmpty()) {
+            appendContext("Skipped non-reviewable untracked/excluded paths: ${skippedWarnings.joinToString(", ")}\n")
+        }
         if (allSearchTerms.size > MAX_SEARCH_TERMS) {
             appendContext("Call-chain symbols searched: ${searchTerms.size}/${allSearchTerms.size} (top $MAX_SEARCH_TERMS)\n")
         }

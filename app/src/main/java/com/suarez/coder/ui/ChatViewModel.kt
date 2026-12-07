@@ -421,6 +421,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var liveToolName by mutableStateOf<String?>(null)
         private set
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
     var streamingText by mutableStateOf<String?>(null)
         private set
     /** Pending GitHub webhook events received by Cloud Run while idle/awake. */
@@ -1518,17 +1519,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val reqTitle = meta?.title.orEmpty().ifBlank { repo }
             val loaded = sessionStore.load(sid)
             val work = Collections.synchronizedList(ArrayList<ChatMessage>(loaded))
+            val priorObservedStep = maxObservedStepInMessages(loaded)
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 if (sid == currentSessionId) {
-                    val reconnectT0 = System.currentTimeMillis()
+                    val reconnectT0 = clockMs()
                     activeVpsJobId = cleanJobId
                     running = true
                     status = "VPS görevine bağlanılıyor ($cleanJobId)…"
                     if (runStartedAtMs <= 0L) runStartedAtMs = reconnectT0
-                    lastMeaningfulProgressMs = reconnectT0
-                    if (liveStepCount <= 0) liveStepCount = 1
-                    liveToolName = null
-                    streamingText = null
+                    lastMeaningfulProgressMs = maxOf(lastMeaningfulProgressMs, reconnectT0)
+                    liveStepCount = maxOf(liveStepCount, priorObservedStep, 1)
                     if (messages.isEmpty()) {
                         messages.addAll(loaded)
                     }
@@ -1557,14 +1557,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 override fun step(stepNumber: Int, toolName: String?) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
                         if (sid == currentSessionId) {
-                            liveStepCount = stepNumber
-                            liveToolName = toolName
+                            liveStepCount = maxOf(liveStepCount, stepNumber)
+                            if (!toolName.isNullOrBlank()) liveToolName = toolName
                         }
                     }
                 }
                 override fun meaningfulProgress(atMs: Long) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (sid == currentSessionId) lastMeaningfulProgressMs = atMs
+                        if (sid == currentSessionId) {
+                            lastMeaningfulProgressMs = maxOf(lastMeaningfulProgressMs, atMs)
+                        }
                     }
                 }
                 override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
@@ -1582,6 +1584,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     work = work,
                     agentUi = agentUi,
                     repo = repo,
+                    initialObservedStep = priorObservedStep,
                     onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                 )
                 val usageAlreadyRecorded = synchronized(work) {
@@ -1639,13 +1642,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     internal fun extractVpsEventStep(evt: PersistentVpsRunnerClient.JobEvent): Int? {
         val j = evt.json
         if (j != null) {
-            for (key in listOf("step", "stepNumber", "turn", "round")) {
+            for (key in listOf("step", "stepNumber", "stepCount", "turn", "round")) {
                 val n = j.optInt(key, -1)
                 if (n > 0) return n
             }
         }
-        val msgMatch = Regex("""(?:^|\b)Adım\s+(\d+)\b""").find(evt.message)
+        val msgMatch = VPS_STEP_REGEX.find(evt.message)
         return msgMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    internal fun maxObservedStepInMessages(msgs: List<ChatMessage>): Int {
+        var best = 0
+        for (msg in msgs) {
+            val text = (msg as? ChatMessage.Notice)?.text ?: continue
+            for (m in VPS_STEP_REGEX.findAll(text)) {
+                val n = m.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+                if (n > best) best = n
+            }
+        }
+        return best
     }
 
     private suspend fun streamVpsJobEvents(
@@ -1656,33 +1671,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         work: MutableList<ChatMessage>,
         agentUi: AgentUi,
         repo: String,
+        initialObservedStep: Int = 0,
         onObservedTool: ((String) -> Unit)? = null,
     ): PersistentVpsRunnerClient.JobEvent? {
         val streamBuf = StringBuilder()
         var currentStatus = ""
         var usageRecorded = false
-        var observedStepCount = if (sid == currentSessionId) liveStepCount.coerceAtLeast(0) else 0
+        var observedStepCount =
+            maxOf(
+                initialObservedStep,
+                if (sid == currentSessionId) liveStepCount.coerceAtLeast(0) else 0,
+            )
+        var lastToolLabel: String? = null
         return client.streamEvents(
             jobId = jobId,
             initialLastEventId = initialLastEventId,
             onEvent = { evt ->
                 val toolLabel = evt.json?.optString("tool")?.takeIf { it.isNotBlank() }
-                toolLabel?.let { onObservedTool?.invoke(it) }
+                toolLabel?.let {
+                    lastToolLabel = it
+                    onObservedTool?.invoke(it)
+                }
                 if (!evt.id.isNullOrBlank()) {
                     sessionStore.updateVpsJob(sid, jobId, evt.id, repo)
                 }
                 val kind = evt.type.lowercase()
                 val text = evt.message
                 val incomingStep = extractVpsEventStep(evt)
+                val now = clockMs()
                 when (kind) {
                     "status", "progress", "phase", "step" -> {
-                        val now = System.currentTimeMillis()
-                        if (incomingStep != null || kind == "step") {
+                        if (incomingStep != null || kind == "step" || kind == "progress") {
                             observedStepCount = maxOf(
                                 observedStepCount,
                                 incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
                             )
-                            agentUi.step(observedStepCount, toolLabel)
+                            agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
                         }
                         // LLM keepalive: refresh the live clock without a chat row or a status rewrite.
                         if (evt.json?.optBoolean("keepalive") == true) {
@@ -1697,12 +1721,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         agentUi.meaningfulProgress(now)
                     }
                     "tool" -> {
-                        val now = System.currentTimeMillis()
                         observedStepCount = maxOf(
                             observedStepCount,
                             incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
                         )
-                        agentUi.step(observedStepCount, toolLabel ?: text.take(60).takeIf { it.isNotBlank() })
+                        val activeLabel = toolLabel ?: text.take(60).takeIf { it.isNotBlank() } ?: lastToolLabel
+                        if (!activeLabel.isNullOrBlank()) lastToolLabel = activeLabel
+                        agentUi.step(observedStepCount, activeLabel)
                         val clean = text.take(80)
                         if (clean.isNotBlank() && clean != currentStatus) {
                             currentStatus = clean
@@ -1725,26 +1750,30 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             if (sid == currentSessionId) activeVpsJobPaused = false
                         }
-                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                        agentUi.meaningfulProgress(now)
                         work += ChatMessage.Notice(text.ifBlank { "VPS görevi sürdürüldü." })
                         agentUi.update()
                     }
                     "delta", "token", "stream" -> {
                         streamBuf.append(evt.data)
                         agentUi.streamText(streamBuf.toString())
-                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                        agentUi.meaningfulProgress(now)
                     }
                     "assistant", "message" -> {
                         streamBuf.setLength(0)
                         agentUi.streamText(null)
-                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                        agentUi.meaningfulProgress(now)
                         if (text.isNotBlank()) {
                             work += ChatMessage.Assistant(text)
                             agentUi.update()
                         }
                     }
                     "notice", "warning" -> {
-                        agentUi.meaningfulProgress(System.currentTimeMillis())
+                        if (incomingStep != null) {
+                            observedStepCount = maxOf(observedStepCount, incomingStep)
+                            agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
+                        }
+                        agentUi.meaningfulProgress(now)
                         if (text.isNotBlank()) {
                             work += ChatMessage.Notice(text)
                             agentUi.update()
@@ -1774,14 +1803,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (!evt.isTerminal) {
                             if (incomingStep != null) {
                                 observedStepCount = maxOf(observedStepCount, incomingStep)
-                                agentUi.step(observedStepCount, toolLabel)
+                                agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
                             }
                             val clean = text.take(80)
                             if (clean.isNotBlank() && clean != currentStatus) {
                                 currentStatus = clean
                                 agentUi.status(clean)
                             }
-                            agentUi.meaningfulProgress(System.currentTimeMillis())
+                            agentUi.meaningfulProgress(now)
                             if (text.isNotBlank()) {
                                 work += ChatMessage.Notice(text)
                                 agentUi.update()
@@ -1795,9 +1824,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             },
             onReconnected = { _ ->
                 currentStatus = ""
-                agentUi.step(observedStepCount.coerceAtLeast(1), null)
+                agentUi.step(observedStepCount.coerceAtLeast(1), lastToolLabel)
                 agentUi.status("VPS'e yeniden bağlandı · çalışıyor")
-                agentUi.meaningfulProgress(System.currentTimeMillis())
+                agentUi.meaningfulProgress(clockMs())
             },
         )
     }
@@ -1974,7 +2003,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val branch = target.branch.ifBlank { null }
             runCatching { a.tools.github.headSha(baseRepo, branch) }.getOrNull()?.let { run.base = it to (branch ?: "") }
         }
-        val runT0 = System.currentTimeMillis()
+        val runT0 = clockMs()
         runStartedAtMs = runT0
         lastMeaningfulProgressMs = runT0
         liveStepCount = 1
@@ -1997,14 +2026,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 override fun step(stepNumber: Int, toolName: String?) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
                         if (sid == currentSessionId) {
-                            liveStepCount = stepNumber
-                            liveToolName = toolName
+                            liveStepCount = maxOf(liveStepCount, stepNumber)
+                            if (!toolName.isNullOrBlank()) liveToolName = toolName
                         }
                     }
                 }
                 override fun meaningfulProgress(atMs: Long) {
                     viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (sid == currentSessionId) lastMeaningfulProgressMs = atMs
+                        if (sid == currentSessionId) lastMeaningfulProgressMs = maxOf(lastMeaningfulProgressMs, atMs)
                     }
                 }
                 override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) =
@@ -4308,7 +4337,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         } else {
             configureAgentTarget(agent, target)
-            running = false; status = null
+            running = false
+            status = null
+            runStartedAtMs = 0L
+            lastMeaningfulProgressMs = 0L
+            liveStepCount = 0
+            liveToolName = null
             activePlan = null
             activeVpsJobId = null
             viewModelScope.launch(Dispatchers.IO) {
@@ -5470,6 +5504,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         internal var testPersistentRunnerFactoryOverride: ((baseUrl: String, token: String) -> PersistentVpsRunnerClient)? = null
         /** Test kancası: NPU-Guided Hybrid Bridge ipucu üretimini deterministik olarak değiştirir. */
         internal var testNpuSemanticHintsOverride: (suspend (repo: String, prompt: String) -> com.suarez.coder.context.NpuSemanticBriefBuilder.NpuSemanticHints?)? = null
+        private val VPS_STEP_REGEX = Regex("""(?:^|\b)(?:ad[ıi]m|step|tur)(?=\s|#)\s*#?\s*(\d+)\b""", RegexOption.IGNORE_CASE)
         const val AUTO_NPU_MAX_FILES = 40
         private val CORE_CODE_EXTENSIONS = setOf(
             "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx",
