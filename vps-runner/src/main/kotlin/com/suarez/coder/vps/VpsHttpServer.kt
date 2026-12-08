@@ -44,6 +44,7 @@ class VpsHttpServer(
 ) {
     val registry = VpsJobRegistry()
 
+    private val jobCreationLock = Any()
     private var server: HttpServer? = null
     private val executor = Executors.newCachedThreadPool { r ->
         Thread(r, "vps-http").apply { isDaemon = false }
@@ -155,33 +156,56 @@ class VpsHttpServer(
     }
 
     private fun createJob(exchange: HttpExchange) {
-        val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-        val obj = runCatching { JSONObject(body) }.getOrNull()
-        if (obj == null) {
-            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Geçersiz JSON gövdesi"))
-            return
-        }
+        val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
         val jobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
         val spec = VpsJobSpec.fromJson(obj, jobId, envProvider)
         if (spec.repo.isBlank()) {
+            spec.wipeSecrets()
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
             return
         }
         // Kırmızı çizgi: main'e doğrudan yazılamaz; ancak main'den güvenli feat/evo/fix dalına
         // branching + Draft PR serbesttir (baseBranch=main kabul). newBranch main/master olamaz.
         if (isMain(spec.newBranch) || isMaster(spec.newBranch)) {
+            spec.wipeSecrets()
             sendJson(
                 exchange, 400,
                 JSONObject().put("ok", false).put("error", "KIRMIZI ÇİZGİ: main/master dalına doğrudan iş açılamaz (blockMain=true, allowAutoMerge=false)"),
             )
             return
         }
-        val job = registry.create(spec, jobId)
+        val (job, existingActiveId) = synchronized(jobCreationLock) {
+            val duplicate = registry.jobs.values.firstOrNull { existing ->
+                !existing.terminal &&
+                    existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
+                    existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+            }
+            if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
+        }
+        if (job == null) {
+            spec.wipeSecrets()
+            sendJson(
+                exchange, 409,
+                JSONObject()
+                    .put("ok", false)
+                    .put("jobId", existingActiveId)
+                    .put("branch", spec.newBranch)
+                    .put("error", "Aynı repo ve dal için aktif bir iş zaten çalışıyor ($existingActiveId)"),
+            )
+            return
+        }
         if (enablePricingCatalogSync && PricingCatalogSync.isStale()) {
             PricingCatalogSync.launchBackgroundSync(
                 scope = scope,
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
+        }
+        val jobSecrets = ArrayList<String>().apply {
+            if (spec.githubToken.isNotBlank()) add(spec.githubToken)
+            if (spec.apiKey.isNotBlank()) add(spec.apiKey)
+            spec.bindings.forEach { b -> if (b.apiKey.isNotBlank()) add(b.apiKey) }
+            envProvider("GITHUB_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+            envProvider("GH_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
         }
         job.coroutine = scope.launch {
             job.status = "running"
@@ -193,9 +217,11 @@ class VpsHttpServer(
             } catch (ce: CancellationException) {
                 registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
             } catch (t: Throwable) {
-                val safeMsg = VpsLocalTools.maskSecret(t.message ?: t.javaClass.simpleName, spec.githubToken)
+                val rawMsg = t.message ?: t.javaClass.simpleName
+                val safeMsg = VpsLocalTools.redactShellOutput(rawMsg, jobSecrets)
                 registry.finish(job, "error", JSONObject().put("message", safeMsg))
             } finally {
+                jobSecrets.clear()
                 spec.wipeSecrets()
             }
         }
@@ -304,14 +330,17 @@ class VpsHttpServer(
         }
     }
 
-    private fun readToolJson(exchange: HttpExchange): JSONObject? {
+    private fun readToolJson(exchange: HttpExchange): JSONObject? =
+        readBoundedJson(exchange, MAX_TOOL_BODY_BYTES)
+
+    private fun readBoundedJson(exchange: HttpExchange, maxBytes: Int): JSONObject? {
         val contentLength = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
-        if (contentLength != null && contentLength > MAX_TOOL_BODY_BYTES) {
+        if (contentLength != null && contentLength > maxBytes) {
             sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
             return null
         }
-        val bytes = exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) }
-        if (bytes.size > MAX_TOOL_BODY_BYTES) {
+        val bytes = exchange.requestBody.use { it.readNBytes(maxBytes + 1) }
+        if (bytes.size > maxBytes) {
             sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
             return null
         }
@@ -382,8 +411,8 @@ class VpsHttpServer(
             sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
             return
         }
-        val body = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-        val action = runCatching { JSONObject(body).optString("action") }.getOrNull().orEmpty()
+        val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val action = bodyObj.optString("action")
         val outcome = registry.control(job, action)
         val code = when {
             outcome.ok -> 200
@@ -422,6 +451,7 @@ class VpsHttpServer(
     companion object {
         const val DEFAULT_PORT = 8788
         const val DEFAULT_HOST = "0.0.0.0"
+        const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
         private val TOOL_ENDPOINT_PATHS = setOf(
             "/v2/jobs/tools/shell",

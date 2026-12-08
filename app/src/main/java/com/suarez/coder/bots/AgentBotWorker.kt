@@ -349,6 +349,7 @@ class AgentBotWorker(
         }
         val client = vpsClientFactory?.invoke(vpsUrl, settings.sandboxToken)
             ?: PersistentVpsRunnerClient(baseUrl = vpsUrl, token = settings.sandboxToken)
+        var foregroundStarted = false
         return try {
             try {
                 withContext(Dispatchers.IO) { client.refreshInstalledTools() }
@@ -357,6 +358,16 @@ class AgentBotWorker(
             } catch (_: Throwable) {
             }
             val created = client.createJob(plan.request)
+            com.suarez.coder.notifications.CoderMissionService.start(
+                context,
+                com.suarez.coder.notifications.MissionSnapshot(
+                    repo = repo,
+                    stage = "VPS Persistent · ${safe.name} görevi sürüyor",
+                    costUsd = 0.0,
+                    phase = com.suarez.coder.notifications.MissionSnapshot.Phase.RUNNING,
+                ),
+            )
+            foregroundStarted = true
             chat.append(
                 ChatMessage.Notice(
                     "VPS Persistent görev başladı (${created.jobId}) · dal ${created.branch ?: plan.branch}",
@@ -429,7 +440,7 @@ class AgentBotWorker(
             BotVpsJobPlanner.extractLessons(summary).forEach { fact ->
                 profileStore?.addMemoryFact(safe.id, fact)
             }
-            val pr = json?.optString("prUrl")?.takeIf { it.isNotBlank() && it != "null" }
+            val pr = json?.optString("prUrl")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             if (json?.has("ciStatus") == true) {
                 val card = VpsDeliveryReport.render(json)
                 chat.append(ChatMessage.Notice(card))
@@ -453,6 +464,12 @@ class AgentBotWorker(
                 ),
             )
             false
+        } finally {
+            if (foregroundStarted) {
+                withContext(NonCancellable) {
+                    runCatching { com.suarez.coder.notifications.CoderMissionService.stop(context) }
+                }
+            }
         }
     }
 

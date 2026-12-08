@@ -163,15 +163,23 @@ class ScopedRuleStore(private val file: File) {
     }
 
     private fun save(rules: List<ScopedRule>) {
-        file.parentFile?.mkdirs()
-        file.writeText(JSONArray().also { a -> rules.forEach { a.put(it.toJson()) } }.toString())
+        atomicWriteText(file, JSONArray().also { a -> rules.forEach { a.put(it.toJson()) } }.toString())
     }
 
     private fun mirrorNotes(rules: List<ScopedRule>) {
         rules.map { it.repo }.distinct().forEach { repo ->
             val f = mirrorFile(repo)
-            f.parentFile?.mkdirs()
-            f.writeText(syncNotes(if (f.isFile) f.readText() else "", repo, rules))
+            atomicWriteText(f, syncNotes(if (f.isFile) f.readText() else "", repo, rules))
+        }
+    }
+
+    private fun atomicWriteText(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
         }
     }
 

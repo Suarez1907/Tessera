@@ -42,8 +42,8 @@ fun interface CouncilPriceLookup {
 class LiveCouncilOrchestrator(
     private val clientFactory: CouncilClientFactory,
     private val priceLookup: CouncilPriceLookup = CouncilPriceLookup { Pricing.defaultFor(it) },
-    private val seatTimeoutMs: Long = 45_000L,
-    private val chairmanTimeoutMs: Long = 60_000L,
+    private val seatTimeoutMs: Long = DEFAULT_SEAT_TIMEOUT_MS,
+    private val chairmanTimeoutMs: Long = DEFAULT_CHAIRMAN_TIMEOUT_MS,
     private val onCallRecorded: ((ModelRef, String, Usage, Double) -> Unit)? = null,
     initialState: KonseyState = KonseyState(),
 ) {
@@ -1224,5 +1224,10 @@ class LiveCouncilOrchestrator(
             KonseyPhase.ROUND_2_DEBATE -> 2
             else -> 3
         }
+    }
+
+    companion object {
+        const val DEFAULT_SEAT_TIMEOUT_MS = 120_000L
+        const val DEFAULT_CHAIRMAN_TIMEOUT_MS = 180_000L
     }
 }

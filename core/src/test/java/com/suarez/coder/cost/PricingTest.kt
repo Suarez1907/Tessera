@@ -302,16 +302,18 @@ class PricingTest {
 
     @Test
     fun normalizesAzureFoundryKimiAndMaiModelsAgainstDynamicCatalogAndRealisticFallback() {
-        // 1) Offline / differing-slug fallback returns realistic USD pricing (never $0.00 or tiny mispriced pro default)
-        for (kimiSlug in listOf("Kimi-K3.1-Pro", "azure_ai/Kimi-K3.1-Pro", "azure/kimi-k3-1-pro", "moonshotai/kimi-k3.1-pro")) {
+        // 1) Offline / differing-slug fallback returns official Azure Foundry USD pricing (never $0.00 or tiny mispriced pro default)
+        for (kimiSlug in listOf("Kimi-K3.1-Pro", "azure_ai/Kimi-K3.1-Pro", "azure/kimi-k3-1-pro", "moonshotai/kimi-k3.1-pro", "kimi-k3-next")) {
             val price = Pricing.defaultFor(kimiSlug)
-            assertEquals("Expected Kimi-K3.1-Pro fallback input for $kimiSlug", 1.20, price.input, 1e-9)
-            assertEquals("Expected Kimi-K3.1-Pro fallback output for $kimiSlug", 4.80, price.output, 1e-9)
+            assertEquals("Expected Kimi-K3.1-Pro fallback input for $kimiSlug", 2.00, price.input, 1e-9)
+            assertEquals("Expected Kimi-K3.1-Pro fallback output for $kimiSlug", 10.00, price.output, 1e-9)
+            assertEquals("Expected Kimi-K3.1-Pro fallback cachedInput for $kimiSlug", 0.20, price.cachedInput, 1e-9)
         }
-        for (maiSlug in listOf("MAI-Thinking-1", "azure_ai/MAI-Thinking-1", "azure/mai-thinking-1", "microsoft/mai-thinking-1")) {
+        for (maiSlug in listOf("MAI-Thinking-1", "azure_ai/MAI-Thinking-1", "azure/mai-thinking-1", "microsoft/mai-thinking-1", "mai-thinking-2")) {
             val price = Pricing.defaultFor(maiSlug)
-            assertEquals("Expected MAI-Thinking-1 fallback input for $maiSlug", 1.50, price.input, 1e-9)
-            assertEquals("Expected MAI-Thinking-1 fallback output for $maiSlug", 6.00, price.output, 1e-9)
+            assertEquals("Expected MAI-Thinking-1 fallback input for $maiSlug", 2.00, price.input, 1e-9)
+            assertEquals("Expected MAI-Thinking-1 fallback output for $maiSlug", 8.00, price.output, 1e-9)
+            assertEquals("Expected MAI-Thinking-1 fallback cachedInput for $maiSlug", 0.20, price.cachedInput, 1e-9)
         }
 
         // 2) Dynamic OpenRouter catalog wins when present under OpenRouter vendor slugs
@@ -364,19 +366,20 @@ class PricingTest {
         assertEquals(2.40, futureDsPro.output, 1e-9)
         assertEquals(0.14, futureDsPro.cachedInput, 1e-9)
 
-        // Realistic multi-turn session on Azure Kimi-K3.1-Pro: 1M in (600k cached), 200k out -> $1.62 (not $0.029)
+        // Realistic multi-turn session on Azure Kimi-K3.1-Pro: 1M in (600k cached), 200k out -> $2.92 (not $0.029)
         val kimiPrice = Pricing.defaultFor("Kimi-K3.1-Pro")
         val realisticCost =
             Pricing.cost(
                 Usage(input = 1_000_000L, output = 200_000L, cached = 600_000L),
                 kimiPrice,
             )
-        assertEquals(1.62, realisticCost, 1e-6)
+        assertEquals(2.92, realisticCost, 1e-6)
 
         // Zero-cost dynamic promotional slug must NOT poison paid bare lookup for Azure Kimi-K3.1-Pro
         Pricing.registerDynamicPrices(mapOf("partner/kimi-k3.1-pro" to Price(0.0, 0.0, 0.0)))
         val stillPaid = Pricing.defaultFor("Kimi-K3.1-Pro")
-        assertEquals(1.20, stillPaid.input, 1e-9)
-        assertEquals(4.80, stillPaid.output, 1e-9)
+        assertEquals(2.00, stillPaid.input, 1e-9)
+        assertEquals(10.00, stillPaid.output, 1e-9)
+        assertEquals(0.20, stillPaid.cachedInput, 1e-9)
     }
 }

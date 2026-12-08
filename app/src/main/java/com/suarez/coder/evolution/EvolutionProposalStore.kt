@@ -87,7 +87,12 @@ class EvolutionProposalStore(private val evolutionDir: File? = null) {
         companion object {
             fun fromJson(o: JSONObject): OpenedEvolutionPr? {
                 val pid = o.optString("proposalId").trim()
-                val url = o.optString("prUrl").trim()
+                val url =
+                    if (o.isNull("prUrl")) {
+                        ""
+                    } else {
+                        o.optString("prUrl").trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty()
+                    }
                 val num = o.optInt("prNumber", 0)
                 if (pid.isBlank() || url.isBlank() || num <= 0) return null
                 val src = runCatching { ProposalSource.valueOf(o.optString("source")) }

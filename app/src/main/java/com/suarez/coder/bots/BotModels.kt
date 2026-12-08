@@ -363,10 +363,10 @@ data class BotMissionReport(
             }
             return BotMissionReport(
                 summary = obj.optString("summary", ""),
-                prUrl = obj.optString("prUrl").ifBlank { null },
+                prUrl = obj.optCleanNullableString("prUrl"),
                 testResult = obj.optString("testResult", ""),
                 spentUsd = obj.optDouble("spentUsd", 0.0),
-                artifactInfo = obj.optString("artifactInfo").ifBlank { null },
+                artifactInfo = obj.optCleanNullableString("artifactInfo"),
                 learnedFacts = facts,
             )
         }
@@ -445,12 +445,19 @@ data class BotMission(
                 decisionLog = decisions,
                 finalReport = obj.optJSONObject("finalReport")?.let { BotMissionReport.fromJson(it) },
                 branchName = obj.optString("branchName", ""),
-                pauseReason = obj.optString("pauseReason").ifBlank { null },
+                pauseReason = obj.optCleanNullableString("pauseReason"),
                 pauseOptions = options,
-                ownerId = obj.optString("ownerId").ifBlank { null },
+                ownerId = obj.optCleanNullableString("ownerId"),
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
             )
         }
     }
 }
+
+private fun JSONObject.optCleanNullableString(key: String): String? =
+    if (isNull(key)) {
+        null
+    } else {
+        optString(key).trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+    }
