@@ -16,7 +16,9 @@ import java.nio.file.LinkOption
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * İzole `git worktree` (`/opt/workspaces/worktrees/{jobId}`) sınırları içinde yerel SSD araçları:
@@ -55,7 +57,13 @@ class VpsLocalTools(
         val checklist: String,
         val findings: List<GateFinding> = emptyList(),
         val ktlintAutoFormatted: Boolean = false,
-    )
+        val ktlintWarnOnly: Boolean = false,
+    ) {
+        val blockedOnlyByKtlint: Boolean
+            get() = blocked &&
+                findings.any { it.tool == "ktlint" && it.status == "fail" } &&
+                findings.none { it.tool != "ktlint" && it.status == "fail" }
+    }
 
     data class GateFinding(val tool: String, val status: String, val detail: String = "")
 
@@ -147,17 +155,21 @@ class VpsLocalTools(
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
         val url = "https://github.com/$repo.git"
-        val mirror = File(root.parentFile, repo.substringAfterLast('/') + "-mirror.git")
-        if (!mirror.exists()) {
-            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken, gitEnvironment)
-        } else {
-            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken, gitEnvironment)
+        val mirrorParent = root.parentFile ?: root
+        mirrorParent.mkdirs()
+        val mirror = File(mirrorParent, repo.substringAfterLast('/') + "-mirror.git")
+        withMirrorLock(mirror) {
+            if (!mirror.exists()) {
+                checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), mirrorParent, "git clone --mirror", effectiveToken, gitEnvironment)
+            } else {
+                checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS, mirror, "git fetch", effectiveToken, gitEnvironment)
+            }
+            val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
+            checked(
+                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
+                mirror, "git worktree add",
+            )
         }
-        val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
-        checked(
-            listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, startRef),
-            mirror, "git worktree add",
-        )
     }
 
     /** Creates a disposable detached worktree for the authenticated tool endpoints. */
@@ -167,34 +179,37 @@ class VpsLocalTools(
         require(!root.exists() || root.list()?.isEmpty() == true) { "worktree hedefi boş değil" }
         val refCheck = commandRunner.run(listOf("git", "check-ref-format", "--branch", branch), root.parentFile ?: root)
         require(refCheck.exitCode == 0) { "branch geçersiz" }
-        root.parentFile?.mkdirs()
-        val mirror = File(root.parentFile ?: root, mirrorName(repo))
+        val mirrorParent = root.parentFile ?: root
+        mirrorParent.mkdirs()
+        val mirror = File(mirrorParent, mirrorName(repo))
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val url = "https://github.com/$repo.git"
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
-        if (!mirror.exists()) {
-            checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), root.parentFile ?: root, "git clone --mirror", effectiveToken, gitEnvironment)
-        } else {
-            checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url), mirror, "git fetch", effectiveToken, gitEnvironment)
-        }
         val toolRef = "refs/tessera/tool-${UUID.randomUUID()}"
-        val fetched = commandRunner.run(
-            listOf("git", "-C", mirror.absolutePath, "fetch", url, "$branch:$toolRef"),
-            mirror,
-            gitEnvironment,
-        )
-        if (fetched.exitCode != 0) throw IOException("GitHub dalı alınamadı (exit=${fetched.exitCode})")
-        isolatedToolRef = toolRef
-        try {
-            checked(
-                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, toolRef),
+        withMirrorLock(mirror) {
+            if (!mirror.exists()) {
+                checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), mirrorParent, "git clone --mirror", effectiveToken, gitEnvironment)
+            } else {
+                checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS, mirror, "git fetch", effectiveToken, gitEnvironment)
+            }
+            val fetched = commandRunner.run(
+                listOf("git", "-C", mirror.absolutePath, "fetch", url, "$branch:$toolRef"),
                 mirror,
-                "git worktree add",
+                gitEnvironment,
             )
-        } catch (t: Throwable) {
-            commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", toolRef), mirror)
-            isolatedToolRef = null
-            throw t
+            if (fetched.exitCode != 0) throw IOException("GitHub dalı alınamadı (exit=${fetched.exitCode})")
+            isolatedToolRef = toolRef
+            try {
+                checked(
+                    listOf("git", "-C", mirror.absolutePath, "worktree", "add", "--detach", root.absolutePath, toolRef),
+                    mirror,
+                    "git worktree add",
+                )
+            } catch (t: Throwable) {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", toolRef), mirror)
+                isolatedToolRef = null
+                throw t
+            }
         }
     }
 
@@ -202,14 +217,79 @@ class VpsLocalTools(
     fun cleanupIsolatedToolWorktree(repo: String) {
         if (isSafeRepository(repo)) {
             val mirror = File(root.parentFile ?: root, mirrorName(repo))
-            if (mirror.exists()) runCatching {
-                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", root.absolutePath), mirror)
-                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
-                isolatedToolRef?.let { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", it), mirror) }
+            if (mirror.exists()) {
+                withMirrorLock(mirror) {
+                    runCatching {
+                        commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", root.absolutePath), mirror)
+                        commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
+                        isolatedToolRef?.let { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", it), mirror) }
+                    }
+                }
             }
         }
         isolatedToolRef = null
         runCatching { root.deleteRecursively() }
+    }
+
+    private fun resolveExistingJobMirror(parent: File, repo: String): File? {
+        val candidates = buildList {
+            if (repo.isNotBlank()) add(File(parent, repo.substringAfterLast('/') + "-mirror.git"))
+            if (isSafeRepository(repo)) add(File(parent, mirrorName(repo)))
+        }.distinctBy { it.absolutePath }
+        return candidates.firstOrNull { it.exists() && it.isDirectory }
+    }
+
+    /** Removes a completed job worktree via its mirror while keeping the mirror cache intact. */
+    fun cleanupJobWorktree(repo: String) {
+        val parent = root.parentFile ?: return
+        val mirror = resolveExistingJobMirror(parent, repo) ?: return
+        withMirrorLock(mirror) {
+            runCatching {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", root.absolutePath), mirror)
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
+            }
+        }
+        if (root.exists()) {
+            runCatching { root.deleteRecursively() }
+        }
+    }
+
+    /** Prunes orphaned `job-*` worktrees older than [maxAgeMs] while retaining recent failed/active worktrees. */
+    fun pruneOrphanedWorktrees(
+        workspacesRoot: File,
+        repo: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = ORPHAN_WORKTREE_MAX_AGE_MS,
+        excludeDir: File? = null,
+    ): Int {
+        if (!workspacesRoot.isDirectory) return 0
+        val excludeCanon = excludeDir?.let { excl -> runCatching { excl.canonicalFile }.getOrElse { excl.absoluteFile } }
+        val mirrors = buildList {
+            resolveExistingJobMirror(workspacesRoot, repo)?.let(::add)
+            workspacesRoot.listFiles { f -> f.isDirectory && f.name.endsWith("-mirror.git") }?.forEach { add(it) }
+        }.distinctBy { it.absolutePath }
+        val entries = workspacesRoot.listFiles() ?: return 0
+        var pruned = 0
+        for (dir in entries) {
+            if (!dir.isDirectory || !dir.name.startsWith("job-")) continue
+            val dirCanon = runCatching { dir.canonicalFile }.getOrElse { dir.absoluteFile }
+            if (excludeCanon != null && dirCanon == excludeCanon) continue
+            val ageMs = nowMs - dir.lastModified()
+            if (ageMs < maxAgeMs) continue
+            for (mirror in mirrors) {
+                withMirrorLock(mirror) {
+                    runCatching {
+                        commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", dir.absolutePath), mirror)
+                        commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
+                    }
+                }
+            }
+            if (dir.exists()) {
+                runCatching { dir.deleteRecursively() }
+            }
+            pruned++
+        }
+        return pruned
     }
 
     /**
@@ -516,10 +596,13 @@ class VpsLocalTools(
         toolLookup: (String) -> Boolean = this.toolLookup,
         baselineBranch: String? = null,
         autoFormatKtlint: Boolean = true,
+        allowKtlintWarnOnly: Boolean = false,
     ): SecurityLintGateResult {
         val feedback = ArrayList<String>()
         var blocked = false
         var ktlintAutoFormatted = false
+        var ktlintWarnOnly = false
+        var ktlintDetail = ""
         val findings = ArrayList<GateFinding>()
         val (committedPaths, committedDiff) = committedChangesAgainst(baselineBranch)
         val paths =
@@ -592,23 +675,39 @@ class VpsLocalTools(
                                 "pass (auto-formatted)"
                             } else {
                                 val finalLint = recheck ?: lint
-                                blocked = true
                                 val safe = redactShellOutput(finalLint.output, configuredSecrets()).take(2_000)
-                                feedback += "KtLint BLOCKED exit=${finalLint.exitCode}\n$safe"
-                                "fail (exit=${finalLint.exitCode})"
+                                ktlintDetail = safe
+                                if (allowKtlintWarnOnly && !blocked) {
+                                    ktlintWarnOnly = true
+                                    "warn (exit=${finalLint.exitCode})"
+                                } else {
+                                    blocked = true
+                                    feedback += "KtLint BLOCKED exit=${finalLint.exitCode}\n$safe"
+                                    "fail (exit=${finalLint.exitCode})"
+                                }
                             }
                         } else {
-                            blocked = true
                             val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
-                            feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
-                            "fail (exit=${lint.exitCode})"
+                            ktlintDetail = safe
+                            if (allowKtlintWarnOnly && !blocked) {
+                                ktlintWarnOnly = true
+                                "warn (exit=${lint.exitCode})"
+                            } else {
+                                blocked = true
+                                feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
+                                "fail (exit=${lint.exitCode})"
+                            }
                         }
                     }
                     else -> "pass"
                 }
             }
         }
-        findings += GateFinding("ktlint", findingStatus(ktlintStatus), if (ktlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
+        findings += GateFinding(
+            "ktlint",
+            findingStatus(ktlintStatus),
+            if (ktlintStatus.startsWith("fail") || ktlintStatus.startsWith("warn")) ktlintDetail else "",
+        )
 
         val checklist = renderSecurityChecklist(
             gitleaks = gitleaksStatus,
@@ -623,6 +722,7 @@ class VpsLocalTools(
             checklist = redactShellOutput(checklist, configuredSecrets()),
             findings = findings,
             ktlintAutoFormatted = ktlintAutoFormatted,
+            ktlintWarnOnly = ktlintWarnOnly,
         )
     }
 
@@ -700,22 +800,35 @@ class VpsLocalTools(
         redactShellOutput(text, (configuredSecrets() + additionalSecrets).filter { it.isNotBlank() }.distinct())
 
     /**
-     * `git fetch origin <base>` and, when the base has commits not in HEAD, `git rebase origin/<base>`.
-    * Conflicts abort the rebase and return the conflicting paths. A feature branch may rebase on main.
+     * Fetches `<baseBranch>` (using authenticated GitHub URL when configured) and, when FETCH_HEAD has
+     * commits not in HEAD, runs `git rebase FETCH_HEAD`.
+     * Conflicts abort the rebase and return the conflicting paths. A feature branch may rebase on main.
      */
-    fun rebaseOntoBase(baseBranch: String): RebaseResult {
+    fun rebaseOntoBase(
+        baseBranch: String,
+        repo: String = "",
+        githubToken: String = "",
+    ): RebaseResult {
         val base = baseBranch.trim()
         if (base.isBlank() || base.equals("master", ignoreCase = true)) {
             return RebaseResult(RebaseResult.Kind.ERROR, summary = "KIRMIZI ÇİZGİ: boş/master taban dalı geçersiz")
         }
-        val fetch = commandRunner.run(listOf("git", "fetch", "origin", base), root)
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+        val fetchTarget =
+            if (effectiveToken.isNotBlank() && repo.isNotBlank() && isSafeRepository(repo)) {
+                "https://github.com/$repo.git"
+            } else {
+                "origin"
+            }
+        val fetch = commandRunner.run(listOf("git", "fetch", fetchTarget, base), root, gitEnvironment)
         if (fetch.exitCode != 0) {
             return RebaseResult(
                 RebaseResult.Kind.ERROR,
-                summary = "git fetch origin $base başarısız (exit=${fetch.exitCode}): ${fetch.output.take(500)}",
+                summary = "git fetch $base başarısız (exit=${fetch.exitCode}): ${maskSecret(fetch.output, effectiveToken).take(500)}",
             )
         }
-        val listed = commandRunner.run(listOf("git", "rev-list", "--count", "HEAD..origin/$base"), root)
+        val listed = commandRunner.run(listOf("git", "rev-list", "--count", "HEAD..FETCH_HEAD"), root)
         if (listed.exitCode != 0) {
             return RebaseResult(
                 RebaseResult.Kind.ERROR,
@@ -723,15 +836,15 @@ class VpsLocalTools(
             )
         }
         if (parseAheadCount(listed.output) <= 0) {
-            return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "origin/$base HEAD içinde; rebase gerekmedi")
+            return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "FETCH_HEAD ($base) HEAD içinde; rebase gerekmedi")
         }
-        val rebase = commandRunner.run(listOf("git", "rebase", "origin/$base"), root)
+        val rebase = commandRunner.run(listOf("git", "rebase", "FETCH_HEAD"), root)
         if (rebase.exitCode != 0) {
             val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
             commandRunner.run(listOf("git", "rebase", "--abort"), root)
             val files = parseConflictPaths(rebase.output, unmerged.output)
             val summary = buildString {
-                append("git rebase origin/$base çatıştı (exit=${rebase.exitCode}); git rebase --abort uygulandı.")
+                append("git rebase FETCH_HEAD ($base) çatıştı (exit=${rebase.exitCode}); git rebase --abort uygulandı.")
                 if (files.isNotEmpty()) {
                     append("\nÇatışan dosyalar: ")
                     append(files.joinToString(", "))
@@ -749,7 +862,7 @@ class VpsLocalTools(
         val codeChanged = names.exitCode != 0 || paths.any { isCodePath(it) }
         return RebaseResult(
             RebaseResult.Kind.CLEAN,
-            summary = "rebase origin/$base temiz",
+            summary = "rebase FETCH_HEAD ($base) temiz",
             codeFilesChanged = codeChanged,
         )
     }
@@ -958,13 +1071,10 @@ class VpsLocalTools(
         require(baseBranch == "main") {
             "KIRMIZI ÇİZGİ: Draft PR yalnızca main tabanlı açılabilir ($baseBranch)"
         }
-        val pushFlag = if (forceWithLease) {
+        if (forceWithLease) {
             require(isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
                 "KIRMIZI ÇİZGİ: --force-with-lease yalnızca feat/, evo/, fix/ veya bot dalında kullanılabilir ($newBranch)"
             }
-            "--force-with-lease"
-        } else {
-            "--force"
         }
         val dirtyPaths = changedPaths()
         val hasCommittedAhead = hasCommitsAheadOf(baseBranch)
@@ -975,7 +1085,7 @@ class VpsLocalTools(
                     runCatching {
                         commandRunner.run(listOf("git", "diff", "--stat"), root).output
                     }.getOrDefault("")
-                checked(listOf("git", "add", "-A"), root, "git add")
+                checked(GIT_ADD_SAFE_ARGS, root, "git add")
                 val stagedStat =
                     runCatching {
                         commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
@@ -1012,6 +1122,17 @@ class VpsLocalTools(
             "origin"
         } else {
             "https://github.com/$repo.git"
+        }
+        val pushFlag = if (forceWithLease) {
+            val expectedSha = resolveRemoteBranchSha(
+                pushTarget = pushTarget,
+                branch = newBranch,
+                effectiveToken = effectiveToken,
+                gitEnvironment = gitEnvironment,
+            )
+            "--force-with-lease=refs/heads/$newBranch:$expectedSha"
+        } else {
+            "--force"
         }
         checked(
             listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag),
@@ -1143,7 +1264,7 @@ class VpsLocalTools(
                 )
             }
         }
-        checked(listOf("git", "add", "-A"), root, "git add")
+        checked(GIT_ADD_SAFE_ARGS, root, "git add")
         checked(
             listOf(
                 "git",
@@ -1521,6 +1642,21 @@ class VpsLocalTools(
         }
     }
 
+    internal fun resolveRemoteBranchSha(
+        pushTarget: String,
+        branch: String,
+        effectiveToken: String,
+        gitEnvironment: Map<String, String>,
+    ): String {
+        val ref = "refs/heads/$branch"
+        val res = commandRunner.run(listOf("git", "ls-remote", pushTarget, ref), root, gitEnvironment)
+        if (res.exitCode != 0) {
+            val safeOutput = maskSecret(res.output, effectiveToken).take(400)
+            throw IOException("git ls-remote başarısız (exit=${res.exitCode}): $safeOutput")
+        }
+        return parseLsRemoteSha(res.output, ref)
+    }
+
     private fun countOccurrences(text: String, needle: String): Int {
         var idx = 0
         var n = 0
@@ -1556,6 +1692,40 @@ class VpsLocalTools(
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git")
+        internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+        internal val GIT_ADD_SAFE_ARGS: List<String> = listOf("git", "add", "-A", "--", ".", ":!.local", ":!.gradle", ":!build", ":!.idea")
+        internal const val ORPHAN_WORKTREE_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
+        internal val DEFAULT_COMMAND_TIMEOUT_MS: Long = TimeUnit.MINUTES.toMillis(20)
+        private val mirrorLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+        internal fun mirrorLockFor(mirror: File): ReentrantLock {
+            val key = runCatching { mirror.canonicalPath }.getOrElse { mirror.absolutePath }
+            return mirrorLocks.computeIfAbsent(key) { ReentrantLock() }
+        }
+
+        internal inline fun <T> withMirrorLock(mirror: File, block: () -> T): T {
+            val lock = mirrorLockFor(mirror)
+            lock.lock()
+            try {
+                return block()
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        internal fun parseLsRemoteSha(output: String, expectedRef: String): String {
+            for (line in output.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isBlank()) continue
+                val parts = trimmed.split(Regex("\\s+"), limit = 2)
+                if (parts.size < 2) continue
+                if (parts[1].trim() == expectedRef) {
+                    val sha = normalizeHeadSha(parts[0])
+                    if (sha.isNotBlank()) return sha
+                }
+            }
+            return ""
+        }
         const val BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE =
             "Blocked: Do not push or create PRs manually via run_shell. Finish edits and let Tessera's built-in Gradle, Security & Lint Gate, Adversarial Critic, and PR publisher finalize the branch."
 
@@ -1616,6 +1786,7 @@ class VpsLocalTools(
 
         private fun findingStatus(status: String): String = when {
             status.startsWith("fail") -> "fail"
+            status.startsWith("warn") -> "warn"
             status.startsWith("inconclusive") -> "inconclusive"
             status.startsWith("skipped") -> "skipped"
             status.startsWith("pass") -> "pass"
@@ -2221,33 +2392,28 @@ class VpsLocalTools(
             return masked
         }
 
-        val DefaultCommandRunner = object : CommandRunner {
-            override fun run(args: List<String>, workdir: File): CommandResult = run(args, workdir, emptyMap())
-
-            override fun run(args: List<String>, workdir: File, environment: Map<String, String>): CommandResult {
-                val pb = ProcessBuilder(args)
-                    .directory(workdir)
-                    .redirectErrorStream(true)
-                pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
-                pb.environment().putAll(environment)
-                val proc = pb.start()
-                val output = proc.inputStream.bufferedReader().readText()
-                val finished = proc.waitFor(20, TimeUnit.MINUTES)
-                return if (!finished) {
-                    proc.destroyForcibly()
-                    CommandResult(124, output + "\n[ZAMAN AŞIMI: 20 dk]")
-                } else {
-                    CommandResult(proc.exitValue(), output)
+        internal fun destroyProcessTree(proc: Process) {
+            runCatching {
+                proc.toHandle().descendants().use { stream ->
+                    stream.forEach { child -> runCatching { child.destroyForcibly() } }
                 }
             }
+            runCatching { proc.destroyForcibly() }
         }
 
-        /** `bash -lc` inside [workdir]. Kills the process when [timeoutSec] elapses (exit 124). */
-        val DefaultShellRunner = ShellRunner { command, workdir, timeoutSec ->
-            val pb = ProcessBuilder(listOf("bash", "-lc", command))
+        private fun runProcessWithTimeout(
+            args: List<String>,
+            workdir: File,
+            environment: Map<String, String>,
+            timeoutMs: Long,
+            timeoutLabel: String,
+            maxOutputChars: Int,
+        ): CommandResult {
+            val pb = ProcessBuilder(args)
                 .directory(workdir)
                 .redirectErrorStream(true)
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
+            pb.environment().putAll(environment)
             val proc = pb.start()
             val buf = StringBuilder()
             val reader = Thread {
@@ -2258,26 +2424,62 @@ class VpsLocalTools(
                             val n = r.read(tmp)
                             if (n < 0) break
                             synchronized(buf) {
-                                if (buf.length < OUTPUT_CAP * 4) buf.append(tmp, 0, n)
+                                val remaining = maxOutputChars - buf.length
+                                if (remaining > 0) buf.append(tmp, 0, minOf(n, remaining))
                             }
                         }
                     }
                 }
+            }.apply {
+                name = "vps-cmd-reader"
+                isDaemon = true
+                start()
             }
-            reader.isDaemon = true
-            reader.start()
-            val finished = proc.waitFor(timeoutSec.toLong().coerceAtLeast(1L), TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
+            val finished = proc.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            return if (!finished) {
+                destroyProcessTree(proc)
                 proc.waitFor(2, TimeUnit.SECONDS)
+                runCatching { proc.inputStream.close() }
                 reader.join(1_000)
                 val partial = synchronized(buf) { buf.toString() }
-                CommandResult(124, partial + "\n[ZAMAN AŞIMI: ${timeoutSec}s]")
+                CommandResult(124, "$partial\n[ZAMAN AŞIMI: $timeoutLabel]")
             } else {
                 reader.join(2_000)
                 val text = synchronized(buf) { buf.toString() }
                 CommandResult(proc.exitValue(), text)
             }
+        }
+
+        internal fun createCommandRunner(
+            timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
+            maxOutputChars: Int = OUTPUT_CAP * 4,
+        ): CommandRunner = object : CommandRunner {
+            override fun run(args: List<String>, workdir: File): CommandResult = run(args, workdir, emptyMap())
+
+            override fun run(args: List<String>, workdir: File, environment: Map<String, String>): CommandResult {
+                val boundedTimeoutMs = timeoutMs.coerceAtLeast(1L)
+                val label = if (boundedTimeoutMs >= 60_000L && boundedTimeoutMs % 60_000L == 0L) {
+                    "${boundedTimeoutMs / 60_000L} dk"
+                } else {
+                    "${boundedTimeoutMs}ms"
+                }
+                return runProcessWithTimeout(args, workdir, environment, boundedTimeoutMs, label, maxOutputChars)
+            }
+        }
+
+        val DefaultCommandRunner: CommandRunner = createCommandRunner()
+
+        /** `bash -lc` inside [workdir]. Kills the process tree when [timeoutSec] elapses (exit 124). */
+        val DefaultShellRunner = ShellRunner { command, workdir, timeoutSec ->
+            val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
+            runProcessWithTimeout(
+                args = listOf("bash", "-lc", command),
+                workdir = workdir,
+                environment = emptyMap(),
+                timeoutMs = timeoutMs,
+                timeoutLabel = "${timeoutSec}s",
+                maxOutputChars = OUTPUT_CAP * 4,
+            )
         }
     }
 }
