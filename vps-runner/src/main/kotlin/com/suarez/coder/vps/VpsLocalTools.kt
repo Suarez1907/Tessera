@@ -363,7 +363,8 @@ class VpsLocalTools(
                 throw AdversarialDiffUnavailableException("Required Critic context file could not be read: $path")
             }
         }
-        val result = runAdversarialCommand("base file $path", listOf("git", "show", "$baseBranch:$path"))
+        val result = commandRunner.run(listOf("git", "show", "$baseBranch:$path"), root)
+        if (result.exitCode != 0) return ""
         return if (result.output.isEmpty()) "" else result.output.lineSequence()
             .mapIndexed { index, line -> "${index + 1}: $line" }
             .joinToString("\n")

@@ -19,6 +19,9 @@ class SessionReadDeduplicator {
         val repeatBytesSeen: Long,
     )
 
+    /** Paralel salt-okunur araç çağrıları sayaçları eşzamanlı günceller; tek kilit. */
+    private val lock = Any()
+
     /** Tespit edilen tekrar okuma/arama sayısı (engellenenler dahil). */
     var hits: Int = 0
         private set
@@ -37,23 +40,32 @@ class SessionReadDeduplicator {
 
     /** İçerik teslim edilen tekrar: isabet sayılır, bayt tasarrufu yazılmaz. */
     fun noteRepeat(outputBytes: Long) {
-        hits++
-        repeatBytesSeen += outputBytes.coerceAtLeast(0L)
+        synchronized(lock) {
+            hits++
+            repeatBytesSeen += outputBytes.coerceAtLeast(0L)
+        }
     }
 
     /** Loop-breaker engeli: isabet + gerçek bayt kaçınması. */
     fun noteBlocked(avoidedBytes: Long) {
-        hits++
-        blockedRepeats++
-        bytesAvoided += avoidedBytes.coerceAtLeast(0L)
+        synchronized(lock) {
+            hits++
+            blockedRepeats++
+            bytesAvoided += avoidedBytes.coerceAtLeast(0L)
+        }
     }
 
-    fun snapshot(): Snapshot = Snapshot(hits = hits, blockedRepeats = blockedRepeats, bytesAvoided = bytesAvoided, repeatBytesSeen = repeatBytesSeen)
+    fun snapshot(): Snapshot =
+        synchronized(lock) {
+            Snapshot(hits = hits, blockedRepeats = blockedRepeats, bytesAvoided = bytesAvoided, repeatBytesSeen = repeatBytesSeen)
+        }
 
     fun reset() {
-        hits = 0
-        blockedRepeats = 0
-        bytesAvoided = 0L
-        repeatBytesSeen = 0L
+        synchronized(lock) {
+            hits = 0
+            blockedRepeats = 0
+            bytesAvoided = 0L
+            repeatBytesSeen = 0L
+        }
     }
 }
