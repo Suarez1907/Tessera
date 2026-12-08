@@ -100,8 +100,14 @@ jobs:
         shell: bash
         run: |
           set +e
-          changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null)
-          mapfile -t workflows < <(grep -E '^\.github/workflows/.*\.(yml|yaml)$' <<< "$changed" || true)
+          changed=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" 2>/dev/null)
+          mapfile -t candidates < <(grep -E '^\.github/workflows/.*\.(yml|yaml)$' <<< "$changed" || true)
+          workflows=()
+          for wf in "${candidates[@]}"; do
+            if [[ -f "$wf" ]]; then
+              workflows+=("$wf")
+            fi
+          done
           if [[ ${#workflows[@]} -eq 0 ]]; then
             echo 'Actionlint: SKIPPED (no workflow files changed)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
             exit 0
@@ -121,7 +127,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest --no-daemon > "$RUNNER_TEMP/gradle-verify.log" 2>&1
+          ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest --build-cache --parallel --no-daemon > "$RUNNER_TEMP/gradle-verify.log" 2>&1
           status=$?
           if [[ $status -eq 0 ]]; then
             echo 'Gradle: PASS (:core:test :vps-runner:test :app:testDebugUnitTest)' >> "$RUNNER_TEMP/tessera-verify-summary.txt"
