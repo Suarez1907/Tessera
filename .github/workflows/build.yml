@@ -53,7 +53,7 @@ jobs:
       # GitHub's release API occasionally returns 500 (service outages); the APK is already
       # uploaded as an artifact, so a release hiccup must not fail the whole build.
       - name: Publish release
-        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-cb1cf617-73w6ci' || inputs.publish == 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' || inputs.publish == 'true' }}
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:

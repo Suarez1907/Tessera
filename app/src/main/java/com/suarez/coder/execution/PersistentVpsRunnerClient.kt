@@ -466,7 +466,8 @@ class PersistentVpsRunnerClient(
                 )
             }
             // Uçak modu / 5G geçişinde bayat soketleri temizle: yeniden bağlanmadan önce havuzu boşalt.
-            streamHttp.connectionPool.evictAll()
+            // evictAll() senkron soket kapatır; Main thread'de NetworkOnMainThreadException üretmemesi için IO'da koşar.
+            withContext(Dispatchers.IO) { streamHttp.connectionPool.evictAll() }
             reconnectedSignalPending = true
             onReconnect?.invoke(consecutiveDisconnects, lastEventId, failureReason ?: "bağlantı koptu")
             val backoffMs = reconnectDelayMs(consecutiveDisconnects, reconnectBackoffMs)
@@ -490,7 +491,7 @@ class PersistentVpsRunnerClient(
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
-        val res = Http.execute(req, client)
+        val res = withContext(Dispatchers.IO) { Http.execute(req, client) }
         val obj = runCatching { JSONObject(res.body) }.getOrNull()
         val ok = res.code in 200..299 && (obj?.optBoolean("ok", true) ?: true)
         val status = obj?.optString("status").orEmpty().ifBlank { action.wire }
