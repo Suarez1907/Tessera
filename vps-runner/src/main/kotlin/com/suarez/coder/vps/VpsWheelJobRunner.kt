@@ -9,8 +9,6 @@ import com.suarez.coder.benchmark.BenchmarkExecutionMode
 import com.suarez.coder.benchmark.BenchmarkOutcome
 import com.suarez.coder.benchmark.SessionBenchmarkRecord
 import com.suarez.coder.context.RepoKnowledgeGraph
-import com.suarez.coder.benchmark.RtkOutputCompressor as BenchmarkRtkOutputCompressor
-import com.suarez.coder.benchmark.SessionReadDeduplicator as BenchmarkSessionReadDeduplicator
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
@@ -18,8 +16,6 @@ import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
-import com.suarez.coder.proof.InvariantMiner
-import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.prompt.AppendOnlyTail
 import com.suarez.coder.prompt.CanonicalJson
 import com.suarez.coder.prompt.ImmutablePrefix
@@ -29,6 +25,8 @@ import com.suarez.coder.prompt.PrefixInvariants
 import com.suarez.coder.prompt.RtkOutputCompressor
 import com.suarez.coder.prompt.SessionReadDeduplicator
 import com.suarez.coder.prompt.StickyCacheAffinityTracker
+import com.suarez.coder.proof.InvariantMiner
+import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
@@ -37,11 +35,16 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,6 +62,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
+import com.suarez.coder.benchmark.RtkOutputCompressor as BenchmarkRtkOutputCompressor
+import com.suarez.coder.benchmark.SessionReadDeduplicator as BenchmarkSessionReadDeduplicator
 
 /**
  * Python `persistent_runner.py` servisinin yerini alan, `:core` üzerindeki TEK kod tabanlı
@@ -246,6 +251,9 @@ class VpsWheelJobRunner(
         /** İşçi araç adımı sayacı (benchmark `totalSteps`). */
         var totalSteps: Int = 0
 
+        /** Paralel salt-okunur araç çağrıları telemetri sayaçlarını eşzamanlı günceller; tek kilit. */
+        private val counterLock = Any()
+
         /** İlk yeşil Gradle/test turu; hiç yeşil görülmediyse null. */
         var firstGreenTestTurn: Int? = null
 
@@ -256,22 +264,32 @@ class VpsWheelJobRunner(
         val dedup = BenchmarkSessionReadDeduplicator()
 
         fun recordStep() {
-            totalSteps++
+            synchronized(counterLock) { totalSteps++ }
         }
 
         fun recordGreenTest(turn: Int) {
             if (firstGreenTestTurn == null && turn > 0) firstGreenTestTurn = turn
         }
 
-        fun recordRtkGradleSavings(bytes: Int, tokens: Int) {
-            rtkGradleBytesSaved += bytes.coerceAtLeast(0)
-            rtkGradleTokensSaved += tokens.coerceAtLeast(0)
+        fun recordRtkGradleSavings(
+            bytes: Int,
+            tokens: Int,
+        ) {
+            synchronized(counterLock) {
+                rtkGradleBytesSaved += bytes.coerceAtLeast(0)
+                rtkGradleTokensSaved += tokens.coerceAtLeast(0)
+            }
         }
 
-        fun recordReadDedupe(bytes: Int, tokens: Int) {
-            readDedupeHits++
-            readDedupeBytesSaved += bytes.coerceAtLeast(0)
-            readDedupeTokensSaved += tokens.coerceAtLeast(0)
+        fun recordReadDedupe(
+            bytes: Int,
+            tokens: Int,
+        ) {
+            synchronized(counterLock) {
+                readDedupeHits++
+                readDedupeBytesSaved += bytes.coerceAtLeast(0)
+                readDedupeTokensSaved += tokens.coerceAtLeast(0)
+            }
         }
 
         fun recordStickyDecision(isWarm: Boolean) {
@@ -338,6 +356,8 @@ class VpsWheelJobRunner(
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
+        // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
+        val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
         val gitErrorLoopDetector = GitErrorLoopDetector()
@@ -446,16 +466,19 @@ class VpsWheelJobRunner(
             }
 
             // ---- Codebase Knowledge Graph (incremental, keyed by gitHash) ----
-            val graphHashes = runCatching {
-                parseGitLsFilesHashes(tools.runCommand(listOf("git", "ls-files", "-s")).output)
-            }.getOrDefault(emptyMap())
-            val graphStats = runCatching {
-                knowledgeGraph.indexWorktree(workdir, gitHashes = graphHashes)
-            }.getOrNull()
+            val graphHashes =
+                runCatching {
+                    parseGitLsFilesHashes(tools.runCommand(listOf("git", "ls-files", "-s")).output)
+                }.getOrDefault(emptyMap())
+            val graphStats =
+                runCatching {
+                    knowledgeGraph.indexWorktree(workdir, gitHashes = graphHashes)
+                }.getOrNull()
             telemetry.graphIndexedFiles = graphStats?.totalFiles ?: 0
-            val graphHits = runCatching {
-                knowledgeGraph.queryNeighborhood(spec.prompt, seedPaths = hintPaths, topK = 8, hops = 1)
-            }.getOrDefault(emptyList())
+            val graphHits =
+                runCatching {
+                    knowledgeGraph.queryNeighborhood(spec.prompt, seedPaths = hintPaths, topK = 8, hops = 1)
+                }.getOrDefault(emptyList())
             telemetry.graphNeighborhoodHits = graphHits.size
             val graphBlock = knowledgeGraph.renderCompactNeighborhood(graphHits)
 
@@ -765,73 +788,111 @@ class VpsWheelJobRunner(
                         usedNativeToolCalls = true
                         var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
                         var batchGitHint: GitErrorLoopDetector.RecoveryHint? = null
-                        for (tc in llmResp.toolCalls) {
+                        // Ardışık saf salt-okunur bloklar sınırlı paralel koşar; mutating/shell/Gradle çağrıları
+                        // her zaman tekil ve sıralı kalır. Yanıt sırası özgün toolCalls sırasıyla birebir korunur.
+                        val batches = partitionToolCallBatches(llmResp.toolCalls.map { it.name })
+                        for (batch in batches) {
                             ctx.checkpoint()
-                            val normName = tc.name.trim()
-                            val path = toolTarget(tc.args)
-                            val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
-                            val nextToolStep = toolStep + 1
-                            val (out, didWrite) =
-                                executeToolGuarded(
-                                    tools,
-                                    mmu,
-                                    readSearchCounts,
-                                    gradleGuard,
-                                    normName,
-                                    tc.args,
-                                    readOnly = spec.readOnly,
-                                    readDeduplicator = readDeduplicator,
-                                    currentToolStep = nextToolStep,
-                                    telemetry = telemetry,
-                                )
-                            val safeOut = secretMasker.mask(out)
-                            toolStep = nextToolStep
-                            telemetry.recordStep()
-                            outputs += "[${tc.name}] $safeOut"
-                            val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                            if (isFileEdit) {
-                                gitErrorLoopDetector.reset()
-                            }
-                            if (isFileEdit && path.isNotBlank()) {
-                                touched += path
-                                handoffLedger.recordTouch(path, "$normName · tur #$turn")
-                            } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
-                                handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
-                            }
-                            if ((normName == "run_gradle" || normName == "run_shell") &&
-                                safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
-                            ) {
-                                watchdog.recordFailure(extractGradleRootCause(safeOut))
-                            }
-                            if (normName == "run_shell") {
-                                parseExitCode(safeOut)?.let { code ->
-                                    gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
-                                        batchGitHint = hint
+                            val batchStartStep = toolStep
+                            val results: List<Pair<String, Boolean>> =
+                                if (batch.size > 1) {
+                                    val permits = Semaphore(MAX_PARALLEL_READ_TOOLS)
+                                    coroutineScope {
+                                        batch
+                                            .mapIndexed { offset, index ->
+                                                async(Dispatchers.IO) {
+                                                    permits.withPermit {
+                                                        val tc = llmResp.toolCalls[index]
+                                                        executeToolGuarded(
+                                                            tools,
+                                                            mmu,
+                                                            readSearchCounts,
+                                                            gradleGuard,
+                                                            tc.name.trim(),
+                                                            tc.args,
+                                                            readOnly = spec.readOnly,
+                                                            readDeduplicator = readDeduplicator,
+                                                            currentToolStep = batchStartStep + 1 + offset,
+                                                            telemetry = telemetry,
+                                                            readSearchLock = readSearchLock,
+                                                        )
+                                                    }
+                                                }
+                                            }.awaitAll()
+                                    }
+                                } else {
+                                    val tc = llmResp.toolCalls[batch.first()]
+                                    listOf(
+                                        executeToolGuarded(
+                                            tools,
+                                            mmu,
+                                            readSearchCounts,
+                                            gradleGuard,
+                                            tc.name.trim(),
+                                            tc.args,
+                                            readOnly = spec.readOnly,
+                                            readDeduplicator = readDeduplicator,
+                                            currentToolStep = batchStartStep + 1,
+                                            telemetry = telemetry,
+                                            readSearchLock = readSearchLock,
+                                        ),
+                                    )
+                                }
+                            for ((offset, index) in batch.withIndex()) {
+                                val tc = llmResp.toolCalls[index]
+                                val normName = tc.name.trim()
+                                val path = toolTarget(tc.args)
+                                val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
+                                val (out, didWrite) = results[offset]
+                                val safeOut = secretMasker.mask(out)
+                                toolStep = batchStartStep + offset + 1
+                                telemetry.recordStep()
+                                outputs += "[${tc.name}] $safeOut"
+                                val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                                if (isFileEdit) {
+                                    gitErrorLoopDetector.reset()
+                                }
+                                if (isFileEdit && path.isNotBlank()) {
+                                    touched += path
+                                    handoffLedger.recordTouch(path, "$normName · tur #$turn")
+                                } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                                    handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
+                                }
+                                if ((normName == "run_gradle" || normName == "run_shell") &&
+                                    safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
+                                ) {
+                                    watchdog.recordFailure(extractGradleRootCause(safeOut))
+                                }
+                                if (normName == "run_shell") {
+                                    parseExitCode(safeOut)?.let { code ->
+                                        gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
+                                            batchGitHint = hint
+                                        }
                                     }
                                 }
+                                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                                if (shellDecision.action.severity > batchShellDecision.action.severity) {
+                                    batchShellDecision = shellDecision
+                                }
+                                history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
+                                // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "tool")
+                                        .put("tool_call_id", tc.id)
+                                        .put("content", safeOut)
+                                val toolPayload =
+                                    JSONObject()
+                                        .put("step", toolStep)
+                                        .put("tool", tc.name)
+                                        .put("path", path)
+                                        .put("message", formatToolMessage(toolStep, normName, displayArg))
+                                        .put("result", safeOut.take(500))
+                                if (normName == "run_shell") {
+                                    toolPayload.put("command", formatShellPreview(displayArg))
+                                }
+                                ctx.emit("tool", toolPayload)
                             }
-                            val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
-                            if (shellDecision.action.severity > batchShellDecision.action.severity) {
-                                batchShellDecision = shellDecision
-                            }
-                            history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
-                            // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
-                            workerMessages +=
-                                JSONObject()
-                                    .put("role", "tool")
-                                    .put("tool_call_id", tc.id)
-                                    .put("content", safeOut)
-                            val toolPayload =
-                                JSONObject()
-                                    .put("step", toolStep)
-                                    .put("tool", tc.name)
-                                    .put("path", path)
-                                    .put("message", formatToolMessage(toolStep, normName, displayArg))
-                                    .put("result", safeOut.take(500))
-                            if (normName == "run_shell") {
-                                toolPayload.put("command", formatShellPreview(displayArg))
-                            }
-                            ctx.emit("tool", toolPayload)
                         }
                         if (touched.isNotEmpty()) {
                             mmu.ledger.recordModifiedFiles(touched)
@@ -924,6 +985,7 @@ class VpsWheelJobRunner(
                                 readDeduplicator = readDeduplicator,
                                 currentToolStep = nextToolStep,
                                 telemetry = telemetry,
+                                readSearchLock = readSearchLock,
                             )
                         val safeOut = secretMasker.mask(out)
                         toolStep = nextToolStep
@@ -1067,12 +1129,13 @@ class VpsWheelJobRunner(
                             .put("message", "Doğrulama · $gradleTask (tur $turn)"),
                     )
                     val rawGradle = tools.runGradle(gradleTask)
-                    val compressedGradle = RtkOutputCompressor.compress(
-                        raw = rawGradle.output,
-                        command = "gradlew $gradleTask",
-                        exitCode = rawGradle.exitCode,
-                        config = RtkOutputCompressor.Config(onEmpty = ""),
-                    )
+                    val compressedGradle =
+                        RtkOutputCompressor.compress(
+                            raw = rawGradle.output,
+                            command = "gradlew $gradleTask",
+                            exitCode = rawGradle.exitCode,
+                            config = RtkOutputCompressor.Config(onEmpty = ""),
+                        )
                     telemetry.recordRtkGradleSavings(compressedGradle.bytesSaved, compressedGradle.estimatedTokensSaved)
                     val gradle = VpsLocalTools.GradleResult(rawGradle.exitCode, compressedGradle.output)
                     mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
@@ -1435,6 +1498,7 @@ class VpsWheelJobRunner(
                                     sensitiveValues = sensitiveValues,
                                 )
                             emitHandoff("WORKER", "CRITIC", criticHandoff)
+
                             suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
                                 try {
                                     withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
@@ -1496,8 +1560,8 @@ class VpsWheelJobRunner(
                                 val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
                                 criticReviewSummary =
                                     "UNAVAILABLE_DEGRADED — Bağımsız Critic 2 denemede de doğrulanamadı; " +
-                                        "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
-                                        degradedDetail
+                                    "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
+                                    degradedDetail
                                 handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (Draft PR uyarı ile açıldı)")
                                 ctx.emit(
                                     "critic_review",
@@ -1546,7 +1610,9 @@ class VpsWheelJobRunner(
                                                 "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
                                             ),
                                     )
-                                    blockers.forEach { handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}") }
+                                    blockers.forEach {
+                                        handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}")
+                                    }
                                     val repairHandoff =
                                         handoffLedger.packet(
                                             nextAction =
@@ -2210,6 +2276,7 @@ class VpsWheelJobRunner(
         } else {
             body.put("reasoning_effort", decision.wireValue)
         }
+
         fun buildRequest(payload: JSONObject): Request {
             val reqBuilder =
                 Request
@@ -2266,7 +2333,11 @@ class VpsWheelJobRunner(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (idle: StreamIdleTimeoutException) {
-                        if (tryScheduleTransientRetry(reason = "idle_timeout", message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor")) {
+                        if (tryScheduleTransientRetry(
+                                reason = "idle_timeout",
+                                message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor",
+                            )
+                        ) {
                             continue
                         }
                         throw idle
@@ -2336,7 +2407,10 @@ class VpsWheelJobRunner(
         }
     }
 
-    private fun parseLlmHttpBody(rawBody: String, role: String): ParsedLlmBody {
+    private fun parseLlmHttpBody(
+        rawBody: String,
+        role: String,
+    ): ParsedLlmBody {
         val json =
             runCatching { JSONObject(rawBody) }.getOrNull()
                 ?: return ParsedLlmBody(errorMessage = "LLM geçersiz JSON yanıtı ($role)", retryable = true)
@@ -2346,12 +2420,19 @@ class VpsWheelJobRunner(
         val content = rawMsg.opt("content")
         val text =
             when (content) {
-                is String -> content
-                is JSONArray ->
+                is String -> {
+                    content
+                }
+
+                is JSONArray -> {
                     (0 until content.length())
                         .mapNotNull { content.optJSONObject(it)?.optString("text") }
                         .joinToString("\n")
-                else -> ""
+                }
+
+                else -> {
+                    ""
+                }
             }
         val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
         if (text.isBlank() && toolCalls.isEmpty()) {
@@ -2413,6 +2494,7 @@ class VpsWheelJobRunner(
         readDeduplicator: SessionReadDeduplicator? = null,
         currentToolStep: Int = 1,
         telemetry: JobTelemetry? = null,
+        readSearchLock: Any = readSearchCounts,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
@@ -2426,12 +2508,13 @@ class VpsWheelJobRunner(
             return try {
                 val taskName = args.optString("task").ifBlank { gradleTask }
                 val g = tools.runGradle(taskName)
-                val compressed = RtkOutputCompressor.compress(
-                    raw = g.output,
-                    command = "gradlew $taskName",
-                    exitCode = g.exitCode,
-                    config = RtkOutputCompressor.Config(onEmpty = ""),
-                )
+                val compressed =
+                    RtkOutputCompressor.compress(
+                        raw = g.output,
+                        command = "gradlew $taskName",
+                        exitCode = g.exitCode,
+                        config = RtkOutputCompressor.Config(onEmpty = ""),
+                    )
                 telemetry?.recordRtkGradleSavings(compressed.bytesSaved, compressed.estimatedTokensSaved)
                 gradleGuard.recordResult(VpsLocalTools.GradleResult(g.exitCode, compressed.output))
                 val keptOutput = compressed.output.take(2_000)
@@ -2460,11 +2543,11 @@ class VpsWheelJobRunner(
                         guard = gradleGuard,
                         path = path,
                         clearReads = {
-                            readSearchCounts.clear()
+                            synchronized(readSearchLock) { readSearchCounts.clear() }
                             readDeduplicator?.invalidateAll()
                         },
                         invalidatePath = {
-                            invalidateReadSearchCache(readSearchCounts, it)
+                            synchronized(readSearchLock) { invalidateReadSearchCache(readSearchCounts, it) }
                             readDeduplicator?.invalidatePath(it)
                         },
                     )
@@ -2479,7 +2562,7 @@ class VpsWheelJobRunner(
         if (normTool in READ_SEARCH_TOOLS) {
             val normArgs = normalizeToolArgs(normTool, args)
             val key = normTool to normArgs
-            val existing = readSearchCounts[key]
+            val existing = synchronized(readSearchLock) { readSearchCounts[key] }
             if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
                 // Loop-breaker tekrar okumayı engelledi: kaçınılan bayt gerçek RTK/dedup tasarrufudur.
                 telemetry?.dedup?.noteBlocked(existing.bytes)
@@ -2521,12 +2604,16 @@ class VpsWheelJobRunner(
             }
             val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
             val outBytes = BenchmarkRtkOutputCompressor.utf8Bytes(result)
-            if (existing == null) {
-                readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1, outBytes)
-            } else {
-                existing.count++
-                existing.bytes = outBytes
-                telemetry?.dedup?.noteRepeat(outBytes)
+            // Paralel okumalarda kayıp/çift sayım olmaması için sayaç güncellemesi kilit altında.
+            synchronized(readSearchLock) {
+                val entry = readSearchCounts[key]
+                if (entry == null) {
+                    readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1, outBytes)
+                } else {
+                    entry.count++
+                    entry.bytes = outBytes
+                    telemetry?.dedup?.noteRepeat(outBytes)
+                }
             }
             return result to false
         }
@@ -2541,7 +2628,7 @@ class VpsWheelJobRunner(
                 }
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
-                invalidateReadSearchCache(readSearchCounts, path)
+                synchronized(readSearchLock) { invalidateReadSearchCache(readSearchCounts, path) }
                 readDeduplicator?.invalidatePath(path)
                 gradleGuard.onFilesChanged()
             }
@@ -2876,7 +2963,12 @@ class VpsWheelJobRunner(
             val meta = line.substring(0, tab).trim().split(Regex("\\s+"))
             if (meta.size < 2) continue
             val hash = meta[1].trim()
-            val path = line.substring(tab + 1).trim().replace('\\', '/').removePrefix("./")
+            val path =
+                line
+                    .substring(tab + 1)
+                    .trim()
+                    .replace('\\', '/')
+                    .removePrefix("./")
             if (hash.length >= 7 && path.isNotBlank()) map[path] = hash
         }
         return map
@@ -2921,6 +3013,36 @@ class VpsWheelJobRunner(
     companion object {
         const val MAX_WORKER_TURNS = 140
         const val MAX_REPEAT_READ_SEARCH = 2
+
+        /** Bir tur içinde paralel koşabilen saf salt-okunur araçlar (yan etkisiz). */
+        val PARALLEL_READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect")
+
+        /** Salt-okunur blok başına eşzamanlılık tavanı (sınırlı paralellik). */
+        const val MAX_PARALLEL_READ_TOOLS = 8
+
+        /**
+         * Tur içi araç çağrılarını ardışık (contiguous) bloklara böler:
+         * art arda gelen saf salt-okunur çağrılar tek paralel blokta toplanır;
+         * mutating/shell/Gradle çağrıları her zaman tekil (sıralı) blok olur.
+         * Dönen indeks listeleri özgün çağrı sırasını birebir korur.
+         */
+        fun partitionToolCallBatches(toolNames: List<String>): List<List<Int>> {
+            val batches = ArrayList<List<Int>>()
+            var current = ArrayList<Int>()
+            var currentReadOnly = false
+            for ((index, name) in toolNames.withIndex()) {
+                val isReadOnly = name.trim() in PARALLEL_READ_ONLY_TOOLS
+                if (current.isNotEmpty() && (!isReadOnly || !currentReadOnly)) {
+                    batches += current.toList()
+                    current = ArrayList()
+                }
+                if (current.isEmpty()) currentReadOnly = isReadOnly
+                current += index
+            }
+            if (current.isNotEmpty()) batches += current.toList()
+            return batches
+        }
+
         const val MAX_CONSECUTIVE_RUN_SHELL = 12
         const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
