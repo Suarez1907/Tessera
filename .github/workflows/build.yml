@@ -22,7 +22,90 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.detect.outputs.core }}
+      vps: ${{ steps.detect.outputs.vps }}
+      app: ${{ steps.detect.outputs.app }}
+      build_config: ${{ steps.detect.outputs.build_config }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed modules
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          emit_all_true() {
+            {
+              echo "core=true"
+              echo "vps=true"
+              echo "app=true"
+              echo "build_config=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Module detection forced all=true ($1)"
+          }
+
+          if [[ "$GIT_REF" == "refs/heads/main" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            emit_all_true "ref=$GIT_REF event=$EVENT_NAME"
+            exit 0
+          fi
+
+          if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+            git fetch --no-tags origin main:refs/remotes/origin/main --quiet || true
+          fi
+
+          if ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+            emit_all_true "origin/main not resolvable"
+            exit 0
+          fi
+
+          if ! changed=$(git diff --name-only origin/main...HEAD 2>/dev/null); then
+            emit_all_true "git diff origin/main...HEAD failed"
+            exit 0
+          fi
+
+          core=false
+          vps=false
+          app=false
+          build_config=false
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              core/*)
+                core=true
+                ;;
+              vps-runner/*)
+                vps=true
+                ;;
+              app/*)
+                app=true
+                ;;
+              build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|gradle/*|.github/workflows/build.yml)
+                build_config=true
+                ;;
+            esac
+          done <<< "$changed"
+
+          {
+            echo "core=$core"
+            echo "vps=$vps"
+            echo "app=$app"
+            echo "build_config=$build_config"
+          } >> "$GITHUB_OUTPUT"
+          echo "Detected module changes: core=$core vps=$vps app=$app build_config=$build_config"
+
+  test-jvm:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.vps == 'true' || needs.changes.outputs.build_config == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,12 +117,51 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # Self-evolution branches must prove their test-first fix: run the unit tests there.
-      - name: Unit tests (evo and exam branches)
-        run: ./gradlew testDebugUnitTest --no-daemon
+      - name: Run JVM unit tests
+        shell: bash
+        env:
+          CORE_CHANGED: ${{ needs.changes.outputs.core }}
+          VPS_CHANGED: ${{ needs.changes.outputs.vps }}
+          BUILD_CONFIG_CHANGED: ${{ needs.changes.outputs.build_config }}
+        run: |
+          if [[ "$VPS_CHANGED" == "true" && "$CORE_CHANGED" != "true" && "$BUILD_CONFIG_CHANGED" != "true" ]]; then
+            ./gradlew :vps-runner:test --build-cache --parallel --no-daemon
+          else
+            ./gradlew :core:test :vps-runner:test --build-cache --parallel --no-daemon
+          fi
+
+  test-app:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.app == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.build_config == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android app unit tests
+        run: ./gradlew :app:testDebugUnitTest --build-cache --parallel --no-daemon
+
+  build-apk:
+    if: ${{ github.ref == 'refs/heads/main' || inputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Build release APK
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease --build-cache --parallel --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk Tessera-${{ github.run_number }}.apk
@@ -49,11 +171,19 @@ jobs:
           name: Tessera-${{ github.run_number }}
           path: Tessera-${{ github.run_number }}.apk
 
-      # evo/ (self-PR proposals) and coder-exam/ (exam runs) are never published as the latest release.
-      # GitHub's release API occasionally returns 500 (service outages); the APK is already
-      # uploaded as an artifact, so a release hiccup must not fail the whole build.
+  # evo/ (self-PR proposals) and coder-exam/ (exam runs) are never published as the latest release.
+  # GitHub's release API occasionally returns 500 (service outages); the APK is already
+  # uploaded as an artifact, so a release hiccup must not fail the whole build.
+  publish-release:
+    needs: [test-jvm, test-app, build-apk]
+    if: ${{ success() && needs.test-jvm.result == 'success' && needs.test-app.result == 'success' && needs.build-apk.result == 'success' && (github.ref == 'refs/heads/main' || inputs.publish == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Tessera-${{ github.run_number }}
+
       - name: Publish release
-        if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ccr-cb1cf617-73w6ci' || inputs.publish == 'true' }}
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
@@ -65,3 +195,34 @@ jobs:
             Otomatik derleme (${{ github.ref_name }} @ ${{ github.sha }}).
             Telefonda bu sayfadan APK dosyasına dokunup indirin ve kurun.
           files: Tessera-${{ github.run_number }}.apk
+
+  build:
+    needs: [changes, test-jvm, test-app, build-apk]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate job results
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_JVM_RESULT: ${{ needs.test-jvm.result }}
+          TEST_APP_RESULT: ${{ needs.test-app.result }}
+          BUILD_APK_RESULT: ${{ needs.build-apk.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES_RESULT test-jvm=$TEST_JVM_RESULT test-app=$TEST_APP_RESULT build-apk=$BUILD_APK_RESULT"
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "changes job failed ($CHANGES_RESULT)" >&2
+            exit 1
+          fi
+          for pair in "test-jvm:$TEST_JVM_RESULT" "test-app:$TEST_APP_RESULT" "build-apk:$BUILD_APK_RESULT"; do
+            name=${pair%%:*}
+            res=${pair#*:}
+            case "$res" in
+              success|skipped) ;;
+              *)
+                echo "$name job did not succeed ($res)" >&2
+                exit 1
+                ;;
+            esac
+          done
