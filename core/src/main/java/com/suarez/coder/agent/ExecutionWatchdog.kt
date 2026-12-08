@@ -97,6 +97,15 @@ class ExecutionWatchdog(
         /** VPS uzun Gradle/shell koşuları için Seviye 3 ilerlemesiz kesin durdurma eşiği (15 dk). */
         const val VPS_STAGNATION_HARD_STOP_MS = 15 * 60_000L
 
+        private val VERIFICATION_SHELL_CMD_REGEX =
+            Regex(
+                """(?:^|[\s;&|()])(?:(?:\./)?gradlew|ktlint|actionlint|pytest)\b|(?:^|[\s;&|()])npm\s+(?:run\s+)?test\b""",
+                RegexOption.IGNORE_CASE,
+            )
+
+        /** True when [command] runs a test/lint/build verification tool inside `run_shell`. */
+        fun isVerificationShellCommand(command: String): Boolean = VERIFICATION_SHELL_CMD_REGEX.containsMatchIn(command)
+
         private val GRADLE_NOISE_TASK_REGEX = Regex(
             """^>?\s*Task\s+:?\S*\s+(?:UP-TO-DATE|SKIPPED|NO-SOURCE|FROM-CACHE)\b""",
             RegexOption.IGNORE_CASE,
@@ -241,6 +250,11 @@ class ExecutionWatchdog(
 
     val touchedFiles: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     val passedTests: MutableList<String> = Collections.synchronizedList(ArrayList())
+    private val progressLock = Any()
+
+    @Volatile
+    private var lastDistinctFailureSignature: String = ""
+    private val seenExplorationKeys: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
 
     /** Gerçek ilerlemeyi (`FILE_CHANGED`, `TEST_PASSED`, farklı `STAGE_CHANGED`) kaydeder ve kalp atışını günceller. */
     fun recordProgress(kind: ProgressKind, detail: String): Boolean {
@@ -251,6 +265,7 @@ class ExecutionWatchdog(
         } else {
             if (kind == ProgressKind.FILE_CHANGED && clean.isNotBlank()) touchedFiles += clean
             if (kind == ProgressKind.TEST_PASSED && clean.isNotBlank()) passedTests += clean
+            synchronized(progressLock) { lastDistinctFailureSignature = "" }
         }
         val now = clock()
         lastMeaningfulProgressMs = now
@@ -259,6 +274,71 @@ class ExecutionWatchdog(
         if (clean.isNotBlank()) lastProgressDetail = clean
         onProgressUpdated?.invoke(now)
         return true
+    }
+
+    /**
+     * Records a finished Gradle run: `exitCode == 0` marks [ProgressKind.TEST_PASSED];
+     * non-zero updates [lastObservedError] and advances progress ONLY when a *new* distinct failure
+     * signature appears (repeating the exact same error keeps stagnation accruing).
+     */
+    fun recordGradleCompletion(
+        task: String,
+        exitCode: Int,
+        output: String,
+    ): Boolean {
+        val cleanTask = task.trim().ifBlank { "gradle" }
+        if (exitCode == 0) {
+            return recordProgress(ProgressKind.TEST_PASSED, cleanTask.take(120))
+        }
+        recordFailure(output)
+        val signature = extractRootCauseLine(output, maxChars = 200).ifBlank { "exit=$exitCode:${cleanTask.take(60)}" }
+        val isDistinct =
+            synchronized(progressLock) {
+                if (signature == lastDistinctFailureSignature) {
+                    false
+                } else {
+                    lastDistinctFailureSignature = signature
+                    true
+                }
+            }
+        return if (isDistinct) {
+            recordProgress(ProgressKind.STAGE_CHANGED, "verify_err:${signature.take(80)}")
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Records progress for `run_shell` verification commands (`./gradlew`, `ktlint`, `actionlint`,
+     * `pytest`, `npm test`) on pass (`exit=0`) or new distinct error signature; non-verification shell
+     * commands never reset stagnation here.
+     */
+    fun recordVerificationShellResult(
+        command: String,
+        exitCode: Int,
+        output: String,
+    ): Boolean {
+        if (!isVerificationShellCommand(command)) {
+            if (exitCode != 0) recordFailure(output)
+            return false
+        }
+        return recordGradleCompletion(command.trim().take(80), exitCode, output)
+    }
+
+    /**
+     * Advances Watchdog heartbeat for non-duplicate file reads / ripgrep searches during active
+     * exploration; repeated reads or searches never reset stagnation.
+     */
+    fun recordExplorationProgress(
+        tool: String,
+        normalizedKey: String,
+        detail: String = normalizedKey,
+    ): Boolean {
+        val normTool = tool.trim().lowercase(Locale.US)
+        val normKey = normalizedKey.trim()
+        if (normTool.isBlank() || normKey.isBlank()) return false
+        if (!seenExplorationKeys.add("$normTool:$normKey")) return false
+        return recordProgress(ProgressKind.STAGE_CHANGED, "explore:${seenExplorationKeys.size}:$normTool:${detail.trim().take(60)}")
     }
 
     /** Hata özetini kök neden raporu için saklar; kalp atışını ASLA sıfırlamaz. */

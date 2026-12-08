@@ -162,6 +162,7 @@ class VpsLocalTools(
             if (!mirror.exists()) {
                 checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), mirrorParent, "git clone --mirror", effectiveToken, gitEnvironment)
             } else {
+                pruneBlockingWorktreesBeforeFetch(mirror)
                 checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS, mirror, "git fetch", effectiveToken, gitEnvironment)
             }
             val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
@@ -190,6 +191,7 @@ class VpsLocalTools(
             if (!mirror.exists()) {
                 checked(listOf("git", "clone", "--mirror", url, mirror.absolutePath), mirrorParent, "git clone --mirror", effectiveToken, gitEnvironment)
             } else {
+                pruneBlockingWorktreesBeforeFetch(mirror)
                 checked(listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS, mirror, "git fetch", effectiveToken, gitEnvironment)
             }
             val fetched = commandRunner.run(
@@ -364,7 +366,13 @@ class VpsLocalTools(
             }
         }
         val result = commandRunner.run(listOf("git", "show", "$baseBranch:$path"), root)
-        if (result.exitCode != 0) return ""
+        if (result.exitCode != 0) {
+            val stagedEdit = staged.edit(normalizeChangedPath(path))
+            if (stagedEdit != null && stagedEdit.after == null) return ""
+            throw AdversarialDiffUnavailableException(
+                "Required Critic context collection failed: base file $path (exit=${result.exitCode})",
+            )
+        }
         return if (result.output.isEmpty()) "" else result.output.lineSequence()
             .mapIndexed { index, line -> "${index + 1}: $line" }
             .joinToString("\n")
@@ -1086,25 +1094,36 @@ class VpsLocalTools(
                     runCatching {
                         commandRunner.run(listOf("git", "diff", "--stat"), root).output
                     }.getOrDefault("")
-                checked(GIT_ADD_SAFE_ARGS, root, "git add")
-                val stagedStat =
-                    runCatching {
-                        commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
-                    }.getOrDefault("")
-                val computed =
-                    listOf(unstagedStat, stagedStat)
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                        .joinToString("\n")
-                        .ifBlank { "(git diff --stat boş)" }
-                lastDiffStat = computed
-                checked(
-                    listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
-                    root,
-                    "git commit",
-                )
-                computed
+                stageAllExcludingCaches()
+                if (hasStagedChangesToCommit()) {
+                    val stagedStat =
+                        runCatching {
+                            commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
+                        }.getOrDefault("")
+                    val computed =
+                        listOf(unstagedStat, stagedStat)
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString("\n")
+                            .ifBlank { "(git diff --stat boş)" }
+                    lastDiffStat = computed
+                    checked(
+                        listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
+                        root,
+                        "git commit",
+                    )
+                    computed
+                } else {
+                    if (!hasCommittedAhead) return null
+                    val committedStat =
+                        runCatching {
+                            val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
+                            if (r.exitCode == 0) r.output.trim() else ""
+                        }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                    lastDiffStat = committedStat
+                    committedStat
+                }
             } else {
                 val committedStat =
                     runCatching {
@@ -1265,7 +1284,16 @@ class VpsLocalTools(
                 )
             }
         }
-        checked(GIT_ADD_SAFE_ARGS, root, "git add")
+        stageAllExcludingCaches()
+        if (!hasStagedChangesToCommit()) {
+            return WipCheckpointResult(
+                pushed = false,
+                branch = newBranch,
+                changedFiles = emptyList(),
+                skippedReason = "staging sonrası commitlenecek değişiklik yok",
+                committed = false,
+            )
+        }
         checked(
             listOf(
                 "git",
@@ -1305,6 +1333,106 @@ class VpsLocalTools(
             commitSha = sha,
             committed = true,
         )
+    }
+
+    /**
+     * Stages all worktree changes (`git add -A`) without failing when `.gitignore` already ignores `.gradle`
+     * or `build`, then unstages excluded tool/cache paths non-fatally so caches are never committed.
+     */
+    private fun stageAllExcludingCaches() {
+        checked(GIT_ADD_ALL_ARGS, root, "git add")
+        runCatching { commandRunner.run(GIT_UNSTAGE_EXCLUDED_ARGS, root) }
+    }
+
+    /**
+     * Returns true when staged index changes exist (`git diff --cached --quiet` exits != 0),
+     * avoiding `nothing to commit (exit=1)` after unstaging `.local`/`.gradle`/`build`/`.idea`.
+     */
+    private fun hasStagedChangesToCommit(): Boolean {
+        val quiet = commandRunner.run(listOf("git", "diff", "--cached", "--quiet"), root)
+        if (quiet.exitCode != 0) return true
+        return !File(root, ".git").exists()
+    }
+
+    /**
+     * Runs `git worktree prune` and detaches/removes any stale non-active mirror worktree whose
+     * checked-out branch would make `git fetch --prune` fail with `refusing to fetch into branch ... checked out`.
+     */
+    private fun pruneBlockingWorktreesBeforeFetch(mirror: File) {
+        runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
+        val listed =
+            runCatching {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "list", "--porcelain"), mirror)
+            }.getOrNull() ?: return
+        if (listed.exitCode != 0 || listed.output.isBlank()) return
+
+        val mirrorCanon = runCatching { mirror.canonicalFile }.getOrElse { mirror.absoluteFile }
+        val currentRootCanon = runCatching { root.canonicalFile }.getOrElse { root.absoluteFile }
+
+        data class Stanza(
+            val path: String,
+            val branchRef: String?,
+            val bare: Boolean,
+            val prunable: Boolean,
+        )
+
+        val stanzas = ArrayList<Stanza>()
+        var curPath: String? = null
+        var curBranch: String? = null
+        var curBare = false
+        var curPrunable = false
+        fun flush() {
+            val p = curPath?.takeIf { it.isNotBlank() }
+            if (p != null) {
+                stanzas += Stanza(p, curBranch, curBare, curPrunable)
+            }
+            curPath = null
+            curBranch = null
+            curBare = false
+            curPrunable = false
+        }
+        for (line in listed.output.lineSequence()) {
+            val t = line.trim()
+            if (t.isEmpty()) {
+                flush()
+            } else if (t.startsWith("worktree ")) {
+                curPath = t.removePrefix("worktree ").trim()
+            } else if (t.startsWith("branch ")) {
+                curBranch = t.removePrefix("branch ").trim()
+            } else if (t == "bare") {
+                curBare = true
+            } else if (t.startsWith("prunable")) {
+                curPrunable = true
+            }
+        }
+        flush()
+
+        var cleanedAny = false
+        for (wt in stanzas) {
+            if (wt.bare) continue
+            val wtDir = File(wt.path)
+            val wtCanon = runCatching { wtDir.canonicalFile }.getOrElse { wtDir.absoluteFile }
+            if (wtCanon == mirrorCanon || wtCanon == currentRootCanon) continue
+            if (wt.branchRef == null && !wt.prunable && wtDir.exists()) continue
+
+            var detachedOk = false
+            if (!wt.prunable && wtDir.exists() && wt.branchRef != null) {
+                val detach =
+                    runCatching {
+                        commandRunner.run(listOf("git", "-C", wtDir.absolutePath, "checkout", "--detach", "HEAD"), wtDir)
+                    }.getOrNull()
+                detachedOk = detach?.exitCode == 0
+            }
+            if (!detachedOk) {
+                runCatching {
+                    commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", wt.path), mirror)
+                }
+            }
+            cleanedAny = true
+        }
+        if (cleanedAny) {
+            runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
+        }
     }
 
     private data class OpenPullRequest(
@@ -1694,7 +1822,9 @@ class VpsLocalTools(
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git")
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
-        internal val GIT_ADD_SAFE_ARGS: List<String> = listOf("git", "add", "-A", "--", ".", ":!.local", ":!.gradle", ":!build", ":!.idea")
+        internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
+        internal val GIT_UNSTAGE_EXCLUDED_ARGS: List<String> =
+            listOf("git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea")
         internal const val ORPHAN_WORKTREE_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
         internal val DEFAULT_COMMAND_TIMEOUT_MS: Long = TimeUnit.MINUTES.toMillis(20)
         private val mirrorLocks = ConcurrentHashMap<String, ReentrantLock>()
