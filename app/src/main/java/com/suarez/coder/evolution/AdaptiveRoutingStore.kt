@@ -11,7 +11,7 @@ import java.util.Locale
 class AdaptiveRoutingStore(private val file: File, private val statsFile: File, private val ctg: CostToGreenScorer? = null) {
     @Synchronized fun current(): AdaptiveRouting = if (file.isFile) AdaptiveRouting.fromJson(file.readText()) else AdaptiveRouting()
 
-    @Synchronized fun save(r: AdaptiveRouting) = file.writeText(r.toJson().toString())
+    @Synchronized fun save(r: AdaptiveRouting) = atomicWriteText(file, r.toJson().toString())
 
     /**
      * Applies a reflector report within the hard limits. Returns (before, after) when something changed, else null.
@@ -74,7 +74,17 @@ class AdaptiveRoutingStore(private val file: File, private val statsFile: File, 
             }
             o.put(key, s)
         }
-        statsFile.writeText(o.toString())
+        atomicWriteText(statsFile, o.toString())
+    }
+
+    private fun atomicWriteText(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
+        }
     }
 
     /** Implementer-only choice. Returns null when experiments are off and nothing is pinned. Never returns the architect. */

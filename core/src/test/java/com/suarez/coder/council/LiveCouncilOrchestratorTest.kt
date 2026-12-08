@@ -291,4 +291,30 @@ class LiveCouncilOrchestratorTest {
         val dispatched = orchestrator.markSentToKodcu(approved.verdictId, "bm-konsey1")!!
         assertEquals("bm-konsey1", dispatched.sentToKodcuMissionId)
     }
+
+    @Test
+    fun defaultTimeoutsSupportDeepReasoningSeatsAndChairman() {
+        assertEquals(120_000L, LiveCouncilOrchestrator.DEFAULT_SEAT_TIMEOUT_MS)
+        assertEquals(180_000L, LiveCouncilOrchestrator.DEFAULT_CHAIRMAN_TIMEOUT_MS)
+
+        val defaultOrchestrator = LiveCouncilOrchestrator(
+            clientFactory = { ref ->
+                object : LlmClient {
+                    override val model: String = ref.model
+                    override suspend fun complete(
+                        system: String,
+                        history: List<ChatMessage>,
+                        tools: List<ToolSpec>,
+                        options: CallOptions,
+                    ): LlmResponse = LlmResponse(ChatMessage.Assistant("ok"), Usage())
+
+                    override suspend fun listModels(): List<String> = emptyList()
+                }
+            },
+        )
+        val seatField = LiveCouncilOrchestrator::class.java.getDeclaredField("seatTimeoutMs").apply { isAccessible = true }
+        val chairField = LiveCouncilOrchestrator::class.java.getDeclaredField("chairmanTimeoutMs").apply { isAccessible = true }
+        assertEquals(120_000L, seatField.getLong(defaultOrchestrator))
+        assertEquals(180_000L, chairField.getLong(defaultOrchestrator))
+    }
 }

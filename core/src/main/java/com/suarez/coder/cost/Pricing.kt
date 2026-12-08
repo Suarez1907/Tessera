@@ -64,10 +64,10 @@ object Pricing {
         "minimax/minimax-m2.5" to Price(0.30, 1.20, 0.03),
         "x-ai/grok-4" to Price(3.00, 15.00, 0.75),
         "x-ai/grok-code-fast-1" to Price(0.20, 1.50, 0.02),
-        "moonshotai/kimi-k3.1-pro" to Price(1.20, 4.80, 0.30),
+        "moonshotai/kimi-k3.1-pro" to Price(2.00, 10.00, 0.20),
         "moonshotai/kimi-k2.5" to Price(0.60, 2.50, 0.15),
         "moonshotai/kimi-k2" to Price(0.50, 2.00, 0.15),
-        "microsoft/mai-thinking-1" to Price(1.50, 6.00, 0.375),
+        "microsoft/mai-thinking-1" to Price(2.00, 8.00, 0.20),
         "mistralai/devstral-medium" to Price(0.40, 2.00, 0.40),
         "nvidia/nemotron-3-ultra" to Price(0.60, 1.80, 0.60),
         "nvidia/nemotron-3-ultra-550b" to Price(0.0, 0.0, 0.0),
@@ -356,9 +356,9 @@ object Pricing {
             m.contains("claude") -> Price(3.00, 15.00, 0.30)
             m.contains("qwen") && m.contains("coder") -> Price(0.30, 1.50, 0.06)
             m.contains("qwen") -> Price(0.40, 1.20, 0.08)
-            m.contains("kimi") && (m.contains("k3") || m.contains("pro")) -> Price(1.20, 4.80, 0.30)
+            m.contains("kimi") && (m.contains("k3") || m.contains("pro")) -> Price(2.00, 10.00, 0.20)
             m.contains("kimi") -> Price(0.60, 2.50, 0.15)
-            m.contains("mai-thinking") || m.contains("mai-1") -> Price(1.50, 6.00, 0.375)
+            m.contains("mai-thinking") || m.contains("mai-1") -> Price(2.00, 8.00, 0.20)
             m.contains("flash-lite") -> Price(0.30, 2.50, 0.03, 1.0)
             m.contains("flash") -> Price(0.75, 3.75, 0.075, 0.50)
             m.contains("pro") -> Price(2.00, 12.00, 0.20, 4.50)

@@ -1480,10 +1480,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 repo = repo,
                 onObservedTool = { name -> a.npuImpact.noteToolCall(name) },
             )
-            val usageAlreadyRecorded = synchronized(work) {
-                work.drop(usageMark).any { it is ChatMessage.UsageRecord && it.role == "vps" }
-            }
-            applyVpsTerminalOutcome(sid, terminal, work, usageAlreadyRecorded)
+            applyVpsTerminalOutcome(sid, terminal, work, usageMark)
             agentUi.update()
             if (terminal != null) {
                 withContext(Dispatchers.IO) {
@@ -1597,10 +1594,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     initialObservedStep = priorObservedStep,
                     onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                 )
-                val usageAlreadyRecorded = synchronized(work) {
-                    work.drop(usageMark).any { it is ChatMessage.UsageRecord && it.role == "vps" }
-                }
-                applyVpsTerminalOutcome(sid, terminal, work, usageAlreadyRecorded)
+                applyVpsTerminalOutcome(sid, terminal, work, usageMark)
                 if (terminal != null) {
                     val finalSnap = synchronized(work) { work.toList() }
                     saveSession(sid, finalSnap, now = true, target = target)
@@ -1673,6 +1667,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return best
     }
 
+    private fun upsertVpsUsageRecord(
+        work: MutableList<ChatMessage>,
+        existingIndex: Int,
+        snap: PersistentVpsRunnerClient.TelemetrySnapshot,
+        fallbackModel: String,
+    ): Int {
+        val record = ChatMessage.UsageRecord(
+            model = snap.model.ifBlank { fallbackModel },
+            role = "vps",
+            usage = com.suarez.coder.llm.Usage(
+                input = snap.inputTokens,
+                output = snap.outputTokens,
+                cached = snap.cachedTokens,
+            ),
+            actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
+            label = "VPS Persistent",
+        )
+        return synchronized(work) {
+            if (existingIndex in work.indices && (work[existingIndex] as? ChatMessage.UsageRecord)?.role == "vps") {
+                work[existingIndex] = record
+                existingIndex
+            } else {
+                work += record
+                work.lastIndex
+            }
+        }
+    }
+
     private suspend fun streamVpsJobEvents(
         sid: String,
         jobId: String,
@@ -1686,7 +1708,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     ): PersistentVpsRunnerClient.JobEvent? {
         val streamBuf = StringBuilder()
         var currentStatus = ""
-        var usageRecorded = false
+        var activeUsageIndex = -1
         var observedStepCount =
             maxOf(
                 initialObservedStep,
@@ -1796,19 +1818,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     "telemetry", "usage" -> {
                         val snap = evt.telemetry ?: return@streamEvents
-                        if (snap.hasUsage && !usageRecorded) {
-                            usageRecorded = true
-                            work += ChatMessage.UsageRecord(
-                                model = snap.model.ifBlank { activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider) },
-                                role = "vps",
-                                usage = com.suarez.coder.llm.Usage(
-                                    input = snap.inputTokens,
-                                    output = snap.outputTokens,
-                                    cached = snap.cachedTokens,
-                                ),
-                                actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
-                                label = "VPS Persistent",
-                            )
+                        if (snap.hasUsage) {
+                            val fallbackModel = activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider)
+                            activeUsageIndex = upsertVpsUsageRecord(work, activeUsageIndex, snap, fallbackModel)
                             withContext(Dispatchers.Main.immediate) {
                                 agentUi.update()
                             }
@@ -1850,22 +1862,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sid: String,
         terminal: PersistentVpsRunnerClient.JobEvent?,
         work: MutableList<ChatMessage>,
-        usageAlreadyRecorded: Boolean = false,
+        usageMark: Int = 0,
     ) {
         if (terminal == null) return
         val snap = terminal.telemetry
-        if (!usageAlreadyRecorded && snap != null && snap.hasUsage) {
-            work += ChatMessage.UsageRecord(
-                model = snap.model.ifBlank { activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider) },
-                role = "vps",
-                usage = com.suarez.coder.llm.Usage(
-                    input = snap.inputTokens,
-                    output = snap.outputTokens,
-                    cached = snap.cachedTokens,
-                ),
-                actualUsd = if (snap.hasEstimatedUsd) snap.estimatedUsd else null,
-                label = "VPS Persistent",
-            )
+        if (snap != null && snap.hasUsage) {
+            val existingIdx = synchronized(work) {
+                (usageMark.coerceAtLeast(0) until work.size).lastOrNull { idx ->
+                    (work[idx] as? ChatMessage.UsageRecord)?.role == "vps"
+                } ?: -1
+            }
+            val fallbackModel = activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider)
+            upsertVpsUsageRecord(work, existingIdx, snap, fallbackModel)
         }
         val msgText = terminal.message
         val footer = snap?.let { PersistentVpsRunnerClient.formatTelemetryFooter(it) }?.takeIf { it.isNotBlank() }
