@@ -101,7 +101,9 @@ fun CockpitScreen(
     val isDark = LocalIsDark.current
     val haptic = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
-    @Suppress("UNUSED_VARIABLE") val version = vm.settingsVersion
+
+    @Suppress("UNUSED_VARIABLE")
+    val version = vm.settingsVersion
 
     var activeSegment by remember { mutableStateOf("POOL") }
     var loadingTelemetry by remember { mutableStateOf(false) }
@@ -133,11 +135,12 @@ fun CockpitScreen(
 
     val vps = vm.vpsTelemetry
     val activeJobs = vps?.activeJobs ?: 0
-    val activeAura = when {
-        vm.running -> AuraState.STREAMING
-        activeJobs > 0 -> AuraState.BOTS_ACTIVE
-        else -> AuraState.IDLE
-    }
+    val activeAura =
+        when {
+            vm.running -> AuraState.STREAMING
+            activeJobs > 0 -> AuraState.BOTS_ACTIVE
+            else -> AuraState.IDLE
+        }
     LaunchedEffect(activeJobs, vm.running) {
         telemetryState.syncActiveJobs(activeJobs = activeJobs, running = vm.running)
     }
@@ -154,6 +157,7 @@ fun CockpitScreen(
         }
         vm.loadHarnessTelemetry()
         vm.loadEvolutionVelocity()
+        vm.loadBenchmarkRuns()
         costData = vm.costBreakdown()
         finOps = vm.finOpsSummary()
         dailyHistory = vm.dailyFinOpsHistory(7)
@@ -187,9 +191,13 @@ fun CockpitScreen(
                             loadingTelemetry = true
                             balLoading = true
                             vm.fetchSandboxTelemetry { loadingTelemetry = false }
-                            vm.fetchProviderBalances(forceRefresh = true) { list -> balances = list; balLoading = false }
+                            vm.fetchProviderBalances(forceRefresh = true) { list ->
+                                balances = list
+                                balLoading = false
+                            }
                             vm.loadHarnessTelemetry()
                             vm.loadEvolutionVelocity()
+                            vm.loadBenchmarkRuns()
                         },
                         modifier = Modifier.pressScale(hapticOnPress = false),
                     ) {
@@ -205,23 +213,27 @@ fun CockpitScreen(
             )
 
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 108.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TesseraSegmentedControl(
-                    options = listOf(
-                        "POOL" to "Kredi Havuzu",
-                        "COST_CI" to "Maliyet & CI",
-                    ),
+                    options =
+                        listOf(
+                            "POOL" to "Kredi Havuzu",
+                            "COST_CI" to "Maliyet & CI",
+                        ),
                     selectedKey = activeSegment,
                     onSelect = { activeSegment = it },
                     accentColor = TesseraSpatialPalette.CockpitFg,
                 )
 
                 OpenPrCiRadarCard(vm = vm)
+
+                BenchmarkAbCard(vm = vm)
 
                 FinOpsRingsRow(
                     vm = vm,
@@ -396,13 +408,14 @@ fun FinOpsSevenDayAreaChartCard(
     points: List<ChatViewModel.DailyFinOpsPoint>,
     modifier: Modifier = Modifier,
 ) {
-    val safePoints = if (points.isNotEmpty()) {
-        points
-    } else {
-        listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz").map {
-            ChatViewModel.DailyFinOpsPoint(it, 0.0, 0f)
+    val safePoints =
+        if (points.isNotEmpty()) {
+            points
+        } else {
+            listOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz").map {
+                ChatViewModel.DailyFinOpsPoint(it, 0.0, 0f)
+            }
         }
-    }
     val total7dUsd = safePoints.sumOf { it.costUsd }
     val avgCachePct = ((safePoints.map { it.cacheHitRate }.average()) * 100.0).toInt().coerceIn(0, 100)
     val maxUsd = safePoints.maxOfOrNull { it.costUsd }?.takeIf { it > 0.0 } ?: 1.0
@@ -438,9 +451,10 @@ fun FinOpsSevenDayAreaChartCard(
             }
 
             Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(116.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(116.dp),
             ) {
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
@@ -457,40 +471,45 @@ fun FinOpsSevenDayAreaChartCard(
                 val count = safePoints.size.coerceAtLeast(2)
                 val stepX = w / (count - 1).toFloat()
 
-                val costPoints = safePoints.mapIndexed { idx, p ->
-                    val norm = (p.costUsd / maxUsd).toFloat().coerceIn(0f, 1f)
-                    Offset(idx * stepX, topPad + plotH * (1f - norm))
-                }
-                val cachePoints = safePoints.mapIndexed { idx, p ->
-                    val norm = p.cacheHitRate.coerceIn(0f, 1f)
-                    Offset(idx * stepX, topPad + plotH * (1f - norm))
-                }
+                val costPoints =
+                    safePoints.mapIndexed { idx, p ->
+                        val norm = (p.costUsd / maxUsd).toFloat().coerceIn(0f, 1f)
+                        Offset(idx * stepX, topPad + plotH * (1f - norm))
+                    }
+                val cachePoints =
+                    safePoints.mapIndexed { idx, p ->
+                        val norm = p.cacheHitRate.coerceIn(0f, 1f)
+                        Offset(idx * stepX, topPad + plotH * (1f - norm))
+                    }
 
                 // Maliyet alan dolgusu + çizgisi
-                val areaPath = Path().apply {
-                    moveTo(costPoints.first().x, h - bottomPad)
-                    costPoints.forEach { pt -> lineTo(pt.x, pt.y) }
-                    lineTo(costPoints.last().x, h - bottomPad)
-                    close()
-                }
+                val areaPath =
+                    Path().apply {
+                        moveTo(costPoints.first().x, h - bottomPad)
+                        costPoints.forEach { pt -> lineTo(pt.x, pt.y) }
+                        lineTo(costPoints.last().x, h - bottomPad)
+                        close()
+                    }
                 drawPath(
                     path = areaPath,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.26f),
-                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.02f),
+                    brush =
+                        Brush.verticalGradient(
+                            listOf(
+                                TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.26f),
+                                TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.02f),
+                            ),
                         ),
-                    ),
                 )
-                val costStroke = Path().apply {
-                    moveTo(costPoints.first().x, costPoints.first().y)
-                    for (i in 1 until costPoints.size) {
-                        val prev = costPoints[i - 1]
-                        val cur = costPoints[i]
-                        val midX = (prev.x + cur.x) * 0.5f
-                        cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                val costStroke =
+                    Path().apply {
+                        moveTo(costPoints.first().x, costPoints.first().y)
+                        for (i in 1 until costPoints.size) {
+                            val prev = costPoints[i - 1]
+                            val cur = costPoints[i]
+                            val midX = (prev.x + cur.x) * 0.5f
+                            cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                        }
                     }
-                }
                 drawPath(
                     path = costStroke,
                     color = TesseraSpatialPalette.PrimaryBlue,
@@ -498,15 +517,16 @@ fun FinOpsSevenDayAreaChartCard(
                 )
 
                 // KV-Cache eğrisi
-                val cacheStroke = Path().apply {
-                    moveTo(cachePoints.first().x, cachePoints.first().y)
-                    for (i in 1 until cachePoints.size) {
-                        val prev = cachePoints[i - 1]
-                        val cur = cachePoints[i]
-                        val midX = (prev.x + cur.x) * 0.5f
-                        cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                val cacheStroke =
+                    Path().apply {
+                        moveTo(cachePoints.first().x, cachePoints.first().y)
+                        for (i in 1 until cachePoints.size) {
+                            val prev = cachePoints[i - 1]
+                            val cur = cachePoints[i]
+                            val midX = (prev.x + cur.x) * 0.5f
+                            cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                        }
                     }
-                }
                 drawPath(
                     path = cacheStroke,
                     color = TesseraSpatialPalette.SuccessEmerald,
@@ -577,7 +597,13 @@ private fun CostBreakdownSummaryCard(
                             Text(role, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                             Text(Pricing.formatUsd(usd), style = Mono.tiny, color = coder.cost)
                         }
-                        Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(coder.border)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(coder.border),
+                        ) {
                             Box(
                                 Modifier
                                     .fillMaxWidth((usd / maxVal).toFloat().coerceIn(0.03f, 1f))
@@ -694,24 +720,31 @@ fun SapphireVpsCockpitCard(
     val haptic = LocalHapticFeedback.current
     val ok = telemetry?.ok == true
     val activeJobs = telemetry?.activeJobs ?: 0
-    val indexedFiles = vm.agent.tools.dependencyGraph.sources().size
-    val pillColor = when {
-        loadingTelemetry -> coder.cacheMid
-        ok -> TesseraSpatialPalette.SuccessEmerald
-        else -> coder.muted
-    }
+    val indexedFiles =
+        vm.agent.tools.dependencyGraph
+            .sources()
+            .size
+    val pillColor =
+        when {
+            loadingTelemetry -> coder.cacheMid
+            ok -> TesseraSpatialPalette.SuccessEmerald
+            else -> coder.muted
+        }
     var sandboxEnabled by remember(vm.settings.executionBackend, vm.settingsVersion) {
         mutableStateOf(vm.settings.executionBackend == "sandbox")
     }
 
     TesseraSurfaceCard(
-        modifier = Modifier
-            .clip(com.suarez.coder.ui.theme.TesseraSpatialShapes.CardShape)
-            .let {
-                if (activeJobs > 0 && vm.settings.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
-                    it.conicAura(state = AuraState.BOTS_ACTIVE, cornerRadius = 22.dp, borderWidth = 1.1.dp)
-                } else it
-            },
+        modifier =
+            Modifier
+                .clip(com.suarez.coder.ui.theme.TesseraSpatialShapes.CardShape)
+                .let {
+                    if (activeJobs > 0 && vm.settings.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
+                        it.conicAura(state = AuraState.BOTS_ACTIVE, cornerRadius = 22.dp, borderWidth = 1.1.dp)
+                    } else {
+                        it
+                    }
+                },
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -781,32 +814,38 @@ fun SapphireVpsCockpitCard(
 
             val lspList = t?.lspActive.orEmpty()
             Text(
-                if (lspList.isEmpty()) "Aktif LSP daemon: henüz yok (lsp_query ile otomatik başlar)"
-                else "Aktif LSP daemonlar: ${lspList.joinToString(", ")}",
+                if (lspList.isEmpty()) {
+                    "Aktif LSP daemon: henüz yok (lsp_query ile otomatik başlar)"
+                } else {
+                    "Aktif LSP daemonlar: ${lspList.joinToString(", ")}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = coder.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            val badges = (t?.features?.takeIf { it.isNotEmpty() }
-                ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files"))
+            val badges = (
+                t?.features?.takeIf { it.isNotEmpty() }
+                    ?: listOf("lsp", "workflow", "visual_qa", "browser", "mcp_stdio", "ssd_files")
+            )
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 badges.forEach { feat ->
-                    val label = when (feat) {
-                        "lsp" -> "LSP <100ms"
-                        "workflow" -> "Batch Script"
-                        "visual_qa" -> "Visual QA"
-                        "browser" -> "Playwright"
-                        "mcp_stdio" -> "MCP"
-                        "ssd_files" -> "SSD Dosya"
-                        "autofix" -> "Otonom PR"
-                        else -> feat
-                    }
+                    val label =
+                        when (feat) {
+                            "lsp" -> "LSP <100ms"
+                            "workflow" -> "Batch Script"
+                            "visual_qa" -> "Visual QA"
+                            "browser" -> "Playwright"
+                            "mcp_stdio" -> "MCP"
+                            "ssd_files" -> "SSD Dosya"
+                            "autofix" -> "Otonom PR"
+                            else -> feat
+                        }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = TesseraTone.VPS.containerColor(isDark),
@@ -938,11 +977,12 @@ fun SapphireBalanceBadgesCard(
             }
             balances.forEach { b ->
                 val poolCount = CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size
-                val badge = when {
-                    b.lowBalance -> TesseraSpatialPalette.AlertCoral
-                    b.live -> TesseraSpatialPalette.SuccessEmerald
-                    else -> coder.muted
-                }
+                val badge =
+                    when {
+                        b.lowBalance -> TesseraSpatialPalette.AlertCoral
+                        b.live -> TesseraSpatialPalette.SuccessEmerald
+                        else -> coder.muted
+                    }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
