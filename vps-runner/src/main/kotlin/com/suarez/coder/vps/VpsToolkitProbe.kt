@@ -59,7 +59,7 @@ object VpsToolkitProbe {
         val set = LinkedHashSet<String>()
         for (name in PROBE_ORDER) if (name in installed) set += name
         for (name in installed) if (name.isNotBlank()) set += name
-        val listed = if (set.isEmpty()) "(none)" else set.joinToString(",")
+        val listed = if (set.isEmpty()) "(none)" else set.sorted().joinToString(",")
         fun mark(vararg names: String): String =
             if (names.any { it in set }) " [installed]" else " [missing]"
         return buildString {

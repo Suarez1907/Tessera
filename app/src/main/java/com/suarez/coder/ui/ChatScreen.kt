@@ -50,10 +50,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Report
@@ -134,6 +136,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.media.ImagePrep
+import com.suarez.coder.omni.OmniCapability
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.TaskStatus
 import com.suarez.coder.ui.components.TesseraCircularProgressRing
@@ -188,6 +191,8 @@ private sealed class DItem {
     abstract val key: String
 
     data class Msg(val m: ChatMessage, override val key: String, val impact: TurnImpact? = null) : DItem()
+
+    data class OmniRouteChip(override val key: String, val route: ChatMessage.RouteInfo) : DItem()
 
     data class TraceCapsule(
         override val key: String,
@@ -291,8 +296,12 @@ private fun buildItems(messages: List<ChatMessage>, agent: Agent): List<DItem> {
                 is ChatMessage.ToolResult, ChatMessage.CompactMark -> Unit
                 is ChatMessage.UsageRecord -> usages += m
                 is ChatMessage.RouteInfo -> {
-                    if (firstTraceIdx < 0) firstTraceIdx = idx
-                    steps += TraceStep.Route(m, isLatest = m === latestRoute)
+                    if (m.omniCapability != null) {
+                        out += DItem.OmniRouteChip(key = "omni-$idx", route = m)
+                    } else {
+                        if (firstTraceIdx < 0) firstTraceIdx = idx
+                        steps += TraceStep.Route(m, isLatest = m === latestRoute)
+                    }
                 }
                 is ChatMessage.ContextBlock -> {
                     if (firstTraceIdx < 0) firstTraceIdx = idx
@@ -518,6 +527,7 @@ fun ChatScreen(
                         vm.pendingSpec?.let { card -> item(key = "spec-card") { SpecCard(card, vm::approveSpec, vm::cancelSpec) } }
                         items(items, key = { it.key }) { item ->
                             when (item) {
+                                is DItem.OmniRouteChip -> OmniRoutingChipRow(item.route)
                                 is DItem.TraceCapsule -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TraceCapsuleRow(
                                         item = item,
@@ -1203,6 +1213,81 @@ private fun TraceCapsuleRow(
 }
 
 @Composable
+private fun OmniRoutingChipRow(route: ChatMessage.RouteInfo) {
+    val isDark = LocalIsDark.current
+    var detailOpen by remember(route) { mutableStateOf(false) }
+    val cap = remember(route.omniCapability) { OmniCapability.fromNameOrNull(route.omniCapability) }
+    val accent = when (cap) {
+        OmniCapability.RESEARCH_READ_ONLY -> TesseraSpatialPalette.SuccessEmerald
+        OmniCapability.CODE_BUILD_VPS -> TesseraSpatialPalette.PrimaryBlue
+        OmniCapability.UI_VERIFY_WEB -> SapphirePalette.SapphireAccent
+        OmniCapability.ADVERSARIAL_REVIEW -> TesseraSpatialPalette.WarningAmber
+        OmniCapability.COUNCIL_DEBATE -> SapphirePalette.ChampagneGold
+        OmniCapability.DIRECT_CHAT, null -> MaterialTheme.colorScheme.primary
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = TesseraMotion.expandSpring),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            onClick = { if (!route.detail.isNullOrBlank()) detailOpen = !detailOpen },
+            shape = CircleShape,
+            color = accent.copy(alpha = if (isDark) 0.16f else 0.10f),
+            border = BorderStroke(0.6.dp, accent.copy(alpha = 0.40f)),
+            modifier = Modifier
+                .pressScale(targetScale = 0.98f, hapticOnPress = false)
+                .testTag("omni_routing_chip"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(13.dp),
+                )
+                if (route.omniReadOnly) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = "Salt-Okunur",
+                        tint = accent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                Text(
+                    text = route.text + if (!route.detail.isNullOrBlank()) (if (detailOpen) " ▴" else " ▾") else "",
+                    style = Mono.micro.copy(fontWeight = FontWeight.Medium),
+                    color = if (isDark) Color.White.copy(alpha = 0.92f) else accent,
+                    maxLines = if (detailOpen) 3 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        val detail = route.detail
+        if (detailOpen && !detail.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, accent.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = detail,
+                    style = Mono.tiny,
+                    color = coder.muted,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TraceRouteRow(m: ChatMessage.RouteInfo, isLatest: Boolean, onOverride: () -> Unit) {
     var detailOpen by remember { mutableStateOf(false) }
     Column(
@@ -1405,20 +1490,66 @@ private fun ComposerModelCapsule(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Surface(
-            onClick = onOpenSheet,
-            shape = CircleShape,
-            color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.pressScale(targetScale = 0.95f, hapticOnPress = false),
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                modelLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-            )
+            Surface(
+                onClick = onOpenSheet,
+                shape = CircleShape,
+                color = if (isDark) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .pressScale(targetScale = 0.95f, hapticOnPress = false),
+            ) {
+                Text(
+                    modelLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+            val omniActive = vm.isOmniModeActive()
+            Surface(
+                onClick = { vm.setOmniRouterEnabled(!vm.settings.omniRouterEnabled) },
+                shape = CircleShape,
+                color = if (omniActive) {
+                    TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
+                } else if (isDark) {
+                    SapphirePalette.Interactive
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = if (omniActive) BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.55f)) else null,
+                modifier = Modifier
+                    .pressScale(targetScale = 0.95f, hapticOnPress = false)
+                    .testTag("omni_mode_toggle"),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (omniActive) TesseraSpatialPalette.PrimaryBlue else coder.muted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        "@tessera",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (omniActive) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (omniActive) TesseraSpatialPalette.PrimaryBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
         if (s.contextFiles.isNotEmpty()) {
             Text(
@@ -2038,16 +2169,16 @@ private fun RunningRow(vm: ChatViewModel) {
         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = coder.architect)
         Spacer(Modifier.width(8.dp))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
-        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.status) {
+        LaunchedEffect(vm.running, vm.runStartedAtMs, vm.lastMeaningfulProgressMs, vm.liveStepCount, vm.liveToolName, vm.status) {
             while (true) {
                 now = System.currentTimeMillis()
                 kotlinx.coroutines.delay(1_000L)
             }
         }
         val runStart = vm.runStartedAtMs.takeIf { it > 0L } ?: vm.statusSince.takeIf { it > 0L } ?: now
-        val clockText = DurationFormatter.formatLiveClock(now - runStart)
+        val clockText = DurationFormatter.formatLiveClock((now - runStart).coerceAtLeast(0L))
         val progressRef = vm.lastMeaningfulProgressMs.takeIf { it > 0L } ?: runStart
-        val sinceText = DurationFormatter.formatSinceTr(now - progressRef)
+        val sinceText = DurationFormatter.formatSinceTr((now - progressRef).coerceAtLeast(0L))
         val actionLabel = vm.liveToolName?.takeIf { it.isNotBlank() }
             ?: vm.status?.trim()?.takeIf { it.isNotBlank() }
             ?: "Çalışıyor"

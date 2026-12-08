@@ -299,4 +299,84 @@ class PricingTest {
         assertEquals(0.0, freePrice.input, 1e-9)
         assertEquals(0.0, freePrice.output, 1e-9)
     }
+
+    @Test
+    fun normalizesAzureFoundryKimiAndMaiModelsAgainstDynamicCatalogAndRealisticFallback() {
+        // 1) Offline / differing-slug fallback returns realistic USD pricing (never $0.00 or tiny mispriced pro default)
+        for (kimiSlug in listOf("Kimi-K3.1-Pro", "azure_ai/Kimi-K3.1-Pro", "azure/kimi-k3-1-pro", "moonshotai/kimi-k3.1-pro")) {
+            val price = Pricing.defaultFor(kimiSlug)
+            assertEquals("Expected Kimi-K3.1-Pro fallback input for $kimiSlug", 1.20, price.input, 1e-9)
+            assertEquals("Expected Kimi-K3.1-Pro fallback output for $kimiSlug", 4.80, price.output, 1e-9)
+        }
+        for (maiSlug in listOf("MAI-Thinking-1", "azure_ai/MAI-Thinking-1", "azure/mai-thinking-1", "microsoft/mai-thinking-1")) {
+            val price = Pricing.defaultFor(maiSlug)
+            assertEquals("Expected MAI-Thinking-1 fallback input for $maiSlug", 1.50, price.input, 1e-9)
+            assertEquals("Expected MAI-Thinking-1 fallback output for $maiSlug", 6.00, price.output, 1e-9)
+        }
+
+        // 2) Dynamic OpenRouter catalog wins when present under OpenRouter vendor slugs
+        Pricing.registerDynamicPrices(
+            mapOf(
+                "moonshotai/kimi-k3.1-pro" to Price(2.00, 8.00, 0.50),
+                "microsoft/mai-1-thinking" to Price(3.20, 12.80, 0.80),
+            ),
+        )
+        val dynKimi = Pricing.defaultFor("azure_ai/Kimi-K3.1-Pro")
+        assertEquals(2.00, dynKimi.input, 1e-9)
+        assertEquals(8.00, dynKimi.output, 1e-9)
+
+        val dynMai = Pricing.defaultFor("MAI-Thinking-1")
+        assertEquals(3.20, dynMai.input, 1e-9)
+        assertEquals(12.80, dynMai.output, 1e-9)
+
+        val sessionCost = Pricing.cost(Usage(input = 100_000L, output = 20_000L, cached = 0L), dynKimi)
+        assertEquals(0.36, sessionCost, 1e-9)
+    }
+
+    @Test
+    fun azureFoundryAndBedrockModelsResolveRealisticPerMillionRatesAndCost() {
+        val dsPro = Pricing.defaultFor("DeepSeek-V4-Pro")
+        assertEquals(0.60, dsPro.input, 1e-9)
+        assertEquals(2.40, dsPro.output, 1e-9)
+        assertEquals(0.14, dsPro.cachedInput, 1e-9)
+
+        val dsFlash = Pricing.defaultFor("azure_ai/DeepSeek-V4.1-Flash")
+        assertEquals(0.20, dsFlash.input, 1e-9)
+        assertEquals(0.60, dsFlash.output, 1e-9)
+        assertEquals(0.02, dsFlash.cachedInput, 1e-9)
+
+        val ergoGlobal = Pricing.defaultFor("global.amazon.ergo-1.0")
+        assertEquals(1.00, ergoGlobal.input, 1e-9)
+        assertEquals(3.00, ergoGlobal.output, 1e-9)
+        assertEquals(0.03, ergoGlobal.cachedInput, 1e-9)
+
+        val ergoRegional = Pricing.defaultFor("us.amazon.ergo-1.0-v1:0")
+        assertEquals(1.00, ergoRegional.input, 1e-9)
+        assertEquals(3.00, ergoRegional.output, 1e-9)
+
+        // Uncataloged model variants in the same Azure/Bedrock families use realistic fallbacks (not $0.0036 cached)
+        val futureErgo = Pricing.defaultFor("global.amazon.ergo-2.0")
+        assertEquals(1.00, futureErgo.input, 1e-9)
+        assertEquals(3.00, futureErgo.output, 1e-9)
+
+        val futureDsPro = Pricing.defaultFor("DeepSeek-V4.2-Pro")
+        assertEquals(0.60, futureDsPro.input, 1e-9)
+        assertEquals(2.40, futureDsPro.output, 1e-9)
+        assertEquals(0.14, futureDsPro.cachedInput, 1e-9)
+
+        // Realistic multi-turn session on Azure Kimi-K3.1-Pro: 1M in (600k cached), 200k out -> $1.62 (not $0.029)
+        val kimiPrice = Pricing.defaultFor("Kimi-K3.1-Pro")
+        val realisticCost =
+            Pricing.cost(
+                Usage(input = 1_000_000L, output = 200_000L, cached = 600_000L),
+                kimiPrice,
+            )
+        assertEquals(1.62, realisticCost, 1e-6)
+
+        // Zero-cost dynamic promotional slug must NOT poison paid bare lookup for Azure Kimi-K3.1-Pro
+        Pricing.registerDynamicPrices(mapOf("partner/kimi-k3.1-pro" to Price(0.0, 0.0, 0.0)))
+        val stillPaid = Pricing.defaultFor("Kimi-K3.1-Pro")
+        assertEquals(1.20, stillPaid.input, 1e-9)
+        assertEquals(4.80, stillPaid.output, 1e-9)
+    }
 }

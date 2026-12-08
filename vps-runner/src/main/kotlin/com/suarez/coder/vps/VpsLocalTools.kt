@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
+import com.suarez.coder.prompt.RtkOutputCompressor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -11,7 +12,9 @@ import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -51,6 +54,7 @@ class VpsLocalTools(
         val feedback: String,
         val checklist: String,
         val findings: List<GateFinding> = emptyList(),
+        val ktlintAutoFormatted: Boolean = false,
     )
 
     data class GateFinding(val tool: String, val status: String, val detail: String = "")
@@ -71,6 +75,7 @@ class VpsLocalTools(
         val changedFiles: List<String> = emptyList(),
         val commitSha: String = "",
         val skippedReason: String = "",
+        val committed: Boolean = pushed,
     )
 
     /** `git diff --stat` captured by the latest commit attempt. */
@@ -79,6 +84,15 @@ class VpsLocalTools(
 
     /** `git rev-parse HEAD` after a successful push. Blank when the push did not happen. */
     var lastHeadSha: String = ""
+        private set
+
+    var rtkShellBytesSaved: Long = 0L
+        private set
+
+    var rtkShellTokensSaved: Long = 0L
+        private set
+
+    var rtkShellCalls: Int = 0
         private set
 
     private var isolatedToolRef: String? = null
@@ -324,14 +338,28 @@ class VpsLocalTools(
         val cmd = command.trim()
         require(cmd.isNotBlank()) { "Boş komut" }
         val timeout = timeoutSec.coerceIn(1, MAX_SHELL_TIMEOUT_SEC)
-        shellBlockReason(cmd)?.let { reason ->
+        val checkedOutBranches = if (GIT_FETCH_REFSPEC_HINT_REGEX.containsMatchIn(cmd)) {
+            currentCheckedOutBranches()
+        } else {
+            emptySet()
+        }
+        shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
         val raw = shellRunner.run(cmd, root, timeout)
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
-        val capped = capCombinedOutput(redacted)
+        val compressed = RtkOutputCompressor.compress(
+            raw = redacted,
+            command = cmd,
+            exitCode = raw.exitCode,
+            config = RtkOutputCompressor.Config(onEmpty = ""),
+        )
+        rtkShellBytesSaved += compressed.bytesSaved
+        rtkShellTokensSaved += compressed.estimatedTokensSaved
+        rtkShellCalls++
+        val capped = capCombinedOutput(compressed.output)
         return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$capped")
     }
 
@@ -487,12 +515,18 @@ class VpsLocalTools(
         gradleSummary: String = "",
         toolLookup: (String) -> Boolean = this.toolLookup,
         baselineBranch: String? = null,
+        autoFormatKtlint: Boolean = true,
     ): SecurityLintGateResult {
         val feedback = ArrayList<String>()
         var blocked = false
+        var ktlintAutoFormatted = false
         val findings = ArrayList<GateFinding>()
         val (committedPaths, committedDiff) = committedChangesAgainst(baselineBranch)
-        val paths = (changedPaths() + committedPaths).filter(::isSafeChangedPath).distinct().sorted()
+        val paths =
+            (changedPaths() + committedPaths)
+                .filter { isSafeChangedPath(it) && !isExcludedToolOrCachePath(it) }
+                .distinct()
+                .sorted()
 
         val gitleaksStatus = if (!toolLookup("gitleaks")) {
             "skipped (not on PATH)"
@@ -536,19 +570,39 @@ class VpsLocalTools(
         }
         findings += GateFinding("actionlint", findingStatus(actionlintStatus), if (actionlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
 
-        val kotlinFiles = paths.filter { it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) }
+        val kotlinFiles =
+            paths.filter {
+                it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) && !isExcludedToolOrCachePath(it)
+            }
         val ktlintStatus = when {
             kotlinFiles.isEmpty() -> "skipped (no Kotlin changes)"
             !toolLookup("ktlint") -> "skipped (not on PATH)"
             else -> {
-                val lint = tryCommand(listOf("ktlint") + kotlinFiles.take(200).map(::toolPathArgument))
+                val ktArgs = kotlinFiles.take(200).map(::toolPathArgument)
+                val lint = tryCommand(listOf("ktlint") + ktArgs)
                 when {
                     lint == null || lint.exitCode == 127 -> "skipped (not on PATH)"
                     lint.exitCode != 0 -> {
-                        blocked = true
-                        val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
-                        feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
-                        "fail (exit=${lint.exitCode})"
+                        if (autoFormatKtlint) {
+                            tryCommand(listOf("ktlint", "--format") + ktArgs)
+                            val recheck = tryCommand(listOf("ktlint") + ktArgs)
+                            refreshStagedAfterFormat(kotlinFiles.take(200))
+                            if (recheck != null && recheck.exitCode == 0) {
+                                ktlintAutoFormatted = true
+                                "pass (auto-formatted)"
+                            } else {
+                                val finalLint = recheck ?: lint
+                                blocked = true
+                                val safe = redactShellOutput(finalLint.output, configuredSecrets()).take(2_000)
+                                feedback += "KtLint BLOCKED exit=${finalLint.exitCode}\n$safe"
+                                "fail (exit=${finalLint.exitCode})"
+                            }
+                        } else {
+                            blocked = true
+                            val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
+                            feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
+                            "fail (exit=${lint.exitCode})"
+                        }
                     }
                     else -> "pass"
                 }
@@ -568,7 +622,22 @@ class VpsLocalTools(
             feedback = if (blocked) safeFeedback else "",
             checklist = redactShellOutput(checklist, configuredSecrets()),
             findings = findings,
+            ktlintAutoFormatted = ktlintAutoFormatted,
         )
+    }
+
+    private fun refreshStagedAfterFormat(paths: List<String>) {
+        for (rel in paths) {
+            val existing = staged.edit(rel) ?: continue
+            if (existing.after == null) continue
+            val file = runCatching { resolve(rel) }.getOrNull() ?: continue
+            val nio = file.toPath()
+            if (Files.isRegularFile(nio, LinkOption.NOFOLLOW_LINKS) && Files.isReadable(nio)) {
+                runCatching { file.readText() }.getOrNull()?.let { updated ->
+                    staged.stage(rel, existing.before, updated)
+                }
+            }
+        }
     }
 
     /** `target` worktree içi `.html`/`.htm` veya loopback http URL'sine çözülür. Aksi halde fırlatır. */
@@ -698,7 +767,9 @@ class VpsLocalTools(
         )
         for ((label, args) in diffCommands) {
             val result = runAdversarialCommand("changed paths ($label)", args)
-            result.output.split('\u0000').filter { it.isNotEmpty() }.forEach(paths::add)
+            result.output.split('\u0000')
+                .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+                .forEach(paths::add)
         }
         val status = runAdversarialCommand("untracked/status paths", listOf("git", "status", "--porcelain", "-z"))
         val entries = status.output.split('\u0000')
@@ -708,27 +779,117 @@ class VpsLocalTools(
             if (entry.length >= 4) {
                 val statusCode = entry.substring(0, 2)
                 val path = entry.substring(3)
-                if (path.isNotEmpty()) paths += path
+                val allowMissing = statusCode != "??"
+                if (isReviewableChangedPath(path, allowMissingOnDisk = allowMissing)) {
+                    paths += path
+                }
                 if ((statusCode.contains('R') || statusCode.contains('C')) && index + 1 < entries.size) {
                     val priorPath = entries[index + 1]
-                    if (priorPath.isNotEmpty()) paths += priorPath
+                    if (isReviewableChangedPath(priorPath, allowMissingOnDisk = true)) {
+                        paths += priorPath
+                    }
                     index++
                 }
             }
             index++
         }
-        return (staged.paths() + paths).distinct().sorted()
+        return (staged.paths() + paths)
+            .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+            .distinct()
+            .sorted()
+    }
+
+    /** Returns untracked paths (`??`) reported by `git status`, normalized without quotes or trailing slash. */
+    fun untrackedPaths(): Set<String> =
+        runCatching {
+            val out = LinkedHashSet<String>()
+            val res = commandRunner.run(listOf("git", "status", "--porcelain", "-z"), root)
+            if (res.exitCode != 0) return@runCatching emptySet()
+            val raw = res.output
+            val entries = if (raw.contains('\u0000')) raw.split('\u0000') else raw.lines()
+            for (entry in entries) {
+                if (entry.length < 4 || entry.substring(0, 2) != "??") continue
+                val normalized = normalizeChangedPath(entry.substring(3))
+                if (normalized.isNotBlank()) out += normalized
+            }
+            out
+        }.getOrDefault(emptySet())
+
+    internal fun isNonRegularOrUnreadableOnDisk(rawPath: String): Boolean {
+        val clean = normalizeChangedPath(rawPath)
+        if (clean.isBlank() || !isSafeChangedPath(clean)) return true
+        val resolved = runCatching { resolve(clean) }.getOrNull() ?: return true
+        val nio = resolved.toPath()
+        return Files.exists(nio, LinkOption.NOFOLLOW_LINKS) &&
+            (!Files.isRegularFile(nio, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(nio))
     }
 
     fun changedPaths(): List<String> {
         val fromGit = runCatching {
             val r = commandRunner.run(listOf("git", "status", "--porcelain"), root)
-            if (r.exitCode != 0) emptyList() else r.output.lineSequence()
-                .map { it.drop(3).trim().removeSurrounding("\"") }
-                .filter { it.isNotBlank() }
-                .toList()
+            if (r.exitCode != 0) {
+                emptyList()
+            } else {
+                r.output
+                    .lineSequence()
+                    .mapNotNull { line ->
+                        if (line.length < 4) return@mapNotNull null
+                        val statusCode = line.substring(0, 2)
+                        val rawPath = line.drop(3).trim().removeSurrounding("\"")
+                        val normalized = rawPath.substringAfterLast(" -> ").trim()
+                        if (normalized.isBlank() || normalized.endsWith("/")) return@mapNotNull null
+                        normalized to (statusCode != "??")
+                    }.filter { (path, allowMissing) -> isReviewableChangedPath(path, allowMissingOnDisk = allowMissing) }
+                    .map { it.first }
+                    .toList()
+            }
         }.getOrDefault(emptyList())
-        return (staged.paths() + fromGit).distinct().sorted()
+        return (staged.paths() + fromGit)
+            .filter { isReviewableChangedPath(it, allowMissingOnDisk = true) }
+            .distinct()
+            .sorted()
+    }
+
+    /**
+     * Filters out directory entries (e.g. `.local/`), excluded tool/cache directories
+     * (`.local`, `.gradle`, `build`, `.idea`, `node_modules`), symlinks, and non-regular or
+     * unreadable files on disk while keeping tracked deletions when [allowMissingOnDisk] is true.
+     */
+    internal fun isReviewableChangedPath(rawPath: String, allowMissingOnDisk: Boolean = true): Boolean {
+        val trimmed = rawPath.trim().removeSurrounding("\"").substringAfterLast(" -> ").trim()
+        if (trimmed.isBlank() || trimmed.endsWith("/") || trimmed.endsWith("\\")) return false
+        if (!isSafeChangedPath(trimmed) || isExcludedToolOrCachePath(trimmed)) return false
+        val resolved = runCatching { resolve(trimmed) }.getOrNull() ?: return false
+        val nio = resolved.toPath()
+        return if (Files.exists(nio, LinkOption.NOFOLLOW_LINKS)) {
+            Files.isRegularFile(nio, LinkOption.NOFOLLOW_LINKS) && Files.isReadable(nio)
+        } else {
+            allowMissingOnDisk
+        }
+    }
+
+    private fun currentCheckedOutBranches(): Set<String> {
+        val out = LinkedHashSet<String>()
+        runCatching {
+            val head = commandRunner.run(listOf("git", "symbolic-ref", "--short", "-q", "HEAD"), root)
+            if (head.exitCode == 0) {
+                val branch = head.output.trim()
+                if (branch.isNotBlank()) out += branch
+            }
+        }
+        runCatching {
+            val worktrees = commandRunner.run(listOf("git", "worktree", "list", "--porcelain"), root)
+            if (worktrees.exitCode == 0) {
+                for (line in worktrees.output.lineSequence()) {
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("branch refs/heads/")) {
+                        val b = trimmed.removePrefix("branch refs/heads/").trim()
+                        if (b.isNotBlank()) out += b
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun runAdversarialCommand(label: String, args: List<String>): CommandResult {
@@ -805,25 +966,43 @@ class VpsLocalTools(
         } else {
             "--force"
         }
-        if (changedPaths().isEmpty()) return null
-        val unstagedStat = runCatching {
-            commandRunner.run(listOf("git", "diff", "--stat"), root).output
-        }.getOrDefault("")
-        checked(listOf("git", "add", "-A"), root, "git add")
-        val stagedStat = runCatching {
-            commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
-        }.getOrDefault("")
-        val diffStat = listOf(unstagedStat, stagedStat)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString("\n")
-            .ifBlank { "(git diff --stat boş)" }
-        lastDiffStat = diffStat
-        checked(
-            listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
-            root, "git commit",
-        )
+        val dirtyPaths = changedPaths()
+        val hasCommittedAhead = hasCommitsAheadOf(baseBranch)
+        if (dirtyPaths.isEmpty() && !hasCommittedAhead) return null
+        val diffStat =
+            if (dirtyPaths.isNotEmpty()) {
+                val unstagedStat =
+                    runCatching {
+                        commandRunner.run(listOf("git", "diff", "--stat"), root).output
+                    }.getOrDefault("")
+                checked(listOf("git", "add", "-A"), root, "git add")
+                val stagedStat =
+                    runCatching {
+                        commandRunner.run(listOf("git", "diff", "--cached", "--stat"), root).output
+                    }.getOrDefault("")
+                val computed =
+                    listOf(unstagedStat, stagedStat)
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .joinToString("\n")
+                        .ifBlank { "(git diff --stat boş)" }
+                lastDiffStat = computed
+                checked(
+                    listOf("git", "-c", "user.name=Tessera VPS", "-c", "user.email=vps@tessera.local", "commit", "-m", message),
+                    root,
+                    "git commit",
+                )
+                computed
+            } else {
+                val committedStat =
+                    runCatching {
+                        val r = commandRunner.run(listOf("git", "diff", "--stat", "$baseBranch...HEAD", "--"), root)
+                        if (r.exitCode == 0) r.output.trim() else ""
+                    }.getOrDefault("").ifBlank { "(git diff --stat boş)" }
+                lastDiffStat = committedStat
+                committedStat
+            }
         runCatching {
             commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
         }
@@ -843,43 +1022,43 @@ class VpsLocalTools(
         )
         lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
         if (effectiveToken.isBlank()) return null
+        val prTitle = message.lineSequence().first().take(120)
+        val prDescription =
+            buildString {
+                appendLine(message.take(4_000))
+                appendLine()
+                appendLine(proofSummary)
+                appendLine()
+                appendLine("## git diff --stat")
+                appendLine(diffStat.take(4_000))
+                appendLine()
+                appendLine("## Gradle")
+                appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(2_000))
+                appendLine()
+                appendLine(
+                    securityChecklist.trim().ifBlank {
+                        renderSecurityChecklist(
+                            gitleaks = "not run",
+                            actionlint = "not run",
+                            gradle = gradleSummary.ifBlank { "not run" },
+                        )
+                    },
+                )
+                appendLine()
+                appendLine("## Self-Review")
+                appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
+                appendLine()
+                appendLine("## Adversarial Critic Review")
+                appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
+                appendLine()
+                appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
+            }
         val prBody = JSONObject()
-            .put("title", message.lineSequence().first().take(120))
+            .put("title", prTitle)
             .put("head", newBranch)
             .put("base", baseBranch)
             .put("draft", true) // allowAutoMerge=false: merge asla çağrılmaz.
-            .put(
-                "body",
-                buildString {
-                    appendLine(message.take(4_000))
-                    appendLine()
-                    appendLine(proofSummary)
-                    appendLine()
-                    appendLine("## git diff --stat")
-                    appendLine(diffStat.take(4_000))
-                    appendLine()
-                    appendLine("## Gradle")
-                    appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(2_000))
-                    appendLine()
-                    appendLine(
-                        securityChecklist.trim().ifBlank {
-                            renderSecurityChecklist(
-                                gitleaks = "not run",
-                                actionlint = "not run",
-                                gradle = gradleSummary.ifBlank { "not run" },
-                            )
-                        },
-                    )
-                    appendLine()
-                    appendLine("## Self-Review")
-                    appendLine(selfReview.ifBlank { "İşçi özeti yok; diff ve Gradle çıktısı incelendi." }.take(4_000))
-                    appendLine()
-                    appendLine("## Adversarial Critic Review")
-                    appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
-                    appendLine()
-                    appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
-                },
-            )
+            .put("body", prDescription)
         val req = Request.Builder()
             .url("$githubApiBase/repos/$repo/pulls")
             .header("Authorization", "Bearer $effectiveToken")
@@ -888,7 +1067,10 @@ class VpsLocalTools(
             .build()
         val res = Http.execute(req, httpClient)
         if (res.code == 422) {
-            findOpenPullRequest(repo, newBranch, effectiveToken)?.let { return it }
+            findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
+                updateOpenPullRequestBody(repo, existing.number, prTitle, prDescription, effectiveToken)
+                return existing.htmlUrl
+            }
         }
         if (res.code !in 200..299) {
             throw IOException("GitHub Draft PR hatası (${res.code}): ${maskSecret(res.body, effectiveToken).take(200)}")
@@ -899,7 +1081,8 @@ class VpsLocalTools(
     /**
      * Erken durma (`HARD_STOP`, zaman aşımı, maksimum tur) anında izole çalışma dalındaki
      * (`feat/`, `evo/`, `fix/` önekli) değişiklikleri kaybetmemek için güvenlik taramasından geçirip
-     * WIP commit + push yapar. `main`/`master` ve `readOnly=true` işlerde kesinlikle engellenir.
+     * yerel WIP commit alır; [pushToRemote] true olarak açıkça istendiyse uzak dala da push yapar.
+     * `main`/`master` ve `readOnly=true` işlerde kesinlikle engellenir.
      */
     fun commitAndPushWipCheckpoint(
         newBranch: String,
@@ -909,23 +1092,25 @@ class VpsLocalTools(
         branchPrefix: String = "",
         readOnly: Boolean = false,
         toolLookup: (String) -> Boolean = this.toolLookup,
+        pushToRemote: Boolean = false,
     ): WipCheckpointResult {
         if (readOnly) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true", committed = false)
         }
         if (!isWipCheckpointBranchAllowed(newBranch, baseBranch, branchPrefix)) {
             return WipCheckpointResult(
                 pushed = false,
                 branch = newBranch,
                 skippedReason = "KIRMIZI ÇİZGİ: '$newBranch' dalına WIP checkpoint push yasak",
+                committed = false,
             )
         }
         if (!root.isDirectory) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "worktree dizini yok", committed = false)
         }
         val files = changedPaths()
         if (files.isEmpty()) {
-            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "değişiklik yok")
+            return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "değişiklik yok", committed = false)
         }
         for (raw in files) {
             val rel = raw.substringAfterLast(" -> ").trim().removePrefix("./").replace('\\', '/')
@@ -942,6 +1127,7 @@ class VpsLocalTools(
                     branch = newBranch,
                     changedFiles = files,
                     skippedReason = "SecretScanner sır tespit etti; WIP checkpoint push engellendi",
+                    committed = false,
                 )
             }
         }
@@ -953,6 +1139,7 @@ class VpsLocalTools(
                     branch = newBranch,
                     changedFiles = files,
                     skippedReason = "Gitleaks güvenlik kapısı WIP checkpoint push'u engelledi (${scan.kind})",
+                    committed = false,
                 )
             }
         }
@@ -971,32 +1158,56 @@ class VpsLocalTools(
             root,
             "git commit",
         )
-        runCatching {
-            commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+        if (pushToRemote) {
+            runCatching {
+                commandRunner.run(listOf("git", "config", "--unset-all", "remote.origin.mirror"), root)
+            }
+            val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+            val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
+            val pushTarget = if (effectiveToken.isBlank()) "origin" else "https://github.com/$repo.git"
+            checked(
+                listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch"),
+                root,
+                "git push",
+                effectiveToken,
+                gitEnvironment,
+            )
         }
-        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
-        val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
-        val pushTarget = if (effectiveToken.isBlank()) "origin" else "https://github.com/$repo.git"
-        checked(
-            listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch"),
-            root,
-            "git push",
-            effectiveToken,
-            gitEnvironment,
-        )
         val sha = normalizeHeadSha(
             runCatching { commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output }.getOrDefault(""),
         )
         return WipCheckpointResult(
-            pushed = true,
+            pushed = pushToRemote,
             branch = newBranch,
             changedFiles = files,
             commitSha = sha,
+            committed = true,
         )
     }
 
-    /** Açık bir PR zaten varsa yeni bir tane açılmaz; mevcut Draft/PR URL'si döner. Merge çağrılmaz. */
-    private suspend fun findOpenPullRequest(repo: String, headBranch: String, token: String): String? {
+    private data class OpenPullRequest(
+        val number: Int,
+        val htmlUrl: String,
+    )
+
+    private fun hasCommitsAheadOf(baseBranch: String): Boolean {
+        val base = baseBranch.trim()
+        if (base.isBlank() || !isSafeBranch(base)) return false
+        for (range in listOf("$base..HEAD", "origin/$base..HEAD")) {
+            val r =
+                runCatching { commandRunner.run(listOf("git", "rev-list", "--count", range), root) }.getOrNull()
+                    ?: continue
+            if (r.exitCode == 0 && parseAheadCount(r.output) > 0) return true
+        }
+        return false
+    }
+
+    /** Açık bir PR zaten varsa yeni bir tane açılmaz; mevcut Draft/PR bilgisi döner. Merge çağrılmaz. */
+    private suspend fun findOpenPullRequestInfo(
+        repo: String,
+        headBranch: String,
+        token: String,
+    ): OpenPullRequest? {
         val owner = repo.substringBefore('/').trim()
         if (owner.isBlank() || token.isBlank()) return null
         val head = java.net.URLEncoder.encode("$owner:$headBranch", "UTF-8")
@@ -1006,11 +1217,60 @@ class VpsLocalTools(
             .header("Accept", "application/vnd.github+json")
             .get()
             .build()
-        val res = runCatching { Http.execute(req, httpClient) }.getOrNull() ?: return null
-        if (res.code !in 200..299) return null
-        val arr = runCatching { org.json.JSONArray(res.body) }.getOrNull() ?: return null
-        if (arr.length() == 0) return null
-        return arr.optJSONObject(0)?.optString("html_url")?.ifBlank { null }
+        val res = runCatching { Http.execute(req, httpClient) }.getOrNull()
+        if (res != null && res.code in 200..299) {
+            val arr = runCatching { org.json.JSONArray(res.body) }.getOrNull()
+            if (arr != null && arr.length() > 0) {
+                val first = arr.optJSONObject(0)
+                val url = first?.optString("html_url")?.ifBlank { null }
+                val num = first?.optInt("number", 0) ?: 0
+                if (url != null) return OpenPullRequest(number = num, htmlUrl = url)
+            }
+        }
+        // Fallback: owner casing or fork head mismatch — inspect open PR list by head.ref
+        val listReq =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls?state=open&per_page=50")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .get()
+                .build()
+        val listRes = runCatching { Http.execute(listReq, httpClient) }.getOrNull() ?: return null
+        if (listRes.code !in 200..299) return null
+        val listArr = runCatching { org.json.JSONArray(listRes.body) }.getOrNull() ?: return null
+        for (i in 0 until listArr.length()) {
+            val item = listArr.optJSONObject(i) ?: continue
+            val ref = item.optJSONObject("head")?.optString("ref").orEmpty()
+            if (ref == headBranch) {
+                val url = item.optString("html_url").ifBlank { null } ?: continue
+                return OpenPullRequest(number = item.optInt("number", 0), htmlUrl = url)
+            }
+        }
+        return null
+    }
+
+    private suspend fun updateOpenPullRequestBody(
+        repo: String,
+        prNumber: Int,
+        title: String,
+        body: String,
+        token: String,
+    ) {
+        if (prNumber <= 0 || token.isBlank()) return
+        val patchPayload =
+            JSONObject()
+                .put("title", title)
+                .put("body", body)
+        val patchReq =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/pulls/$prNumber")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .patch(patchPayload.toString().toRequestBody(Http.JSON))
+                .build()
+        runCatching { Http.execute(patchReq, httpClient) }
     }
 
     private fun configuredSecrets(): List<String> = listOfNotNull(
@@ -1295,6 +1555,27 @@ class VpsLocalTools(
         const val MAX_VERIFY_WAIT_MS = 30_000
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
+        val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git")
+        const val BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE =
+            "Blocked: Do not push or create PRs manually via run_shell. Finish edits and let Tessera's built-in Gradle, Security & Lint Gate, Adversarial Critic, and PR publisher finalize the branch."
+
+        fun normalizeChangedPath(rawPath: String): String =
+            rawPath
+                .trim()
+                .removeSurrounding("\"")
+                .substringAfterLast(" -> ")
+                .trim()
+                .removePrefix("./")
+                .replace('\\', '/')
+                .trimEnd('/')
+
+        fun isExcludedToolOrCachePath(rawPath: String): Boolean {
+            val clean = normalizeChangedPath(rawPath)
+            if (clean.isBlank()) return false
+            return clean.split('/').any { seg ->
+                seg.isNotBlank() && seg.lowercase(Locale.ROOT) in EXCLUDED_TOOL_CACHE_SEGMENTS
+            }
+        }
 
         const val PLAYWRIGHT_ABSENT_MESSAGE =
             "verify_web_ui UNAVAILABLE: Playwright/Chromium yok. Headless Chromium (playwright) PATH'te değil " +
@@ -1337,7 +1618,7 @@ class VpsLocalTools(
             status.startsWith("fail") -> "fail"
             status.startsWith("inconclusive") -> "inconclusive"
             status.startsWith("skipped") -> "skipped"
-            status == "pass" -> "pass"
+            status.startsWith("pass") -> "pass"
             else -> "unknown"
         }
 
@@ -1544,11 +1825,22 @@ class VpsLocalTools(
                 sys.exit(main())
         """.trimIndent()
 
+        private val GIT_FETCH_REFSPEC_HINT_REGEX = Regex(
+            """\bgit\b.*\bfetch\b.*:""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val ENV_ASSIGN_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*$""")
+
         /**
-         * Returns a rejection reason for host-escape / destructive shell commands.
+         * Returns a rejection reason for host-escape / destructive shell commands,
+         * direct push / PR creation bypassing Security & Lint Gate and Critic, or
+         * checked-out branch fetch refspecs that fail with exit=128.
          * Normal dev commands (git status/diff/log, rg, gradle, python3, …) return null.
          */
-        fun shellBlockReason(command: String): String? {
+        fun shellBlockReason(
+            command: String,
+            checkedOutBranches: Collection<String> = emptySet(),
+        ): String? {
             val collapsed = command
                 .replace(Regex("[\\t\\r\\n]+"), " ")
                 .replace(Regex("\\s+"), " ")
@@ -1562,13 +1854,208 @@ class VpsLocalTools(
             if (Regex("""(?:^|[;&|`(])\s*reboot\b""").containsMatchIn(collapsed)) return "reboot yasak"
             if (Regex("""(?:^|[;&|`(])\s*mkfs(?:\b|\.)""").containsMatchIn(collapsed)) return "mkfs yasak"
             if (Regex("""\bdd\s+if=""").containsMatchIn(collapsed)) return "dd if= yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*--force\b""").containsMatchIn(collapsed)) return "git push --force yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*\s-f\b""").containsMatchIn(collapsed)) return "git push -f yasak"
-            if (Regex("""\bgit\s+push\b[^;&|]*\b(?:main|master)\b""").containsMatchIn(collapsed)) return "main/master dalına push yasak"
             if (collapsed.contains("/etc/shadow") || collapsed.contains("/root/.ssh")) {
                 return "/etc/shadow veya /root/.ssh okunamaz"
             }
+
+            val segments = splitShellCommandSegments(command)
+            for (rawTokens in segments) {
+                val tokens = stripLeadingEnv(rawTokens)
+                if (tokens.isEmpty()) continue
+                val exe = tokens.first().substringAfterLast('/').lowercase()
+                if (exe == "git") {
+                    val (sub, subArgs) = parseGitSubcommand(tokens.drop(1)) ?: continue
+                    if (sub == "push") {
+                        val lowerArgs = subArgs.map { it.lowercase() }
+                        val isForceOrMain =
+                            "--force" in lowerArgs ||
+                                "--force-with-lease" in lowerArgs ||
+                                lowerArgs.any { it == "-f" || (it.startsWith("-") && !it.startsWith("--") && 'f' in it.drop(1)) } ||
+                                lowerArgs.any {
+                                    it == "main" ||
+                                        it == "master" ||
+                                        it.endsWith(":main") ||
+                                        it.endsWith(":master") ||
+                                        it.endsWith(":refs/heads/main") ||
+                                        it.endsWith(":refs/heads/master")
+                                }
+                        return if (isForceOrMain) {
+                            "$BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE (red-line: force/main push forbidden)"
+                        } else {
+                            BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE
+                        }
+                    }
+                    if (sub == "fetch" && checkedOutBranches.isNotEmpty()) {
+                        checkedOutFetchConflictReason(subArgs, checkedOutBranches)?.let { return it }
+                    }
+                } else if (exe == "gh") {
+                    val positionals = extractGhPositionals(tokens.drop(1))
+                    if (positionals.size >= 2 &&
+                        positionals[0].equals("pr", ignoreCase = true) &&
+                        (positionals[1].equals("create", ignoreCase = true) || positionals[1].equals("merge", ignoreCase = true))
+                    ) {
+                        return BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE
+                    }
+                } else if ((exe == "bash" || exe == "sh" || exe == "zsh") && tokens.size >= 3) {
+                    val cIdx = tokens.indexOfFirst { it == "-c" || it == "-lc" || it == "-cl" }
+                    if (cIdx >= 0 && cIdx + 1 < tokens.size) {
+                        shellBlockReason(tokens[cIdx + 1], checkedOutBranches)?.let { return it }
+                    }
+                }
+            }
             return null
+        }
+
+        private fun checkedOutFetchConflictReason(
+            fetchArgs: List<String>,
+            checkedOutBranches: Collection<String>,
+        ): String? {
+            val branchSet = checkedOutBranches.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            if (branchSet.isEmpty()) return null
+            for (arg in fetchArgs) {
+                if (arg.startsWith("-")) continue
+                if (arg.contains("://") || Regex("""^[A-Za-z0-9_.-]+@[^:]+:""").containsMatchIn(arg)) continue
+                val colon = arg.indexOf(':')
+                if (colon < 0) continue
+                val dstRaw = arg.substring(colon + 1).trim().removePrefix("+")
+                if (dstRaw.isBlank() || dstRaw.startsWith("refs/remotes/") || dstRaw.startsWith("refs/tags/")) continue
+                val dstBranch = dstRaw.removePrefix("refs/heads/")
+                if (dstBranch in branchSet) {
+                    val src =
+                        arg
+                            .substring(0, colon)
+                            .trim()
+                            .removePrefix("+")
+                            .removePrefix("refs/heads/")
+                            .ifBlank { dstBranch }
+                    return "Blocked: refusing to fetch into currently checked-out branch '$dstBranch' (exit=128). " +
+                        "Use 'git fetch origin $src' instead (without refspec overwrite)."
+                }
+            }
+            return null
+        }
+
+        private fun stripLeadingEnv(tokens: List<String>): List<String> {
+            var idx = 0
+            while (idx < tokens.size && ENV_ASSIGN_REGEX.matches(tokens[idx])) idx++
+            if (idx < tokens.size && tokens[idx].substringAfterLast('/').equals("env", ignoreCase = true)) {
+                idx++
+                while (idx < tokens.size && (tokens[idx].startsWith("-") || ENV_ASSIGN_REGEX.matches(tokens[idx]))) idx++
+            }
+            return tokens.drop(idx)
+        }
+
+        private fun parseGitSubcommand(args: List<String>): Pair<String, List<String>>? {
+            var i = 0
+            while (i < args.size) {
+                val tok = args[i]
+                when {
+                    tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--namespace" -> {
+                        i += 2
+                    }
+                    tok.startsWith("-C") || tok.startsWith("-c") || tok.startsWith("-") -> {
+                        i++
+                    }
+                    else -> return tok.lowercase() to args.drop(i + 1)
+                }
+            }
+            return null
+        }
+
+        private fun extractGhPositionals(args: List<String>): List<String> {
+            val positionals = ArrayList<String>(4)
+            var i = 0
+            while (i < args.size) {
+                val tok = args[i]
+                when {
+                    tok == "--" -> {
+                        positionals.addAll(args.drop(i + 1))
+                        break
+                    }
+                    tok in setOf("-R", "--repo", "-H", "--hostname", "-B", "--base", "-H", "--head", "-t", "--title", "-b", "--body", "-F", "--body-file", "-f", "--jq", "-q") -> {
+                        i += 2
+                    }
+                    tok.startsWith("-") -> i++
+                    else -> {
+                        positionals += tok
+                        i++
+                    }
+                }
+            }
+            return positionals
+        }
+
+        private fun splitShellCommandSegments(command: String): List<List<String>> {
+            val segments = ArrayList<List<String>>()
+            var curSegment = ArrayList<String>()
+            val curTok = StringBuilder()
+            var quote: Char = '\u0000'
+            var i = 0
+
+            fun flushTok() {
+                if (curTok.isNotEmpty()) {
+                    curSegment += curTok.toString()
+                    curTok.setLength(0)
+                }
+            }
+
+            fun flushSeg() {
+                flushTok()
+                if (curSegment.isNotEmpty()) {
+                    segments += curSegment
+                    curSegment = ArrayList()
+                }
+            }
+
+            while (i < command.length) {
+                val c = command[i]
+                if (quote != '\u0000') {
+                    if (c == '\\' && quote == '"' && i + 1 < command.length) {
+                        curTok.append(command[i + 1])
+                        i += 2
+                        continue
+                    }
+                    if (c == quote) {
+                        quote = '\u0000'
+                    } else {
+                        curTok.append(c)
+                    }
+                    i++
+                    continue
+                }
+                when (c) {
+                    '\\' -> {
+                        if (i + 1 < command.length) {
+                            curTok.append(command[i + 1])
+                            i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    '\'', '"' -> {
+                        quote = c
+                        i++
+                    }
+                    ';', '\n', '|', '&', '(', ')', '`' -> {
+                        if ((c == '|' || c == '&') && i + 1 < command.length && command[i + 1] == c) {
+                            i += 2
+                        } else {
+                            i++
+                        }
+                        flushSeg()
+                    }
+                    else -> {
+                        if (c.isWhitespace()) {
+                            flushTok()
+                        } else {
+                            curTok.append(c)
+                        }
+                        i++
+                    }
+                }
+            }
+            flushSeg()
+            return segments
         }
 
         private fun isCatastrophicRm(collapsed: String): Boolean {

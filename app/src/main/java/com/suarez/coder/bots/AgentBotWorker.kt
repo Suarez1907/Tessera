@@ -11,11 +11,11 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.memory.MemoryRuntime
+import kotlinx.coroutines.NonCancellable
 import com.suarez.coder.notifications.CoderMissionNotification
 import com.suarez.coder.notifications.TaskNotificationOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -33,16 +33,40 @@ class AgentBotWorker(
     private val profileStore: BotProfileStore? = null,
     private val vpsClientFactory: ((String, String) -> PersistentVpsRunnerClient)? = null,
 ) {
-    suspend fun run(
-        mission: BotMission,
-        profile: BotProfile,
-        chat: MissionChat,
-    ) {
+    suspend fun run(mission: BotMission, profile: BotProfile, chat: MissionChat) {
         val settings = Settings(context)
-        val safe =
-            profile.sanitized().let { candidate ->
-                if (candidate.id == ResearcherBotProfile.BOT_ID) candidate.copy(readOnly = true) else candidate
+        val initialSafe = profile.sanitized().let { candidate ->
+            if (candidate.id == ResearcherBotProfile.BOT_ID) candidate.copy(readOnly = true) else candidate
+        }
+        val omniDispatch = if (OmniBotProfile.isOmni(initialSafe)) {
+            val bots = profileStore?.all().orEmpty()
+            OmniBotDispatcher.route(
+                prompt = mission.userIdea,
+                settings = settings,
+                bots = bots,
+                repo = mission.repo.ifBlank { initialSafe.defaultRepo },
+                branch = mission.branchName,
+            ).also { dispatch ->
+                if (chat.messages.none { it is ChatMessage.RouteInfo && it.omniCapability == dispatch.decision.primaryCapability.name }) {
+                    chat.append(dispatch.routeInfo)
+                }
             }
+        } else null
+        val safe = (omniDispatch?.targetBot ?: initialSafe).sanitized().let { candidate ->
+            when {
+                candidate.id == ResearcherBotProfile.BOT_ID || omniDispatch?.effectiveReadOnly == true ->
+                    candidate.copy(
+                        readOnly = true,
+                        enableShellTool = false,
+                        preferVpsPersistent = false,
+                        autoRebase = false,
+                        waitForCi = false,
+                        allowedTools = ResearcherBotProfile.ALLOWED_TOOLS,
+                        allowAutoMerge = false,
+                    ).sanitized()
+                else -> candidate.copy(allowAutoMerge = false).sanitized()
+            }
+        }
         val readOnly = safe.readOnly
         val repo = mission.repo.ifBlank { safe.defaultRepo }
         if (!readOnly && safe.preferVpsPersistent) {
@@ -58,13 +82,10 @@ class AgentBotWorker(
         agent.tools.activeBotProfile = safe
         agent.tools.researchSkillLoader = researchSkillLoader
         agent.tools.researchReportStore = researchReportStore
-        val evoBridge =
-            com.suarez.coder.evolution.ResearchToEvolutionBridge(
-                queueFile =
-                    com.suarez.coder.evolution.ResearchToEvolutionBridge
-                        .defaultFile(java.io.File(context.filesDir, "evolution")),
-                semanticHub = MemoryRuntime.semanticMemoryHub(context),
-            )
+        val evoBridge = com.suarez.coder.evolution.ResearchToEvolutionBridge(
+            queueFile = com.suarez.coder.evolution.ResearchToEvolutionBridge.defaultFile(java.io.File(context.filesDir, "evolution")),
+            semanticHub = MemoryRuntime.semanticMemoryHub(context),
+        )
         agent.tools.researchEvolutionBridge = evoBridge
         agent.context.repoOverride = repo
         agent.tools.github.writeGuard = { _, branch ->
@@ -77,9 +98,7 @@ class AgentBotWorker(
 
         val freeOnly = safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY
         val freeCands = agent.freeCandidates()
-        val resolvedBot =
-            com.suarez.coder.llm.RoleBindingResolver
-                .resolveForBot(settings, safe, freeCands)
+        val resolvedBot = com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, safe, freeCands)
         val activeModelId: String
         val activeProvider: Provider
         if (safe.endpointBinding != null && safe.endpointBinding.modelId.isNotBlank()) {
@@ -98,12 +117,10 @@ class AgentBotWorker(
             activeModelId = resolvedBot.ref.model
             activeProvider = resolvedBot.ref.provider
         } else if (freeOnly) {
-            val freeRef =
-                freeCands.firstOrNull()
-                    ?: agent.editorRef().takeIf { agent.isFreeModel(it) }
-                    ?: safe.supervisorModelId
-                        .takeIf { it.contains(":free", true) && settings.openrouterKey.isNotBlank() }
-                        ?.let { ModelRef(Provider.OPENROUTER, it) }
+            val freeRef = freeCands.firstOrNull()
+                ?: agent.editorRef().takeIf { agent.isFreeModel(it) }
+                ?: safe.supervisorModelId.takeIf { it.contains(":free", true) && settings.openrouterKey.isNotBlank() }
+                    ?.let { ModelRef(Provider.OPENROUTER, it) }
             if (freeRef == null) {
                 chat.append(
                     ChatMessage.Notice(
@@ -118,11 +135,10 @@ class AgentBotWorker(
             activeModelId = freeRef.model
             activeProvider = freeRef.provider
         } else {
-            val roleDefault =
-                com.suarez.coder.llm.RoleBindingResolver.resolve(
-                    settings,
-                    com.suarez.coder.data.AgentRole.IMPLEMENTER,
-                )
+            val roleDefault = com.suarez.coder.llm.RoleBindingResolver.resolve(
+                settings,
+                com.suarez.coder.data.AgentRole.IMPLEMENTER,
+            )
             if (!roleDefault.locked && safe.workerModelPolicy == WorkerModelPolicy.BALANCED) {
                 val cheapRef = freeCands.firstOrNull() ?: roleDefault.ref
                 agent.roleOverrides = mapOf("agent" to cheapRef, "editor" to cheapRef)
@@ -141,14 +157,10 @@ class AgentBotWorker(
             if ((freeOnly && activeProvider != Provider.NVIDIA_NIM) || rateLimiter.isFreeModel(activeModelId)) {
                 rateLimiter.acquireBlocking(if (freeOnly && !rateLimiter.isFreeModel(activeModelId)) "openrouter/free" else activeModelId)
             }
-            val usesExplicitPaidLock =
-                freeOnly && safe.endpointBinding?.locked == true &&
-                    !com.suarez.coder.llm.RoleBindingResolver
-                        .isFreeEndpoint(settings, activeProvider, activeModelId)
-            val budgetBaseUrl =
-                resolvedBot?.baseUrl
-                    ?: com.suarez.coder.llm.RoleBindingResolver
-                        .defaultBaseUrl(activeProvider)
+            val usesExplicitPaidLock = freeOnly && safe.endpointBinding?.locked == true &&
+                !com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, activeProvider, activeModelId)
+            val budgetBaseUrl = resolvedBot?.baseUrl
+                ?: com.suarez.coder.llm.RoleBindingResolver.defaultBaseUrl(activeProvider)
             if (BotBudgetGate.enforceMaxBudgetUsd(
                     policy = safe.workerModelPolicy,
                     baseUrl = budgetBaseUrl,
@@ -168,26 +180,18 @@ class AgentBotWorker(
 
         val startCount = chat.messages.size
         val history = chat.messages.toMutableList()
-        val ui =
-            object : AgentUi {
-                override fun update() {
-                    runCatching { chat.syncFrom(history.toList()) }
-                }
-
-                override suspend fun confirm(
-                    title: String,
-                    body: String,
-                    okText: String,
-                    cancelText: String,
-                ): Boolean {
-                    if (title.startsWith("Bütçe")) return true
-                    return !readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
-                }
+        val ui = object : AgentUi {
+            override fun update() {
+                runCatching { chat.syncFrom(history.toList()) }
             }
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean {
+                if (title.startsWith("Bütçe")) return true
+                return !readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
+            }
+        }
 
-        val holdZeroVpsForeground =
-            !readOnly &&
-                (settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS || settings.sandboxUrl.isBlank())
+        val holdZeroVpsForeground = !readOnly &&
+            (settings.executionMode == com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS || settings.sandboxUrl.isBlank())
         if (holdZeroVpsForeground) {
             com.suarez.coder.notifications.CoderMissionService.start(
                 context,
@@ -199,74 +203,46 @@ class AgentBotWorker(
                 ),
             )
         }
-        val outcome =
-            try {
-                withTimeout(AGENT_TIMEOUT_MS) { agent.run(history, ui) }
-                null
-            } catch (e: StopException) {
-                e.message ?: "Durduruldu"
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                "Zaman aşımı"
-            } finally {
-                if (holdZeroVpsForeground) {
-                    withContext(NonCancellable) {
-                        runCatching {
-                            com.suarez.coder.notifications.CoderMissionService
-                                .stop(context)
-                        }
-                    }
-                }
+        val outcome = try {
+            withTimeout(AGENT_TIMEOUT_MS) { agent.run(history, ui) }
+            null
+        } catch (e: StopException) {
+            e.message ?: "Durduruldu"
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            "Zaman aşımı"
+        } finally {
+            if (holdZeroVpsForeground) withContext(NonCancellable) {
+                runCatching { com.suarez.coder.notifications.CoderMissionService.stop(context) }
             }
+        }
         outcome?.let { history += ChatMessage.Notice(it, isError = true) }
         chat.syncFrom(history.toList())
 
         val delta = history.drop(startCount)
-        val turnTokens =
-            delta
-                .filterIsInstance<ChatMessage.UsageRecord>()
-                .sumOf { (it.usage.input + it.usage.output + it.usage.thoughts).toLong() }
+        val turnTokens = delta.filterIsInstance<ChatMessage.UsageRecord>()
+            .sumOf { (it.usage.input + it.usage.output + it.usage.thoughts).toLong() }
         walletGuard?.recordSpend(safe, turnTokens, spent)
 
-        val text =
-            history.joinToString("\n") {
-                when (it) {
-                    is ChatMessage.Assistant -> it.text
-                    is ChatMessage.ToolResult -> it.content
-                    else -> ""
-                }
+        val text = history.joinToString("\n") {
+            when (it) {
+                is ChatMessage.Assistant -> it.text
+                is ChatMessage.ToolResult -> it.content
+                else -> ""
             }
+        }
         if (readOnly && researchReportStore != null) {
-            val answer =
-                delta
-                    .filterIsInstance<ChatMessage.Assistant>()
-                    .lastOrNull()
-                    ?.text
-                    .orEmpty()
+            val answer = delta.filterIsInstance<ChatMessage.Assistant>().lastOrNull()?.text.orEmpty()
             val alreadySaved = delta.filterIsInstance<ChatMessage.ToolResult>().any { it.name == "research_save_report" && !it.isError }
             if (answer.isNotBlank() && !alreadySaved) {
-                val urls =
-                    Regex("https?://[^\\s)\\]>\"']+")
-                        .findAll(text)
-                        .map { it.value }
-                        .distinct()
-                        .take(10)
-                        .toList()
-                val rep =
-                    ResearchReport(
-                        title = mission.userIdea.take(80),
-                        query = mission.userIdea,
-                        summary = answer.lineSequence().firstOrNull { it.isNotBlank() }?.take(220) ?: answer.take(220),
-                        findingsMarkdown = answer.take(6_000),
-                        sourceUrls = urls,
-                        confidence =
-                            if (urls.size >= 2) {
-                                "YÜKSEK"
-                            } else if (urls.size == 1) {
-                                "ORTA"
-                            } else {
-                                "DÜŞÜK"
-                            },
-                    )
+                val urls = Regex("https?://[^\\s)\\]>\"']+").findAll(text).map { it.value }.distinct().take(10).toList()
+                val rep = ResearchReport(
+                    title = mission.userIdea.take(80),
+                    query = mission.userIdea,
+                    summary = answer.lineSequence().firstOrNull { it.isNotBlank() }?.take(220) ?: answer.take(220),
+                    findingsMarkdown = answer.take(6_000),
+                    sourceUrls = urls,
+                    confidence = if (urls.size >= 2) "YÜKSEK" else if (urls.size == 1) "ORTA" else "DÜŞÜK",
+                )
                 researchReportStore.save(rep)
                 runCatching { evoBridge.enqueueFromReport(rep) }
             }
@@ -300,19 +276,13 @@ class AgentBotWorker(
             return false
         }
         val probe = Agent(settings, context.filesDir)
-        val health =
-            try {
-                withContext(Dispatchers.IO) {
-                    probe.tools
-                        .hotBackend()
-                        .healthOrWake()
-                        .first
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                null
-            }
+        val health = try {
+            withContext(Dispatchers.IO) { probe.tools.hotBackend().healthOrWake().first }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            null
+        }
         if (health == null || !health.ok) {
             chat.append(
                 ChatMessage.Notice(
@@ -323,19 +293,13 @@ class AgentBotWorker(
         }
         val baseBranch = "main"
         val freeCands = probe.freeCandidates()
-        val workerResolved =
-            com.suarez.coder.llm.RoleBindingResolver
-                .resolveForBot(settings, safe, freeCands)
-        val architectResolved =
-            runCatching {
-                com.suarez.coder.llm.RoleBindingResolver
-                    .resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
-            }.getOrNull()
-        val criticResolved =
-            runCatching {
-                com.suarez.coder.llm.RoleBindingResolver
-                    .resolve(settings, com.suarez.coder.data.AgentRole.VERIFIER)
-            }.getOrNull()
+        val workerResolved = com.suarez.coder.llm.RoleBindingResolver.resolveForBot(settings, safe, freeCands)
+        val architectResolved = runCatching {
+            com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
+        }.getOrNull()
+        val criticResolved = runCatching {
+            com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.VERIFIER)
+        }.getOrNull()
         if (workerResolved == null || architectResolved == null) {
             chat.append(
                 ChatMessage.Notice(
@@ -345,51 +309,46 @@ class AgentBotWorker(
             return false
         }
         val hints = buildNpuHints(probe, safe, mission, repo)
-        val plan =
-            BotVpsJobPlanner.plan(
-                profile = safe,
-                mission = mission.copy(repo = repo),
-                vpsUrl = vpsUrl,
-                baseBranch = baseBranch,
-                worker =
-                    PersistentVpsRunnerClient.ModelBindingPayload(
-                        role = "implementer",
-                        provider = workerResolved.ref.provider.name,
-                        model = workerResolved.ref.model,
-                        baseUrl = workerResolved.baseUrl,
-                        apiKey = workerResolved.apiKey,
-                        locked = workerResolved.locked,
-                    ),
-                architect =
-                    PersistentVpsRunnerClient.ModelBindingPayload(
-                        role = "architect",
-                        provider = architectResolved.ref.provider.name,
-                        model = architectResolved.ref.model,
-                        baseUrl = architectResolved.baseUrl,
-                        apiKey = architectResolved.apiKey,
-                        locked = true,
-                    ),
-                critic =
-                    criticResolved?.let {
-                        PersistentVpsRunnerClient.ModelBindingPayload(
-                            role = "critic",
-                            provider = it.ref.provider.name,
-                            model = it.ref.model,
-                            baseUrl = it.baseUrl,
-                            apiKey = it.apiKey,
-                            locked = it.locked,
-                        )
-                    },
-                npuHints = hints,
-                lessons = safe.persistentMemory.takeLast(8).map { it.text },
-            )
+        val plan = BotVpsJobPlanner.plan(
+            profile = safe,
+            mission = mission.copy(repo = repo),
+            vpsUrl = vpsUrl,
+            baseBranch = baseBranch,
+            worker = PersistentVpsRunnerClient.ModelBindingPayload(
+                role = "implementer",
+                provider = workerResolved.ref.provider.name,
+                model = workerResolved.ref.model,
+                baseUrl = workerResolved.baseUrl,
+                apiKey = workerResolved.apiKey,
+                locked = workerResolved.locked,
+            ),
+            architect = PersistentVpsRunnerClient.ModelBindingPayload(
+                role = "architect",
+                provider = architectResolved.ref.provider.name,
+                model = architectResolved.ref.model,
+                baseUrl = architectResolved.baseUrl,
+                apiKey = architectResolved.apiKey,
+                locked = true,
+            ),
+            critic = criticResolved?.let {
+                PersistentVpsRunnerClient.ModelBindingPayload(
+                    role = "critic",
+                    provider = it.ref.provider.name,
+                    model = it.ref.model,
+                    baseUrl = it.baseUrl,
+                    apiKey = it.apiKey,
+                    locked = it.locked,
+                )
+            },
+            npuHints = hints,
+            lessons = safe.persistentMemory.takeLast(8).map { it.text },
+        )
         if (!plan.useVps || plan.request == null) {
             plan.fallbackReason?.let { chat.append(ChatMessage.Notice(it)) }
             return false
         }
-        val client =
-            vpsClientFactory?.invoke(vpsUrl, settings.sandboxToken)
-                ?: PersistentVpsRunnerClient(baseUrl = vpsUrl, token = settings.sandboxToken)
+        val client = vpsClientFactory?.invoke(vpsUrl, settings.sandboxToken)
+            ?: PersistentVpsRunnerClient(baseUrl = vpsUrl, token = settings.sandboxToken)
         return try {
             try {
                 withContext(Dispatchers.IO) { client.refreshInstalledTools() }
@@ -404,57 +363,49 @@ class AgentBotWorker(
                 ),
             )
             var latestTelemetry: PersistentVpsRunnerClient.TelemetrySnapshot? = null
-            val terminal =
-                client.streamEvents(
-                    jobId = created.jobId,
-                    onEvent = { evt ->
-                        if (evt.type.equals("benchmark_summary", ignoreCase = true)) {
-                            // Bot koşuları da Kokpit "Benchmark & A/B" defterine yazılır (aynı yerel dosya).
-                            // Bu yalnızca yerel telemetri kalıcılığıdır; botun araç yüzeyi değişmez.
-                            runCatching {
-                                val payload = evt.json ?: return@runCatching
-                                val record =
-                                    com.suarez.coder.benchmark.SessionBenchmarkRecord
-                                        .fromJson(payload)
-                                if (record.jobId.isNotBlank()) {
-                                    com.suarez.coder.data
-                                        .SessionBenchmarkStore(
-                                            java.io.File(context.filesDir, "benchmarks/session-benchmarks.json"),
-                                        ).append(record)
-                                }
+            val terminal = client.streamEvents(
+                jobId = created.jobId,
+                onEvent = { evt ->
+                    if (evt.type.equals("benchmark_summary", ignoreCase = true)) {
+                        // Bot koşuları da Kokpit "Benchmark & A/B" defterine yazılır (aynı yerel dosya).
+                        // Bu yalnızca yerel telemetri kalıcılığıdır; botun araç yüzeyi değişmez.
+                        runCatching {
+                            val payload = evt.json ?: return@runCatching
+                            val record = com.suarez.coder.benchmark.SessionBenchmarkRecord.fromJson(payload)
+                            if (record.jobId.isNotBlank()) {
+                                com.suarez.coder.data.SessionBenchmarkStore(
+                                    java.io.File(context.filesDir, "benchmarks/session-benchmarks.json"),
+                                ).append(record)
                             }
-                            return@streamEvents
                         }
-                        if (evt.isTelemetry) {
-                            latestTelemetry = evt.telemetry ?: latestTelemetry
-                            return@streamEvents
-                        }
-                        if (evt.isTerminal && evt.json?.has("ciStatus") == true) return@streamEvents
-                        // LLM keepalive heartbeats keep the SSE socket up. They are not chat messages.
-                        if (evt.json?.optBoolean("keepalive") == true) return@streamEvents
-                        val text = evt.message.take(800)
-                        if (text.isBlank()) return@streamEvents
-                        if (evt.type.equals("tool", ignoreCase = true)) {
-                            chat.append(
-                                ChatMessage.ToolResult(
-                                    callId = evt.id ?: "vps-${evt.type}",
-                                    name =
-                                        evt.json
-                                            ?.optString("tool")
-                                            .orEmpty()
-                                            .ifBlank { "vps" },
-                                    content = text,
-                                    isError = evt.isFailed,
-                                ),
-                            )
-                        } else {
-                            chat.append(ChatMessage.Notice(text, isError = evt.isFailed))
-                        }
-                    },
-                    onReconnect = { attempt, _, reason ->
-                        chat.append(ChatMessage.Notice("VPS bağlantısı koptu, yeniden bağlanılıyor ($attempt): $reason"))
-                    },
-                )
+                        return@streamEvents
+                    }
+                    if (evt.isTelemetry) {
+                        latestTelemetry = evt.telemetry ?: latestTelemetry
+                        return@streamEvents
+                    }
+                    if (evt.isTerminal && evt.json?.has("ciStatus") == true) return@streamEvents
+                    // LLM keepalive heartbeats keep the SSE socket up. They are not chat messages.
+                    if (evt.json?.optBoolean("keepalive") == true) return@streamEvents
+                    val text = evt.message.take(800)
+                    if (text.isBlank()) return@streamEvents
+                    if (evt.type.equals("tool", ignoreCase = true)) {
+                        chat.append(
+                            ChatMessage.ToolResult(
+                                callId = evt.id ?: "vps-${evt.type}",
+                                name = evt.json?.optString("tool").orEmpty().ifBlank { "vps" },
+                                content = text,
+                                isError = evt.isFailed,
+                            ),
+                        )
+                    } else {
+                        chat.append(ChatMessage.Notice(text, isError = evt.isFailed))
+                    }
+                },
+                onReconnect = { attempt, _, reason ->
+                    chat.append(ChatMessage.Notice("VPS bağlantısı koptu, yeniden bağlanılıyor ($attempt): $reason"))
+                },
+            )
             val json = terminal?.json
             val snap = terminal?.telemetry ?: latestTelemetry
             val input = snap?.inputTokens ?: (json?.optLong("inputTokens", 0L) ?: 0L)
@@ -512,42 +463,35 @@ class AgentBotWorker(
         repo: String,
     ): org.json.JSONObject? {
         val query = mission.userIdea
-        val codeFiles =
-            try {
-                val brief =
-                    com.suarez.coder.context
-                        .NpuSemanticBriefBuilder(
-                            retriever = probe.hybridCodeRetriever,
-                            wheelBus = probe.wheelBus,
-                        ).build(repoKey = repo, request = query)
-                brief?.topFiles?.map { it.path to it.score }.orEmpty()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        val memory =
-            try {
-                MemoryRuntime.semanticMemoryHub(context).searchOffline(query, repoKey = repo, topK = 8)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        val memoryFiles =
-            memory.flatMap { hit ->
-                val score = hit.cosineScore ?: hit.score
-                hit.record.relatedFiles.map { it to score }
-            }
-        val lessons =
-            (safe.persistentMemory.takeLast(6).map { it.text } + memory.take(4).map { it.record.summary })
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinct()
-        val capsule =
-            memory.take(3).joinToString("\n") { hit ->
-                "${hit.record.title}: ${hit.record.summary}".take(240)
-            }
+        val codeFiles = try {
+            val brief = com.suarez.coder.context.NpuSemanticBriefBuilder(
+                retriever = probe.hybridCodeRetriever,
+                wheelBus = probe.wheelBus,
+            ).build(repoKey = repo, request = query)
+            brief?.topFiles?.map { it.path to it.score }.orEmpty()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val memory = try {
+            MemoryRuntime.semanticMemoryHub(context).searchOffline(query, repoKey = repo, topK = 8)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val memoryFiles = memory.flatMap { hit ->
+            val score = hit.cosineScore ?: hit.score
+            hit.record.relatedFiles.map { it to score }
+        }
+        val lessons = (safe.persistentMemory.takeLast(6).map { it.text } + memory.take(4).map { it.record.summary })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val capsule = memory.take(3).joinToString("\n") { hit ->
+            "${hit.record.title}: ${hit.record.summary}".take(240)
+        }
         return BotVpsJobPlanner.hintsJson(
             files = codeFiles + memoryFiles,
             semanticCapsule = capsule,

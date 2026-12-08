@@ -259,7 +259,7 @@ class VpsHttpServer(
         }
         val tools = openToolWorktree(exchange, repo, branch, shell = false) ?: return
         try {
-            val gate = tools.runSecurityLintGate(baselineBranch = baseline)
+            val gate = tools.runSecurityLintGate(baselineBranch = baseline, autoFormatKtlint = false)
             val findings = JSONArray()
             gate.findings.forEach { finding ->
                 findings.put(JSONObject().put("tool", finding.tool).put("status", finding.status).put("detail", finding.detail))

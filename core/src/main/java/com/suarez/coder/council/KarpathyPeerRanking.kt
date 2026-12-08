@@ -346,9 +346,7 @@ object KarpathyPeerRanking {
         val openRisks = risksBlock.lines()
             .map { line ->
                 line.trim()
-                    .removePrefix("- ")
-                    .removePrefix("* ")
-                    .removePrefix("• ")
+                    .replaceFirst(Regex("""^(?:[-*•]\s+)+"""), "")
                     .replaceFirst(Regex("""^\d+\.\s+"""), "")
                     .trim()
             }

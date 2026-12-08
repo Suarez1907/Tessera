@@ -227,6 +227,7 @@ object BotMentionRouter {
             "@ci", "@fixer" -> id == "template-ci-bug-fixer"
             "@testci", "@qa", "@test" -> id == "template-test-qa"
             "@arastirmaci", "@researcher" -> id == ResearcherBotProfile.BOT_ID || bot.readOnly
+            "@tessera", "@omni", "@omnibot" -> OmniBotProfile.isOmni(bot)
             else -> false
         }
     }
