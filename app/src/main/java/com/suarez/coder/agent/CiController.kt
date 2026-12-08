@@ -53,7 +53,34 @@ internal class CiController(private val agent: Agent) {
         st.seen += sig
         if (st.pendingSig == null) { st.pendingSig = sig; st.pendingRepo = repo }
         var out = result
-        if (settings.fixMemory) agent.fixMemory?.let { m -> m.hint(m.lookup(repo, sig))?.let { out = result.copy(content = text + "\n\n" + it) } }
+        val candidateSources = LinkedHashMap<String, String>(tools.dependencyGraph.sources())
+        if (repo.isNotBlank()) {
+            val ktErrPath = Regex("""\b([A-Za-z0-9_/.]+\.kt):\d+:\d+: (?:error|warning):""").find(text)?.groupValues?.get(1)
+            if (!ktErrPath.isNullOrBlank() && candidateSources.keys.none { it == ktErrPath || it.endsWith("/$ktErrPath") || ktErrPath.endsWith("/$it") }) {
+                val ref = call.args.optString("ref").ifBlank { null }
+                runCatching { tools.github.readFileRaw(repo, ktErrPath, ref) }.getOrNull()?.let { src ->
+                    candidateSources[ktErrPath] = src
+                }
+            }
+        }
+        agent.sliceCompileErrorContext(text, candidateSources)?.let { sliced ->
+            val nextContent = if (text.lines().size > 40 || text.length > 1_500) {
+                "${text.lines().take(6).joinToString("\n")}\n\n$sliced"
+            } else {
+                "${out.content}\n\n$sliced"
+            }
+            out = out.copy(content = nextContent)
+        }
+        val autoFixes = agent.attemptDeterministicKotlinAutoFix(text, candidateSources)
+        if (autoFixes.isNotEmpty()) {
+            val fixSummary = "[DeterministicKotlinAutoFixer · $0 pre-retry]\n" +
+                autoFixes.joinToString("\n") { (p, r) -> "- $p: ${r.summary}" }
+            out = out.copy(content = "${out.content}\n\n$fixSummary")
+            if (!agent.isEvolutionSession) {
+                history += ChatMessage.Notice("⚡ DeterministicKotlinAutoFixer ($0)", fixSummary)
+            }
+        }
+        if (settings.fixMemory) agent.fixMemory?.let { m -> m.hint(m.lookup(repo, sig))?.let { out = out.copy(content = out.content + "\n\n" + it) } }
         // AutoHealer: hata sınıfı + eylem kararı; tek satır Notice ve ders defterinden geçen seferki çözüm.
         val heal = com.suarez.coder.ci.AutoHealer.decide(
             com.suarez.coder.ci.LogFilter.extract(text), repo,

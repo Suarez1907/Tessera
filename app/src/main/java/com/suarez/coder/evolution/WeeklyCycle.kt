@@ -51,6 +51,175 @@ class WeeklyCycle(
         /** True when a won experiment may be applied without asking (Auto-Ship). */
         fun autoAdoptable(e: Experiment): Boolean =
             e.kind != Experiment.Kind.MODEL || e.payload.optString("role") !in LOCKED_ROLES
+
+        /**
+         * Çevrimdışı Kırmızı/Mavi Ortak Evrim turu (yalnızca arka plan/haftalık/REM döngüsü).
+         * Canlı kodlama turlarında asla çağrılmaz; `allowAutoMerge` daima `false` kalır ve `llmCompleter = null`
+         * ile $0 yerel bellek/sandbox probları çalıştırılır.
+         */
+        internal suspend fun runOfflineCoEvolution(
+            store: EvolutionStore,
+            settings: Settings,
+            nowMs: Long = System.currentTimeMillis(),
+            shieldEvaluator: ((AdversarialCoEvolutionEngine.RedTeamProbe) -> Boolean)? = null,
+        ): AdversarialCoEvolutionEngine.CoEvolutionReport {
+            val report = if (shieldEvaluator != null) {
+                AdversarialCoEvolutionEngine.runCycle(
+                    enabled = settings.coEvolutionEnabled,
+                    lockedArchitectModelId = settings.architectModel,
+                    dailyBudgetUsd = settings.coEvolutionDailyBudgetUsd,
+                    alreadySpentUsd = store.spentToday(nowMs),
+                    shieldEvaluator = shieldEvaluator,
+                    llmCompleter = null,
+                    nowMs = nowMs,
+                )
+            } else {
+                AdversarialCoEvolutionEngine.runCycle(
+                    enabled = settings.coEvolutionEnabled,
+                    lockedArchitectModelId = settings.architectModel,
+                    dailyBudgetUsd = settings.coEvolutionDailyBudgetUsd,
+                    alreadySpentUsd = store.spentToday(nowMs),
+                    llmCompleter = null,
+                    nowMs = nowMs,
+                )
+            }
+            check(!report.autoMerged) { "allowAutoMerge must stay false" }
+            if (report.executed) {
+                store.addLog(
+                    EvoTier.POLICY,
+                    "Çevrimdışı Ortak Evrim (${report.probesRun} tarama, ${report.findings.size} bulgu, autoMerge=false): ${report.stopReason}",
+                    report.spentUsd,
+                )
+                if (report.vaccineDrafts.isNotEmpty()) {
+                    val arr = org.json.JSONArray()
+                    report.vaccineDrafts.forEach { d ->
+                        check(!d.autoMerge) { "VaccineDraftPr.autoMerge must stay false" }
+                        arr.put(
+                            JSONObject()
+                                .put("branchName", d.branchName)
+                                .put("isEvolutionSession", d.isEvolutionSession)
+                                .put("allowAutoMerge", false)
+                                .put("draft", true)
+                                .put("lockedArchitectModelId", d.lockedArchitectModelId)
+                                .put("probeId", d.finding.probe.id)
+                                .put("category", d.finding.probe.category.name)
+                                .put("detail", d.finding.detail)
+                                .put("regressionTestCaseJson", d.regressionTestCaseJson),
+                        )
+                    }
+                    writeJsonAtomic(File(store.dir, "co_evolution_drafts.json"), arr.toString(2))
+                }
+            }
+            return report
+        }
+
+        /**
+         * Çevrimdışı Shapley bağlam ekonomisi denetimi: kaydedilmiş [SessionTrace] geçmişi üzerinde
+         * $0 API maliyetiyle düşük değerli / zararlı bağlam öğelerini işaretler; canlı kodlama turlarını yavaşlatmaz.
+         */
+        internal fun runOfflineShapleyAudit(
+            store: EvolutionStore,
+            traces: List<SessionTrace> = store.traces(),
+            kPermutations: Int = ShapleyContextEconomist.MAX_PERMUTATIONS_K,
+        ): List<ShapleyContextEconomist.ShapleyValuation> {
+            if (traces.isEmpty()) return emptyList()
+            val items = ArrayList<ShapleyContextEconomist.ContextItem>()
+            val turn0Traces = traces.filter { it.turn0PackUsed }
+            if (turn0Traces.isNotEmpty()) {
+                val avgTokens = (turn0Traces.map { it.turn0CharsPacked / 4 }.average()).toInt().coerceAtLeast(50)
+                items += ShapleyContextEconomist.ContextItem(
+                    id = "ctx:turn0_pack",
+                    kind = "turn0_pack",
+                    source = ShapleyContextEconomist.Source.AUTO,
+                    tokens = avgTokens,
+                )
+            }
+            val routes = traces.mapNotNull { it.route?.trim()?.takeIf { r -> r.isNotEmpty() } }.distinct()
+            routes.forEach { route ->
+                items += ShapleyContextEconomist.ContextItem(
+                    id = "route:$route",
+                    kind = "route",
+                    source = ShapleyContextEconomist.Source.AUTO,
+                    tokens = 100,
+                )
+            }
+            val scopedRules = store.scopedRules.all().filter { !it.archived }
+            scopedRules.forEach { rule ->
+                items += ShapleyContextEconomist.ContextItem(
+                    id = "scoped:${rule.id}",
+                    kind = "scoped_rule",
+                    source = if (rule.source == RuleSource.MANUAL) {
+                        ShapleyContextEconomist.Source.MANUAL
+                    } else {
+                        ShapleyContextEconomist.Source.AUTO
+                    },
+                    tokens = (rule.ruleText.length / 4).coerceAtLeast(20),
+                    text = rule.ruleText,
+                )
+            }
+            val policyRules = store.policyRules()
+            policyRules.forEachIndexed { idx, ruleText ->
+                items += ShapleyContextEconomist.ContextItem(
+                    id = "policy:$idx",
+                    kind = "policy_rule",
+                    source = ShapleyContextEconomist.Source.MANUAL,
+                    tokens = (ruleText.length / 4).coerceAtLeast(20),
+                    text = ruleText,
+                )
+            }
+            if (items.isEmpty()) return emptyList()
+
+            val records = traces.map { t ->
+                val injected = LinkedHashSet<String>()
+                if (t.turn0PackUsed) injected += "ctx:turn0_pack"
+                t.route?.trim()?.takeIf { it.isNotEmpty() }?.let { injected += "route:$it" }
+                scopedRules.forEach { rule ->
+                    if (rule.repo.isBlank() || rule.repo.equals(t.repo, ignoreCase = true)) {
+                        injected += "scoped:${rule.id}"
+                    }
+                }
+                policyRules.indices.forEach { idx -> injected += "policy:$idx" }
+                ShapleyContextEconomist.AttributionRecord(
+                    sessionId = t.sessionId.ifBlank { t.id },
+                    injectedItemIds = injected,
+                    touchedItemIds = emptySet(),
+                    success = t.success,
+                    costUsd = t.totalCostUsd,
+                )
+            }
+            val valuations = ShapleyContextEconomist.evaluate(items, records, kPermutations = kPermutations)
+            val flagged = valuations.filter { it.status != ShapleyContextEconomist.Status.ACTIVE }
+            val arr = org.json.JSONArray()
+            valuations.forEach { v ->
+                arr.put(
+                    JSONObject()
+                        .put("itemId", v.itemId)
+                        .put("source", v.source.name)
+                        .put("observations", v.observations)
+                        .put("marginalContribution", v.marginalContribution)
+                        .put("roiPer1kTokens", v.roiPer1kTokens)
+                        .put("status", v.status.name),
+                )
+            }
+            writeJsonAtomic(File(store.dir, "shapley_context_audit.json"), arr.toString(2))
+            store.addLog(
+                EvoTier.MEMORY,
+                "Shapley bağlam denetimi: ${valuations.size} öğe değerlendirildi, ${flagged.size} düşük değerli/karantina",
+            )
+            return valuations
+        }
+
+        private fun writeJsonAtomic(file: File, payload: String) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(payload)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(payload)
+                    tmp.delete()
+                }
+            }
+        }
     }
 
     private val agent = Agent(settings) // GitHub + pricing; not used for model calls
@@ -102,6 +271,13 @@ class WeeklyCycle(
         }
         if (settings.promptEvolution && store.experiments().none { it.state == Experiment.State.QUEUED }) {
             runCatching { evolvePrompt() }.getOrNull()?.let { out += it; store.addLog(EvoTier.POLICY, it) }
+        }
+        runCatching { runOfflineCoEvolution(store, settings) }.getOrNull()?.let { report ->
+            if (report.executed) out += report.stopReason
+        }
+        runCatching { runOfflineShapleyAudit(store) }.getOrNull()?.let { vals ->
+            val flagged = vals.count { it.status != ShapleyContextEconomist.Status.ACTIVE }
+            if (flagged > 0) out += "Shapley bağlam denetimi: $flagged düşük değerli öğe işaretlendi."
         }
         queueDefaultExperiment()
         out += runExperiments()

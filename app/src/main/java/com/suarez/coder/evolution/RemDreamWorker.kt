@@ -29,9 +29,39 @@ class RemDreamWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!settings.remDreamModeEnabled) return Result.success()
 
         runCatching {
-            val store = EvolutionEngine.storeFor(ctx)
-            val dayAgo = System.currentTimeMillis() - 24 * 3_600_000L
-            val recentTraces = store.traces().filter { it.at >= dayAgo }
+            runOfflineMaintenance(ctx, settings, EvolutionEngine.storeFor(ctx))
+        }
+        return Result.success()
+    }
+
+    internal data class OfflineMaintenanceSummary(
+        val ran: Boolean,
+        val coEvolutionReport: AdversarialCoEvolutionEngine.CoEvolutionReport?,
+        val shapleyValuations: List<ShapleyContextEconomist.ShapleyValuation>,
+    )
+
+    companion object {
+        val priorityTier: PriorityTier = PriorityTier.BACKGROUND_FLEX
+        private const val UNIQUE_NAME = "coder-rem-dream"
+
+        /**
+         * Çevrimdışı gece bakım döngüsü (salt-okunur + taslak-odaklı; canlı kodlama turlarından bağımsız):
+         * 1) [RemReplayEngine] ile bağışıklık & çoklu-repo dersleri,
+         * 2) [AdversarialCoEvolutionEngine] ile $0 yerel kırmızı/mavi takım aşı taslakları (`autoMerge = false`),
+         * 3) [ShapleyContextEconomist] ile [SessionTrace] geçmişi üzerinde $0 bağlam ROI/karantina denetimi.
+         */
+        internal suspend fun runOfflineMaintenance(
+            ctx: Context,
+            settings: Settings,
+            store: EvolutionStore,
+            nowMs: Long = System.currentTimeMillis(),
+        ): OfflineMaintenanceSummary {
+            if (!settings.remDreamModeEnabled) {
+                return OfflineMaintenanceSummary(ran = false, coEvolutionReport = null, shapleyValuations = emptyList())
+            }
+            val allTraces = store.traces()
+            val dayAgo = nowMs - 24 * 3_600_000L
+            val recentTraces = allTraces.filter { it.at >= dayAgo }
             val report = RemReplayEngine.replay(
                 traces = recentTraces,
                 config = RemReplayEngine.Config(
@@ -42,7 +72,6 @@ class RemDreamWorker(context: Context, params: WorkerParameters) : CoroutineWork
             )
             if (report.immunityCandidates.isNotEmpty()) {
                 val immunity = ArchitecturalImmunity.Store(File(ctx.filesDir, "evolution/immunity_rules.json"))
-                val allTraces = store.traces()
                 report.immunityCandidates.forEach { candidate ->
                     val verdict = EvolutionBenchmarkGate.evaluateImmunityRule(candidate, allTraces)
                     if (verdict.approved) immunity.upsert(candidate)
@@ -59,13 +88,14 @@ class RemDreamWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     )
                 }
             }
+            val coEvo = runCatching {
+                WeeklyCycle.runOfflineCoEvolution(store, settings, nowMs = nowMs)
+            }.getOrNull()
+            val shapley = runCatching {
+                WeeklyCycle.runOfflineShapleyAudit(store, traces = allTraces)
+            }.getOrDefault(emptyList())
+            return OfflineMaintenanceSummary(ran = true, coEvolutionReport = coEvo, shapleyValuations = shapley)
         }
-        return Result.success()
-    }
-
-    companion object {
-        val priorityTier: PriorityTier = PriorityTier.BACKGROUND_FLEX
-        private const val UNIQUE_NAME = "coder-rem-dream"
 
         /** Schedules nightly maintenance strictly when charging + unmetered Wi-Fi. */
         fun schedule(context: Context, enabled: Boolean) {

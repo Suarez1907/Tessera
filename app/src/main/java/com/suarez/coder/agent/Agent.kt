@@ -189,6 +189,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     var reflexCatalogProvider: (() -> List<com.suarez.coder.reflex.ReflexCompiler.ReflexProgram>)? = null
     /** Ana sohbet kullanıcısının mevcut görev özeti (PinnedGoalAnchor ve TestIntegrityGuard için). */
     internal var activeUserGoal: String = ""
+    @Volatile internal var activeLoopModelRef: ModelRef? = null
+    internal fun activeModelRef(): ModelRef = activeLoopModelRef ?: editorRef()
+    fun isFreeOrSmallModel(ref: ModelRef): Boolean = Companion.isFreeOrSmallModel(ref, settings)
     private val runCompletedSteps = ArrayList<String>()
     private val goalAnchor = com.suarez.coder.evolution.PinnedGoalAnchor()
     internal val speculativeStack by lazy {
@@ -262,6 +265,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.architecturalImmunity(changes)
             guards.compiledGuards(repo, branch, changes)
             guards.atomicPatch(repo, branch, changes)
+            guards.freeBestOfNVerify(repo, branch, changes)
+            guards.freeCrossModelAudit(repo, branch, changes)
             guards.crossModelDiffVerify(repo, branch, changes)
             guards.selfReview(repo, branch, changes)
             guards.quickCheck(repo, branch, changes)
@@ -611,6 +616,34 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         const val MEDIUM_COMPLEXITY = 1.5
         const val SNAPSHOT_MAX_COMMITS = 6
         const val STABLE_ACK = "Tamam, proje bağlamını aldım."
+
+        fun isFreeOrSmallModel(ref: ModelRef, settings: Settings?): Boolean {
+            val clean = ref.model.trim()
+            if (clean.isBlank()) return false
+            val lower = clean.lowercase(java.util.Locale.ROOT)
+            if (lower == "openrouter/free") return true
+            if (com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, ref.provider, clean)) {
+                return true
+            }
+            return lower.startsWith("local/") ||
+                lower.startsWith("on-device/") ||
+                lower.startsWith("ondevice/") ||
+                lower.startsWith("ollama/") ||
+                lower.startsWith("litert/") ||
+                lower.startsWith("npu/")
+        }
+
+        internal fun evolutionModelFamily(ref: ModelRef): String {
+            val clean = ref.model.trim().lowercase(java.util.Locale.ROOT).substringBefore(':')
+            return if ('/' in clean) {
+                clean.substringBefore('/')
+            } else {
+                clean.substringBefore('-').ifBlank { ref.provider.name.lowercase(java.util.Locale.ROOT) }
+            }
+        }
+
+        internal fun toEvolutionModelRef(ref: ModelRef): com.suarez.coder.evolution.ModelRef =
+            com.suarez.coder.evolution.ModelRef(id = ref.key, family = evolutionModelFamily(ref))
 
         fun roleLabel(role: String) = when (role) {
             "architect" -> "Mimar"
@@ -2700,6 +2733,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         try {
         for (step in 1..settings.maxSteps) {
+            activeLoopModelRef = cur
             ui.step(step, null)
             // Sınırlı cerrahi pencere: bütçe tükendiğinde veya ilk başarılı yama sonrası kontrol Uygulayıcıya döner.
             if (architectRecovery.active && architectRecovery.onTurnStart()) {
@@ -2799,7 +2833,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 cur.model.contains("flash-lite") || cur.model.contains("mini") || cur.model.contains("nano") -> com.suarez.coder.evolution.PinnedGoalAnchor.Mode.FAST_SMALL
                 else -> com.suarez.coder.evolution.PinnedGoalAnchor.Mode.OTHER
             }
-            val compressed = if (goalAnchor.applies(smallMode) && activeUserGoal.isNotBlank()) {
+            val anchored = if (goalAnchor.applies(smallMode) && activeUserGoal.isNotBlank()) {
                 val lastIdx = compressedRaw.indexOfLast { it is ChatMessage.User }
                 if (lastIdx >= 0) {
                     compressedRaw.mapIndexed { idx, m ->
@@ -2817,6 +2851,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     }
                 } else compressedRaw
             } else compressedRaw
+            val compressed = if (!ro && isFreeOrSmallModel(cur)) {
+                appendSmallModelTurnContext(anchored, cur)
+            } else {
+                anchored
+            }
             val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
             wheelReadOnlyTurn = ro || (runCompletedFiles.isEmpty() && lastTurnWasReadOnlyOnly && consecutiveFailures == 0 && !wheelBackpressureActive && !wheelFirstCompileOrTestFail)
             wheelSingleFilePatchTurn = !wheelReadOnlyTurn && runCompletedFiles.size <= 1
@@ -2993,6 +3032,31 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                         ?: Regex("(?m)^([\\w./-]+\\.[\\w]+)\\s*$").findAll(call.args.optString("diff")).map { it.groupValues[1] }.distinct().take(4).joinToString()
                     ci.fixes += (call.args.optString("message").ifBlank { "değişiklik" }) + " [" + desc + "]"
                 }
+                if (result.isError && !rejected) {
+                    sliceCompileErrorContext(result.content)?.let { sliced ->
+                        val nextText = if (result.content.lines().size > 40 || result.content.length > 1_500) {
+                            "${result.content.lines().take(4).joinToString("\n")}\n\n$sliced"
+                        } else {
+                            "${result.content}\n\n$sliced"
+                        }
+                        result = result.copy(content = nextText)
+                    }
+                    if (isFreeOrSmallModel(cur) && call.name == "github_write_files") {
+                        val arr = call.args.optJSONArray("files")
+                        if (arr != null) {
+                            val hints = ArrayList<String>()
+                            for (fi in 0 until arr.length()) {
+                                val fObj = arr.optJSONObject(fi) ?: continue
+                                val fPath = fObj.optString("path")
+                                val lineCount = fObj.optString("content").lines().size
+                                smallModelSkeletonGuidance(cur, fPath, lineCount)?.let { hints += it }
+                            }
+                            if (hints.isNotEmpty()) {
+                                result = result.copy(content = "${result.content}\n\n${hints.joinToString("\n")}")
+                            }
+                        }
+                    }
+                }
                 history += result
                 ui.update()
                 // Araç salt okunur reddettiyse oturumu yükselt; kalan çağrılar bir sonraki adımda yeniden denenebilir.
@@ -3096,6 +3160,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.")
         return null
         } finally {
+            activeLoopModelRef = null
             watchdogProse = false
         }
     }
@@ -3457,6 +3522,158 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     }
 
     /**
+     * ErrorScopedContextSlicer ($0, tüm modeller): başarısız Gradle/Kotlin derleme loglarını
+     * ±15 satır + hata satırı + sembol imzası penceresine kırpar; gürültülü logları temizler.
+     * Sabit sistem önekine asla dokunmaz (yalnızca tur içi mesajlara eklenir).
+     */
+    internal fun sliceCompileErrorContext(
+        gradleLog: String,
+        sourceByPath: Map<String, String> = tools.dependencyGraph.sources(),
+        repoRoot: String = "",
+    ): String? {
+        if (gradleLog.isBlank() || sourceByPath.isEmpty()) return null
+        var sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(gradleLog, sourceByPath, repoRoot)
+        if (sliced.windowLines.isEmpty()) {
+            val matchPath = Regex("""\b([A-Za-z0-9_/.]+\.kt):\d+:\d+: (?:error|warning):""")
+                .find(gradleLog)?.groupValues?.get(1)?.trimStart('/')
+            if (!matchPath.isNullOrBlank()) {
+                val matchedEntry = sourceByPath.entries.firstOrNull { (k, _) ->
+                    val normK = k.trimStart('/')
+                    matchPath == normK || matchPath.endsWith("/$normK")
+                }
+                if (matchedEntry != null) {
+                    val augmented = LinkedHashMap<String, String>(sourceByPath)
+                    augmented[matchPath] = matchedEntry.value
+                    sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(gradleLog, augmented, repoRoot)
+                }
+            }
+        }
+        if (sliced.windowLines.isEmpty()) return null
+        return buildString {
+            appendLine("[ErrorScopedContextSlicer · ±15 satır · ${sliced.gradleNoiseLinesStripped} gürültü satırı temizlendi]")
+            appendLine("Hata: ${sliced.errorLine}")
+            if (sliced.symbolSignature.isNotBlank()) appendLine("Sembol: ${sliced.symbolSignature}")
+            appendLine("```kotlin")
+            sliced.windowLines.forEach { (ln, src) -> appendLine("$ln: $src") }
+            append("```")
+        }
+    }
+
+    /**
+     * DeterministicKotlinAutoFixer ($0, tüm modeller): Kotlin derleme hatalarından önce
+     * paket bildirimi uyumsuzluğu ve belirsiz olmayan eksik import'ları yerel olarak onarır.
+     */
+    internal fun attemptDeterministicKotlinAutoFix(
+        compileLog: String,
+        files: MutableMap<String, String>,
+        repoRoot: String = "",
+    ): List<Pair<String, com.suarez.coder.evolution.FixReport>> {
+        if (files.isEmpty()) return emptyList()
+        val appliedFixes = ArrayList<Pair<String, com.suarez.coder.evolution.FixReport>>()
+        val unresolvedLines = compileLog.lineSequence().filter { it.contains("Unresolved reference:") }.toList()
+        for (path in files.keys.toList()) {
+            if (!path.endsWith(".kt", ignoreCase = true)) continue
+            var current = files[path] ?: continue
+            val pkgFix = com.suarez.coder.evolution.DeterministicKotlinAutoFixer.fixPackageMismatch(path, current, repoRoot)
+            if (pkgFix.applied && pkgFix.after != null) {
+                current = pkgFix.after
+                files[path] = current
+                appliedFixes += path to pkgFix
+            }
+            val fileName = path.substringAfterLast('/')
+            for (errLine in unresolvedLines) {
+                val matchesPath = errLine.contains(path) || errLine.contains(fileName) || files.size == 1
+                if (!matchesPath) continue
+                val impFix = com.suarez.coder.evolution.DeterministicKotlinAutoFixer.addMissingImports(
+                    compileErrorLine = errLine,
+                    fileText = current,
+                    indexer = tools.symbolIndex,
+                    repoRoot = repoRoot,
+                )
+                if (impFix.applied && impFix.after != null) {
+                    current = impFix.after
+                    files[path] = current
+                    appliedFixes += path to impFix
+                }
+            }
+        }
+        return appliedFixes
+    }
+
+    /**
+     * RepoExemplarInjector (YALNIZCA free/small modeller): hedefle aynı uzantıdan ≤25 satırlık
+     * dinamik repo örneği döndürür; ücretli/frontier modellerde derhal null döner.
+     */
+    internal fun smallModelExemplarBlock(
+        ref: ModelRef,
+        targetPaths: Collection<String>,
+        repoFiles: Map<String, String> = tools.dependencyGraph.sources(),
+    ): String? {
+        if (!isFreeOrSmallModel(ref) || targetPaths.isEmpty() || repoFiles.isEmpty()) return null
+        for (path in targetPaths) {
+            val ctx = com.suarez.coder.evolution.RepoExemplarInjector.context(
+                path = path,
+                repoFiles = repoFiles,
+                maxLines = com.suarez.coder.evolution.RepoExemplarInjector.MAX_LINES,
+            )
+            if (!ctx.isNullOrBlank()) return ctx
+        }
+        return null
+    }
+
+    /**
+     * SkeletonFirstWriter (YALNIZCA free/small modeller ve >100 satır): önce-iskelet-sonra-doldur
+     * rehberi üretir; ücretli/frontier modellerde derhal null döner.
+     */
+    internal fun smallModelSkeletonGuidance(
+        ref: ModelRef,
+        path: String,
+        estimatedBodyLines: Int,
+    ): String? {
+        if (!isFreeOrSmallModel(ref)) return null
+        val sk = com.suarez.coder.evolution.SkeletonFirstWriter.skeletonFor(
+            path = path,
+            freeOrSmallModel = true,
+            estimatedBodyLines = estimatedBodyLines,
+        ) ?: return null
+        return buildString {
+            appendLine("[SkeletonFirstWriter · $path (>100 satır için önce iskelet)]")
+            if (sk.pkg.isNotBlank()) appendLine("package ${sk.pkg}")
+            sk.signatures.forEach { appendLine(it) }
+        }.trimEnd()
+    }
+
+    private fun appendSmallModelTurnContext(
+        messages: List<ChatMessage>,
+        ref: ModelRef,
+    ): List<ChatMessage> {
+        val lastIdx = messages.indexOfLast { it is ChatMessage.User }
+        if (lastIdx < 0) return messages
+        val lastMsg = messages[lastIdx] as? ChatMessage.User ?: return messages
+        val sources = tools.dependencyGraph.sources()
+        val ktGoalPaths = Regex("""[\w./-]+\.kt\b""").findAll(activeUserGoal).map { it.value }.toList()
+        val targetPaths = (runCompletedFiles + tools.readGate.readPaths() + ktGoalPaths)
+            .filter { it.endsWith(".kt", ignoreCase = true) }
+            .distinct()
+        if (targetPaths.isEmpty()) return messages
+        val additions = ArrayList<String>(2)
+        if (!lastMsg.text.contains("Ornek (")) {
+            smallModelExemplarBlock(ref, targetPaths, sources)?.let { additions += it }
+        }
+        if (!lastMsg.text.contains("[SkeletonFirstWriter")) {
+            targetPaths.firstNotNullOfOrNull { p ->
+                val lineCount = sources[p]?.lines()?.size ?: 0
+                smallModelSkeletonGuidance(ref, p, lineCount)
+            }?.let { additions += it }
+        }
+        if (additions.isEmpty()) return messages
+        val suffix = "\n\n" + additions.joinToString("\n\n")
+        return messages.mapIndexed { idx, m ->
+            if (idx == lastIdx && m is ChatMessage.User) m.copy(text = m.text + suffix) else m
+        }
+    }
+
+    /**
      * SelfHealingLadder canlı bağlantısı: Kademe 0 ($0 deterministik) → Kademe 1 (ücretsiz aday) →
      * Kademe 2 (uygulayıcı) → Kademe 3 (kesinlikle kullanıcının kilitli Mimar'ı + EscalationPacket + `high` düşünme).
      */
@@ -3466,6 +3683,19 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         history: MutableList<ChatMessage> = liveHistory ?: ArrayList(),
         ui: AgentUi = liveUi ?: NoUi,
     ): com.suarez.coder.repair.SelfHealingLadder.HealingResult {
+        val workingFiles = if (files.isEmpty()) {
+            files
+        } else {
+            LinkedHashMap(files).also { mutable ->
+                val fixes = attemptDeterministicKotlinAutoFix(errorLog, mutable)
+                if (fixes.isNotEmpty() && !isEvolutionSession) {
+                    history += ChatMessage.Notice(
+                        "⚡ DeterministicKotlinAutoFixer ($0 pre-retry)",
+                        fixes.joinToString("\n") { (p, r) -> "- $p: ${r.summary}" },
+                    )
+                }
+            }
+        }
         val archResolved = com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.ARCHITECT)
         val arch = archResolved.ref
         val implResolved = com.suarez.coder.llm.RoleBindingResolver.resolve(
@@ -3477,11 +3707,11 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val rawPacket = com.suarez.coder.mesh.HandoffPacket(
             taskId = "heal-${errorLog.hashCode().toUInt()}",
             goalSummary = activeUserGoal.ifBlank { "Otonom onarım" },
-            targetFiles = files.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
+            targetFiles = workingFiles.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
             rootCauseDigest = digest,
         )
         val basePacket = runCatching {
-            callGraphBundler.bundle(rawPacket, focusSymbols = files.keys.map { it.substringAfterLast('/').substringBefore('.') })
+            callGraphBundler.bundle(rawPacket, focusSymbols = workingFiles.keys.map { it.substringAfterLast('/').substringBefore('.') })
         }.getOrDefault(rawPacket)
         val errCacheHit = runCatching {
             semanticDecisionCache?.lookup(
@@ -3545,7 +3775,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
         return ladder.heal(
             errorLog,
-            files,
+            workingFiles,
             lockedArchitectModelId = arch.key,
             invariants = invariants,
             handoffPacket = enrichedPacket,
@@ -3561,7 +3791,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     tierTag = res.tier.label,
                     errorDigest = digest,
                     fixSummary = res.summary,
-                    relatedFiles = files.keys.take(4).toList(),
+                    relatedFiles = workingFiles.keys.take(4).toList(),
                     multimodal = multimodalMemory,
                 )
             }
