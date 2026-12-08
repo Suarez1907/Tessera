@@ -96,7 +96,7 @@ class EvolutionAutoTriageAndPrTest {
                 val path = request.path.orEmpty()
                 val method = request.method.orEmpty()
                 return when {
-                    method == "GET" && path == "/repos/Suarez1907/coder/git/ref/heads/ccr-cb1cf617-73w6ci" ->
+                    method == "GET" && path == "/repos/Suarez1907/coder/git/ref/heads/main" ->
                         MockResponse().setResponseCode(200).setBody("""{"object":{"sha":"base123456"}}""")
                     method == "GET" && path.startsWith("/repos/Suarez1907/coder/git/ref/heads/evo") ->
                         if (!branchCreated.get()) {
@@ -139,7 +139,7 @@ class EvolutionAutoTriageAndPrTest {
             GitHub.ETags.clear()
 
             assertEquals(
-                "ccr-cb1cf617-73w6ci",
+                "main",
                 EvolutionPrPublisher.resolveTargetBaseBranch(EvolutionGuard.SELF_REPO, "main"),
             )
 
@@ -170,7 +170,7 @@ class EvolutionAutoTriageAndPrTest {
                 proposal = proposals.first(),
                 gateway = EvolutionPrPublisher.RealEvolutionGitHubGateway(gh),
                 repo = EvolutionGuard.SELF_REPO,
-                configuredBaseBranch = "main", // kırmızı çizgi: main -> ccr-cb1cf617-73w6ci yönlendirmeli
+                configuredBaseBranch = "main", // kırmızı çizgi: yalnızca draft=true PR açılır, allowAutoMerge=false
                 githubToken = "ghp_test_token_123",
                 proposalStore = propStore,
                 evoStore = evoStore,
@@ -181,7 +181,7 @@ class EvolutionAutoTriageAndPrTest {
             val opened = (result as EvolutionPrPublisher.PublishResult.Success).openedPr
             assertEquals(123, opened.prNumber)
             assertEquals("https://github.com/Suarez1907/coder/pull/123", opened.prUrl)
-            assertEquals("ccr-cb1cf617-73w6ci", opened.baseBranch)
+            assertEquals("main", opened.baseBranch)
             assertEquals("evo/opt-output-compressor-145", opened.headBranch)
             assertTrue(opened.draft)
             assertFalse(opened.allowAutoMerge)
@@ -189,7 +189,7 @@ class EvolutionAutoTriageAndPrTest {
             // Gerçek taslak PR payload doğrulaması
             assertNotNull(capturedPullPayload)
             assertEquals(true, capturedPullPayload!!.getBoolean("draft"))
-            assertEquals("ccr-cb1cf617-73w6ci", capturedPullPayload!!.getString("base"))
+            assertEquals("main", capturedPullPayload!!.getString("base"))
             assertEquals("evo/opt-output-compressor-145", capturedPullPayload!!.getString("head"))
 
             // Tree payload içinde gerçek dosya yaması ve spec kuralı bulunmalı
@@ -240,7 +240,7 @@ class EvolutionAutoTriageAndPrTest {
             val shouldFail = AtomicBoolean(true)
             val gw = object : EvolutionPrPublisher.EvolutionGitHubGateway {
                 override suspend fun branchSha(repo: String, branch: String): String? =
-                    if (branch == "ccr-cb1cf617-73w6ci") "sha123" else null
+                    if (branch == "main") "sha123" else null
 
                 override suspend fun readFileRaw(repo: String, path: String, ref: String?): String? = null
 
@@ -678,7 +678,7 @@ class EvolutionAutoTriageAndPrTest {
             title = "MAP-Elites Refactor Dengeli",
             source = ProposalSource.V2_MAP_ELITES,
             repo = EvolutionGuard.SELF_REPO,
-            baseBranch = "ccr-cb1cf617-73w6ci",
+            baseBranch = "main",
             headBranch = "evo/map-xover-refactor-balanced",
             prNumber = 77,
             prUrl = "https://github.com/Suarez1907/coder/pull/77",

@@ -113,6 +113,16 @@ class ArchitectEditor(private val agent: Agent) {
             append("SURGICAL REPAIR: the other files of this change already passed the gate and are preserved untouched. ")
             append("Fix ONLY the file(s) below; output SEARCH/REPLACE blocks only for them, never rewrite a whole file.\n\n")
             append("ERROR REPORT:\n").append(report.take(2_000)).append('\n')
+            val sourceMap = state.mapNotNull { (k, v) -> if (v != null) k to v else null }.toMap()
+            val sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(report, sourceMap, "")
+            if (sliced.windowLines.isNotEmpty()) {
+                append("\n[ErrorScopedContextSlicer · ±15 satır · ${sliced.gradleNoiseLinesStripped} gürültü satırı temizlendi]\n")
+                append("Hata: ${sliced.errorLine}\n")
+                if (sliced.symbolSignature.isNotBlank()) append("Sembol: ${sliced.symbolSignature}\n")
+                append("```kotlin\n")
+                sliced.windowLines.forEach { (ln, src) -> append("$ln: $src\n") }
+                append("```\n")
+            }
             for ((p, line) in failing) {
                 val text = state[p]
                 append("\nCURRENT ").append(p)
@@ -285,6 +295,7 @@ class ArchitectEditor(private val agent: Agent) {
         // kapıdan tekrar geçirilir. Dosya yolu çıkarılamazsa mevcut tam-deneme akışına güvenli fallback.
         val editablePaths = files.filter { it.action != "delete" }.map { it.path }
         var surgicalRounds = 0
+        var deterministicFixRounds = 0
         while (true) {
             agent.tools.commitNotes.clear()
             try {
@@ -292,6 +303,28 @@ class ArchitectEditor(private val agent: Agent) {
                 break
             } catch (e: com.suarez.coder.tools.ToolException) {
                 val report = e.message ?: ""
+                if (deterministicFixRounds < 2) {
+                    val ktFiles = LinkedHashMap<String, String>()
+                    state.forEach { (p, content) ->
+                        if (content != null && p.endsWith(".kt", ignoreCase = true)) ktFiles[p] = content
+                    }
+                    val autoFixes = agent.attemptDeterministicKotlinAutoFix(report, ktFiles)
+                    if (autoFixes.isNotEmpty()) {
+                        autoFixes.forEach { (p, _) -> state[p] = ktFiles[p] }
+                        val (merged, mergedSummary) = changesFor(files.map { it.path to (it.action == "delete") }, originals, state)
+                        if (merged.isNotEmpty()) {
+                            changes = merged
+                            summary = mergedSummary
+                            deterministicFixRounds++
+                            history += ChatMessage.Notice(
+                                "⚡ DeterministicKotlinAutoFixer ($0 pre-retry)",
+                                autoFixes.joinToString("\n") { (p, r) -> "- $p: ${r.summary}" },
+                            )
+                            ui.update()
+                            continue
+                        }
+                    }
+                }
                 val failing = failingFilesFromReport(report, editablePaths)
                 if (failing.isEmpty() || failing.size > MAX_SURGICAL_FILES || failing.size >= editablePaths.size || surgicalRounds >= MAX_SURGICAL_ROUNDS) {
                     return Outcome(false, "Commit denetimi değişikliği durdurdu, commit yapılmadı:\n$report", repairable = true)
@@ -564,7 +597,10 @@ class ArchitectEditor(private val agent: Agent) {
         var failedNow: Set<String> = emptySet()
         var convo = ArrayList<ChatMessage>()
         var forceEscalation = false
+        val prevLoopRef = agent.activeLoopModelRef
+        try {
         for ((attempt, step) in ladder.withIndex()) {
+            agent.activeLoopModelRef = step.ref
             if (forceEscalation && step.role != "escalation") continue
             if (attempt > 0 && ladder[attempt - 1].ref.key != step.ref.key) {
                 history += ChatMessage.Notice("⤴️ Onarım denemesi ${attempt + 1}: ${Agent.roleLabel(step.role)} modeli (${step.ref.model}).")
@@ -575,7 +611,22 @@ class ArchitectEditor(private val agent: Agent) {
                 convo += ChatMessage.User(repairPrompt(feedback ?: "", failedNow.ifEmpty { pending.map { it.path }.toSet() }, state))
             } else {
                 // Cerrahi onarım turunda dev plan/diff yerine yalnızca hata özeti + pencere gider (KV-cache koruması).
-                convo = arrayListOf(ChatMessage.User(surgicalPrompt ?: buildPrompt(planText, pending, state, feedback)))
+                val initialTurn = surgicalPrompt ?: buildPrompt(planText, pending, state, feedback).let { basePrompt ->
+                    if (!Agent.isFreeOrSmallModel(step.ref, agent.settings)) {
+                        basePrompt
+                    } else {
+                        val repoFiles = LinkedHashMap<String, String>(agent.tools.dependencyGraph.sources())
+                        state.forEach { (p, body) -> if (body != null && p !in repoFiles) repoFiles[p] = body }
+                        val extras = ArrayList<String>(2)
+                        agent.smallModelExemplarBlock(step.ref, pending.map { it.path }, repoFiles)?.let { extras += it }
+                        pending.firstNotNullOfOrNull { f ->
+                            val estLines = state[f.path]?.lines()?.size ?: estimatePlannedLines(f.instructions)
+                            agent.smallModelSkeletonGuidance(step.ref, f.path, estLines)
+                        }?.let { extras += it }
+                        if (extras.isEmpty()) basePrompt else "$basePrompt\n\n${extras.joinToString("\n\n")}"
+                    }
+                }
+                convo = arrayListOf(ChatMessage.User(initialTurn))
             }
             val implEffort = com.suarez.coder.llm.RoleBindingResolver.resolve(
                 agent.settings,
@@ -654,6 +705,15 @@ class ArchitectEditor(private val agent: Agent) {
             failedNow = (failedPaths + untouched).toSet()
         }
         return Outcome(false, "Uygulayıcı ${ladder.size} denemede değişiklikleri uygulayamadı, commit yapılmadı.\n\nSon hata:\n$feedback", repairable = true)
+        } finally {
+            agent.activeLoopModelRef = prevLoopRef
+        }
+    }
+
+    private fun estimatePlannedLines(instructions: String): Int {
+        val explicit = Regex("""(\d+)\s*(?:satır|lines?)""", RegexOption.IGNORE_CASE).find(instructions)?.groupValues?.get(1)?.toIntOrNull()
+        if (explicit != null) return explicit
+        return instructions.lines().size * 25
     }
 
     private fun buildPrompt(planText: String, pending: List<PlanFile>, state: Map<String, String?>, feedback: String?) = buildString {

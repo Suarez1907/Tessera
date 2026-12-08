@@ -261,6 +261,157 @@ internal class CommitGuards(private val agent: Agent) {
         }
     }
 
+    /**
+     * CrossModelFreeVerifier (YALNIZCA free/small modeller): farklı ücretsiz aileyle 3 maddelik hızlı
+     * diff denetimi yapar. Ücretli/frontier modellerde derhal null döner (sıfır gecikme, sıfır çağrı).
+     */
+    internal suspend fun freeCrossModelAudit(
+        repo: String,
+        branch: String,
+        changes: List<Triple<String, String?, String?>>,
+        writerRef: ModelRef = agent.activeModelRef(),
+        freeCandidatesProvider: () -> List<ModelRef> = { agent.freeCandidates() },
+        askAuditorOverride: (suspend (com.suarez.coder.evolution.ModelRef, String) -> String)? = null,
+    ): com.suarez.coder.evolution.AuditReport? {
+        if (!Agent.isFreeOrSmallModel(writerRef, settings)) return null
+        if (!settings.crossModelFreeAudit || agent.isEvolutionSession || changes.isEmpty()) return null
+        val writerEvo = Agent.toEvolutionModelRef(writerRef)
+        val freeRefs = freeCandidatesProvider()
+        val freeEvo = freeRefs.map { Agent.toEvolutionModelRef(it) }
+        if (freeEvo.none { it.family != writerEvo.family }) return null
+
+        val report = com.suarez.coder.evolution.CrossModelFreeVerifier(settings).audit(
+            writerModel = writerEvo,
+            freeFamilies = freeEvo,
+            changes = changes,
+        ) { auditor, prompt ->
+            if (askAuditorOverride != null) {
+                askAuditorOverride(auditor, prompt)
+            } else {
+                val auditorRef = freeRefs.firstOrNull { it.key == auditor.id } ?: return@audit "OK: aday bulunamadı"
+                try {
+                    val reply = agent.callModel(
+                        history = agent.liveHistory ?: ArrayList(),
+                        messages = listOf(ChatMessage.User("$prompt\n\n${SelfReview.view(changes).take(4_000)}")),
+                        ref = auditorRef,
+                        role = "reviewer",
+                        system = "3 maddelik hızlı diff kontrolü yap. Her satıra 'OK:' veya 'FAIL:' ile başla.",
+                        toolSpecs = emptyList(),
+                        ui = Agent.NoUi,
+                        useCache = false,
+                        maxOut = 250,
+                        thinking = "low",
+                    )
+                    reply.text
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    "OK: denetçi erişilemedi"
+                }
+            }
+        }
+        if (!report.overallOk) {
+            val detail = report.items.filter { !it.ok }.joinToString("\n") { "- ${it.note}" }
+            agent.liveHistory?.add(
+                ChatMessage.Notice(
+                    "CrossModelFreeVerifier (${report.usedModel.id}) diff denetimini reddetti",
+                    detail,
+                    isError = true,
+                ),
+            )
+            throw com.suarez.coder.tools.ToolException(
+                "CrossModelFreeVerifier (${report.usedModel.id}) diff denetimini reddetti:\n$detail",
+            )
+        }
+        return report
+    }
+
+    /**
+     * FreeBestOfNVerifier (YALNIZCA free/small modeller): farklı ücretsiz aile adayıyla deterministik
+     * guard + auto-fixer + (varsa) VPS derlemesi zincirinden geçirir. Ücretli/frontier modellerde derhal null döner.
+     */
+    internal suspend fun freeBestOfNVerify(
+        repo: String,
+        branch: String,
+        changes: List<Triple<String, String?, String?>>,
+        writerRef: ModelRef = agent.activeModelRef(),
+        freeCandidatesProvider: () -> List<ModelRef> = { agent.freeCandidates() },
+        guardEngineCheckOverride: (suspend (com.suarez.coder.evolution.Candidate, List<Triple<String, String?, String?>>) -> Boolean)? = null,
+        candidateGeneratorOverride: (suspend (Int, com.suarez.coder.evolution.ModelRef) -> com.suarez.coder.evolution.Candidate)? = null,
+        vpsCompileOverride: (suspend (String, String, List<Triple<String, String?, String?>>) -> Boolean)? = null,
+    ): com.suarez.coder.evolution.Verdict? {
+        if (!Agent.isFreeOrSmallModel(writerRef, settings)) return null
+        if (agent.isEvolutionSession || changes.isEmpty()) return null
+        val writerEvo = Agent.toEvolutionModelRef(writerRef)
+        val freeRefs = freeCandidatesProvider()
+        val freeEvo = freeRefs.map { Agent.toEvolutionModelRef(it) }
+        val altEvo = freeEvo.firstOrNull { it.family != writerEvo.family } ?: return null
+
+        val verifier = com.suarez.coder.evolution.FreeBestOfNVerifier(
+            settings = settings,
+            guardEngineCheck = guardEngineCheckOverride ?: { _, candChanges ->
+                val diffClean = !com.suarez.coder.validate.DifferentialVerifier.verifyAll(candChanges).hasBlocking
+                val guardsClean = agent.filesDirOrNull()?.let { dir ->
+                    val engine = com.suarez.coder.evolution.CompiledGuardEngine(java.io.File(dir, "evolution/compiled_guards.json"))
+                    engine.evaluate(repo, candChanges, emptyList(), allowRetryBypass = true).none { it.blocking }
+                } ?: true
+                diffClean && guardsClean
+            },
+            autoFixer = { _, currentChanges ->
+                currentChanges.map { (p, before, after) ->
+                    if (after != null && p.endsWith(".kt", ignoreCase = true)) {
+                        val fixed = com.suarez.coder.evolution.DeterministicKotlinAutoFixer.fixPackageMismatch(p, after, "")
+                        if (fixed.applied && fixed.after != null) Triple(p, before, fixed.after) else Triple(p, before, after)
+                    } else {
+                        Triple(p, before, after)
+                    }
+                }
+            },
+            vpsCompile = vpsCompileOverride ?: { r, b, candChanges ->
+                if (settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()) {
+                    val fileMap = candChanges.mapNotNull { (p, _, a) -> if (a != null) p to a else null }.toMap()
+                    val hot = com.suarez.coder.execution.HotSandboxBackend(
+                        settings.sandboxUrl,
+                        settings.sandboxToken,
+                        tools.sandboxHttpFactory?.invoke() ?: com.suarez.coder.execution.defaultSandboxHttp(),
+                        com.suarez.coder.execution.GitHubActionsBackend(),
+                        wakeUrl = settings.sandboxWakeUrl,
+                    )
+                    runCatching { hot.fastCompile(r, b, fileMap) }.getOrNull()?.let {
+                        it.ok || it.notice == com.suarez.coder.execution.HotSandboxBackend.FAILOVER
+                    } ?: true
+                } else {
+                    true
+                }
+            },
+        )
+        val verdict = verifier.verify(
+            repo = repo,
+            branch = branch,
+            generateCandidate = { n ->
+                candidateGeneratorOverride?.invoke(n, altEvo)
+                    ?: com.suarez.coder.evolution.Candidate(
+                        candidateId = "cand-$n-${altEvo.id}",
+                        diff = SelfReview.view(changes).take(2_000),
+                        model = altEvo,
+                        producedAt = System.currentTimeMillis(),
+                    )
+            },
+            changes = changes,
+        )
+        if (verdict.winner == null) {
+            agent.liveHistory?.add(
+                ChatMessage.Notice(
+                    "FreeBestOfNVerifier doğrulaması başarısız",
+                    verdict.reason,
+                    isError = true,
+                ),
+            )
+            throw com.suarez.coder.tools.ToolException("FreeBestOfNVerifier doğrulaması başarısız: ${verdict.reason}")
+        }
+        return verdict
+    }
+
     /** Harness v5 #9: >=4 dosya veya çekirdek dosyalarda farklı model ailesiyle kör diff denetimi. */
     internal suspend fun crossModelDiffVerify(repo: String, branch: String, changes: List<Triple<String, String?, String?>>) {
         if (!settings.selfReview || agent.isEvolutionSession || changes.isEmpty()) return

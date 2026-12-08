@@ -14,13 +14,13 @@ import java.util.Locale
  *
  * Kırmızı çizgiler:
  *  - `allowAutoMerge` daima `false` kalır; asla merge çağrısı yapmaz.
- *  - Hedef repo [EvolutionGuard.SELF_REPO] iken `main` veya `master` üzerine asla PR hedeflemez;
- *    varsayılan hedef dal `ccr-cb1cf617-73w6ci` korunur.
+ *  - `main`/`master` dallarına asla doğrudan push yapılmaz; yalnızca Draft PR (`draft = true`) açılır ve
+ *    varsayılan hedef dal `main` kullanılır (`master` dahil boş/korumalı değerler `DEFAULT_TARGET_BRANCH`'e yönlenir).
  *  - Tüm değişen dosya yolları [ImmutableCoreGuard.validate] üzerinden doğrulanır.
  */
 object EvolutionPrPublisher {
 
-    const val DEFAULT_TARGET_BRANCH = "ccr-cb1cf617-73w6ci"
+    const val DEFAULT_TARGET_BRANCH = "main"
     const val ALLOW_AUTO_MERGE = false
 
     interface EvolutionGitHubGateway {
