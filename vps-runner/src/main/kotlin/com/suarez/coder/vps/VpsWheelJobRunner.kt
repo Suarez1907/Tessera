@@ -5,7 +5,12 @@ import com.suarez.coder.agent.GitErrorLoopDetector
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
+import com.suarez.coder.benchmark.BenchmarkExecutionMode
+import com.suarez.coder.benchmark.BenchmarkOutcome
+import com.suarez.coder.benchmark.SessionBenchmarkRecord
 import com.suarez.coder.context.RepoKnowledgeGraph
+import com.suarez.coder.benchmark.RtkOutputCompressor as BenchmarkRtkOutputCompressor
+import com.suarez.coder.benchmark.SessionReadDeduplicator as BenchmarkSessionReadDeduplicator
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
@@ -45,6 +50,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.util.Locale
 
 /**
@@ -108,6 +114,7 @@ class VpsWheelJobRunner(
         val normalizedArgs: String,
         val targetPath: String,
         var count: Int,
+        var bytes: Long = 0L,
     )
 
     /**
@@ -225,6 +232,29 @@ class VpsWheelJobRunner(
         var graphIndexedFiles: Int = 0
         var graphNeighborhoodHits: Int = 0
 
+        /** Önbelleksiz taban çizgisi: tüm giriş token'ları tam fiyattan sayılır (KV-cache tasarrufu kanıtı). */
+        var uncachedUsd: Double = 0.0
+
+        /** İşçi araç adımı sayacı (benchmark `totalSteps`). */
+        var totalSteps: Int = 0
+
+        /** İlk yeşil Gradle/test turu; hiç yeşil görülmediyse null. */
+        var firstGreenTestTurn: Int? = null
+
+        /** RTK çıktı azaltma muhasebesi: modele gönderilmeyen gerçek bayt. */
+        val rtk = BenchmarkRtkOutputCompressor.Ledger()
+
+        /** Okuma/arama tekilleştirme muhasebesi. */
+        val dedup = BenchmarkSessionReadDeduplicator()
+
+        fun recordStep() {
+            totalSteps++
+        }
+
+        fun recordGreenTest(turn: Int) {
+            if (firstGreenTestTurn == null && turn > 0) firstGreenTestTurn = turn
+        }
+
         fun recordRtkGradleSavings(bytes: Int, tokens: Int) {
             rtkGradleBytesSaved += bytes.coerceAtLeast(0)
             rtkGradleTokensSaved += tokens.coerceAtLeast(0)
@@ -250,8 +280,15 @@ class VpsWheelJobRunner(
             outputTokens += usage.output.coerceAtLeast(0L)
             cachedTokens += usage.cached.coerceAtLeast(0L)
             if (!isZeroMarginalCostEndpoint(binding.baseUrl, binding.model, binding.provider)) {
+                val price = Pricing.defaultFor(binding.model)
                 val reported = usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 }
-                estimatedUsd += reported ?: Pricing.cost(usage, Pricing.defaultFor(binding.model))
+                estimatedUsd += reported ?: Pricing.cost(usage, price)
+                // Taban çizgisi: cached=0 ve sağlayıcının bildirdiği maliyet yok sayılır.
+                uncachedUsd +=
+                    Pricing.cost(
+                        Usage(input = usage.input, output = usage.output, cached = 0L, thoughts = usage.thoughts),
+                        price,
+                    )
             }
         }
     }
@@ -305,6 +342,8 @@ class VpsWheelJobRunner(
         val secretMasker = InMemorySecretMasker(knownSecrets = sensitiveValues)
         var allowWipCheckpointOnStop = true
         var telemetryFlushed = false
+        // Benchmark kaydı için teslim edilen Draft PR adresi (catch bloğundan da görünür).
+        var benchmarkPrUrl: String? = null
         // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
         val handoffLedger =
             HandoffLedger(
@@ -737,6 +776,7 @@ class VpsWheelJobRunner(
                                 )
                             val safeOut = secretMasker.mask(out)
                             toolStep = nextToolStep
+                            telemetry.recordStep()
                             outputs += "[${tc.name}] $safeOut"
                             val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
                             if (isFileEdit) {
@@ -877,6 +917,7 @@ class VpsWheelJobRunner(
                             )
                         val safeOut = secretMasker.mask(out)
                         toolStep = nextToolStep
+                        telemetry.recordStep()
                         outputs += "[$tool] $safeOut"
                         val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
                         if (isFileEdit) {
@@ -955,10 +996,13 @@ class VpsWheelJobRunner(
                         continue
                     }
                     if (!effectiveDone) {
+                        val rawToolOutputs = outputs.joinToString("\n")
+                        val keptToolOutputs = rawToolOutputs.take(8_000)
+                        telemetry.rtk.note(rawToolOutputs, keptToolOutputs)
                         workerMessages +=
                             JSONObject()
                                 .put("role", "user")
-                                .put("content", "Araç çıktıları (tur #$turn):\n${outputs.joinToString("\n").take(8_000)}")
+                                .put("content", "Araç çıktıları (tur #$turn):\n$keptToolOutputs")
                         if (legacyShellDecision.action == RunShellLoopGuard.Action.STEER) {
                             ctx.emit(
                                 "loop_breaker",
@@ -1033,6 +1077,7 @@ class VpsWheelJobRunner(
                             ),
                     )
                     if (gradle.exitCode == 0) {
+                        telemetry.recordGreenTest(turn)
                         val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
                         val gate = tools.runSecurityLintGate(gradleSummary = passedSummary)
                         if (gate.blocked) {
@@ -1476,7 +1521,10 @@ class VpsWheelJobRunner(
                             branchPrefix = spec.branchPrefix,
                             readOnly = spec.readOnly,
                         )
-                    if (pushedUrl != null) heldPrUrl = pushedUrl
+                    if (pushedUrl != null) {
+                        heldPrUrl = pushedUrl
+                        benchmarkPrUrl = pushedUrl
+                    }
                     if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
                     if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
                     heldProof = proof.prSummary()
@@ -1588,6 +1636,18 @@ class VpsWheelJobRunner(
             val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
             val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
             telemetryFlushed = true
+            runCatching {
+                emitBenchmarkSummary(
+                    ctx = ctx,
+                    spec = spec,
+                    roles = roles,
+                    telemetry = telemetry,
+                    elapsedMs = elapsedMs,
+                    terminalType = "completed",
+                    prUrl = benchmarkPrUrl,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                )
+            }
             ctx.complete(
                 "completed",
                 JSONObject()
@@ -1753,6 +1813,18 @@ class VpsWheelJobRunner(
                 errorPayload.put("wipBranch", wip.branch)
                 errorPayload.put("wipCommitSha", wip.commitSha)
                 errorPayload.put("wipFiles", filesArr)
+            }
+            runCatching {
+                emitBenchmarkSummary(
+                    ctx = ctx,
+                    spec = spec,
+                    roles = roles,
+                    telemetry = telemetry,
+                    elapsedMs = elapsedMs,
+                    terminalType = terminalType,
+                    prUrl = benchmarkPrUrl,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                )
             }
             runCatching { ctx.complete(terminalType, errorPayload) }
             throw t
@@ -2163,7 +2235,9 @@ class VpsWheelJobRunner(
                 )
                 telemetry?.recordRtkGradleSavings(compressed.bytesSaved, compressed.estimatedTokensSaved)
                 gradleGuard.recordResult(VpsLocalTools.GradleResult(g.exitCode, compressed.output))
-                "exit=${g.exitCode}\n${compressed.output.take(2_000)}" to false
+                val keptOutput = compressed.output.take(2_000)
+                telemetry?.rtk?.note(compressed.output, keptOutput)
+                "exit=${g.exitCode}\n$keptOutput" to false
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -2208,6 +2282,8 @@ class VpsWheelJobRunner(
             val key = normTool to normArgs
             val existing = readSearchCounts[key]
             if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
+                // Loop-breaker tekrar okumayı engelledi: kaçınılan bayt gerçek RTK/dedup tasarrufudur.
+                telemetry?.dedup?.noteBlocked(existing.bytes)
                 return LOOP_BREAKER_WARNING to false
             }
             var dedupedOutcome: SessionReadDeduplicator.DedupeOutcome? = null
@@ -2245,10 +2321,13 @@ class VpsWheelJobRunner(
                 telemetry?.recordReadDedupe(dedupedOutcome!!.bytesSaved, dedupedOutcome!!.estimatedTokensSaved)
             }
             val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
+            val outBytes = BenchmarkRtkOutputCompressor.utf8Bytes(result)
             if (existing == null) {
-                readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1)
+                readSearchCounts[key] = ReadSearchEntry(normTool, normArgs, targetPath, 1, outBytes)
             } else {
                 existing.count++
+                existing.bytes = outBytes
+                telemetry?.dedup?.noteRepeat(outBytes)
             }
             return result to false
         }
@@ -2457,6 +2536,66 @@ class VpsWheelJobRunner(
             .put("footer", footer)
             .put("telemetry", telemetryLine)
             .put("message", "Telemetri $footer")
+    }
+
+    /**
+     * İş bitiminde (başarı veya HARD_STOP) yapılandırılmış benchmark kaydını `benchmark_summary`
+     * SSE olayı olarak yayar. Terminal olaydan ÖNCE çağrılır ve `runCatching` ile sarılır:
+     * telemetri asla iş akışını bozmaz. İş başındaki değişmez KV-cache öneki DEĞİŞTİRİLMEZ;
+     * yalnızca birikmiş sayaçlar okunur.
+     */
+    private fun emitBenchmarkSummary(
+        ctx: VpsJobContext,
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+        telemetry: JobTelemetry,
+        elapsedMs: Long,
+        terminalType: String,
+        prUrl: String?,
+        rtkShellBytesSaved: Long = 0L,
+    ) {
+        val npuEnabled = spec.npuSemanticHints != null
+        val architectEnabled =
+            roles.architect.model.isNotBlank() && !sameModelBinding(roles.architect, roles.outer)
+        val record =
+            SessionBenchmarkRecord(
+                jobId = ctx.jobId,
+                timestampIso = Instant.ofEpochMilli(watchdogClock()).toString(),
+                repo = spec.repo,
+                branch = spec.newBranch,
+                executionMode =
+                    benchmarkExecutionMode(
+                        npuEnabled = npuEnabled,
+                        dagEnabled = true,
+                        architectEnabled = architectEnabled,
+                    ),
+                npuEnabled = npuEnabled,
+                dagEnabled = true,
+                architectEnabled = architectEnabled,
+                primaryModel = roles.outer.model.ifBlank { roles.inner.model },
+                elapsedMs = elapsedMs.coerceAtLeast(0L),
+                totalSteps = telemetry.totalSteps,
+                firstGreenTestTurn = telemetry.firstGreenTestTurn,
+                inputTokens = telemetry.inputTokens,
+                cachedInputTokens = telemetry.cachedTokens,
+                outputTokens = telemetry.outputTokens,
+                kvCacheHitPct = SessionBenchmarkRecord.kvCacheHitPct(telemetry.inputTokens, telemetry.cachedTokens),
+                rtkBytesSaved = telemetry.rtkGradleBytesSaved + rtkShellBytesSaved + telemetry.rtk.bytesSaved,
+                dedupHits = maxOf(telemetry.dedup.hits, telemetry.readDedupeHits),
+                actualCostUsd = telemetry.estimatedUsd,
+                uncachedBaselineUsd = telemetry.uncachedUsd,
+                costSavingsPct = SessionBenchmarkRecord.costSavingsPct(telemetry.estimatedUsd, telemetry.uncachedUsd),
+                prUrl = prUrl,
+                outcome = benchmarkOutcome(terminalType, prUrl),
+            )
+        ctx.emit(
+            "benchmark_summary",
+            record.toJson().put(
+                "message",
+                "Benchmark · ${record.executionMode.name} · ${record.outcome.name} · " +
+                    "KV %${String.format(Locale.ROOT, "%.2f", record.kvCacheHitPct)}",
+            ),
+        )
     }
 
     private fun toolTarget(args: JSONObject): String =
@@ -2859,6 +2998,37 @@ class VpsWheelJobRunner(
             attemptsUsed: Int,
             maxRetries: Int,
         ): Boolean = attemptsUsed < maxRetries.coerceIn(0, VpsJobSpec.MAX_REBASE_RETRIES)
+
+        /**
+         * Benchmark çalıştırma modu: Wheel DAG her zaman açıktır; NPU ipuçları veya ayrı bir Mimar
+         * bağlaması varsa tam yığın DAG+NPU, aksi halde tek model. `COUNCIL` bu motorda üretilmez.
+         */
+        fun benchmarkExecutionMode(
+            npuEnabled: Boolean,
+            dagEnabled: Boolean,
+            architectEnabled: Boolean,
+        ): BenchmarkExecutionMode =
+            if (dagEnabled && (npuEnabled || architectEnabled)) {
+                BenchmarkExecutionMode.FULL_STACK_DAG_NPU
+            } else {
+                BenchmarkExecutionMode.SINGLE_MODEL
+            }
+
+        /**
+         * Terminal olay türü + teslim edilen PR adresinden benchmark sonucu.
+         * PR açıldıysa `PR_OPENED`; PR'siz temiz duruş (completed/hard_stop/cancelled) `HARD_STOP`;
+         * beklenmeyen hata `FAILED`.
+         */
+        fun benchmarkOutcome(
+            terminalType: String,
+            prUrl: String?,
+        ): BenchmarkOutcome {
+            if (!prUrl.isNullOrBlank()) return BenchmarkOutcome.PR_OPENED
+            val cleanStop = terminalType.trim().lowercase(Locale.ROOT) in CLEAN_STOP_TERMINAL_TYPES
+            return if (cleanStop) BenchmarkOutcome.HARD_STOP else BenchmarkOutcome.FAILED
+        }
+
+        private val CLEAN_STOP_TERMINAL_TYPES = setOf("completed", "done", "hard_stop", "cancelled", "canceled")
 
         /** Kısa `(süre · token · $maliyet)` altbilgisi: HARD_STOP/hata ve telemetri olaylarında gösterilir. */
         fun formatTelemetryFooter(

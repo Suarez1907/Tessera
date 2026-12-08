@@ -366,6 +366,20 @@ class AgentBotWorker(
             val terminal = client.streamEvents(
                 jobId = created.jobId,
                 onEvent = { evt ->
+                    if (evt.type.equals("benchmark_summary", ignoreCase = true)) {
+                        // Bot koşuları da Kokpit "Benchmark & A/B" defterine yazılır (aynı yerel dosya).
+                        // Bu yalnızca yerel telemetri kalıcılığıdır; botun araç yüzeyi değişmez.
+                        runCatching {
+                            val payload = evt.json ?: return@runCatching
+                            val record = com.suarez.coder.benchmark.SessionBenchmarkRecord.fromJson(payload)
+                            if (record.jobId.isNotBlank()) {
+                                com.suarez.coder.data.SessionBenchmarkStore(
+                                    java.io.File(context.filesDir, "benchmarks/session-benchmarks.json"),
+                                ).append(record)
+                            }
+                        }
+                        return@streamEvents
+                    }
                     if (evt.isTelemetry) {
                         latestTelemetry = evt.telemetry ?: latestTelemetry
                         return@streamEvents

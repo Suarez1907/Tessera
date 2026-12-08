@@ -388,6 +388,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var wheelTelemetry by mutableStateOf(com.suarez.coder.wheel.WheelTelemetrySnapshot())
         private set
 
+    /**
+     * Session Benchmark & Savings Ledger: VPS `benchmark_summary` olaylarının yerel JSON defteri
+     * (app files dir, son 50 koşu). Kokpit "Benchmark & A/B" bölümü bu listeyi okur.
+     */
+    val benchmarkStore = com.suarez.coder.data.SessionBenchmarkStore(
+        File(app.filesDir, "benchmarks/session-benchmarks.json"),
+    )
+    var benchmarkRuns by mutableStateOf<List<com.suarez.coder.benchmark.SessionBenchmarkRecord>>(emptyList())
+        private set
+
     // ---- Pinned Live LLM Council ("Konsey") state ----
     val konseyStore = KonseyStore(File(app.filesDir, "konsey/session.json"))
     var konseyConfig by mutableStateOf(KonseyConfigSeeder.resolveOrSeed(settings))
@@ -1779,6 +1789,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             agentUi.update()
                         }
                     }
+                    "benchmark_summary" -> {
+                        // Yapılandırılmış koşu karnesi: yerel deftere yazılır, Kokpit A/B bunu okur.
+                        recordBenchmarkSummary(evt.json)
+                        agentUi.meaningfulProgress(now)
+                    }
                     "telemetry", "usage" -> {
                         val snap = evt.telemetry ?: return@streamEvents
                         if (snap.hasUsage && !usageRecorded) {
@@ -2616,6 +2631,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
             vpsTelemetry = t
             onResult(t)
+        }
+    }
+
+    /** Benchmark defterini Dispatchers.IO üzerinde Kokpit'e yükler (son 50 koşu, en yeni önce). */
+    fun loadBenchmarkRuns() {
+        viewModelScope.launch {
+            val runs = withContext(Dispatchers.IO) { benchmarkStore.load() }
+            benchmarkRuns = runs
+        }
+    }
+
+    /**
+     * `benchmark_summary` SSE gövdesini deftere yazar. Bozuk/eksik payload sessizce atlanır;
+     * aynı jobId yeniden gelirse (SSE replay) kayıt güncellenir, çift sayılmaz.
+     */
+    fun recordBenchmarkSummary(payload: org.json.JSONObject?) {
+        val record = payload?.let {
+            runCatching { com.suarez.coder.benchmark.SessionBenchmarkRecord.fromJson(it) }.getOrNull()
+        } ?: return
+        if (record.jobId.isBlank()) return
+        viewModelScope.launch {
+            val next = withContext(Dispatchers.IO) { benchmarkStore.append(record) }
+            benchmarkRuns = next
         }
     }
 
