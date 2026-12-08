@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.GitErrorLoopDetector
+import com.suarez.coder.agent.RequirementChecklistGate
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
@@ -593,6 +594,10 @@ class VpsWheelJobRunner(
             var hasBackpressure = false
             var gradleStreak = 0
             var ktlintRepairTurns = 0
+            var checklistNudges = 0
+            val checklistGate = RequirementChecklistGate.fromPrompt(spec.prompt)
+            val workerSummaries = ArrayList<String>()
+            val allTouchedFiles = LinkedHashSet<String>()
             var verified = false
             var turn = 0
             var toolStep = 0
@@ -779,7 +784,10 @@ class VpsWheelJobRunner(
                     llmResp.text
                         .trim()
                         .takeIf { it.isNotBlank() }
-                        ?.let { selfReview = it.take(2_000) }
+                        ?.let {
+                            selfReview = it.take(2_000)
+                            workerSummaries += it
+                        }
 
                     val outputs = ArrayList<String>()
                     val touched = ArrayList<String>()
@@ -858,11 +866,13 @@ class VpsWheelJobRunner(
                                 } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
                                     handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
                                 }
-                                if ((normName == "run_gradle" || normName == "run_shell") &&
-                                    safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
-                                ) {
-                                    watchdog.recordFailure(extractGradleRootCause(safeOut))
-                                }
+                                recordToolWatchdogProgress(
+                                    watchdog = watchdog,
+                                    normName = normName,
+                                    args = tc.args,
+                                    displayArg = displayArg,
+                                    safeOut = safeOut,
+                                )
                                 if (normName == "run_shell") {
                                     parseExitCode(safeOut)?.let { code ->
                                         gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
@@ -895,6 +905,7 @@ class VpsWheelJobRunner(
                             }
                         }
                         if (touched.isNotEmpty()) {
+                            allTouchedFiles.addAll(touched)
                             mmu.ledger.recordModifiedFiles(touched)
                             bus.publishToHub(
                                 WheelNode.WORKER,
@@ -963,7 +974,10 @@ class VpsWheelJobRunner(
                     reply.summary
                         .trim()
                         .takeIf { it.isNotBlank() }
-                        ?.let { selfReview = it.take(2_000) }
+                        ?.let {
+                            selfReview = it.take(2_000)
+                            workerSummaries += it
+                        }
                     var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
                     var legacyGitHint: GitErrorLoopDetector.RecoveryHint? = null
                     for (action in reply.actions) {
@@ -1001,11 +1015,13 @@ class VpsWheelJobRunner(
                         } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
                             handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
                         }
-                        if ((normName == "run_gradle" || normName == "run_shell") &&
-                            safeOut.startsWith("exit=") && !safeOut.startsWith("exit=0")
-                        ) {
-                            watchdog.recordFailure(extractGradleRootCause(safeOut))
-                        }
+                        recordToolWatchdogProgress(
+                            watchdog = watchdog,
+                            normName = normName,
+                            args = action,
+                            displayArg = displayArg,
+                            safeOut = safeOut,
+                        )
                         if (normName == "run_shell") {
                             parseExitCode(safeOut)?.let { code ->
                                 gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
@@ -1031,6 +1047,7 @@ class VpsWheelJobRunner(
                         ctx.emit("tool", toolPayload)
                     }
                     if (touched.isNotEmpty()) {
+                        allTouchedFiles.addAll(touched)
                         mmu.ledger.recordModifiedFiles(touched)
                         bus.publishToHub(
                             WheelNode.WORKER,
@@ -1111,6 +1128,29 @@ class VpsWheelJobRunner(
                         continue
                     }
 
+                    if (checklistGate.isActive && checklistNudges < MAX_CHECKLIST_NUDGES && turn < turnBudget) {
+                        val check =
+                            checklistGate.evaluate(
+                                summaryText = (workerSummaries + reply.summary + llmResp.text).joinToString("\n"),
+                                touchedFiles = (allTouchedFiles + tools.changedPaths()).distinct(),
+                            )
+                        if (!check.allAddressed) {
+                            checklistNudges++
+                            val nudge = check.nudgeMessage()
+                            ctx.emit(
+                                "checklist_gate",
+                                JSONObject()
+                                    .put("nudge", checklistNudges)
+                                    .put("missingCount", check.missingItems.size)
+                                    .put("missingNumbers", JSONArray(check.missingItems.map { it.number }))
+                                    .put("message", nudge),
+                            )
+                            workerMessages += JSONObject().put("role", "user").put("content", nudge)
+                            hasBackpressure = true
+                            continue
+                        }
+                    }
+
                     if (spec.readOnly) {
                         verified = true
                         gradleSummary = "SKIPPED — readOnly=true; Gradle/project writes are disabled."
@@ -1128,6 +1168,7 @@ class VpsWheelJobRunner(
                             .put("round", turn)
                             .put("message", "Doğrulama · $gradleTask (tur $turn)"),
                     )
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
                     val rawGradle = tools.runGradle(gradleTask)
                     val compressedGradle =
                         RtkOutputCompressor.compress(
@@ -1150,6 +1191,7 @@ class VpsWheelJobRunner(
                             ),
                     )
                     if (gradle.exitCode == 0) {
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
                         telemetry.recordGreenTest(turn)
                         val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
                         val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
@@ -1212,11 +1254,10 @@ class VpsWheelJobRunner(
                             "Doğrulama geçti",
                             gradle.output.take(1_500),
                         )
-                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
                         if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
                     } else {
                         gradleStreak++
-                        watchdog.recordFailure(extractGradleRootCause(gradle.output))
+                        watchdog.recordGradleCompletion(gradleTask, gradle.exitCode, gradle.output)
                         firstErrorLines(gradle.output).forEach { handoffLedger.recordOpenFailure("gradle", it) }
                         val resolution =
                             bus.routeVerifierFailure(
@@ -1343,8 +1384,8 @@ class VpsWheelJobRunner(
                                     )
                                     val gradle = tools.runGradle(gradleTask)
                                     mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
+                                    watchdog.recordGradleCompletion(gradleTask, gradle.exitCode, gradle.output)
                                     if (gradle.exitCode != 0) {
-                                        watchdog.recordFailure(extractGradleRootCause(gradle.output))
                                         verified = false
                                         gradleGuard.onFilesChanged()
                                         workerMessages +=
@@ -1431,11 +1472,11 @@ class VpsWheelJobRunner(
                     val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
                     if (proof.blocked) throw StopException(proof.blockMessage())
 
-                    // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok.
+                    // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok; final ktlint nits warn.
                     val finalGate =
                         tools.runSecurityLintGate(
                             gradleSummary = gradleSummary,
-                            allowKtlintWarnOnly = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS,
+                            allowKtlintWarnOnly = true,
                         )
                     if (finalGate.blocked) {
                         ctx.emit(
@@ -1473,15 +1514,20 @@ class VpsWheelJobRunner(
                     if (spec.enableCriticReview && !spec.readOnly) {
                         val criticBinding = resolveCriticBinding(spec, roles)
                         if (criticBinding == null) {
-                            criticReviewSummary = "BLOCKED — critic/architect için farklı ve kullanılabilir bir model binding'i yok."
+                            val missingReason =
+                                "Bağımsız Critic/Architect model binding'i bulunamadı (Tek Model modu); " +
+                                    "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı."
+                            criticReviewSummary = "UNAVAILABLE_DEGRADED — $missingReason"
+                            handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (bağımsız binding yok; Draft PR uyarı ile açıldı)")
                             ctx.emit(
                                 "critic_review",
                                 JSONObject()
-                                    .put("status", "BLOCKED")
-                                    .put("message", "Bağımsız Critic binding'i yok; inceleme ve push durduruldu."),
-                            )
-                            throw StopException(
-                                "Adversarial Critic unavailable: independent reviewer binding is required while review is enabled; push blocked.",
+                                    .put("status", "UNAVAILABLE_DEGRADED")
+                                    .put("degraded", true)
+                                    .put("reason", "no_independent_binding")
+                                    .put("allowAutoMerge", false)
+                                    .put("warning", missingReason)
+                                    .put("message", "UNAVAILABLE_DEGRADED: $missingReason"),
                             )
                         } else {
                             val reviewSecrets =
@@ -1499,6 +1545,7 @@ class VpsWheelJobRunner(
                                 )
                             emitHandoff("WORKER", "CRITIC", criticHandoff)
 
+                            var diffUnavailableWarning: String? = null
                             suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
                                 try {
                                     withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
@@ -1516,14 +1563,15 @@ class VpsWheelJobRunner(
                                         )
                                     }
                                 } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
-                                    criticReviewSummary = "BLOCKED — Critic bağlamı için gerekli diff toplanamadı."
-                                    ctx.emit(
-                                        "critic_review",
-                                        JSONObject()
-                                            .put("status", "BLOCKED")
-                                            .put("message", "Critic inceleme bağlamı eksik; diff toplanamadı ve push engellendi."),
+                                    val safeReason =
+                                        tools.redactSensitiveText(
+                                            incomplete.message.orEmpty().ifBlank { "Critic bağlamı için gerekli diff toplanamadı." },
+                                            reviewSecrets,
+                                        ).take(300)
+                                    diffUnavailableWarning = safeReason
+                                    adversarialReviewer.parseResponse("").copy(
+                                        warning = "Critic diff/bağlam toplanamadı: $safeReason",
                                     )
-                                    throw StopException("Adversarial Critic diff collection failed; push blocked. ${incomplete.message}")
                                 } catch (timeout: TimeoutCancellationException) {
                                     adversarialReviewer.parseResponse("").copy(
                                         warning =
@@ -1545,7 +1593,7 @@ class VpsWheelJobRunner(
                                 }
 
                             var review = invokeCriticOnce()
-                            if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                            if (diffUnavailableWarning == null && review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
                                 ctx.emit(
                                     "critic_review",
                                     JSONObject()
@@ -1558,8 +1606,9 @@ class VpsWheelJobRunner(
                             if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
                                 val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
                                 val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                val attemptsUsed = if (diffUnavailableWarning != null) 1 else 2
                                 criticReviewSummary =
-                                    "UNAVAILABLE_DEGRADED — Bağımsız Critic 2 denemede de doğrulanamadı; " +
+                                    "UNAVAILABLE_DEGRADED — Bağımsız Critic doğrulanamadı ($safeWarning); " +
                                     "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
                                     degradedDetail
                                 handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (Draft PR uyarı ile açıldı)")
@@ -1568,12 +1617,13 @@ class VpsWheelJobRunner(
                                     JSONObject()
                                         .put("status", "UNAVAILABLE_DEGRADED")
                                         .put("degraded", true)
-                                        .put("attempts", 2)
+                                        .put("reason", if (diffUnavailableWarning != null) "diff_unavailable" else "critic_unavailable")
+                                        .put("attempts", attemptsUsed)
                                         .put("allowAutoMerge", false)
                                         .put("warning", safeWarning)
                                         .put(
                                             "message",
-                                            "UNAVAILABLE_DEGRADED: Bağımsız Critic 2 denemede de doğrulanamadı; " +
+                                            "UNAVAILABLE_DEGRADED: Bağımsız Critic doğrulanamadı; " +
                                                 "Draft PR (allowAutoMerge=false) uyarı ile açılıyor. $safeWarning",
                                         ),
                                 )
@@ -2481,6 +2531,42 @@ class VpsWheelJobRunner(
         return out
     }
 
+    /**
+     * Records Watchdog progress on finished tests/Gradle, verification `run_shell` commands
+     * (`./gradlew`, `ktlint`, `actionlint`, `pytest`, `npm test`), and non-duplicate exploration reads.
+     */
+    private fun recordToolWatchdogProgress(
+        watchdog: ExecutionWatchdog,
+        normName: String,
+        args: JSONObject,
+        displayArg: String,
+        safeOut: String,
+    ) {
+        when (normName) {
+            "run_gradle" -> {
+                val exit = parseExitCode(safeOut) ?: return
+                val taskName = args.optString("task").ifBlank { gradleTask }
+                watchdog.recordGradleCompletion(taskName, exit, safeOut)
+            }
+
+            "run_shell" -> {
+                val exit = parseExitCode(safeOut) ?: return
+                watchdog.recordVerificationShellResult(displayArg, exit, safeOut)
+            }
+
+            "read_file", "rg_search" -> {
+                if (safeOut == LOOP_BREAKER_WARNING ||
+                    safeOut.startsWith("ARAÇ HATASI") ||
+                    safeOut.startsWith("ARAÇ ENGELLENDİ") ||
+                    safeOut.startsWith("[UNCHANGED since step")
+                ) {
+                    return
+                }
+                watchdog.recordExplorationProgress(normName, normalizeToolArgs(normName, args), displayArg)
+            }
+        }
+    }
+
     private fun parseUsage(u: JSONObject?): Usage = parseUsageJson(u)
 
     private suspend fun executeToolGuarded(
@@ -3059,6 +3145,7 @@ class VpsWheelJobRunner(
         const val LLM_HEARTBEAT_EVENT = "progress"
         const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"
         const val MAX_KTLINT_REPAIR_TURNS = 1
+        internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)

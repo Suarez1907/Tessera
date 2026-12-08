@@ -378,19 +378,26 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
-    fun enabled_review_without_independent_critic_binding_blocks_delivery() = runBlocking {
+    fun enabled_review_without_independent_critic_binding_degrades_to_draft_pr_with_warning() = runBlocking {
         llmResponses += "Plan: inspect the requested behavior"
-        llmResponses += workerJson()
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
 
-        val failure = runCatching {
-            runJob(criticModel = "worker-model", criticProvider = "claimed-independent-provider")
-        }.exceptionOrNull()
+        val job = runJob(criticModel = "worker-model", criticProvider = "claimed-independent-provider")
 
-        assertTrue("enabled Critic review must fail closed without an independent binding", failure is StopException)
-        assertTrue(failure!!.message.orEmpty().contains("independent reviewer binding"))
+        assertEquals("completed", job.status)
         assertEquals("Critic must not be called with the Worker model", 2, requests().size)
-        assertFalse("no push is allowed without an independent reviewer", gitCommands.any { it.contains("push") })
-        assertEquals("no Draft PR should be opened without an independent reviewer", 0, github.requestCount)
+        assertTrue("Branch push must still proceed cleanly on single-model degradation", gitCommands.any { it.contains("push") })
+        assertEquals("Draft PR should still be opened with warning", 1, github.requestCount)
+        val prReq = JSONObject(github.takeRequest().body.readUtf8())
+        assertTrue(prReq.getBoolean("draft"))
+        assertTrue(prReq.getString("body").contains("UNAVAILABLE_DEGRADED"))
+        val criticEvents = job.events.filter { it.type == "critic_review" }.map { JSONObject(it.data) }
+        assertTrue(criticEvents.any { it.optString("status") == "UNAVAILABLE_DEGRADED" && !it.optBoolean("allowAutoMerge", true) })
+        val terminal = JSONObject(job.events.last { it.terminal }.data)
+        assertFalse(terminal.getBoolean("allowAutoMerge"))
+        assertTrue(terminal.getBoolean("draft"))
     }
 
     @Test
@@ -423,19 +430,26 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
-    fun failed_diff_collection_blocks_delivery_instead_of_false_pass() = runBlocking {
+    fun failed_diff_collection_degrades_to_draft_pr_with_warning_after_green_gates() = runBlocking {
         llmResponses += "Plan: implement Sample.kt"
         llmResponses += workerJson(
             JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
         )
 
-        val failure = runCatching { runJob(diffCommandFailure = true) }.exceptionOrNull()
+        val job = runJob(diffCommandFailure = true)
 
-        assertTrue("incomplete diff context must stop delivery, got $failure", failure is StopException)
-        assertTrue(failure!!.message.orEmpty().contains("diff collection failed"))
-        assertFalse("no push is allowed without the required review context", gitCommands.any { it.contains("push") })
-        assertEquals("no PR should be opened with incomplete review context", 0, github.requestCount)
+        assertEquals("completed", job.status)
         assertEquals("Critic must not see a partial package", 2, requests().size)
+        assertTrue("Branch push must proceed when Gradle + Security Gate already passed", gitCommands.any { it.contains("push") })
+        assertEquals("Draft PR should open with UNAVAILABLE_DEGRADED warning", 1, github.requestCount)
+        val prReq = JSONObject(github.takeRequest().body.readUtf8())
+        assertTrue(prReq.getBoolean("draft"))
+        assertTrue(prReq.getString("body").contains("UNAVAILABLE_DEGRADED"))
+        val criticEvents = job.events.filter { it.type == "critic_review" }.map { JSONObject(it.data) }
+        assertTrue(criticEvents.any { it.optString("status") == "UNAVAILABLE_DEGRADED" && !it.optBoolean("allowAutoMerge", true) })
+        val terminal = JSONObject(job.events.last { it.terminal }.data)
+        assertFalse(terminal.getBoolean("allowAutoMerge"))
+        assertTrue(terminal.getBoolean("draft"))
     }
 
     @Test
