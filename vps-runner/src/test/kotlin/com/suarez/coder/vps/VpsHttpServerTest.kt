@@ -365,6 +365,11 @@ class VpsHttpServerTest {
     fun security_gate_http_scans_committed_changes_against_main() {
         val calls = CopyOnWriteArrayList<List<String>>()
         val s = startWithToolFactory { _, _, root ->
+            // Commit edilmiş dosyalar worktree'de fiziksel olarak da var olmalı (lint diskten okur).
+            File(root, "src").mkdirs()
+            File(root, "src/Committed.kt").writeText("class Committed\n")
+            File(root, ".github/workflows").mkdirs()
+            File(root, ".github/workflows/ci.yml").writeText("name: ci\n")
             VpsLocalTools(
                 root = root,
                 commandRunner = { args, _ ->

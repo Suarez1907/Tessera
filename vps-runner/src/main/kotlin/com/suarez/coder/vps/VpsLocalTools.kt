@@ -515,7 +515,9 @@ class VpsLocalTools(
         }
         findings += GateFinding("gitleaks", findingStatus(gitleaksStatus), if (gitleaksStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
 
-        val workflows = paths.filter { isWorkflowPath(it) }
+        // Silinen dosyalar git diff'te görünür ama diskte yoktur; lint'e verilirse
+        // actionlint "could not read" (exit=3) ile push'u haksız yere bloklar.
+        val workflows = paths.filter { isWorkflowPath(it) && File(root, it).isFile }
         val actionlintStatus = when {
             workflows.isEmpty() -> "skipped (no workflow changes)"
             !toolLookup("actionlint") -> "skipped (not on PATH)"
@@ -536,7 +538,7 @@ class VpsLocalTools(
         }
         findings += GateFinding("actionlint", findingStatus(actionlintStatus), if (actionlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "")
 
-        val kotlinFiles = paths.filter { it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) }
+        val kotlinFiles = paths.filter { it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) && File(root, it).isFile }
         val ktlintStatus = when {
             kotlinFiles.isEmpty() -> "skipped (no Kotlin changes)"
             !toolLookup("ktlint") -> "skipped (not on PATH)"

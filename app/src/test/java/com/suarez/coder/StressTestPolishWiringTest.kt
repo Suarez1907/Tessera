@@ -11,7 +11,6 @@ import java.io.File
  * 3) Hibrit `github_write_files` kesik dosya kurtarma yönlendirmesi.
  */
 class StressTestPolishWiringTest {
-
     private fun repoRoot(): File {
         var cur: File? = File(".").canonicalFile
         while (cur != null) {

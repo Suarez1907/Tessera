@@ -304,11 +304,48 @@ class VpsSecurityLintGateTest {
             toolLookup = { it in setOf("gitleaks", "actionlint", "ktlint") },
         )
 
+        // Commit edilmiş dosyalar worktree'de fiziksel olarak da var olmalı (lint diskten okur).
+        tools.writeFile("src/Committed.kt", "class Committed\n")
+        tools.writeFile(".github/workflows/ci.yml", "name: ci\n")
+
         val gate = tools.runSecurityLintGate(baselineBranch = "main")
         assertFalse(gate.blocked)
         assertTrue(calls.any { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/ci.yml") })
         assertTrue(calls.any { it.firstOrNull() == "ktlint" && it.contains("src/Committed.kt") })
         assertTrue(calls.any { it.firstOrNull() == "gitleaks" })
+    }
+
+    @Test
+    fun deletedWorkflowAndKotlinFilesAreNotPassedToLinters() {
+        val dir = tmp.newFolder("deleted-paths")
+        val calls = CopyOnWriteArrayList<List<String>>()
+        val tools = VpsLocalTools(
+            root = dir,
+            commandRunner = { args, _ ->
+                calls += args
+                when {
+                    args.take(4) == listOf("git", "diff", "--name-only", "main...HEAD") ->
+                        VpsLocalTools.CommandResult(
+                            0,
+                            ".github/workflows/branch-merge.yml\n.github/workflows/build.yml\nsrc/Gone.kt\n",
+                        )
+                    args.take(3) == listOf("git", "diff", "main...HEAD") ->
+                        VpsLocalTools.CommandResult(0, "committed diff")
+                    args.firstOrNull() == "gitleaks" -> VpsLocalTools.CommandResult(0, "[]")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+            envProvider = { null },
+            toolLookup = { it in setOf("gitleaks", "actionlint", "ktlint") },
+        )
+        // branch-merge.yml ve Gone.kt silindi (diskte yok); yalnızca build.yml mevcut.
+        tools.writeFile(".github/workflows/build.yml", "name: Build\n")
+
+        val gate = tools.runSecurityLintGate(baselineBranch = "main")
+        assertFalse(gate.blocked)
+        assertTrue(calls.any { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/build.yml") })
+        assertTrue(calls.none { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/branch-merge.yml") })
+        assertTrue(calls.none { it.firstOrNull() == "ktlint" && it.contains("src/Gone.kt") })
     }
 
     @Test
