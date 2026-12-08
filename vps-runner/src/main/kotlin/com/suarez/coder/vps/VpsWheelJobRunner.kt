@@ -48,8 +48,15 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
 
@@ -82,6 +89,7 @@ class VpsWheelJobRunner(
     private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
     private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),
+    private val retrySleeper: suspend (Long) -> Unit = { delay(it) },
 ) : VpsJobEngine {
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -344,6 +352,7 @@ class VpsWheelJobRunner(
         var telemetryFlushed = false
         // Benchmark kaydı için teslim edilen Draft PR adresi (catch bloğundan da görünür).
         var benchmarkPrUrl: String? = null
+        var cleanCompletedWithDraftPr = false
         // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
         val handoffLedger =
             HandoffLedger(
@@ -560,6 +569,7 @@ class VpsWheelJobRunner(
 
             var hasBackpressure = false
             var gradleStreak = 0
+            var ktlintRepairTurns = 0
             var verified = false
             var turn = 0
             var toolStep = 0
@@ -1079,8 +1089,14 @@ class VpsWheelJobRunner(
                     if (gradle.exitCode == 0) {
                         telemetry.recordGreenTest(turn)
                         val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
-                        val gate = tools.runSecurityLintGate(gradleSummary = passedSummary)
+                        val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
+                        val gate =
+                            tools.runSecurityLintGate(
+                                gradleSummary = passedSummary,
+                                allowKtlintWarnOnly = allowKtlintWarn,
+                            )
                         if (gate.blocked) {
+                            if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
                             gateBlockFeedback = gate.feedback
                             ctx.emit(
                                 "security_gate",
@@ -1105,6 +1121,20 @@ class VpsWheelJobRunner(
                                     .put("round", turn)
                                     .put("ktlintAutoFormatted", true)
                                     .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
+                            )
+                        }
+                        if (gate.ktlintWarnOnly) {
+                            ctx.emit(
+                                "security_gate",
+                                JSONObject()
+                                    .put("blocked", false)
+                                    .put("round", turn)
+                                    .put("ktlintWarnOnly", true)
+                                    .put(
+                                        "message",
+                                        "Security & Lint Gate · ktlint onarım sınırı ($MAX_KTLINT_REPAIR_TURNS) doldu; " +
+                                            "yalnızca biçim uyarısı (warn) olarak kaydedildi",
+                                    ),
                             )
                         }
                         gateBlockFeedback = null
@@ -1215,7 +1245,7 @@ class VpsWheelJobRunner(
                     heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
                 } else {
                     if (spec.effectiveAutoRebase()) {
-                        val rebase = tools.rebaseOntoBase(spec.baseBranch)
+                        val rebase = tools.rebaseOntoBase(spec.baseBranch, repo = spec.repo, githubToken = spec.githubToken)
                         ctx.emit(
                             "rebase",
                             JSONObject()
@@ -1268,8 +1298,14 @@ class VpsWheelJobRunner(
                                         continue@delivery
                                     }
                                     gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
-                                    val gate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+                                    val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
+                                    val gate =
+                                        tools.runSecurityLintGate(
+                                            gradleSummary = gradleSummary,
+                                            allowKtlintWarnOnly = allowKtlintWarn,
+                                        )
                                     if (gate.blocked) {
+                                        if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
                                         verified = false
                                         gradleGuard.onFilesChanged()
                                         heldSecurity = gate.checklist
@@ -1333,7 +1369,11 @@ class VpsWheelJobRunner(
                     if (proof.blocked) throw StopException(proof.blockMessage())
 
                     // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok.
-                    val finalGate = tools.runSecurityLintGate(gradleSummary = gradleSummary)
+                    val finalGate =
+                        tools.runSecurityLintGate(
+                            gradleSummary = gradleSummary,
+                            allowKtlintWarnOnly = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS,
+                        )
                     if (finalGate.blocked) {
                         ctx.emit(
                             "security_gate",
@@ -1351,6 +1391,19 @@ class VpsWheelJobRunner(
                                 .put("blocked", false)
                                 .put("ktlintAutoFormatted", true)
                                 .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
+                        )
+                    }
+                    if (finalGate.ktlintWarnOnly) {
+                        ctx.emit(
+                            "security_gate",
+                            JSONObject()
+                                .put("blocked", false)
+                                .put("ktlintWarnOnly", true)
+                                .put(
+                                    "message",
+                                    "Security & Lint Gate · ktlint onarım sınırı ($MAX_KTLINT_REPAIR_TURNS) doldu; " +
+                                        "yalnızca biçim uyarısı (warn) olarak PR kontrol listesine yazıldı",
+                                ),
                         )
                     }
                     heldSecurity = finalGate.checklist
@@ -1382,7 +1435,7 @@ class VpsWheelJobRunner(
                                     sensitiveValues = sensitiveValues,
                                 )
                             emitHandoff("WORKER", "CRITIC", criticHandoff)
-                            val review =
+                            suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
                                 try {
                                     withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
                                         runAdversarialReview(
@@ -1409,97 +1462,124 @@ class VpsWheelJobRunner(
                                     throw StopException("Adversarial Critic diff collection failed; push blocked. ${incomplete.message}")
                                 } catch (timeout: TimeoutCancellationException) {
                                     adversarialReviewer.parseResponse("").copy(
-                                        warning = "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(
-                                            timeout.message.orEmpty(),
-                                            reviewSecrets,
-                                        ).take(160)}",
+                                        warning =
+                                            "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(
+                                                timeout.message.orEmpty(),
+                                                reviewSecrets,
+                                            ).take(160)}",
                                     )
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (t: Throwable) {
                                     adversarialReviewer.parseResponse("").copy(
-                                        warning = "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(
-                                            t.message ?: t.javaClass.simpleName,
-                                            reviewSecrets,
-                                        ).take(160)}",
+                                        warning =
+                                            "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(
+                                                t.message ?: t.javaClass.simpleName,
+                                                reviewSecrets,
+                                            ).take(160)}",
                                     )
                                 }
+
+                            var review = invokeCriticOnce()
                             if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
-                                criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                                val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
                                 ctx.emit(
                                     "critic_review",
                                     JSONObject()
-                                        .put("status", "BLOCKED")
-                                        .put("message", "Bağımsız Critic sonucu doğrulanamadı; push engellendi. $safeWarning"),
+                                        .put("status", "RETRYING")
+                                        .put("attempt", 1)
+                                        .put("message", "Bağımsız Critic yanıt veremedi (UNAVAILABLE); 1 kez yeniden deneniyor..."),
                                 )
-                                throw StopException("Adversarial Critic review unavailable; push blocked. $safeWarning")
+                                review = invokeCriticOnce()
                             }
-                            val blockers = review.highOrCritical
-                            if (blockers.isNotEmpty()) {
-                                if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
-                                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                                    val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                            if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                                val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
+                                val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                criticReviewSummary =
+                                    "UNAVAILABLE_DEGRADED — Bağımsız Critic 2 denemede de doğrulanamadı; " +
+                                        "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
+                                        degradedDetail
+                                handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (Draft PR uyarı ile açıldı)")
+                                ctx.emit(
+                                    "critic_review",
+                                    JSONObject()
+                                        .put("status", "UNAVAILABLE_DEGRADED")
+                                        .put("degraded", true)
+                                        .put("attempts", 2)
+                                        .put("allowAutoMerge", false)
+                                        .put("warning", safeWarning)
+                                        .put(
+                                            "message",
+                                            "UNAVAILABLE_DEGRADED: Bağımsız Critic 2 denemede de doğrulanamadı; " +
+                                                "Draft PR (allowAutoMerge=false) uyarı ile açılıyor. $safeWarning",
+                                        ),
+                                )
+                            } else {
+                                val blockers = review.highOrCritical
+                                if (blockers.isNotEmpty()) {
+                                    if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
+                                        criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                        val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                                        ctx.emit(
+                                            "critic_review",
+                                            JSONObject()
+                                                .put("status", "BLOCKED")
+                                                .put("findings", blockers.size)
+                                                .put(
+                                                    "message",
+                                                    "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu.",
+                                                ),
+                                        )
+                                        throw StopException(
+                                            "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
+                                        )
+                                    }
+                                    fixedCriticFindings += blockers
+                                    val repairCycle = criticRepairCycles + 1
                                     ctx.emit(
                                         "critic_review",
                                         JSONObject()
-                                            .put("status", "BLOCKED")
+                                            .put("status", "FIX_REQUIRED")
                                             .put("findings", blockers.size)
+                                            .put("cycle", repairCycle)
                                             .put(
                                                 "message",
-                                                "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu.",
+                                                "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
                                             ),
                                     )
-                                    throw StopException(
-                                        "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
-                                    )
+                                    blockers.forEach { handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}") }
+                                    val repairHandoff =
+                                        handoffLedger.packet(
+                                            nextAction =
+                                                "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
+                                                    "sonra run_gradle ile doğrula.",
+                                            sensitiveValues = sensitiveValues,
+                                        )
+                                    emitHandoff("CRITIC", "WORKER", repairHandoff)
+                                    workerMessages +=
+                                        JSONObject()
+                                            .put("role", "user")
+                                            .put(
+                                                "content",
+                                                repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers),
+                                            )
+                                    criticRepairCycles = repairCycle
+                                    verified = false
+                                    allowWipCheckpointOnStop = true
+                                    deliveryPass = true
+                                    continue@delivery
                                 }
-                                fixedCriticFindings += blockers
-                                val repairCycle = criticRepairCycles + 1
+                                handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
+                                handoffLedger.clearOpenFailures("critic")
+                                criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
                                 ctx.emit(
                                     "critic_review",
                                     JSONObject()
-                                        .put("status", "FIX_REQUIRED")
-                                        .put("findings", blockers.size)
-                                        .put("cycle", repairCycle)
-                                        .put(
-                                            "message",
-                                            "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
-                                        ),
+                                        .put("status", review.verdict.name)
+                                        .put("findings", review.findings.size)
+                                        .put("repairCycles", criticRepairCycles)
+                                        .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
                                 )
-                                blockers.forEach { handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}") }
-                                val repairHandoff =
-                                    handoffLedger.packet(
-                                        nextAction =
-                                            "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
-                                                "sonra run_gradle ile doğrula.",
-                                        sensitiveValues = sensitiveValues,
-                                    )
-                                emitHandoff("CRITIC", "WORKER", repairHandoff)
-                                workerMessages +=
-                                    JSONObject()
-                                        .put("role", "user")
-                                        .put(
-                                            "content",
-                                            repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers),
-                                        )
-                                criticRepairCycles = repairCycle
-                                verified = false
-                                allowWipCheckpointOnStop = true
-                                deliveryPass = true
-                                continue@delivery
                             }
-                            handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
-                            handoffLedger.clearOpenFailures("critic")
-                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                            ctx.emit(
-                                "critic_review",
-                                JSONObject()
-                                    .put("status", review.verdict.name)
-                                    .put("findings", review.findings.size)
-                                    .put("repairCycles", criticRepairCycles)
-                                    .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
-                            )
                         }
                     } else if (spec.readOnly) {
                         criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
@@ -1529,9 +1609,10 @@ class VpsWheelJobRunner(
                     if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
                     heldProof = proof.prSummary()
 
-                    if (spec.effectiveWaitForCi() && spec.githubToken.isNotBlank() && heldSha.isNotBlank()) {
+                    val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+                    if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
                         val watched =
-                            ciWatch.watch(spec.repo, heldSha, spec.githubToken) { msg ->
+                            ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
                                 ctx.emit(
                                     "ci",
                                     JSONObject()
@@ -1691,6 +1772,7 @@ class VpsWheelJobRunner(
                     .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
                     .put("recovery", recovery.report().take(1_500)),
             )
+            cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
         } catch (t: Throwable) {
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
             val failureChords = runCatching { bus.stats().failureChordCount }.getOrDefault(0)
@@ -1829,6 +1911,17 @@ class VpsWheelJobRunner(
             runCatching { ctx.complete(terminalType, errorPayload) }
             throw t
         } finally {
+            if (cleanCompletedWithDraftPr) {
+                runCatching { tools.cleanupJobWorktree(spec.repo) }
+            }
+            runCatching {
+                tools.pruneOrphanedWorktrees(
+                    workspacesRoot = workspacesRoot,
+                    repo = spec.repo,
+                    nowMs = watchdogClock(),
+                    excludeDir = if (cleanCompletedWithDraftPr) null else workdir,
+                )
+            }
             mmu.ledger.releaseFileLocks(WORKER_ID)
             // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
             secretMasker.wipe()
@@ -2117,56 +2210,162 @@ class VpsWheelJobRunner(
         } else {
             body.put("reasoning_effort", decision.wireValue)
         }
-        val reqBuilder =
-            Request
-                .Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${binding.apiKey}")
-                .header("Accept", "application/json")
-                .post(CanonicalJson.write(body).toRequestBody(Http.JSON))
-        if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
-            reqBuilder.header("api-key", binding.apiKey)
+        fun buildRequest(payload: JSONObject): Request {
+            val reqBuilder =
+                Request
+                    .Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${binding.apiKey}")
+                    .header("Accept", "application/json")
+                    .post(CanonicalJson.write(payload).toRequestBody(Http.JSON))
+            if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
+                reqBuilder.header("api-key", binding.apiKey)
+            }
+            return reqBuilder.build()
         }
-        val request = reqBuilder.build()
         // Akışsız derin çıkarım bayt üretmez. 60 sn stream idle bu çağrıları keser.
         val idleMs = if (binding.role == "architect") 300_000L else 180_000L
         return awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
-            val res =
-                watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs) { _, freshSocket, _ ->
-                    Http.execute(request, Http.streamClient(idleMs, freshSocket, httpClient))
-                }
-            if (res.code !in 200..299) throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
-            val json = JSONObject(res.body)
-            val rawMsg =
-                json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    ?: throw IOException("LLM message eksik (${binding.role})")
-            val content = rawMsg.opt("content")
-            val text =
-                when (content) {
-                    is String -> {
-                        content
+            var currentRequest = buildRequest(body)
+            var transientRetries = 0
+            val strippedParams = HashSet<String>(2)
+
+            suspend fun tryScheduleTransientRetry(
+                httpCode: Int? = null,
+                retryAfterHeader: String? = null,
+                reason: String? = null,
+                message: String,
+            ): Boolean {
+                if (transientRetries >= LLM_RETRY_BACKOFF_MS.size) return false
+                val waitMs = resolveLlmRetryDelayMs(transientRetries, httpCode, retryAfterHeader)
+                transientRetries++
+                val payload =
+                    JSONObject()
+                        .put("role", binding.role)
+                        .put("attempt", transientRetries)
+                        .put("maxRetries", LLM_RETRY_BACKOFF_MS.size)
+                        .put("delayMs", waitMs)
+                        .put("message", "$message ($transientRetries/${LLM_RETRY_BACKOFF_MS.size}, ${waitMs}ms)...")
+                if (httpCode != null) payload.put("code", httpCode)
+                if (!reason.isNullOrBlank()) payload.put("reason", reason)
+                sse?.invoke("llm_retry", payload)
+                retrySleeper(waitMs)
+                return true
+            }
+
+            while (true) {
+                val res =
+                    try {
+                        watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs, maxRetries = 0) { _, freshSocket, _ ->
+                            Http.executeWithRetry(
+                                request = currentRequest,
+                                client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient),
+                                backoffsMs = emptyList(),
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (idle: StreamIdleTimeoutException) {
+                        if (tryScheduleTransientRetry(reason = "idle_timeout", message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor")) {
+                            continue
+                        }
+                        throw idle
+                    } catch (io: IOException) {
+                        if (isTransientLlmIoException(io) &&
+                            tryScheduleTransientRetry(
+                                reason = io.javaClass.simpleName,
+                                message = "LLM ağ hatası (${binding.role}: ${io.javaClass.simpleName}); yeniden deneniyor",
+                            )
+                        ) {
+                            continue
+                        }
+                        throw io
                     }
 
-                    is JSONArray -> {
-                        (0 until content.length())
-                            .mapNotNull {
-                                content
-                                    .optJSONObject(
-                                        it,
-                                    )?.optString("text")
-                            }.joinToString("\n")
-                    }
-
-                    else -> {
-                        ""
+                if (res.code == 400) {
+                    val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
+                    if (toStrip.isNotEmpty()) {
+                        toStrip.forEach { body.remove(it) }
+                        currentRequest = buildRequest(body)
+                        sse?.invoke(
+                            "llm_retry",
+                            JSONObject()
+                                .put("role", binding.role)
+                                .put("code", 400)
+                                .put("strippedParams", JSONArray(toStrip))
+                                .put(
+                                    "message",
+                                    "LLM HTTP 400 (${binding.role}): desteklenmeyen parametreler kaldırıldı " +
+                                        "(${toStrip.joinToString(", ")}); yeniden deneniyor...",
+                                ),
+                        )
+                        continue
                     }
                 }
-            val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
-            if (text.isBlank() && toolCalls.isEmpty()) throw IOException("LLM boş yanıt (${binding.role})")
-            val usage = parseUsage(json.optJSONObject("usage"))
-            LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage)
+
+                if (res.code !in 200..299) {
+                    if (isTransientLlmHttpCode(res.code) &&
+                        tryScheduleTransientRetry(
+                            httpCode = res.code,
+                            retryAfterHeader = res.retryAfter,
+                            message = "LLM HTTP ${res.code} (${binding.role}); yeniden deneniyor",
+                        )
+                    ) {
+                        continue
+                    }
+                    throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
+                }
+
+                val parsed = parseLlmHttpBody(res.body, binding.role)
+                if (parsed.response != null) {
+                    return@awaitWithSseHeartbeat parsed.response
+                }
+                if (parsed.retryable &&
+                    tryScheduleTransientRetry(
+                        httpCode = res.code,
+                        reason = "empty_response",
+                        message = "LLM boş/eksik yanıt (${binding.role}); yeniden deneniyor",
+                    )
+                ) {
+                    continue
+                }
+                throw IOException(parsed.errorMessage)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
         }
     }
+
+    private fun parseLlmHttpBody(rawBody: String, role: String): ParsedLlmBody {
+        val json =
+            runCatching { JSONObject(rawBody) }.getOrNull()
+                ?: return ParsedLlmBody(errorMessage = "LLM geçersiz JSON yanıtı ($role)", retryable = true)
+        val rawMsg =
+            json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                ?: return ParsedLlmBody(errorMessage = "LLM message eksik ($role)", retryable = true)
+        val content = rawMsg.opt("content")
+        val text =
+            when (content) {
+                is String -> content
+                is JSONArray ->
+                    (0 until content.length())
+                        .mapNotNull { content.optJSONObject(it)?.optString("text") }
+                        .joinToString("\n")
+                else -> ""
+            }
+        val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        if (text.isBlank() && toolCalls.isEmpty()) {
+            return ParsedLlmBody(errorMessage = "LLM boş yanıt ($role)", retryable = true)
+        }
+        val usage = parseUsage(json.optJSONObject("usage"))
+        return ParsedLlmBody(response = LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage))
+    }
+
+    private data class ParsedLlmBody(
+        val response: LlmResponse? = null,
+        val errorMessage: String = "",
+        val retryable: Boolean = false,
+    )
 
     // ---------------------------------------------------------------- yardımcılar
 
@@ -2737,6 +2936,56 @@ class VpsWheelJobRunner(
 
         const val LLM_HEARTBEAT_EVENT = "progress"
         const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"
+        const val MAX_KTLINT_REPAIR_TURNS = 1
+        val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
+        const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
+        private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
+
+        internal fun isTransientLlmHttpCode(code: Int): Boolean = code in TRANSIENT_HTTP_CODES
+
+        internal fun resolveLlmRetryDelayMs(
+            attemptIndex: Int,
+            httpCode: Int?,
+            retryAfterHeader: String?,
+        ): Long {
+            val base = LLM_RETRY_BACKOFF_MS.getOrElse(attemptIndex) { LLM_RETRY_BACKOFF_MS.last() }
+            if (httpCode == 429 && !retryAfterHeader.isNullOrBlank()) {
+                val secs = retryAfterHeader.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                if (secs != null) {
+                    return (secs * 1_000.0).toLong().coerceAtMost(LLM_RETRY_AFTER_CAP_MS)
+                }
+            }
+            return base
+        }
+
+        internal fun isTransientLlmIoException(e: IOException): Boolean {
+            if (Http.isTransientNetworkFailure(e)) return true
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth++ < 8) {
+                if (cur is SocketTimeoutException ||
+                    cur is ConnectException ||
+                    cur is SocketException ||
+                    cur is UnknownHostException ||
+                    cur is EOFException ||
+                    cur is InterruptedIOException ||
+                    cur is ProtocolException ||
+                    cur.javaClass.simpleName.contains("StreamReset", ignoreCase = true)
+                ) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
+
+        internal fun detectUnsupportedLlmParams(http400Body: String): List<String> {
+            val lower = http400Body.lowercase(Locale.ROOT)
+            val unsupported = ArrayList<String>(2)
+            if (lower.contains("reasoning_effort")) unsupported += "reasoning_effort"
+            if (lower.contains("temperature")) unsupported += "temperature"
+            return unsupported
+        }
 
         /**
          * Google's OpenAI-compatible chat endpoint rejects `thinking_level` (HTTP 400) and

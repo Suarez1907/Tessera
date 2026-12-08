@@ -1213,8 +1213,10 @@ class VpsWheelJobRunnerTest {
                 forceWithLease = true,
                 branchPrefix = "feat/",
             )
+            val lsRemote = recorded.firstOrNull { it.take(2) == listOf("git", "ls-remote") }
+            assertNotNull("git ls-remote expected before --force-with-lease: $recorded", lsRemote)
             val push = recorded.first { it.getOrNull(1) == "push" }
-            assertTrue(push.contains("--force-with-lease"))
+            assertTrue(push.any { it.startsWith("--force-with-lease=refs/heads/feat/lease:") })
             assertEquals("HEAD:refs/heads/feat/lease", push[3])
             assertFalse(push.contains("--force"))
         }
@@ -1453,7 +1455,7 @@ class VpsWheelJobRunnerTest {
             assertTrue(payload.getString("summary").contains("GitHub CI: FAILED"))
             assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
             assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 4"))
-            assertFalse(gitLog.any { args -> args.any { it == "--force-with-lease" && args.any { a -> a.contains("refs/heads/main") } } })
+            assertFalse(gitLog.any { args -> args.any { it.startsWith("--force-with-lease") && args.any { a -> a.contains("refs/heads/main") } } })
         }
 
     @Test

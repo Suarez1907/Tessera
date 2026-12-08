@@ -483,19 +483,29 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
-    fun malformed_json_and_timeout_warn_and_block_without_loop() = runBlocking {
+    fun malformed_json_and_timeout_retry_once_then_degrade_to_draft_pr_with_warning() = runBlocking {
         llmResponses += "Plan: implement Sample.kt"
         llmResponses += workerJson(
             JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
         )
         llmResponses += "not-json"
+        llmResponses += "still-not-json"
 
-        val malformed = runCatching { runJob() }.exceptionOrNull()
+        val malformed = runJob()
 
-        assertTrue("malformed review should stop delivery in a controlled way", malformed is StopException)
-        assertTrue(malformed!!.message.orEmpty().contains("geçerli JSON"))
-        assertFalse(gitCommands.any { it.contains("push") })
-        assertEquals(0, github.requestCount)
+        assertEquals("completed", malformed.status)
+        assertTrue(gitCommands.any { it.contains("push") })
+        assertEquals(1, github.requestCount)
+        assertEquals(4, requests().size)
+        val malformedPrBody = JSONObject(github.takeRequest().body.readUtf8()).getString("body")
+        assertTrue(malformedPrBody.contains("UNAVAILABLE_DEGRADED"))
+        assertTrue(malformedPrBody.contains("geçerli JSON"))
+        val malformedEvents = malformed.events.filter { it.type == "critic_review" }.map { JSONObject(it.data) }
+        assertTrue(malformedEvents.any { it.optString("status") == "RETRYING" })
+        assertTrue(malformedEvents.any { it.optString("status") == "UNAVAILABLE_DEGRADED" })
+        val malformedTerminal = JSONObject(malformed.events.last { it.terminal }.data)
+        assertFalse(malformedTerminal.getBoolean("allowAutoMerge"))
+        assertTrue(malformedTerminal.getBoolean("draft"))
 
         gitCommands.clear()
         gradleCalls.set(0)
@@ -505,14 +515,20 @@ class VpsAdversarialReviewerTest {
             JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
         )
         llmResponses += criticJson("PASS", emptyList())
+        llmResponses += criticJson("PASS", emptyList())
 
-        val timedOut = runCatching { runJob(criticTimeoutMs = 60L) }.exceptionOrNull()
+        val timedOut = runJob(criticTimeoutMs = 60L)
 
-        assertTrue("Critic timeout should stop delivery in a controlled way", timedOut is StopException)
-        assertTrue(timedOut!!.message.orEmpty().contains("zaman aşımına uğradı"))
-        assertFalse(gitCommands.any { it.contains("push") })
-        assertEquals(0, github.requestCount)
+        assertEquals("completed", timedOut.status)
+        assertTrue(gitCommands.any { it.contains("push") })
+        assertEquals(2, github.requestCount)
         assertEquals(1, gradleCalls.get())
+        val timeoutPrBody = JSONObject(github.takeRequest().body.readUtf8()).getString("body")
+        assertTrue(timeoutPrBody.contains("UNAVAILABLE_DEGRADED"))
+        assertTrue(timeoutPrBody.contains("zaman aşımına uğradı"))
+        val timeoutEvents = timedOut.events.filter { it.type == "critic_review" }.map { JSONObject(it.data) }
+        assertTrue(timeoutEvents.any { it.optString("status") == "RETRYING" })
+        assertTrue(timeoutEvents.any { it.optString("status") == "UNAVAILABLE_DEGRADED" })
     }
 
     @Test

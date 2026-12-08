@@ -11,7 +11,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * `pause` / `resume` / `cancel` durumu ve terminal olay guaranteesi.
  * Olaylar diske yazılmaz; token'lar hiçbir olay gövdesine konmaz.
  */
-class VpsJobRegistry {
+class VpsJobRegistry(
+    private val maxTerminalJobs: Int = MAX_TERMINAL_JOBS,
+) {
+    companion object {
+        const val MAX_TERMINAL_JOBS = 50
+    }
 
     data class StoredEvent(val id: Long, val type: String, val data: String, val terminal: Boolean)
 
@@ -101,8 +106,11 @@ class VpsJobRegistry {
     }
 
     val jobs = ConcurrentHashMap<String, Job>()
+    private val terminalLock = Any()
+    private val terminalOrder = ArrayDeque<String>()
 
     fun create(spec: VpsJobSpec, jobId: String): Job {
+        evictOldestTerminalJobs()
         val job = Job(jobId, spec)
         jobs[jobId] = job
         return job
@@ -112,6 +120,7 @@ class VpsJobRegistry {
 
     /** Terminal olayı bir kez yazar; `completed` / `error` / `cancelled` akışı kapatır. */
     fun finish(job: Job, type: String, payload: JSONObject = JSONObject()) {
+        var becameTerminal = false
         synchronized(job.monitor) {
             if (job.terminal) return
             job.status = when (type) {
@@ -120,6 +129,44 @@ class VpsJobRegistry {
                 else -> "error"
             }
             job.emit(type, payload, isTerminal = true)
+            becameTerminal = job.terminal
+        }
+        if (becameTerminal) {
+            synchronized(terminalLock) {
+                terminalOrder.addLast(job.id)
+                evictOldestTerminalJobsLocked()
+            }
+        }
+    }
+
+    private fun evictOldestTerminalJobs() {
+        synchronized(terminalLock) {
+            evictOldestTerminalJobsLocked()
+        }
+    }
+
+    private fun evictOldestTerminalJobsLocked() {
+        val limit = maxTerminalJobs.coerceAtLeast(0)
+        // Drop stale/non-terminal entries from order queue
+        val iter = terminalOrder.iterator()
+        while (iter.hasNext()) {
+            val id = iter.next()
+            if (jobs[id]?.terminal != true) iter.remove()
+        }
+        // Account for any jobs marked terminal outside finish()
+        val tracked = terminalOrder.toHashSet()
+        for ((id, job) in jobs) {
+            if (job.terminal && tracked.add(id)) {
+                terminalOrder.addLast(id)
+            }
+        }
+        var terminalCount = jobs.values.count { it.terminal }
+        while (terminalCount > limit) {
+            val oldestId = terminalOrder.removeFirstOrNull() ?: break
+            val candidate = jobs[oldestId]
+            if (candidate != null && candidate.terminal && jobs.remove(oldestId, candidate)) {
+                terminalCount--
+            }
         }
     }
 
