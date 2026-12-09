@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:function-naming")
+
 package com.suarez.coder.ui
 
 import android.content.Context
@@ -67,6 +69,7 @@ object ChatTranscriptExporter {
                         sb.append("\n_").append(msg.images.size).append(" görsel eki_\n")
                     }
                 }
+
                 is ChatMessage.Assistant -> {
                     sb.append("\n## Asistan")
                     if (msg.model.isNotBlank()) sb.append(" (").append(msg.model).append(")")
@@ -76,24 +79,32 @@ object ChatTranscriptExporter {
                         sb.append("\n- Araç çağrısı: `").append(call.name).append("`\n")
                     }
                 }
+
                 is ChatMessage.ToolResult -> {
                     sb.append("\n### Araç sonucu: ").append(msg.name).append("\n\n")
                     sb.append(msg.content).append("\n")
                 }
+
                 is ChatMessage.Notice -> {
                     sb.append("\n> ").append(msg.text.replace("\n", "\n> ")).append("\n")
                 }
+
                 is ChatMessage.ContextBlock -> {
                     sb.append("\n### Bağlam: ").append(msg.label).append("\n\n")
                     sb.append(msg.text).append("\n")
                 }
+
                 is ChatMessage.RouteInfo -> {
                     sb.append("\n> ℹ️ ").append(msg.text).append("\n")
                 }
+
                 is ChatMessage.Summary -> {
                     sb.append("\n### Özet\n\n").append(msg.text).append("\n")
                 }
-                is ChatMessage.UsageRecord, ChatMessage.CompactMark -> Unit
+
+                is ChatMessage.UsageRecord, ChatMessage.CompactMark -> {
+                    Unit
+                }
             }
         }
         return sb.toString()
@@ -115,9 +126,7 @@ object ChatTranscriptExporter {
     }
 
     /** Bot grup odası posta kutusunu Markdown transcript'ine çevirir. */
-    fun formatBotRoomMarkdown(
-        lines: List<Pair<String, String>>,
-    ): String {
+    fun formatBotRoomMarkdown(lines: List<Pair<String, String>>): String {
         val sb = StringBuilder()
         sb.append("# Bot Grup Odası\n")
         for ((sender, body) in lines) {
@@ -196,7 +205,12 @@ fun ChatAttachmentBar(
             },
             modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
         ) {
-            Icon(Icons.Outlined.Image, "Fotoğraf ekle (en fazla ${ImagePrep.MAX_IMAGES})", tint = coder.muted, modifier = Modifier.size(19.dp))
+            Icon(
+                Icons.Outlined.Image,
+                "Fotoğraf ekle (en fazla ${ImagePrep.MAX_IMAGES})",
+                tint = coder.muted,
+                modifier = Modifier.size(19.dp),
+            )
         }
         IconButton(
             onClick = { docPicker.launch(ChatTranscriptExporter.DOCUMENT_MIME_TYPES) },
@@ -209,7 +223,12 @@ fun ChatAttachmentBar(
             enabled = hasTranscript,
             modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
         ) {
-            Icon(Icons.Outlined.Share, "Sohbeti dosya olarak paylaş", tint = if (hasTranscript) coder.muted else coder.muted.copy(alpha = 0.4f), modifier = Modifier.size(19.dp))
+            Icon(
+                Icons.Outlined.Share,
+                "Sohbeti dosya olarak paylaş",
+                tint = if (hasTranscript) coder.muted else coder.muted.copy(alpha = 0.4f),
+                modifier = Modifier.size(19.dp),
+            )
         }
         if (photoCount > 0) {
             Text(

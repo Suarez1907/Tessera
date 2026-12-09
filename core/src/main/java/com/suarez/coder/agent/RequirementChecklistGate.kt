@@ -146,6 +146,7 @@ class RequirementChecklistGate private constructor(
         private val BACKTICK_TOKEN_REGEX = Regex("""`([^`\n]{2,80})`""")
         private val PASCAL_SYMBOL_REGEX = Regex("""\b([A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+)\b""")
         private val KEYWORD_REGEX = Regex("""[\p{L}][[\p{L}]0-9_]{3,}""")
+
         // Numaralı başlıklar (`### 1. ...`) bölüm sonu sayılmaz; onlar NUMBERED_ITEM_REGEX ile madde olarak açılır.
         private val HEADING_OR_SECTION_REGEX = Regex("""^\s*(?:#{1,6}\s+(?!\d{1,2}\s*[.)])|\*\*[A-Z])""")
 

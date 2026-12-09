@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:function-naming")
+
 package com.suarez.coder.ui
 
 import androidx.compose.animation.animateContentSize
@@ -38,7 +40,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.DeleteSweep
-import com.suarez.coder.media.ImagePrep
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -99,6 +100,7 @@ import com.suarez.coder.council.KonseyMessage
 import com.suarez.coder.council.KonseyMessageKind
 import com.suarez.coder.council.KonseyPhase
 import com.suarez.coder.council.KonseyState
+import com.suarez.coder.media.ImagePrep
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.theme.SapphirePalette
@@ -114,45 +116,52 @@ internal fun KonseyCrownAvatar(
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape((size.value * 0.34f).dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFFF59E0B).copy(alpha = 0.22f),
-                        Color(0xFF7C3AED).copy(alpha = 0.18f),
+        modifier =
+            modifier
+                .size(size)
+                .clip(RoundedCornerShape((size.value * 0.34f).dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0xFFF59E0B).copy(alpha = 0.22f),
+                            Color(0xFF7C3AED).copy(alpha = 0.18f),
+                        ),
                     ),
                 ),
-            ),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(size * 0.50f)) {
             val w = this.size.width
             val h = this.size.height
-            val path = Path().apply {
-                moveTo(w * 0.10f, h * 0.78f)
-                lineTo(w * 0.14f, h * 0.28f)
-                lineTo(w * 0.36f, h * 0.54f)
-                lineTo(w * 0.50f, h * 0.18f)
-                lineTo(w * 0.64f, h * 0.54f)
-                lineTo(w * 0.86f, h * 0.28f)
-                lineTo(w * 0.90f, h * 0.78f)
-                close()
-            }
+            val path =
+                Path().apply {
+                    moveTo(w * 0.10f, h * 0.78f)
+                    lineTo(w * 0.14f, h * 0.28f)
+                    lineTo(w * 0.36f, h * 0.54f)
+                    lineTo(w * 0.50f, h * 0.18f)
+                    lineTo(w * 0.64f, h * 0.54f)
+                    lineTo(w * 0.86f, h * 0.28f)
+                    lineTo(w * 0.90f, h * 0.78f)
+                    close()
+                }
             drawPath(
                 path = path,
                 color = Color(0xFFD97706),
-                style = Stroke(
-                    width = (size.value * 0.055f).dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
+                style =
+                    Stroke(
+                        width = (size.value * 0.055f).dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
             )
             drawLine(
                 color = Color(0xFFD97706),
-                start = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.89f),
-                end = androidx.compose.ui.geometry.Offset(w * 0.86f, h * 0.89f),
+                start =
+                    androidx.compose.ui.geometry
+                        .Offset(w * 0.14f, h * 0.89f),
+                end =
+                    androidx.compose.ui.geometry
+                        .Offset(w * 0.86f, h * 0.89f),
                 strokeWidth = (size.value * 0.055f).dp.toPx(),
                 cap = StrokeCap.Round,
             )
@@ -171,26 +180,33 @@ internal fun KonseyGeometricAvatar(
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape((size.value * 0.32f).dp))
-            .background(color.copy(alpha = 0.14f))
-            .border(0.8.dp, color.copy(alpha = 0.38f), RoundedCornerShape((size.value * 0.32f).dp)),
+        modifier =
+            modifier
+                .size(size)
+                .clip(RoundedCornerShape((size.value * 0.32f).dp))
+                .background(color.copy(alpha = 0.14f))
+                .border(0.8.dp, color.copy(alpha = 0.38f), RoundedCornerShape((size.value * 0.32f).dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label.trim().take(1).uppercase().ifBlank { "K" },
+            text =
+                label
+                    .trim()
+                    .take(1)
+                    .uppercase()
+                    .ifBlank { "K" },
             color = color,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.42f).sp,
         )
         Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding((size.value * 0.10f).dp)
-                .size((size.value * 0.18f).dp)
-                .clip(CircleShape)
-                .background(color),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding((size.value * 0.10f).dp)
+                    .size((size.value * 0.18f).dp)
+                    .clip(CircleShape)
+                    .background(color),
         )
     }
 }
@@ -237,16 +253,18 @@ fun KonseyScreen(
         },
     ) { pad ->
         Column(
-            modifier = Modifier
-                .padding(pad)
-                .fillMaxSize()
-                .imePadding(),
+            modifier =
+                Modifier
+                    .padding(pad)
+                    .fillMaxSize()
+                    .imePadding(),
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -265,24 +283,30 @@ fun KonseyScreen(
                     when (msg.kind) {
                         KonseyMessageKind.USER_TOPIC,
                         KonseyMessageKind.USER_INTERVENTION,
-                        -> KonseyUserBubble(
-                            msg = msg,
-                            isDark = isDark,
-                        )
+                        -> {
+                            KonseyUserBubble(
+                                msg = msg,
+                                isDark = isDark,
+                            )
+                        }
 
                         KonseyMessageKind.MEMBER_ROUND_1,
                         KonseyMessageKind.MEMBER_ROUND_2,
                         KonseyMessageKind.MEMBER_REVISION,
-                        -> KonseyMemberBubble(
-                            msg = msg,
-                            isDark = isDark,
-                        )
+                        -> {
+                            KonseyMemberBubble(
+                                msg = msg,
+                                isDark = isDark,
+                            )
+                        }
 
-                        KonseyMessageKind.SYSTEM_STATUS -> KonseySystemStatusPill(
-                            text = msg.text,
-                            isError = msg.isError,
-                            isDark = isDark,
-                        )
+                        KonseyMessageKind.SYSTEM_STATUS -> {
+                            KonseySystemStatusPill(
+                                text = msg.text,
+                                isError = msg.isError,
+                                isDark = isDark,
+                            )
+                        }
 
                         KonseyMessageKind.CHAIRMAN_VERDICT -> {
                             val verdict = msg.verdict
@@ -291,9 +315,10 @@ fun KonseyScreen(
                                 KonseyVerdictCard(
                                     verdict = verdict,
                                     isDark = isDark,
-                                    canExtendRound = !state.isDebateActive &&
-                                        verdict.consensusState != ConsensusState.APPROVED &&
-                                        verdict.verdictId == latestVerdictId,
+                                    canExtendRound =
+                                        !state.isDebateActive &&
+                                            verdict.consensusState != ConsensusState.APPROVED &&
+                                            verdict.verdictId == latestVerdictId,
                                     onApprove = { vm.approveKonseyVerdict(verdict.verdictId) },
                                     onRevise = {
                                         vm.startKonseyRevision(verdict.verdictId)
@@ -312,24 +337,26 @@ fun KonseyScreen(
                 }
 
                 if (state.isDebateActive && state.activeSpeakerPreview.isNotBlank()) {
-                    val streamKind = if (state.currentRound >= 2) {
-                        KonseyMessageKind.MEMBER_ROUND_2
-                    } else {
-                        KonseyMessageKind.MEMBER_ROUND_1
-                    }
+                    val streamKind =
+                        if (state.currentRound >= 2) {
+                            KonseyMessageKind.MEMBER_ROUND_2
+                        } else {
+                            KonseyMessageKind.MEMBER_ROUND_1
+                        }
                     item(key = "konsey-live-stream") {
                         KonseyMemberBubble(
-                            msg = KonseyMessage(
-                                id = "live-stream",
-                                agendaId = state.agendaId,
-                                kind = streamKind,
-                                round = state.currentRound.coerceAtLeast(1),
-                                senderName = state.activeSpeakerName ?: "Konsey",
-                                senderModelKey = state.activeSpeakerModel.orEmpty(),
-                                senderLens = "Yazıyor",
-                                avatarColorHex = state.activeSpeakerColorHex,
-                                text = state.activeSpeakerPreview,
-                            ),
+                            msg =
+                                KonseyMessage(
+                                    id = "live-stream",
+                                    agendaId = state.agendaId,
+                                    kind = streamKind,
+                                    round = state.currentRound.coerceAtLeast(1),
+                                    senderName = state.activeSpeakerName ?: "Konsey",
+                                    senderModelKey = state.activeSpeakerModel.orEmpty(),
+                                    senderLens = "Yazıyor",
+                                    avatarColorHex = state.activeSpeakerColorHex,
+                                    text = state.activeSpeakerPreview,
+                                ),
                             isDark = isDark,
                         )
                     }
@@ -351,9 +378,10 @@ fun KonseyScreen(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFFF59E0B).copy(alpha = if (isDark) 0.16f else 0.10f),
                     border = BorderStroke(0.6.dp, Color(0xFFF59E0B).copy(alpha = 0.36f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -480,10 +508,11 @@ private fun KonseyTopBar(
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
-                    .pressScale(hapticOnPress = false),
+                modifier =
+                    Modifier
+                        .size(38.dp)
+                        .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
+                        .pressScale(hapticOnPress = false),
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
@@ -536,11 +565,12 @@ private fun KonseyTopBar(
             Box {
                 IconButton(
                     onClick = { menuOpen = true },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
-                        .pressScale(hapticOnPress = false)
-                        .testTag("konsey_menu_button"),
+                    modifier =
+                        Modifier
+                            .size(38.dp)
+                            .background(if (isDark) SapphirePalette.Interactive else Color(0xFFF0F2F5), CircleShape)
+                            .pressScale(hapticOnPress = false)
+                            .testTag("konsey_menu_button"),
                 ) {
                     Icon(
                         Icons.Filled.MoreVert,
@@ -572,17 +602,19 @@ private fun KonseyTopBar(
 
         // Compact seat-dots + session cost/token summary chip
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(onClick = onOpenRoster)
-                    .horizontalScroll(rememberScrollState()),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenRoster)
+                        .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -633,11 +665,12 @@ private fun KonseyEmptyState(
     onPickTopic: (String) -> Unit,
     onEditRoster: () -> Unit,
 ) {
-    val starters = listOf(
-        "Mimari Karar" to "Offline-first senkronizasyon için CRDT mi yoksa event-sourced SQLite kuyruğu mu seçmeliyiz?",
-        "Ürün & FinOps" to "Uygulama içi ücretsiz kotayı korurken Pro abonelik değerini nasıl konumlandırmalıyız?",
-        "Performans / Risk" to "Çoklu LLM ajan döngüsünde gecikme ve maliyeti %40 azaltmak için hangi mimari adımı önceliklendirelim?",
-    )
+    val starters =
+        listOf(
+            "Mimari Karar" to "Offline-first senkronizasyon için CRDT mi yoksa event-sourced SQLite kuyruğu mu seçmeliyiz?",
+            "Ürün & FinOps" to "Uygulama içi ücretsiz kotayı korurken Pro abonelik değerini nasıl konumlandırmalıyız?",
+            "Performans / Risk" to "Çoklu LLM ajan döngüsünde gecikme ve maliyeti %40 azaltmak için hangi mimari adımı önceliklendirelim?",
+        )
     Column(
         Modifier
             .fillMaxWidth()
@@ -693,7 +726,13 @@ private fun KonseyEmptyState(
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Text(prompt, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            prompt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -702,7 +741,10 @@ private fun KonseyEmptyState(
 }
 
 @Composable
-private fun KonseyUserBubble(msg: KonseyMessage, isDark: Boolean) {
+private fun KonseyUserBubble(
+    msg: KonseyMessage,
+    isDark: Boolean,
+) {
     val isIntervention = msg.kind == KonseyMessageKind.USER_INTERVENTION
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         if (isIntervention) {
@@ -732,14 +774,18 @@ private fun KonseyUserBubble(msg: KonseyMessage, isDark: Boolean) {
 }
 
 @Composable
-private fun KonseyMemberBubble(msg: KonseyMessage, isDark: Boolean) {
+private fun KonseyMemberBubble(
+    msg: KonseyMessage,
+    isDark: Boolean,
+) {
     val accent = Color(msg.avatarColorHex)
-    val roundLabel = when (msg.kind) {
-        KonseyMessageKind.MEMBER_ROUND_1 -> "Tur 1"
-        KonseyMessageKind.MEMBER_ROUND_2 -> "Tur ${msg.round.coerceAtLeast(2)}"
-        KonseyMessageKind.MEMBER_REVISION -> "Revize"
-        else -> ""
-    }
+    val roundLabel =
+        when (msg.kind) {
+            KonseyMessageKind.MEMBER_ROUND_1 -> "Tur 1"
+            KonseyMessageKind.MEMBER_ROUND_2 -> "Tur ${msg.round.coerceAtLeast(2)}"
+            KonseyMessageKind.MEMBER_REVISION -> "Revize"
+            else -> ""
+        }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -806,15 +852,20 @@ private fun KonseyMemberBubble(msg: KonseyMessage, isDark: Boolean) {
 }
 
 @Composable
-private fun KonseySystemStatusPill(text: String, isError: Boolean, isDark: Boolean) {
+private fun KonseySystemStatusPill(
+    text: String,
+    isError: Boolean,
+    isDark: Boolean,
+) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = when {
-                isError -> coder.warn.copy(alpha = if (isDark) 0.18f else 0.10f)
-                isDark -> SapphirePalette.Interactive
-                else -> Color(0xFFF2F3F5)
-            },
+            color =
+                when {
+                    isError -> coder.warn.copy(alpha = if (isDark) 0.18f else 0.10f)
+                    isDark -> SapphirePalette.Interactive
+                    else -> Color(0xFFF2F3F5)
+                },
             border = if (isError) BorderStroke(0.6.dp, coder.warn.copy(alpha = 0.35f)) else null,
         ) {
             Text(
@@ -852,10 +903,11 @@ internal fun KonseyVerdictCard(
         shape = RoundedCornerShape(20.dp),
         color = cardColor,
         border = BorderStroke(0.7.dp, borderColor),
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = TesseraMotion.expandSpring)
-            .testTag("konsey_verdict_card"),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = TesseraMotion.expandSpring)
+                .testTag("konsey_verdict_card"),
     ) {
         Column(
             Modifier.padding(16.dp),
@@ -882,38 +934,46 @@ internal fun KonseyVerdictCard(
                     )
                 }
                 when (verdict.consensusState) {
-                    ConsensusState.APPROVED -> Surface(
-                        shape = RoundedCornerShape(50),
-                        color = emerald.copy(alpha = if (isDark) 0.22f else 0.12f),
-                        border = BorderStroke(0.6.dp, emerald.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("konsey_approved_badge"),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ConsensusState.APPROVED -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = emerald.copy(alpha = if (isDark) 0.22f else 0.12f),
+                            border = BorderStroke(0.6.dp, emerald.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("konsey_approved_badge"),
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = emerald, modifier = Modifier.size(13.dp))
+                            Row(
+                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = emerald, modifier = Modifier.size(13.dp))
+                                Text(
+                                    "Mutabık Kalındı",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = emerald,
+                                )
+                            }
+                        }
+                    }
+
+                    ConsensusState.REVISION_REQUESTED -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        ) {
                             Text(
-                                "Mutabık Kalındı",
+                                "Revize İstendi",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = emerald,
+                                color = Color(0xFFD97706),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             )
                         }
                     }
-                    ConsensusState.REVISION_REQUESTED -> Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                    ) {
-                        Text(
-                            "Revize İstendi",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFD97706),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
+
+                    else -> {
+                        Unit
                     }
-                    else -> Unit
                 }
             }
 
@@ -1019,10 +1079,11 @@ internal fun KonseyVerdictCard(
                 Surface(
                     onClick = { if (!isApproved) onApprove() },
                     shape = RoundedCornerShape(50),
-                    color = when {
-                        isApproved -> emerald.copy(alpha = if (isDark) 0.24f else 0.14f)
-                        else -> MaterialTheme.colorScheme.inverseSurface
-                    },
+                    color =
+                        when {
+                            isApproved -> emerald.copy(alpha = if (isDark) 0.24f else 0.14f)
+                            else -> MaterialTheme.colorScheme.inverseSurface
+                        },
                     border = if (isApproved) BorderStroke(0.7.dp, emerald.copy(alpha = 0.5f)) else null,
                     modifier = Modifier.testTag("konsey_approve_button"),
                 ) {
@@ -1100,11 +1161,12 @@ internal fun KonseyVerdictCard(
                 Surface(
                     onClick = onSendToKodcu,
                     shape = RoundedCornerShape(50),
-                    color = if (sentId != null) {
-                        TesseraSpatialPalette.PrimaryBlue.copy(alpha = if (isDark) 0.20f else 0.11f)
-                    } else {
-                        if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF0F1F3)
-                    },
+                    color =
+                        if (sentId != null) {
+                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = if (isDark) 0.20f else 0.11f)
+                        } else {
+                            if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF0F1F3)
+                        },
                     border = if (sentId != null) BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.4f)) else null,
                     modifier = Modifier.testTag("konsey_send_kodcu_button"),
                 ) {
@@ -1143,27 +1205,37 @@ private fun KonseyLiveStatusBar(
 ) {
     val speakerModel = state.activeSpeakerModel
     val speakerName = state.activeSpeakerName
-    val roundPrefix = if (
-        (state.phase == KonseyPhase.ROUND_1_INITIAL || state.phase == KonseyPhase.ROUND_2_DEBATE) &&
-        state.currentRound > 0 && state.targetRounds > 0
-    ) {
-        "Tur ${state.currentRound}/${state.targetRounds} · "
-    } else {
-        ""
-    }
-    val activeLabel = when {
-        state.paused -> "${roundPrefix}Duraklatıldı · müdahale yazabilirsin"
-        state.phase == KonseyPhase.ROUND_3_RANKING -> "Anonim oylama yapılıyor..."
-        state.phase == KonseyPhase.CHAIRMAN_SYNTHESIS -> "Başkan (${speakerModel?.substringAfterLast('/') ?: "Chairman"}) kararı yazıyor..."
-        !speakerModel.isNullOrBlank() -> "$roundPrefix${speakerModel.substringAfterLast('/')} yanıtlıyor..."
-        !speakerName.isNullOrBlank() -> "$roundPrefix$speakerName yanıtlıyor..."
-        else -> "$roundPrefix${state.phase.label}..."
-    }
+    val roundPrefix =
+        if (
+            (state.phase == KonseyPhase.ROUND_1_INITIAL || state.phase == KonseyPhase.ROUND_2_DEBATE) &&
+            state.currentRound > 0 && state.targetRounds > 0
+        ) {
+            "Tur ${state.currentRound}/${state.targetRounds} · "
+        } else {
+            ""
+        }
+    val activeLabel =
+        when {
+            state.paused -> "${roundPrefix}Duraklatıldı · müdahale yazabilirsin"
+
+            state.phase == KonseyPhase.ROUND_3_RANKING -> "Anonim oylama yapılıyor..."
+
+            state.phase == KonseyPhase.CHAIRMAN_SYNTHESIS -> "Başkan (${speakerModel?.substringAfterLast(
+                '/',
+            ) ?: "Chairman"}) kararı yazıyor..."
+
+            !speakerModel.isNullOrBlank() -> "$roundPrefix${speakerModel.substringAfterLast('/')} yanıtlıyor..."
+
+            !speakerName.isNullOrBlank() -> "$roundPrefix$speakerName yanıtlıyor..."
+
+            else -> "$roundPrefix${state.phase.label}..."
+        }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -1288,36 +1360,40 @@ private fun KonseyComposerBar(
     onStop: () -> Unit,
 ) {
     val shape = RoundedCornerShape(24.dp)
-    val placeholder = when {
-        isDebateActive -> "Müdahil ol: konseye mesaj gönder…"
-        isRevisionMode -> "Revize notunu yaz…"
-        else -> "Konseye fikrini veya ikilemini yaz…"
-    }
+    val placeholder =
+        when {
+            isDebateActive -> "Müdahil ol: konseye mesaj gönder…"
+            isRevisionMode -> "Revize notunu yaz…"
+            else -> "Konseye fikrini veya ikilemini yaz…"
+        }
     Surface(
         shape = shape,
         color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.92f) else Color.White,
         border = BorderStroke(0.6.dp, if (isDark) SapphirePalette.SpecularRim else Color(0xFFE5E7EB)),
         shadowElevation = 8.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = dockClearance),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = dockClearance),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedTextField(
                 value = input,
                 onValueChange = onInputChanged,
                 enabled = true, // ALWAYS unlocked so user can intervene mid-debate anytime
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(max = 140.dp)
-                    .focusRequester(focusRequester)
-                    .testTag("konsey_input_field"),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .heightIn(max = 140.dp)
+                        .focusRequester(focusRequester)
+                        .testTag("konsey_input_field"),
                 placeholder = {
                     Text(
                         placeholder,
@@ -1327,31 +1403,34 @@ private fun KonseyComposerBar(
                 },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                 maxLines = 5,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    disabledBorderColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                ),
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                    ),
             )
-            val actionColors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
-                contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
-                disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
-                disabledContentColor = coder.muted,
-            )
+            val actionColors =
+                IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
+                    contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
+                    disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
+                    disabledContentColor = coder.muted,
+                )
             if (input.isNotBlank() || !isDebateActive) {
                 FilledIconButton(
                     onClick = onSend,
                     enabled = input.isNotBlank(),
                     shape = CircleShape,
                     colors = actionColors,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .pressScale(enabled = input.isNotBlank(), hapticOnPress = false)
-                        .testTag("konsey_send_button"),
+                    modifier =
+                        Modifier
+                            .size(36.dp)
+                            .pressScale(enabled = input.isNotBlank(), hapticOnPress = false)
+                            .testTag("konsey_send_button"),
                 ) {
                     Icon(
                         Icons.Rounded.ArrowUpward,
@@ -1365,10 +1444,11 @@ private fun KonseyComposerBar(
                 FilledIconButton(
                     onClick = onStop,
                     shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = coder.warn.copy(alpha = 0.22f),
-                        contentColor = coder.warn,
-                    ),
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = coder.warn.copy(alpha = 0.22f),
+                            contentColor = coder.warn,
+                        ),
                     modifier = Modifier.size(36.dp).testTag("konsey_stop_button"),
                 ) {
                     Icon(Icons.Rounded.Stop, contentDescription = "Durdur", modifier = Modifier.size(18.dp))

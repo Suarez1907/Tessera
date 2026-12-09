@@ -113,7 +113,12 @@ class ChatAttachmentAndTranscriptTest {
     @Test
     fun free_tier_status_has_no_secret_field_and_event_parser_ignores_keys() {
         val fields = FreeTierPoolStatus::class.java.declaredFields.map { it.name }
-        assertTrue(fields.none { it.contains("apiKey", ignoreCase = true) || it.contains("token", ignoreCase = true) || it.contains("secret", ignoreCase = true) })
+        assertTrue(
+            fields.none {
+                it.contains("apiKey", ignoreCase = true) || it.contains("token", ignoreCase = true) ||
+                    it.contains("secret", ignoreCase = true)
+            },
+        )
 
         val root = File(repoRoot(), "app/src/main/java/com/suarez/coder/ui")
         val vm = File(root, "ChatViewModel.kt").readText()

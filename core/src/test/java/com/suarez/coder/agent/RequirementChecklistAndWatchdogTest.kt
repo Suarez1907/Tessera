@@ -89,9 +89,24 @@ class RequirementChecklistAndWatchdogTest {
         val gate = RequirementChecklistGate.fromPrompt(prompt)
         assertTrue(gate.isActive)
         assertEquals(listOf(1, 2, 3, 4), gate.items.map { it.number })
-        assertTrue(gate.items.first { it.number == 1 }.title.contains("IO dispatcher", ignoreCase = true))
-        assertTrue(gate.items.first { it.number == 2 }.title.contains("Free Tier", ignoreCase = true))
-        assertTrue(gate.items.first { it.number == 4 }.title.contains("Checklist", ignoreCase = true))
+        assertTrue(
+            gate.items
+                .first { it.number == 1 }
+                .title
+                .contains("IO dispatcher", ignoreCase = true),
+        )
+        assertTrue(
+            gate.items
+                .first { it.number == 2 }
+                .title
+                .contains("Free Tier", ignoreCase = true),
+        )
+        assertTrue(
+            gate.items
+                .first { it.number == 4 }
+                .title
+                .contains("Checklist", ignoreCase = true),
+        )
 
         val eval =
             gate.evaluate(

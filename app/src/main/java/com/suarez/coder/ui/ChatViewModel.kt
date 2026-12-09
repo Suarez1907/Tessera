@@ -509,10 +509,18 @@ class ChatViewModel(
                 activeLabel = label.ifBlank { _freeTierPoolStatus.value.activeLabel },
                 activeProvider = provider.ifBlank { _freeTierPoolStatus.value.activeProvider },
                 activeModel = model.ifBlank { _freeTierPoolStatus.value.activeModel },
-                rotationCount = if (kind == "free_tier_rotate") maxOf(rotations, _freeTierPoolStatus.value.rotationCount + 1) else rotations,
+                rotationCount =
+                    if (kind ==
+                        "free_tier_rotate"
+                    ) {
+                        maxOf(rotations, _freeTierPoolStatus.value.rotationCount + 1)
+                    } else {
+                        rotations
+                    },
                 summary = summary,
             )
     }
+
     var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
         private set
     var evolutionVelocity by mutableStateOf(EvolutionVelocitySnapshot())
@@ -1410,7 +1418,12 @@ class ChatViewModel(
 
     /** Konsey/Bot bestecileri için: eklenen belgelerin okunmuş metin blokları (henüz gönderilmedi). */
     fun pendingDocBlocks(): List<String> =
-        docs.mapNotNull { d -> d.text?.let { com.suarez.coder.docs.DocumentReader.block(d.name, it) } }
+        docs.mapNotNull { d ->
+            d.text?.let {
+                com.suarez.coder.docs.DocumentReader
+                    .block(d.name, it)
+            }
+        }
 
     /** Konsey/Bot gönderiminde belgeler tüketildikten sonra çağrılır. */
     fun clearPendingDocs() {

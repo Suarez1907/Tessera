@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:function-naming")
+
 package com.suarez.coder.ui
 
 import androidx.compose.animation.animateContentSize
@@ -117,8 +119,8 @@ import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
-import com.suarez.coder.ui.shader.conicAura
 import com.suarez.coder.ui.shader.ShaderTelemetryState
+import com.suarez.coder.ui.shader.conicAura
 import com.suarez.coder.ui.shader.rememberShaderTelemetryState
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.SapphireShapes
@@ -141,15 +143,16 @@ fun BotsScreen(
     val ctx = LocalContext.current
     val profileStore = vm.botProfileStore
     val queueStore = vm.botQueueStore
-    val engine = remember(profileStore, vm.botPlaybookStore, vm.botWalletGuard) {
-        BotSupervisorEngine(
-            profileStore = profileStore,
-            playbookStore = vm.botPlaybookStore,
-            walletGuard = vm.botWalletGuard,
-            researchSkillLoader = vm.researchSkillLoader,
-            researchReportStore = vm.researchReportStore,
-        )
-    }
+    val engine =
+        remember(profileStore, vm.botPlaybookStore, vm.botWalletGuard) {
+            BotSupervisorEngine(
+                profileStore = profileStore,
+                playbookStore = vm.botPlaybookStore,
+                walletGuard = vm.botWalletGuard,
+                researchSkillLoader = vm.researchSkillLoader,
+                researchReportStore = vm.researchReportStore,
+            )
+        }
     val taskBoard = vm.sharedTaskBoard
     val mailbox = vm.botMailbox
 
@@ -180,26 +183,31 @@ fun BotsScreen(
 
     val boardSummary = remember(boardTasks) { boardTasks.groupingBy { it.status }.eachCount() }
     val unreadMailCount = remember(roomMessages) { roomMessages.count { !it.acked } }
-    val briefingCard = remember(missions, researchReports, roomMessages, vm.evoParetoCandidates, vm.evoMetaCandidates, vm.evoAlphaRecords) {
-        ProactiveBriefingEngine.buildBriefing(
-            missions = missions,
-            researchReports = researchReports,
-            roomMessages = roomMessages,
-            evolutionCandidates = vm.evoParetoCandidates,
-            metaEvolutionCandidates = vm.evoMetaCandidates,
-            alphaEvolveRecords = vm.evoAlphaRecords,
-        )
-    }
-    val triageResult = remember(missions, boardTasks, roomMessages, bots) {
-        AttentionTriageFilter.triage(missions, boardTasks, roomMessages, bots)
-    }
+    val briefingCard =
+        remember(missions, researchReports, roomMessages, vm.evoParetoCandidates, vm.evoMetaCandidates, vm.evoAlphaRecords) {
+            ProactiveBriefingEngine.buildBriefing(
+                missions = missions,
+                researchReports = researchReports,
+                roomMessages = roomMessages,
+                evolutionCandidates = vm.evoParetoCandidates,
+                metaEvolutionCandidates = vm.evoMetaCandidates,
+                alphaEvolveRecords = vm.evoAlphaRecords,
+            )
+        }
+    val triageResult =
+        remember(missions, boardTasks, roomMessages, bots) {
+            AttentionTriageFilter.triage(missions, boardTasks, roomMessages, bots)
+        }
 
-    fun refreshAll() { manualRefresh++ }
+    fun refreshAll() {
+        manualRefresh++
+    }
 
     LaunchedEffect(vm.botsVersion, manualRefresh) {
-        val (pList, mList) = withContext(Dispatchers.IO) {
-            profileStore.all() to queueStore.all()
-        }
+        val (pList, mList) =
+            withContext(Dispatchers.IO) {
+                profileStore.all() to queueStore.all()
+            }
         bots = pList
         missions = mList
         if (bots.none { it.id == selectedBotId }) {
@@ -213,23 +221,34 @@ fun BotsScreen(
         vm.refreshEvolution()
     }
 
-    val activeMissions = missions.filter {
-        it.status != BotMissionStatus.COMPLETED && it.status != BotMissionStatus.CANCELLED
-    }.reversed()
-    val completedMissions = missions.filter {
-        it.status == BotMissionStatus.COMPLETED
-    }.reversed()
+    val activeMissions =
+        missions
+            .filter {
+                it.status != BotMissionStatus.COMPLETED && it.status != BotMissionStatus.CANCELLED
+            }.reversed()
+    val completedMissions =
+        missions
+            .filter {
+                it.status == BotMissionStatus.COMPLETED
+            }.reversed()
 
     val telemetryState = rememberShaderTelemetryState(vm.settings)
     LaunchedEffect(vm.settingsVersion) { telemetryState.qualityMode = vm.settings.agslQualityMode }
-    val activeAura = when {
-        activeMissions.any { it.status == BotMissionStatus.WAITING_ARCHITECT } -> AuraState.ARCHITECT_TAKEOVER
-        activeMissions.any { it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING } -> AuraState.BOTS_ACTIVE
-        else -> AuraState.IDLE
-    }
-    val runningJobsCount = activeMissions.count {
-        it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING || it.status == BotMissionStatus.WAITING_ARCHITECT
-    }
+    val activeAura =
+        when {
+            activeMissions.any { it.status == BotMissionStatus.WAITING_ARCHITECT } -> AuraState.ARCHITECT_TAKEOVER
+
+            activeMissions.any {
+                it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING
+            } -> AuraState.BOTS_ACTIVE
+
+            else -> AuraState.IDLE
+        }
+    val runningJobsCount =
+        activeMissions.count {
+            it.status == BotMissionStatus.RUNNING || it.status == BotMissionStatus.CONFIGURING ||
+                it.status == BotMissionStatus.WAITING_ARCHITECT
+        }
     LaunchedEffect(activeAura, runningJobsCount) {
         telemetryState.syncActiveJobs(
             activeJobs = runningJobsCount,
@@ -241,563 +260,614 @@ fun BotsScreen(
         derivedStateOf { listState.firstVisibleItemIndex * 0.14f + (listState.firstVisibleItemScrollOffset / 1800f) }
     }
 
-    val shownActiveMissions = remember(activeMissions, filterMode) {
-        when (filterMode) {
-            "APPROVAL" -> activeMissions.filter { it.status == BotMissionStatus.PAUSED_FOR_USER }
-            "DONE" -> emptyList()
-            else -> activeMissions
+    val shownActiveMissions =
+        remember(activeMissions, filterMode) {
+            when (filterMode) {
+                "APPROVAL" -> activeMissions.filter { it.status == BotMissionStatus.PAUSED_FOR_USER }
+                "DONE" -> emptyList()
+                else -> activeMissions
+            }
         }
-    }
-    val shownCompletedMissions = remember(completedMissions, filterMode) {
-        when (filterMode) {
-            "ACTIVE", "APPROVAL" -> emptyList()
-            else -> completedMissions
+    val shownCompletedMissions =
+        remember(completedMissions, filterMode) {
+            when (filterMode) {
+                "ACTIVE", "APPROVAL" -> emptyList()
+                else -> completedMissions
+            }
         }
-    }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .tesseraSpatialCanvas(isDark, telemetryState, scrollOffset = scrollOffset, aura = activeAura),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .tesseraSpatialCanvas(isDark, telemetryState, scrollOffset = scrollOffset, aura = activeAura),
     ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        BotsReadableHeader(
-            telemetry = telemetryState,
-            vm = vm,
-            onNewBot = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                val fresh = BotProfile(
-                    name = "Yeni Bot",
-                    roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
-                    defaultRepo = vm.settings.defaultRepo,
-                )
-                editingBot = fresh to true
-            },
-            onOpenSettings = onOpenSettings,
-            settingsTint = dim,
-        )
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().testTag("bots_lazy_list"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
         ) {
-            // Tek katmanlı sekme çubuğu: her sekme yalnızca kendi içeriğini gösterir.
-            item(key = "bots-primary-segmented") {
-                TesseraSegmentedControl(
-                    options = listOf(
-                        "BOTS" to "Botlar",
-                        "GOREVLER" to "Görevler",
-                        "RAPORLAR" to "Raporlar",
-                        "EVO" to "Evrim",
-                    ),
-                    selectedKey = activeTab,
-                    onSelect = { activeTab = it },
-                    accentColor = TesseraSpatialPalette.BotsFg,
-                )
-            }
+            BotsReadableHeader(
+                telemetry = telemetryState,
+                vm = vm,
+                onNewBot = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val fresh =
+                        BotProfile(
+                            name = "Yeni Bot",
+                            roleInstruction = "Fikri teknik göreve çevir, test yaz ve PR aç.",
+                            defaultRepo = vm.settings.defaultRepo,
+                        )
+                    editingBot = fresh to true
+                },
+                onOpenSettings = onOpenSettings,
+                settingsTint = dim,
+            )
 
-            if (activeTab == "EVO") {
-                item(key = "evo-briefing") {
-                    ProactiveBriefingCard(
-                        briefing = briefingCard,
-                        onTestNotification = { vm.triggerBriefingNotificationNow() },
-                        onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
-                        onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
-                        activeProposals = vm.evoActiveProposals,
-                        showInlineEvolutionCards = false,
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("bots_lazy_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Tek katmanlı sekme çubuğu: her sekme yalnızca kendi içeriğini gösterir.
+                item(key = "bots-primary-segmented") {
+                    TesseraSegmentedControl(
+                        options =
+                            listOf(
+                                "BOTS" to "Botlar",
+                                "GOREVLER" to "Görevler",
+                                "RAPORLAR" to "Raporlar",
+                                "EVO" to "Evrim",
+                            ),
+                        selectedKey = activeTab,
+                        onSelect = { activeTab = it },
+                        accentColor = TesseraSpatialPalette.BotsFg,
                     )
                 }
-                item(key = "evo-judge-header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+
+                if (activeTab == "EVO") {
+                    item(key = "evo-briefing") {
+                        ProactiveBriefingCard(
+                            briefing = briefingCard,
+                            onTestNotification = { vm.triggerBriefingNotificationNow() },
+                            onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
+                            onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
+                            activeProposals = vm.evoActiveProposals,
+                            showInlineEvolutionCards = false,
+                        )
+                    }
+                    item(key = "evo-judge-header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Evrim Adayları (${vm.evoActiveProposals.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ink,
+                                )
+                                vm.evoJudgeNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                    Text(note, style = Mono.micro, color = dim)
+                                }
+                            }
+                            if (vm.evoActiveProposals.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { vm.runEvolutionTriageJudgeNow(forceRejudge = true) },
+                                    enabled = !vm.evoJudgeBusy,
+                                    border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        if (vm.evoJudgeBusy) "Hakem Değerlendiriyor..." else "Hakemi Çalıştır",
+                                        style = Mono.micro,
+                                        color = TesseraSpatialPalette.PrimaryBlue,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (vm.evoActiveProposals.isNotEmpty()) {
+                        items(
+                            items = vm.evoActiveProposals,
+                            key = { it.proposalId },
+                        ) { evo ->
+                            EvolutionProposalCard(
+                                proposal = evo,
+                                darkSapphireSurface = false,
+                                onInspectDiff = { inspectingProposal = evo },
+                                onApprovePr = { vm.approveEvolutionCandidate(evo.proposalId) },
+                                onReject = { vm.rejectEvolutionCandidate(evo.proposalId) },
+                            )
+                        }
+                    } else {
+                        item(key = "evo-empty") {
+                            TesseraSurfaceCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        TesseraDuotoneIcon(
+                                            icon = Icons.Outlined.AutoAwesome,
+                                            tone = TesseraTone.SETTINGS,
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "Evrim Adayları (Pareto & HyperAgent V3)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = ink,
+                                            )
+                                            Text(
+                                                "allowAutoMerge = false · İnsan Onayı Zorunlu",
+                                                style = Mono.micro,
+                                                color = TesseraSpatialPalette.BotsFg,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "Yeni öz-gelişim adayları ve Selection vs Held-Out doğrulama farkları hazır olduğunda burada Diff İncele / PR Onayla kartları olarak görünür.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = dim,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (vm.evoOpenedPrs.isNotEmpty()) {
+                        item(key = "evo-opened-prs-header") {
                             Text(
-                                "Evrim Adayları (${vm.evoActiveProposals.size})",
+                                "Açılan Evrim PR'ları (${vm.evoOpenedPrs.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ink,
                             )
-                            vm.evoJudgeNote?.takeIf { it.isNotBlank() }?.let { note ->
-                                Text(note, style = Mono.micro, color = dim)
-                            }
                         }
-                        if (vm.evoActiveProposals.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { vm.runEvolutionTriageJudgeNow(forceRejudge = true) },
-                                enabled = !vm.evoJudgeBusy,
-                                border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    if (vm.evoJudgeBusy) "Hakem Değerlendiriyor..." else "Hakemi Çalıştır",
-                                    style = Mono.micro,
-                                    color = TesseraSpatialPalette.PrimaryBlue,
-                                )
-                            }
+                        items(
+                            items = vm.evoOpenedPrs,
+                            key = { "opened-${it.proposalId}-${it.prNumber}" },
+                        ) { openedPr ->
+                            OpenedEvolutionPrCard(
+                                pr = openedPr,
+                                onOpenUrl = { url -> uriHandler.openUri(url) },
+                            )
                         }
                     }
-                }
-                if (vm.evoActiveProposals.isNotEmpty()) {
-                    items(
-                        items = vm.evoActiveProposals,
-                        key = { it.proposalId },
-                    ) { evo ->
-                        EvolutionProposalCard(
-                            proposal = evo,
-                            darkSapphireSurface = false,
-                            onInspectDiff = { inspectingProposal = evo },
-                            onApprovePr = { vm.approveEvolutionCandidate(evo.proposalId) },
-                            onReject = { vm.rejectEvolutionCandidate(evo.proposalId) },
+                    if (vm.evoAutoRejectedProposals.isNotEmpty()) {
+                        item(key = "evo-auto-rejected") {
+                            AutoRejectedProposalsSection(items = vm.evoAutoRejectedProposals)
+                        }
+                    }
+                } else if (activeTab == "GOREVLER") {
+                    item(key = "tab-tasks") {
+                        TransparentTasksAndDotsSection(
+                            boardTasks = boardTasks,
+                            bots = bots,
+                            dotJobs = dotJobs,
+                            dotStore = vm.ongoingDotStore,
+                            defaultRepo = vm.settings.defaultRepo,
+                            onRefresh = { refreshAll() },
+                        )
+                    }
+                    item(key = "tab-playbooks") {
+                        TransparentPlaybooksSection(
+                            bots = bots,
+                            playbookStore = vm.botPlaybookStore,
+                        )
+                    }
+                } else if (activeTab == "RAPORLAR") {
+                    item(key = "tab-reports") {
+                        TransparentResearchReportsSection(
+                            reports = researchReports,
+                            skillLoader = vm.researchSkillLoader,
+                            reportStore = vm.researchReportStore,
+                            onSyncSkills = { cb -> vm.syncResearchSkills(cb) },
+                            onRefresh = { refreshAll() },
                         )
                     }
                 } else {
-                    item(key = "evo-empty") {
-                        TesseraSurfaceCard {
-                            Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    item(key = "pr-ci-radar") {
+                        OpenPrCiRadarCard(vm = vm)
+                    }
+                    // 0a. Proactive Morning/Evening Briefing Card (Claude Duet)
+                    item(key = "proactive-briefing") {
+                        ProactiveBriefingCard(
+                            briefing = briefingCard,
+                            onTestNotification = { vm.triggerBriefingNotificationNow() },
+                            onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
+                            onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
+                            activeProposals = vm.evoActiveProposals,
+                        )
+                    }
+
+                    // 0. 5-Slot Live Telemetry Strip
+                    item(key = "parallel-slots") {
+                        ParallelSlotsTelemetryStrip(
+                            activeMissions = activeMissions,
+                            bots = bots,
+                            qualityMode = telemetryState.qualityMode,
+                            pulseSec = telemetryState.frameTimeSec.toFloat(),
+                            clockRunning = telemetryState.clockRunning,
+                        )
+                    }
+
+                    // 0b. Scrollable Filter Pills
+                    item(key = "filter-pills") {
+                        val filterOptions =
+                            listOf(
+                                "ALL" to "Tümü (${activeMissions.size + completedMissions.size})",
+                                "ACTIVE" to "Aktif (${activeMissions.size})",
+                                "APPROVAL" to "Onay (${activeMissions.count { it.status == BotMissionStatus.PAUSED_FOR_USER }})",
+                                "DONE" to "Tamamlanan (${completedMissions.size})",
+                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            filterOptions.forEach { (key, label) ->
+                                val selected = filterMode == key
+                                val accent = if (selected) TesseraSpatialPalette.BotsFg else MaterialTheme.colorScheme.onSurface
+                                Surface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        filterMode = key
+                                    },
+                                    shape = CircleShape,
+                                    color =
+                                        if (selected) {
+                                            TesseraTone.BOTS.containerColor(
+                                                isDark,
+                                            )
+                                        } else {
+                                            (if (isDark) SapphirePalette.Panel else Color.White.copy(alpha = 0.86f))
+                                        },
+                                    border =
+                                        BorderStroke(
+                                            0.6.dp,
+                                            if (selected) TesseraSpatialPalette.BotsFg.copy(alpha = 0.35f) else coder.border,
+                                        ),
+                                    modifier = Modifier.pressScale(hapticOnPress = false),
                                 ) {
-                                    TesseraDuotoneIcon(
-                                        icon = Icons.Outlined.AutoAwesome,
-                                        tone = TesseraTone.SETTINGS,
+                                    Text(
+                                        label,
+                                        style =
+                                            MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                        color = accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                     )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "Evrim Adayları (Pareto & HyperAgent V3)",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = ink,
-                                        )
-                                        Text(
-                                            "allowAutoMerge = false · İnsan Onayı Zorunlu",
-                                            style = Mono.micro,
-                                            color = TesseraSpatialPalette.BotsFg,
-                                        )
-                                    }
                                 }
-                                Text(
-                                    "Yeni öz-gelişim adayları ve Selection vs Held-Out doğrulama farkları hazır olduğunda burada Diff İncele / PR Onayla kartları olarak görünür.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = dim,
-                                )
                             }
                         }
                     }
-                }
-                if (vm.evoOpenedPrs.isNotEmpty()) {
-                    item(key = "evo-opened-prs-header") {
+                    // 1. Mission Launch Box
+                    item(key = "launch-box") {
+                        Surface(
+                            shape = SapphireShapes.CardShape,
+                            color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else rule),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    "Yeni Otonom Görev Başlat",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ink,
+                                )
+                                OutlinedTextField(
+                                    value = ideaText,
+                                    onValueChange = { ideaText = it },
+                                    placeholder = { Text("Fikrini yaz (ör. ayarlara dışa aktarma ekle ve test et)") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    bots.forEach { bot ->
+                                        FilterChip(
+                                            selected = bot.id == selectedBotId,
+                                            onClick = { selectedBotId = bot.id },
+                                            label = { Text(bot.name, style = Mono.tiny) },
+                                        )
+                                    }
+                                }
+                                if (selectedBotId == OmniBotProfile.BOT_ID && ideaText.isNotBlank()) {
+                                    val omniPreview =
+                                        remember(ideaText, bots, vm.activeSessionTarget) {
+                                            vm.previewOmniRoute(ideaText)
+                                        }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth().testTag("omni_launch_preview"),
+                                    ) {
+                                        Text(
+                                            "✦ ${omniPreview.chipSummary()}",
+                                            style = Mono.micro,
+                                            color = TesseraSpatialPalette.PrimaryBlue,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Button(
+                                        enabled = ideaText.isNotBlank() && selectedBotId.isNotBlank(),
+                                        onClick = {
+                                            val bot = bots.firstOrNull { it.id == selectedBotId } ?: return@Button
+                                            val idea = ideaText.trim()
+                                            val repo = vm.settings.defaultRepo
+                                            ideaText = ""
+                                            if (OmniBotProfile.isOmni(bot)) {
+                                                vm.launchOmniBotMission(
+                                                    idea = idea,
+                                                    onOpenChatSession = onOpenChatSession,
+                                                )
+                                                refreshAll()
+                                                return@Button
+                                            }
+                                            ioScope.launch(Dispatchers.IO) {
+                                                val brief = engine.buildWorkerBrief(bot, idea, repo)
+                                                val mission =
+                                                    BotMission(
+                                                        botId = bot.id,
+                                                        userIdea = idea,
+                                                        status = BotMissionStatus.QUEUED,
+                                                        branchName = "${bot.branchPrefix}mission-${System.currentTimeMillis() % 10000}",
+                                                        repo = repo,
+                                                        decisionLog =
+                                                            listOf(
+                                                                SupervisorDecision(
+                                                                    type = SupervisorDecisionType.CONTINUE,
+                                                                    summary = "Görev brifi hazırlandı (${brief.length} karakter).",
+                                                                ),
+                                                            ),
+                                                    )
+                                                queueStore.enqueue(mission)
+                                                mailbox.post(
+                                                    toBotId = bot.id,
+                                                    fromBotId = "user",
+                                                    body = "Yeni görev atandı: ${idea.take(120)}",
+                                                    missionId = mission.missionId,
+                                                )
+                                                withContext(Dispatchers.Main) {
+                                                    vm.createBotChatSession(mission.linkedChatId, mission.userIdea, brief, repo)
+                                                    refreshAll()
+                                                }
+                                                vm.botPool.kick()
+                                            }
+                                        },
+                                        colors =
+                                            ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.inverseSurface,
+                                                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                            ),
+                                    ) {
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Başlat")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Bot Profiles
+                    item(key = "bots-header") {
                         Text(
-                            "Açılan Evrim PR'ları (${vm.evoOpenedPrs.size})",
+                            "Bot Profilleri (${bots.size})",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = ink,
                         )
                     }
-                    items(
-                        items = vm.evoOpenedPrs,
-                        key = { "opened-${it.proposalId}-${it.prNumber}" },
-                    ) { openedPr ->
-                        OpenedEvolutionPrCard(
-                            pr = openedPr,
-                            onOpenUrl = { url -> uriHandler.openUri(url) },
+                    items(bots, key = { "bot-${it.id}" }) { bot ->
+                        BotProfileCard(
+                            bot = bot,
+                            settings = vm.settings,
+                            onEdit = { editingBot = bot to false },
+                            onLockApi = { bindingBot = bot },
+                            onToggleLock = { checked ->
+                                val cur = bot.endpointBinding
+                                if (cur == null || cur.modelId.isBlank()) {
+                                    bindingBot = bot
+                                } else {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        profileStore.save(
+                                            bot.copy(endpointBinding = cur.copy(locked = checked)).sanitized(),
+                                        )
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                }
+                            },
+                            onDuplicate = {
+                                ioScope.launch(Dispatchers.IO) {
+                                    profileStore.duplicate(bot.id)
+                                    withContext(Dispatchers.Main) { refreshAll() }
+                                }
+                            },
+                            onOpenOmniChat =
+                                if (OmniBotProfile.isOmni(bot)) {
+                                    {
+                                        vm.openOmniChat()
+                                        onOpenChatSession(OmniBotProfile.CHAT_SESSION_ID)
+                                    }
+                                } else {
+                                    null
+                                },
                         )
                     }
-                }
-                if (vm.evoAutoRejectedProposals.isNotEmpty()) {
-                    item(key = "evo-auto-rejected") {
-                        AutoRejectedProposalsSection(items = vm.evoAutoRejectedProposals)
-                    }
-                }
-            } else if (activeTab == "GOREVLER") {
-                item(key = "tab-tasks") {
-                    TransparentTasksAndDotsSection(
-                        boardTasks = boardTasks,
-                        bots = bots,
-                        dotJobs = dotJobs,
-                        dotStore = vm.ongoingDotStore,
-                        defaultRepo = vm.settings.defaultRepo,
-                        onRefresh = { refreshAll() },
-                    )
-                }
-                item(key = "tab-playbooks") {
-                    TransparentPlaybooksSection(
-                        bots = bots,
-                        playbookStore = vm.botPlaybookStore,
-                    )
-                }
-            } else if (activeTab == "RAPORLAR") {
-                item(key = "tab-reports") {
-                    TransparentResearchReportsSection(
-                        reports = researchReports,
-                        skillLoader = vm.researchSkillLoader,
-                        reportStore = vm.researchReportStore,
-                        onSyncSkills = { cb -> vm.syncResearchSkills(cb) },
-                        onRefresh = { refreshAll() },
-                    )
-                }
-            } else {
-            item(key = "pr-ci-radar") {
-                OpenPrCiRadarCard(vm = vm)
-            }
-            // 0a. Proactive Morning/Evening Briefing Card (Claude Duet)
-            item(key = "proactive-briefing") {
-                ProactiveBriefingCard(
-                    briefing = briefingCard,
-                    onTestNotification = { vm.triggerBriefingNotificationNow() },
-                    onApproveEvolutionCandidate = { id -> vm.approveEvolutionCandidate(id) },
-                    onRejectEvolutionCandidate = { id -> vm.rejectEvolutionCandidate(id) },
-                    activeProposals = vm.evoActiveProposals,
-                )
-            }
 
-            // 0. 5-Slot Live Telemetry Strip
-            item(key = "parallel-slots") {
-                ParallelSlotsTelemetryStrip(
-                    activeMissions = activeMissions,
-                    bots = bots,
-                    qualityMode = telemetryState.qualityMode,
-                    pulseSec = telemetryState.frameTimeSec.toFloat(),
-                    clockRunning = telemetryState.clockRunning,
-                )
-            }
-
-            // 0b. Scrollable Filter Pills
-            item(key = "filter-pills") {
-                val filterOptions = listOf(
-                    "ALL" to "Tümü (${activeMissions.size + completedMissions.size})",
-                    "ACTIVE" to "Aktif (${activeMissions.size})",
-                    "APPROVAL" to "Onay (${activeMissions.count { it.status == BotMissionStatus.PAUSED_FOR_USER }})",
-                    "DONE" to "Tamamlanan (${completedMissions.size})",
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    filterOptions.forEach { (key, label) ->
-                        val selected = filterMode == key
-                        val accent = if (selected) TesseraSpatialPalette.BotsFg else MaterialTheme.colorScheme.onSurface
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                filterMode = key
+                    // 2b. Live Bot Group Room (Always visible for @mention routing, Attention Triage & inline Wallet Cards)
+                    item(key = "board-badges") {
+                        BotGroupRoomCard(
+                            boardSummary = boardSummary,
+                            boardTasks = boardTasks,
+                            roomMessages = roomMessages,
+                            triageResult = triageResult,
+                            unreadMailCount = unreadMailCount,
+                            bots = bots,
+                            onSendMention = { msg -> vm.sendBotRoomMention(msg) },
+                            onShareTranscript = {
+                                vm.shareBotRoomTranscript(roomMessages.map { (it.fromBotId.ifBlank { "bot" }) to it.body })
                             },
-                            shape = CircleShape,
-                            color = if (selected) TesseraTone.BOTS.containerColor(isDark) else (if (isDark) SapphirePalette.Panel else Color.White.copy(alpha = 0.86f)),
-                            border = BorderStroke(0.6.dp, if (selected) TesseraSpatialPalette.BotsFg.copy(alpha = 0.35f) else coder.border),
-                            modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) {
+                            onPickPhotos = { vm.addImages(it) },
+                            onPickDocuments = { vm.addDocuments(it) },
+                            attachmentCount = vm.attachments.size,
+                            docNames = vm.docs.map { it.name },
+                            onIncreaseWalletLimit = { botId, missionId -> vm.increaseBotWalletLimit(botId, missionId) },
+                            onStopWalletMission = { msg ->
+                                ioScope.launch(Dispatchers.IO) {
+                                    mailbox.ack(msg.id)
+                                    if (msg.missionId.isNotBlank()) queueStore.stop(msg.missionId)
+                                    withContext(Dispatchers.Main) { refreshAll() }
+                                }
+                            },
+                            onMarkAllRead = {
+                                ioScope.launch(Dispatchers.IO) {
+                                    roomMessages.filter { !it.acked }.forEach { mailbox.ack(it.id) }
+                                }
+                            },
+                        )
+                    }
+
+                    // 3. Active / Live Missions
+                    if (shownActiveMissions.isNotEmpty()) {
+                        item(key = "active-header") {
                             Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                                color = accent,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                "Canlı Görevler (${shownActiveMissions.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ink,
+                            )
+                        }
+                        items(shownActiveMissions, key = { "live-${it.missionId}" }) { mission ->
+                            val bot = bots.firstOrNull { it.id == mission.botId }
+                            LiveMissionCard(
+                                mission = mission,
+                                bot = bot,
+                                qualityMode = telemetryState.qualityMode,
+                                onPause = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        queueStore.pause(mission.missionId)
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                },
+                                onResume = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        queueStore.resume(mission.missionId)
+                                        vm.botPool.kick()
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                },
+                                onApprove = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        if (mission.pauseOptions.contains(BotWalletGuard.OPTION_INCREASE_LIMIT)) {
+                                            vm.increaseBotWalletLimit(mission.botId, mission.missionId)
+                                        } else {
+                                            queueStore.resume(mission.missionId)
+                                            mailbox.post(
+                                                toBotId = mission.botId,
+                                                fromBotId = "user",
+                                                body = "Onaylandı: kullanıcı devam izni verdi.",
+                                                missionId = mission.missionId,
+                                            )
+                                            vm.botPool.kick()
+                                        }
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                },
+                                onReject = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        queueStore.stop(mission.missionId)
+                                        mailbox.post(
+                                            toBotId = mission.botId,
+                                            fromBotId = "user",
+                                            body = "Reddedildi: görev kullanıcı tarafından durduruldu.",
+                                            missionId = mission.missionId,
+                                        )
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                },
+                                onAskArchitect = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        val reason = mission.pauseReason ?: mission.userIdea
+                                        mailbox.post(
+                                            toBotId = "architect",
+                                            fromBotId = mission.botId,
+                                            body = "Kilitli Mimar sorusu: ${reason.take(180)}",
+                                            missionId = mission.missionId,
+                                        )
+                                        queueStore.update(
+                                            mission.copy(
+                                                decisionLog =
+                                                    mission.decisionLog +
+                                                        SupervisorDecision(
+                                                            type = SupervisorDecisionType.ASK_LOCKED_ARCHITECT,
+                                                            summary = "Satır içi onay kartından kilitli mimara soruldu.",
+                                                        ),
+                                            ),
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            refreshAll()
+                                            onOpenChatSession(mission.linkedChatId)
+                                        }
+                                    }
+                                },
+                                onStop = {
+                                    ioScope.launch(Dispatchers.IO) {
+                                        queueStore.stop(mission.missionId)
+                                        withContext(Dispatchers.Main) { refreshAll() }
+                                    }
+                                },
+                                onReassign = { reassignMission = mission },
+                                onOpenChat = { onOpenChatSession(mission.linkedChatId) },
                             )
                         }
                     }
-                }
-            }
-            // 1. Mission Launch Box
-            item(key = "launch-box") {
-                Surface(
-                    shape = SapphireShapes.CardShape,
-                    color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else rule),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Yeni Otonom Görev Başlat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-                        OutlinedTextField(
-                            value = ideaText,
-                            onValueChange = { ideaText = it },
-                            placeholder = { Text("Fikrini yaz (ör. ayarlara dışa aktarma ekle ve test et)") },
-                            minLines = 2,
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            bots.forEach { bot ->
-                                FilterChip(
-                                    selected = bot.id == selectedBotId,
-                                    onClick = { selectedBotId = bot.id },
-                                    label = { Text(bot.name, style = Mono.tiny) },
-                                )
-                            }
+
+                    // 4. Completed Mission Reports
+                    if (shownCompletedMissions.isNotEmpty()) {
+                        item(key = "done-header") {
+                            Text(
+                                "Tamamlanan Raporlar (${shownCompletedMissions.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ink,
+                            )
                         }
-                        if (selectedBotId == OmniBotProfile.BOT_ID && ideaText.isNotBlank()) {
-                            val omniPreview = remember(ideaText, bots, vm.activeSessionTarget) {
-                                vm.previewOmniRoute(ideaText)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
-                                border = BorderStroke(0.6.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth().testTag("omni_launch_preview"),
-                            ) {
-                                Text(
-                                    "✦ ${omniPreview.chipSummary()}",
-                                    style = Mono.micro,
-                                    color = TesseraSpatialPalette.PrimaryBlue,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            Button(
-                                enabled = ideaText.isNotBlank() && selectedBotId.isNotBlank(),
-                                onClick = {
-                                    val bot = bots.firstOrNull { it.id == selectedBotId } ?: return@Button
-                                    val idea = ideaText.trim()
-                                    val repo = vm.settings.defaultRepo
-                                    ideaText = ""
-                                    if (OmniBotProfile.isOmni(bot)) {
-                                        vm.launchOmniBotMission(
-                                            idea = idea,
-                                            onOpenChatSession = onOpenChatSession,
-                                        )
-                                        refreshAll()
-                                        return@Button
-                                    }
-                                    ioScope.launch(Dispatchers.IO) {
-                                        val brief = engine.buildWorkerBrief(bot, idea, repo)
-                                        val mission = BotMission(
-                                            botId = bot.id,
-                                            userIdea = idea,
-                                            status = BotMissionStatus.QUEUED,
-                                            branchName = "${bot.branchPrefix}mission-${System.currentTimeMillis() % 10000}",
-                                            repo = repo,
-                                            decisionLog = listOf(
-                                                SupervisorDecision(
-                                                    type = SupervisorDecisionType.CONTINUE,
-                                                    summary = "Görev brifi hazırlandı (${brief.length} karakter).",
-                                                ),
-                                            ),
-                                        )
-                                        queueStore.enqueue(mission)
-                                        mailbox.post(
-                                            toBotId = bot.id,
-                                            fromBotId = "user",
-                                            body = "Yeni görev atandı: ${idea.take(120)}",
-                                            missionId = mission.missionId,
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            vm.createBotChatSession(mission.linkedChatId, mission.userIdea, brief, repo)
-                                            refreshAll()
-                                        }
-                                        vm.botPool.kick()
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                                ),
-                            ) {
-                                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Başlat")
-                            }
+                        items(shownCompletedMissions, key = { "done-${it.missionId}" }) { mission ->
+                            val bot = bots.firstOrNull { it.id == mission.botId }
+                            CompletedMissionCard(
+                                mission = mission,
+                                bot = bot,
+                                onOpenChat = { onOpenChatSession(mission.linkedChatId) },
+                                onOpenUrl = { url -> uriHandler.openUri(url) },
+                            )
                         }
                     }
-                }
+                } // activeTab == "BOTS"
             }
-
-            // 2. Bot Profiles
-            item(key = "bots-header") {
-                Text("Bot Profilleri (${bots.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-            }
-            items(bots, key = { "bot-${it.id}" }) { bot ->
-                BotProfileCard(
-                    bot = bot,
-                    settings = vm.settings,
-                    onEdit = { editingBot = bot to false },
-                    onLockApi = { bindingBot = bot },
-                    onToggleLock = { checked ->
-                        val cur = bot.endpointBinding
-                        if (cur == null || cur.modelId.isBlank()) {
-                            bindingBot = bot
-                        } else {
-                            ioScope.launch(Dispatchers.IO) {
-                                profileStore.save(
-                                    bot.copy(endpointBinding = cur.copy(locked = checked)).sanitized(),
-                                )
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        }
-                    },
-                    onDuplicate = {
-                        ioScope.launch(Dispatchers.IO) {
-                            profileStore.duplicate(bot.id)
-                            withContext(Dispatchers.Main) { refreshAll() }
-                        }
-                    },
-                    onOpenOmniChat = if (OmniBotProfile.isOmni(bot)) {
-                        {
-                            vm.openOmniChat()
-                            onOpenChatSession(OmniBotProfile.CHAT_SESSION_ID)
-                        }
-                    } else null,
-                )
-            }
-
-            // 2b. Live Bot Group Room (Always visible for @mention routing, Attention Triage & inline Wallet Cards)
-            item(key = "board-badges") {
-                BotGroupRoomCard(
-                    boardSummary = boardSummary,
-                    boardTasks = boardTasks,
-                    roomMessages = roomMessages,
-                    triageResult = triageResult,
-                    unreadMailCount = unreadMailCount,
-                    bots = bots,
-                    onSendMention = { msg -> vm.sendBotRoomMention(msg) },
-                    onShareTranscript = {
-                        vm.shareBotRoomTranscript(roomMessages.map { (it.fromBotId.ifBlank { "bot" }) to it.body })
-                    },
-                    onPickPhotos = { vm.addImages(it) },
-                    onPickDocuments = { vm.addDocuments(it) },
-                    attachmentCount = vm.attachments.size,
-                    docNames = vm.docs.map { it.name },
-                    onIncreaseWalletLimit = { botId, missionId -> vm.increaseBotWalletLimit(botId, missionId) },
-                    onStopWalletMission = { msg ->
-                        ioScope.launch(Dispatchers.IO) {
-                            mailbox.ack(msg.id)
-                            if (msg.missionId.isNotBlank()) queueStore.stop(msg.missionId)
-                            withContext(Dispatchers.Main) { refreshAll() }
-                        }
-                    },
-                    onMarkAllRead = {
-                        ioScope.launch(Dispatchers.IO) {
-                            roomMessages.filter { !it.acked }.forEach { mailbox.ack(it.id) }
-                        }
-                    },
-                )
-            }
-
-            // 3. Active / Live Missions
-            if (shownActiveMissions.isNotEmpty()) {
-                item(key = "active-header") {
-                    Text("Canlı Görevler (${shownActiveMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-                }
-                items(shownActiveMissions, key = { "live-${it.missionId}" }) { mission ->
-                    val bot = bots.firstOrNull { it.id == mission.botId }
-                    LiveMissionCard(
-                        mission = mission,
-                        bot = bot,
-                        qualityMode = telemetryState.qualityMode,
-                        onPause = {
-                            ioScope.launch(Dispatchers.IO) {
-                                queueStore.pause(mission.missionId)
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        },
-                        onResume = {
-                            ioScope.launch(Dispatchers.IO) {
-                                queueStore.resume(mission.missionId)
-                                vm.botPool.kick()
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        },
-                        onApprove = {
-                            ioScope.launch(Dispatchers.IO) {
-                                if (mission.pauseOptions.contains(BotWalletGuard.OPTION_INCREASE_LIMIT)) {
-                                    vm.increaseBotWalletLimit(mission.botId, mission.missionId)
-                                } else {
-                                    queueStore.resume(mission.missionId)
-                                    mailbox.post(
-                                        toBotId = mission.botId,
-                                        fromBotId = "user",
-                                        body = "Onaylandı: kullanıcı devam izni verdi.",
-                                        missionId = mission.missionId,
-                                    )
-                                    vm.botPool.kick()
-                                }
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        },
-                        onReject = {
-                            ioScope.launch(Dispatchers.IO) {
-                                queueStore.stop(mission.missionId)
-                                mailbox.post(
-                                    toBotId = mission.botId,
-                                    fromBotId = "user",
-                                    body = "Reddedildi: görev kullanıcı tarafından durduruldu.",
-                                    missionId = mission.missionId,
-                                )
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        },
-                        onAskArchitect = {
-                            ioScope.launch(Dispatchers.IO) {
-                                val reason = mission.pauseReason ?: mission.userIdea
-                                mailbox.post(
-                                    toBotId = "architect",
-                                    fromBotId = mission.botId,
-                                    body = "Kilitli Mimar sorusu: ${reason.take(180)}",
-                                    missionId = mission.missionId,
-                                )
-                                queueStore.update(
-                                    mission.copy(
-                                        decisionLog = mission.decisionLog + SupervisorDecision(
-                                            type = SupervisorDecisionType.ASK_LOCKED_ARCHITECT,
-                                            summary = "Satır içi onay kartından kilitli mimara soruldu.",
-                                        ),
-                                    ),
-                                )
-                                withContext(Dispatchers.Main) {
-                                    refreshAll()
-                                    onOpenChatSession(mission.linkedChatId)
-                                }
-                            }
-                        },
-                        onStop = {
-                            ioScope.launch(Dispatchers.IO) {
-                                queueStore.stop(mission.missionId)
-                                withContext(Dispatchers.Main) { refreshAll() }
-                            }
-                        },
-                        onReassign = { reassignMission = mission },
-                        onOpenChat = { onOpenChatSession(mission.linkedChatId) },
-                    )
-                }
-            }
-
-            // 4. Completed Mission Reports
-            if (shownCompletedMissions.isNotEmpty()) {
-                item(key = "done-header") {
-                    Text("Tamamlanan Raporlar (${shownCompletedMissions.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
-                }
-                items(shownCompletedMissions, key = { "done-${it.missionId}" }) { mission ->
-                    val bot = bots.firstOrNull { it.id == mission.botId }
-                    CompletedMissionCard(
-                        mission = mission,
-                        bot = bot,
-                        onOpenChat = { onOpenChatSession(mission.linkedChatId) },
-                        onOpenUrl = { url -> uriHandler.openUri(url) },
-                    )
-                }
-            }
-            } // activeTab == "BOTS"
         }
-    }
     } // Background Spatial Box
 
     inspectingProposal?.let { card ->
@@ -826,15 +896,18 @@ fun BotsScreen(
                         withContext(Dispatchers.Main) { refreshAll() }
                     }
                 },
-                onDelete = if (!isNew) {
-                    {
-                        editingBot = null
-                        ioScope.launch(Dispatchers.IO) {
-                            profileStore.delete(bot.id)
-                            withContext(Dispatchers.Main) { refreshAll() }
+                onDelete =
+                    if (!isNew) {
+                        {
+                            editingBot = null
+                            ioScope.launch(Dispatchers.IO) {
+                                profileStore.delete(bot.id)
+                                withContext(Dispatchers.Main) { refreshAll() }
+                            }
                         }
-                    }
-                } else null,
+                    } else {
+                        null
+                    },
                 onDismiss = { editingBot = null },
             )
         }
@@ -911,8 +984,9 @@ private fun BotProfileCard(
     val rule = MaterialTheme.colorScheme.outlineVariant
     val binding = bot.endpointBinding
     val freeGuardActive = bot.workerModelPolicy == WorkerModelPolicy.FREE_ONLY || settings.freeOnlyMode
-    val paidInFreeMode = binding != null && binding.modelId.isNotBlank() && freeGuardActive &&
-        !RoleBindingResolver.isFreeEndpoint(settings, binding)
+    val paidInFreeMode =
+        binding != null && binding.modelId.isNotBlank() && freeGuardActive &&
+            !RoleBindingResolver.isFreeEndpoint(settings, binding)
 
     TesseraSurfaceCard(
         borderColor = if (paidInFreeMode) TesseraSpatialPalette.WarningAmber.copy(alpha = 0.55f) else null,
@@ -981,11 +1055,12 @@ private fun BotProfileCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val badgeAccent = when {
-                    binding == null || binding.modelId.isBlank() -> dim
-                    binding.locked -> SapphirePalette.SapphireAccent
-                    else -> Color(0xFF10B981)
-                }
+                val badgeAccent =
+                    when {
+                        binding == null || binding.modelId.isBlank() -> dim
+                        binding.locked -> SapphirePalette.SapphireAccent
+                        else -> Color(0xFF10B981)
+                    }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = badgeAccent.copy(alpha = 0.14f),
@@ -1024,14 +1099,25 @@ private fun BotProfileCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
+                            Icon(
+                                Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(12.dp),
+                            )
                             Text("Ücretsiz Modda Paralı API", style = Mono.micro, color = Color(0xFFFBBF24))
                         }
                     }
                 }
             }
             if (bot.roleInstruction.isNotBlank()) {
-                Text(bot.roleInstruction, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    bot.roleInstruction,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = dim,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -1045,7 +1131,12 @@ private fun BotProfileCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("omni_open_chat_button"),
                     ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = TesseraSpatialPalette.PrimaryBlue, modifier = Modifier.size(14.dp))
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = TesseraSpatialPalette.PrimaryBlue,
+                            modifier = Modifier.size(14.dp),
+                        )
                         Spacer(Modifier.width(4.dp))
                         Text("Omni Sohbet", style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
                     }
@@ -1055,7 +1146,12 @@ private fun BotProfileCard(
                     border = BorderStroke(1.dp, SapphirePalette.SapphireAccent.copy(alpha = 0.55f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(14.dp))
+                    Icon(
+                        Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = SapphirePalette.SapphireAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text("API / Model Kilitle", style = Mono.micro, color = SapphirePalette.SapphireAccent)
                 }
@@ -1107,10 +1203,11 @@ private fun BotEndpointBindingSheet(
     val allCandidates = remember(selectedProvider, vm.settingsVersion) { vm.modelOptionsFor(selectedProvider) }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1135,7 +1232,12 @@ private fun BotEndpointBindingSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = TesseraSpatialPalette.SuccessEmerald, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = TesseraSpatialPalette.SuccessEmerald,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Text(
                         "ResearcherBot salt-okunur (readOnly=true) araç yasağı seçilen API'den bağımsız olarak korunur.",
                         style = Mono.tiny,
@@ -1188,11 +1290,12 @@ private fun BotEndpointBindingSheet(
                     onClick = {
                         selectedProvider = p
                         val pool = vm.modelOptionsFor(p)
-                        modelId = if (freeGuard) {
-                            pool.firstOrNull { RoleBindingResolver.isFreeEndpoint(s, p, it) } ?: s.modelFor(p)
-                        } else {
-                            s.modelFor(p)
-                        }
+                        modelId =
+                            if (freeGuard) {
+                                pool.firstOrNull { RoleBindingResolver.isFreeEndpoint(s, p, it) } ?: s.modelFor(p)
+                            } else {
+                                s.modelFor(p)
+                            }
                     },
                     leadingIcon = {
                         Box(
@@ -1234,10 +1337,11 @@ private fun BotEndpointBindingSheet(
             )
         }
 
-        val shownCandidates = allCandidates
-            .filter { modelSearch.isBlank() || it.contains(modelSearch.trim(), ignoreCase = true) }
-            .sortedByDescending { RoleBindingResolver.isFreeEndpoint(s, selectedProvider, it) }
-            .take(24)
+        val shownCandidates =
+            allCandidates
+                .filter { modelSearch.isBlank() || it.contains(modelSearch.trim(), ignoreCase = true) }
+                .sortedByDescending { RoleBindingResolver.isFreeEndpoint(s, selectedProvider, it) }
+                .take(24)
 
         if (shownCandidates.isNotEmpty()) {
             Row(
@@ -1320,10 +1424,11 @@ private fun BotEndpointBindingSheet(
                         ).normalized(),
                     )
                 },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                ),
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    ),
             ) {
                 Text("Kaydet")
             }
@@ -1333,7 +1438,10 @@ private fun BotEndpointBindingSheet(
 }
 
 @Composable
-private fun WholeWordPill(text: String, accent: Color) {
+private fun WholeWordPill(
+    text: String,
+    accent: Color,
+) {
     Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.14f)) {
         Text(
             text,
@@ -1349,14 +1457,15 @@ private fun WholeWordPill(text: String, accent: Color) {
 
 @Composable
 private fun MissionStatusPill(status: BotMissionStatus) {
-    val (label, accent) = when (status) {
-        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> status.label to TesseraSpatialPalette.SuccessEmerald
-        BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> status.label to TesseraSpatialPalette.WarningAmber
-        BotMissionStatus.FAILED -> status.label to TesseraSpatialPalette.AlertCoral
-        BotMissionStatus.COMPLETED -> status.label to TesseraSpatialPalette.PrimaryBlue
-        BotMissionStatus.CANCELLED -> status.label to MaterialTheme.colorScheme.onSurfaceVariant
-        BotMissionStatus.QUEUED -> status.label to TesseraSpatialPalette.AccentAzure
-    }
+    val (label, accent) =
+        when (status) {
+            BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> status.label to TesseraSpatialPalette.SuccessEmerald
+            BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> status.label to TesseraSpatialPalette.WarningAmber
+            BotMissionStatus.FAILED -> status.label to TesseraSpatialPalette.AlertCoral
+            BotMissionStatus.COMPLETED -> status.label to TesseraSpatialPalette.PrimaryBlue
+            BotMissionStatus.CANCELLED -> status.label to MaterialTheme.colorScheme.onSurfaceVariant
+            BotMissionStatus.QUEUED -> status.label to TesseraSpatialPalette.AccentAzure
+        }
     Surface(shape = RoundedCornerShape(50), color = accent.copy(alpha = 0.16f)) {
         Text(
             label,
@@ -1406,7 +1515,12 @@ private fun BotsReadableHeader(
                 modifier = Modifier.widthIn(max = 112.dp),
             )
             IconButton(onClick = onNewBot, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-                Icon(Icons.Outlined.Add, contentDescription = "Yeni Bot", tint = TesseraSpatialPalette.BotsFg, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.Outlined.Add,
+                    contentDescription = "Yeni Bot",
+                    tint = TesseraSpatialPalette.BotsFg,
+                    modifier = Modifier.size(20.dp),
+                )
             }
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
                 Icon(Icons.Outlined.Settings, contentDescription = "Ayarlar", tint = settingsTint, modifier = Modifier.size(20.dp))
@@ -1431,11 +1545,12 @@ private fun ParallelSlotsTelemetryStrip(
     clockRunning: Boolean,
 ) {
     val isDark = LocalIsDark.current
-    val pulseAlpha = if (clockRunning) {
-        (0.50f + 0.50f * kotlin.math.sin(pulseSec * 4.2f)).coerceIn(0.45f, 1f)
-    } else {
-        1f
-    }
+    val pulseAlpha =
+        if (clockRunning) {
+            (0.50f + 0.50f * kotlin.math.sin(pulseSec * 4.2f)).coerceIn(0.45f, 1f)
+        } else {
+            1f
+        }
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1453,22 +1568,43 @@ private fun ParallelSlotsTelemetryStrip(
                 for (slot in 0 until 5) {
                     val m = activeMissions.getOrNull(slot)
                     val bot = m?.let { mm -> bots.firstOrNull { it.id == mm.botId } }
-                    val slotAura = when (m?.status) {
-                        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
-                        BotMissionStatus.WAITING_ARCHITECT -> AuraState.ARCHITECT_TAKEOVER
-                        else -> AuraState.IDLE
-                    }
+                    val slotAura =
+                        when (m?.status) {
+                            BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
+                            BotMissionStatus.WAITING_ARCHITECT -> AuraState.ARCHITECT_TAKEOVER
+                            else -> AuraState.IDLE
+                        }
                     val slotBot = bot ?: bots.getOrNull(slot)
-                    val roleBadge = when {
-                        slotBot?.readOnly == true || slotBot?.id == ResearcherBotProfile.BOT_ID -> "Araştırma"
-                        slotBot?.endpointBinding != null && slotBot.endpointBinding.modelId.isNotBlank() ->
-                            "${slotBot.endpointBinding.provider.label}${if (slotBot.endpointBinding.locked) " · Kilit" else ""}"
-                        slotBot?.workerModelPolicy == WorkerModelPolicy.FREE_ONLY -> "FREE"
-                        slotBot?.workerModelPolicy == WorkerModelPolicy.FRONTIER -> "Mimar"
-                        slotBot?.workerModelPolicy == WorkerModelPolicy.BALANCED && m != null -> "Qwen 4"
-                        slotBot != null -> slotBot.handle
-                        else -> "Boşta"
-                    }
+                    val roleBadge =
+                        when {
+                            slotBot?.readOnly == true || slotBot?.id == ResearcherBotProfile.BOT_ID -> {
+                                "Araştırma"
+                            }
+
+                            slotBot?.endpointBinding != null && slotBot.endpointBinding.modelId.isNotBlank() -> {
+                                "${slotBot.endpointBinding.provider.label}${if (slotBot.endpointBinding.locked) " · Kilit" else ""}"
+                            }
+
+                            slotBot?.workerModelPolicy == WorkerModelPolicy.FREE_ONLY -> {
+                                "FREE"
+                            }
+
+                            slotBot?.workerModelPolicy == WorkerModelPolicy.FRONTIER -> {
+                                "Mimar"
+                            }
+
+                            slotBot?.workerModelPolicy == WorkerModelPolicy.BALANCED && m != null -> {
+                                "Qwen 4"
+                            }
+
+                            slotBot != null -> {
+                                slotBot.handle
+                            }
+
+                            else -> {
+                                "Boşta"
+                            }
+                        }
                     val turns = m?.decisionLog?.size ?: 0
                     val maxTurns = (bot?.maxSupervisorTurns ?: 15).coerceAtLeast(1)
                     val progress = if (m == null) 0f else (turns.toFloat() / maxTurns.toFloat()).coerceIn(0.08f, 1f)
@@ -1476,21 +1612,25 @@ private fun ParallelSlotsTelemetryStrip(
                     Surface(
                         shape = SapphireShapes.ChipShape,
                         color = if (isDark) SapphirePalette.Interactive else Color.White,
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (slotAura == AuraState.IDLE) {
-                                if (isDark) Color.White.copy(alpha = 0.16f) else TesseraSpatialPalette.TextPrimary.copy(alpha = 0.12f)
-                            } else {
-                                slotAura.colorA.copy(alpha = 0.55f)
-                            },
-                        ),
-                        modifier = Modifier
-                            .width(148.dp)
-                            .let {
-                                if (slotAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
-                                    it.conicAura(state = slotAura, cornerRadius = SapphireShapes.SmallCorner, borderWidth = 1.dp)
-                                } else it
-                            },
+                        border =
+                            BorderStroke(
+                                0.8.dp,
+                                if (slotAura == AuraState.IDLE) {
+                                    if (isDark) Color.White.copy(alpha = 0.16f) else TesseraSpatialPalette.TextPrimary.copy(alpha = 0.12f)
+                                } else {
+                                    slotAura.colorA.copy(alpha = 0.55f)
+                                },
+                            ),
+                        modifier =
+                            Modifier
+                                .width(148.dp)
+                                .let {
+                                    if (slotAura != AuraState.IDLE && qualityMode != AgslQualityMode.POWER_SAVE_0FPS) {
+                                        it.conicAura(state = slotAura, cornerRadius = SapphireShapes.SmallCorner, borderWidth = 1.dp)
+                                    } else {
+                                        it
+                                    }
+                                },
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1501,7 +1641,13 @@ private fun ParallelSlotsTelemetryStrip(
                                         .clip(CircleShape)
                                         .background(
                                             if (slotAura == AuraState.IDLE) {
-                                                if (isDark) Color.White.copy(alpha = 0.72f) else TesseraSpatialPalette.TextPrimary.copy(alpha = 0.55f)
+                                                if (isDark) {
+                                                    Color.White.copy(
+                                                        alpha = 0.72f,
+                                                    )
+                                                } else {
+                                                    TesseraSpatialPalette.TextPrimary.copy(alpha = 0.55f)
+                                                }
                                             } else {
                                                 slotAura.colorA
                                             },
@@ -1568,21 +1714,23 @@ private fun BotGroupRoomCard(
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rule = MaterialTheme.colorScheme.outlineVariant
     val openCount = boardSummary[BoardTaskStatus.OPEN] ?: 0
-    val workingCount = (boardSummary[BoardTaskStatus.CLAIMED] ?: 0) +
-        (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
+    val workingCount =
+        (boardSummary[BoardTaskStatus.CLAIMED] ?: 0) +
+            (boardSummary[BoardTaskStatus.IN_PROGRESS] ?: 0)
     val doneCount = boardSummary[BoardTaskStatus.DONE] ?: 0
     val blockedCount = boardSummary[BoardTaskStatus.BLOCKED] ?: 0
     var mentionDraft by remember { mutableStateOf("") }
     var showRoutineLogs by remember { mutableStateOf(false) }
 
-    fun botLabel(id: String?): String = when (id) {
-        null, "" -> "atanmadı"
-        "user" -> "Kullanıcı"
-        "architect" -> "Kilitli Mimar"
-        "supervisor" -> "Supervisor"
-        "sentry" -> "Nöbetçi"
-        else -> bots.firstOrNull { it.id == id }?.let { "${it.handle} (${it.name})" } ?: id.take(10)
-    }
+    fun botLabel(id: String?): String =
+        when (id) {
+            null, "" -> "atanmadı"
+            "user" -> "Kullanıcı"
+            "architect" -> "Kilitli Mimar"
+            "supervisor" -> "Supervisor"
+            "sentry" -> "Nöbetçi"
+            else -> bots.firstOrNull { it.id == id }?.let { "${it.handle} (${it.name})" } ?: id.take(10)
+        }
 
     Surface(
         shape = SapphireShapes.CardShape,
@@ -1596,7 +1744,12 @@ private fun BotGroupRoomCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Bot Grup Odası (@Mention & Triage)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(
+                    "Bot Grup Odası (@Mention & Triage)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ink,
+                )
                 if (unreadMailCount > 0) {
                     TextButton(onClick = onMarkAllRead, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                         Text("Okundu ($unreadMailCount)", style = Mono.micro)
@@ -1621,15 +1774,31 @@ private fun BotGroupRoomCard(
                 triageResult.pinnedHigh.take(4).forEach { item ->
                     Surface(
                         shape = SapphireShapes.ChipShape,
-                        color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.88f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        color =
+                            if (isDark) {
+                                SapphirePalette.Panel.copy(
+                                    alpha = 0.88f,
+                                )
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
                         border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("[${item.tag}] ${item.title}", style = Mono.micro, fontWeight = FontWeight.SemiBold, color = Color(0xFFFBBF24))
+                            Text(
+                                "[${item.tag}] ${item.title}",
+                                style = Mono.micro,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFFBBF24),
+                            )
                             Text(item.body, style = Mono.micro, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (item.isWalletCard && item.botId != null) {
-                                val matchingMsg = roomMessages.firstOrNull { !it.acked && it.fromBotId == item.botId && it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX) }
+                                val matchingMsg =
+                                    roomMessages.firstOrNull {
+                                        !it.acked && it.fromBotId == item.botId &&
+                                            it.body.contains(BotWalletGuard.WALLET_CARD_PREFIX)
+                                    }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     ActionChipButton(
                                         icon = Icons.Outlined.Check,
@@ -1678,7 +1847,11 @@ private fun BotGroupRoomCard(
                 onDocuments = onPickDocuments,
                 onShareTranscript = onShareTranscript,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 OutlinedTextField(
                     value = mentionDraft,
                     onValueChange = { mentionDraft = it },
@@ -1765,33 +1938,42 @@ private fun LiveMissionCard(
     val rule = MaterialTheme.colorScheme.outlineVariant
     val maxBudget = bot?.maxBudgetUsd ?: 2.0
     val isPausedForUser = mission.status == BotMissionStatus.PAUSED_FOR_USER
-    val missionAura = when (mission.status) {
-        BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
-        BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> AuraState.ARCHITECT_TAKEOVER
-        BotMissionStatus.FAILED -> AuraState.ALERT
-        else -> AuraState.IDLE
-    }
+    val missionAura =
+        when (mission.status) {
+            BotMissionStatus.RUNNING, BotMissionStatus.CONFIGURING -> AuraState.BOTS_ACTIVE
+            BotMissionStatus.WAITING_ARCHITECT, BotMissionStatus.PAUSED_FOR_USER -> AuraState.ARCHITECT_TAKEOVER
+            BotMissionStatus.FAILED -> AuraState.ALERT
+            else -> AuraState.IDLE
+        }
 
     Surface(
         shape = SapphireShapes.CardShape,
         color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            0.5.dp,
-            if (isPausedForUser) Color(0xFFFBBF24).copy(alpha = 0.45f) else (if (isDark) SapphirePalette.SpecularRim else rule),
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = TesseraMotion.expandSpring)
-            .let {
-                if ((missionAura == AuraState.BOTS_ACTIVE || missionAura == AuraState.ARCHITECT_TAKEOVER) &&
-                    qualityMode != AgslQualityMode.POWER_SAVE_0FPS
-                ) {
-                    it.conicAura(state = missionAura, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.1.dp)
-                } else it
-            },
+        border =
+            BorderStroke(
+                0.5.dp,
+                if (isPausedForUser) Color(0xFFFBBF24).copy(alpha = 0.45f) else (if (isDark) SapphirePalette.SpecularRim else rule),
+            ),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = TesseraMotion.expandSpring)
+                .let {
+                    if ((missionAura == AuraState.BOTS_ACTIVE || missionAura == AuraState.ARCHITECT_TAKEOVER) &&
+                        qualityMode != AgslQualityMode.POWER_SAVE_0FPS
+                    ) {
+                        it.conicAura(state = missionAura, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.1.dp)
+                    } else {
+                        it
+                    }
+                },
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     bot?.name ?: mission.botId,
                     style = MaterialTheme.typography.titleSmall,
@@ -1810,7 +1992,13 @@ private fun LiveMissionCard(
                 )
             }
             MissionStatusPill(mission.status)
-            Text(cleanBotText(mission.userIdea), style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                cleanBotText(mission.userIdea),
+                style = MaterialTheme.typography.bodyMedium,
+                color = ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             mission.decisionLog.lastOrNull()?.let { last ->
                 Text(
                     "Son karar [${last.type.name}]: ${last.summary}",
@@ -1826,7 +2014,14 @@ private fun LiveMissionCard(
                 val coral = Color(0xFFFB7185)
                 Surface(
                     shape = SapphireShapes.ChipShape,
-                    color = if (isDark) SapphirePalette.Panel.copy(alpha = 0.82f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    color =
+                        if (isDark) {
+                            SapphirePalette.Panel.copy(
+                                alpha = 0.82f,
+                            )
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
                     border = BorderStroke(1.dp, gold.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1845,14 +2040,23 @@ private fun LiveMissionCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ActionChipButton(
                                 icon = Icons.Outlined.Check,
-                                label = if (mission.pauseOptions.contains(BotWalletGuard.OPTION_INCREASE_LIMIT)) BotWalletGuard.OPTION_INCREASE_LIMIT else "Onayla",
+                                label =
+                                    if (mission.pauseOptions.contains(
+                                            BotWalletGuard.OPTION_INCREASE_LIMIT,
+                                        )
+                                    ) {
+                                        BotWalletGuard.OPTION_INCREASE_LIMIT
+                                    } else {
+                                        "Onayla"
+                                    },
                                 accent = emerald,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1908,33 +2112,40 @@ private fun CompletedMissionCard(
     onOpenUrl: (String) -> Unit,
 ) {
     val report = mission.finalReport
-    val metadata = buildList {
-        add(bot?.name ?: mission.botId)
-        add(String.format(Locale.US, "$%.2f", report?.spentUsd ?: mission.spentUsd))
-        mission.repo.takeIf { it.isNotBlank() }?.let { add(it) }
-        report?.artifactInfo?.takeIf { it.isNotBlank() }?.let { add("Artifact: $it") }
-    }
-    val findings = buildList {
-        report?.testResult?.takeIf { it.isNotBlank() }?.let { add("Test: ${cleanBotText(it)}") }
-        report?.learnedFacts?.take(2)?.forEach { add(cleanBotText(it)) }
-    }
+    val metadata =
+        buildList {
+            add(bot?.name ?: mission.botId)
+            add(String.format(Locale.US, "$%.2f", report?.spentUsd ?: mission.spentUsd))
+            mission.repo.takeIf { it.isNotBlank() }?.let { add(it) }
+            report?.artifactInfo?.takeIf { it.isNotBlank() }?.let { add("Artifact: $it") }
+        }
+    val findings =
+        buildList {
+            report?.testResult?.takeIf { it.isNotBlank() }?.let { add("Test: ${cleanBotText(it)}") }
+            report?.learnedFacts?.take(2)?.forEach { add(cleanBotText(it)) }
+        }
     MessengerReportCard(
         title = "Görev tamamlandı",
         icon = Icons.Rounded.CheckCircle,
         metadata = metadata,
         summary = cleanBotText(report?.summary ?: mission.userIdea),
         findings = findings,
-        links = report?.prUrl?.takeIf { it.isNotBlank() }?.let { pr ->
-            listOf(MessengerReportLink("PR bağlantısı", onClick = { onOpenUrl(pr) }))
-        }.orEmpty(),
-        actions = listOf(
-            MessengerReportAction(
-                label = "Sohbeti Aç",
-                icon = Icons.Outlined.ChatBubbleOutline,
-                onClick = onOpenChat,
-                primary = true,
+        links =
+            report
+                ?.prUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { pr ->
+                    listOf(MessengerReportLink("PR bağlantısı", onClick = { onOpenUrl(pr) }))
+                }.orEmpty(),
+        actions =
+            listOf(
+                MessengerReportAction(
+                    label = "Sohbeti Aç",
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    onClick = onOpenChat,
+                    primary = true,
+                ),
             ),
-        ),
     )
 }
 
@@ -1948,14 +2159,16 @@ private fun ActionChipButton(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = if (accent == MaterialTheme.colorScheme.onSurface) {
-            if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            accent.copy(alpha = 0.14f)
-        },
-        modifier = Modifier
-            .heightIn(min = 32.dp)
-            .pressScale(hapticOnPress = false),
+        color =
+            if (accent == MaterialTheme.colorScheme.onSurface) {
+                if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant
+            } else {
+                accent.copy(alpha = 0.14f)
+            },
+        modifier =
+            Modifier
+                .heightIn(min = 32.dp)
+                .pressScale(hapticOnPress = false),
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
