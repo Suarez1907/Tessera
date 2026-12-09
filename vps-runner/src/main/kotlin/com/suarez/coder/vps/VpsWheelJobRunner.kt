@@ -3,6 +3,8 @@ package com.suarez.coder.vps
 import com.suarez.coder.agent.ExecutionWatchdog
 import com.suarez.coder.agent.GitErrorLoopDetector
 import com.suarez.coder.agent.RequirementChecklistGate
+import com.suarez.coder.agent.SpinAction
+import com.suarez.coder.agent.SpinBreakerDetector
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
@@ -371,6 +373,13 @@ class VpsWheelJobRunner(
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
         val gitErrorLoopDetector = GitErrorLoopDetector()
+        // SpinBreaker: iş-ömürlü, epoch/handoff ile sıfırlanmaz. Varsayılan Shadow (enforce=false).
+        val spinBreaker =
+            SpinBreakerDetector(
+                threshold = spec.clampedSpinBreakerThreshold(),
+                enforce = spec.spinBreakerEnforce,
+                maxHandoffs = spec.clampedSpinBreakerMaxHandoffs(),
+            )
         val readDeduplicator = SessionReadDeduplicator()
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
@@ -1443,6 +1452,8 @@ class VpsWheelJobRunner(
                             ),
                     )
                     if (gradle.exitCode == 0) {
+                        // Yeşil tur: SpinBreaker adayını çözülmüş say, sayacı sıfırla.
+                        evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
                         telemetry.recordGreenTest(turn)
                         val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
@@ -1509,6 +1520,70 @@ class VpsWheelJobRunner(
                         if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
                     } else {
                         gradleStreak++
+                        // SpinBreaker: yalnızca dışsal sinyaller (imza + hata sayısı + tree hash).
+                        val spinAction = evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
+                        ctx.emit(
+                            "spin_breaker",
+                            JSONObject()
+                                .put("action", spinAction.name)
+                                .put("mode", if (spec.spinBreakerEnforce) "enforce" else "shadow")
+                                .put("consecutiveNoProgressTurns", spinBreaker.consecutiveNoProgressTurns)
+                                .put("candidateTrips", spinBreaker.candidateTrips)
+                                .put("handoffCount", spinBreaker.handoffCount)
+                                .put("failureSignatureHash", spinBreaker.failureSignatureHash)
+                                .put("telemetry", spinBreaker.toTelemetryJson())
+                                .put("message", "SpinBreaker · ${spinAction.name} · tur $turn"),
+                        )
+                        when (spinAction) {
+                            SpinAction.SHADOW_CANDIDATE -> {
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            "[SPIN-BREAKER:SHADOW] Aynı hata imzası dışsal ilerleme olmadan tekrar ediyor " +
+                                                "(tur $turn). Shadow mod: döngü durdurulmadı; farklı bir düzeltme dene.",
+                                        )
+                                hasBackpressure = true
+                            }
+
+                            SpinAction.ARCHITECT_HANDOFF -> {
+                                val spinHandoff =
+                                    handoffLedger.packet(
+                                        nextAction =
+                                            "SpinBreaker: aynı hata imzası ilerlemesiz tekrar ediyor; " +
+                                                "kök nedeni analiz et ve cerrahi düzeltme planı ver.",
+                                        sensitiveValues = sensitiveValues,
+                                    )
+                                emitHandoff("WORKER", "ARCHITECT", spinHandoff)
+                                val spinAdvice =
+                                    consultArchitect(
+                                        watchdog,
+                                        roles,
+                                        gearCtl,
+                                        "SpinBreaker ARCHITECT_HANDOFF · ${spinBreaker.toTelemetryJson()}\n${gradle.output.take(3_000)}",
+                                        spec,
+                                        telemetry,
+                                        handoff = spinHandoff,
+                                        sse = { type, payload -> ctx.emit(type, payload) },
+                                    )
+                                handoffLedger.recordVerifiedFact("SpinBreaker mimar kararı: ${spinAdvice.take(160)}")
+                                workerMessages +=
+                                    JSONObject().put("role", "user").put("content", "SpinBreaker mimar yönlendirmesi:\n$spinAdvice")
+                                hasBackpressure = true
+                            }
+
+                            SpinAction.STOP_INCOMPLETE -> {
+                                throw StopException(
+                                    "SpinBreaker STOP_INCOMPLETE: dışsal ilerleme olmadan aynı hata imzası tekrar etti. " +
+                                        spinBreaker.toTelemetryJson(),
+                                )
+                            }
+
+                            SpinAction.NONE -> {
+                                Unit
+                            }
+                        }
                         watchdog.recordGradleCompletion(gradleTask, gradle.exitCode, gradle.output)
                         firstErrorLines(gradle.output).forEach { handoffLedger.recordOpenFailure("gradle", it) }
                         val resolution =
@@ -2181,6 +2256,7 @@ class VpsWheelJobRunner(
                     .put("failureChords", stats.failureChordCount)
                     .put("backpressure", stats.backpressureCount)
                     .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
+                    .put("spinBreaker", spinBreaker.toTelemetryJson())
                     .put("recovery", recovery.report().take(1_500)),
             )
             cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
@@ -2300,6 +2376,7 @@ class VpsWheelJobRunner(
                     .put("branch", spec.newBranch)
                     .put("allowAutoMerge", false)
                     .put("wipCheckpointCommitted", wip?.committed == true)
+                    .put("spinBreaker", spinBreaker.toTelemetryJson())
                     .put("wipCheckpointPushed", wip?.pushed == true)
             if (wip?.committed == true) {
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
@@ -3359,6 +3436,36 @@ class VpsWheelJobRunner(
     }
 
     private fun parseUsage(u: JSONObject?): Usage = parseUsageJson(u)
+
+    /** Dışsal tree hash'i: `git status --porcelain` + diff çıktısının SHA-256'sı (model öz-bildirimi değil). */
+    private fun workspaceTreeHash(
+        tools: VpsLocalTools,
+        dir: File,
+    ): String =
+        runCatching {
+            val status = tools.runCommand(listOf("git", "status", "--porcelain")).output
+            val diff = runCatching { tools.runCommand(listOf("git", "diff", "--stat")).output }.getOrDefault("")
+            SpinBreakerDetector.sha256Hex16(status + "|" + diff + "|" + dir.absolutePath)
+        }.getOrDefault("")
+
+    private fun evaluateSpinBreaker(
+        detector: SpinBreakerDetector,
+        tools: VpsLocalTools,
+        workdir: File,
+        gradleOutput: String,
+        exitCode: Int,
+    ): SpinAction {
+        val treeHash = workspaceTreeHash(tools, workdir)
+        if (exitCode == 0) {
+            return detector.recordTurnProgress(null, emptyList(), 0, treeHash)
+        }
+        return detector.recordTurnProgress(
+            rawError = gradleOutput,
+            failingTests = parseFailingTests(gradleOutput),
+            errorCount = parseErrorCount(gradleOutput),
+            workspaceTreeHash = treeHash,
+        )
+    }
 
     private suspend fun executeToolGuarded(
         tools: VpsLocalTools,
@@ -4456,6 +4563,24 @@ class VpsWheelJobRunner(
             } else {
                 prefix + "\n\n" + npuHintsBlock.trimEnd() + "\n" + WORKER_PROTOCOL
             }
+        }
+
+        /** Gradle çıktısından başarısız test adlarını çıkarır (dışsal sinyal). */
+        fun parseFailingTests(output: String): List<String> =
+            Regex("(?m)^\\s*([\\w.$]+(?:\\.[\\w$]+)+)\\s*>\\s*[^\\n]*FAILED")
+                .findAll(output)
+                .map { it.groupValues[1] }
+                .distinct()
+                .toList()
+
+        /** Gradle çıktısından hata sayısını çıkarır; bulunamazsa null (bilinmiyor). */
+        fun parseErrorCount(output: String): Int? {
+            Regex("(\\d+)\\s+tests?\\s+completed,\\s+(\\d+)\\s+failed", RegexOption.IGNORE_CASE)
+                .find(output)
+                ?.let { return it.groupValues[2].toIntOrNull() }
+            Regex("(?i)(\\d+)\\s+errors?\\b").find(output)?.let { return it.groupValues[1].toIntOrNull() }
+            val failedLines = output.lineSequence().count { it.contains("FAILED") || it.trimStart().startsWith("e: ") }
+            return failedLines.takeIf { it > 0 }
         }
 
         fun formatShellPreview(

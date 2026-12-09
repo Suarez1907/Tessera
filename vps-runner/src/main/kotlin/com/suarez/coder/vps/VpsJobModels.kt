@@ -126,6 +126,16 @@ data class VpsJobSpec(
     val mutationGateEnabled: Boolean = false,
     /** Denenecek mutant üst sınırı; her zaman `1..12` aralığına clamp'lenir. */
     val mutationMaxMutants: Int = DEFAULT_MUTATION_MAX_MUTANTS,
+    /**
+     * SpinBreaker (Konsey onaylı). `false` (varsayılan) → Shadow gözlem modu: adaylar
+     * yalnızca telemetriye yazılır, döngü asla durdurulmaz. `true` → Enforce:
+     * `ARCHITECT_HANDOFF` -> `STOP_INCOMPLETE`.
+     */
+    val spinBreakerEnforce: Boolean = false,
+    /** SpinBreaker eşiği; her zaman `2..6` aralığına clamp'lenir. */
+    val spinBreakerThreshold: Int = DEFAULT_SPIN_BREAKER_THRESHOLD,
+    /** Enforce modunda izin verilen architect handoff sayısı; `0..5` aralığına clamp'lenir. */
+    val spinBreakerMaxHandoffs: Int = DEFAULT_SPIN_BREAKER_MAX_HANDOFFS,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -149,6 +159,10 @@ data class VpsJobSpec(
     fun effectiveMutationGateEnabled(): Boolean = mutationGateEnabled && !readOnly
 
     fun clampedMutationMaxMutants(): Int = mutationMaxMutants.coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS)
+
+    fun clampedSpinBreakerThreshold(): Int = spinBreakerThreshold.coerceIn(MIN_SPIN_BREAKER_THRESHOLD, MAX_SPIN_BREAKER_THRESHOLD)
+
+    fun clampedSpinBreakerMaxHandoffs(): Int = spinBreakerMaxHandoffs.coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS)
 
     /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
     fun wipeSecrets() {
@@ -269,6 +283,17 @@ data class VpsJobSpec(
                     o
                         .optInt("mutationMaxMutants", DEFAULT_MUTATION_MAX_MUTANTS)
                         .coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS),
+                spinBreakerEnforce =
+                    o.optBoolean("spinBreakerEnforce", false) ||
+                        redLines.optBoolean("spinBreakerEnforce", false),
+                spinBreakerThreshold =
+                    o
+                        .optInt("spinBreakerThreshold", DEFAULT_SPIN_BREAKER_THRESHOLD)
+                        .coerceIn(MIN_SPIN_BREAKER_THRESHOLD, MAX_SPIN_BREAKER_THRESHOLD),
+                spinBreakerMaxHandoffs =
+                    o
+                        .optInt("spinBreakerMaxHandoffs", DEFAULT_SPIN_BREAKER_MAX_HANDOFFS)
+                        .coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS),
             )
         }
 
@@ -370,6 +395,11 @@ data class VpsJobSpec(
         const val MIN_MUTATION_MAX_MUTANTS = 1
         const val MAX_MUTATION_MAX_MUTANTS = 12
         const val DEFAULT_MUTATION_MAX_MUTANTS = 6
+        const val MIN_SPIN_BREAKER_THRESHOLD = 2
+        const val MAX_SPIN_BREAKER_THRESHOLD = 6
+        const val DEFAULT_SPIN_BREAKER_THRESHOLD = 3
+        const val DEFAULT_SPIN_BREAKER_MAX_HANDOFFS = 2
+        const val MAX_SPIN_BREAKER_MAX_HANDOFFS = 5
 
         const val NPU_HINTS_INSTRUCTION =
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
