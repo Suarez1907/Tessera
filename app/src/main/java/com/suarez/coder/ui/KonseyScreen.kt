@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.DeleteSweep
+import com.suarez.coder.media.ImagePrep
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -380,6 +381,30 @@ fun KonseyScreen(
                 label = "konseyComposerDockClearance",
             )
 
+            if (vm.attachments.isNotEmpty() || vm.docs.isNotEmpty()) {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    if (vm.attachments.isNotEmpty()) {
+                        Text(
+                            "${vm.attachments.size}/${ImagePrep.MAX_IMAGES} görsel",
+                            style = Mono.tiny,
+                            color = coder.muted,
+                        )
+                    }
+                    if (vm.docs.isNotEmpty()) {
+                        ChatDocChips(vm.docs.map { it.name }) { name ->
+                            vm.docs.firstOrNull { it.name == name }?.let { vm.removeDocument(it.id) }
+                        }
+                    }
+                }
+            }
+            ChatAttachmentBar(
+                photoCount = vm.attachments.size,
+                hasTranscript = state.messages.isNotEmpty(),
+                onPhotos = { vm.addImages(it) },
+                onDocuments = { vm.addDocuments(it) },
+                onShareTranscript = { vm.shareKonseyTranscript() },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
             KonseyComposerBar(
                 input = input,
                 isDebateActive = state.isDebateActive,
@@ -390,7 +415,7 @@ fun KonseyScreen(
                 onInputChanged = { input = it },
                 onSend = {
                     val text = input
-                    if (text.isNotBlank()) {
+                    if (text.isNotBlank() || vm.docs.any { it.text != null }) {
                         vm.sendKonseyMessage(text)
                         input = ""
                     }

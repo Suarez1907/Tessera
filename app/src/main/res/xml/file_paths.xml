@@ -4,4 +4,6 @@
     <cache-path name="apk" path="apk/" />
     <!-- Cloud tool outputs (preview.png, .glb, .blend) shared from the chat. -->
     <files-path name="cloud" path="cloud/" />
+    <!-- Sohbet transcript Markdown dosyaları (Ana Sohbet / Konsey / Botlar paylaşımı). -->
+    <cache-path name="exports" path="exports/" />
 </paths>

@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -277,6 +278,8 @@ fun CockpitScreen(
                         },
                     )
 
+                    FreeTierPoolCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
@@ -313,6 +316,109 @@ fun CockpitScreen(
                 }
 
                 Spacer(Modifier.navigationBarsPadding().height(12.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Free Tier Mode canlı kontrol kartı: anahtar `vm.settings.freeTierModeEnabled`'a bağlıdır;
+ * aktif ücretsiz sağlayıcı hapı ve rotasyon/cooldown özeti `vm.freeTierPoolStatus` akışından gelir.
+ * Anahtar bilgisi bu kartta asla gösterilmez.
+ */
+@Composable
+fun FreeTierPoolCard(vm: ChatViewModel) {
+    val status by vm.freeTierPoolStatus.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val version = vm.settingsVersion
+    val enabled = vm.settings.freeTierModeEnabled
+    val isDark = LocalIsDark.current
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Free Tier Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (enabled) "Yalnızca ücretsiz uçlar · ücretli uçlar kapalı" else "Kapalı · Normal Mode",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (enabled) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            "$0.00",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TesseraSpatialPalette.SuccessEmerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                TesseraFacetSwitch(
+                    checked = enabled,
+                    onCheckedChange = { vm.setFreeTierModeEnabled(it) },
+                    activeColor = TesseraSpatialPalette.SuccessEmerald,
+                    contentDescription = "Free Tier Mode",
+                )
+            }
+            if (enabled) {
+                val pillLabel =
+                    status.activeLabel.ifBlank {
+                        listOf(status.activeProvider, status.activeModel)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                    }
+                if (pillLabel.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CockpitBg,
+                    ) {
+                        Text(
+                            pillLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TesseraSpatialPalette.CockpitFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Text(
+                    when {
+                        status.summary.isNotBlank() -> status.summary
+                        status.rotationCount > 0 -> "Rotasyon: ${status.rotationCount}"
+                        else -> "Aktif ücretsiz uç bekleniyor…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = coder.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (status.rotationCount > 0) {
+                    Text(
+                        "Rotasyon sayısı: ${status.rotationCount}",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
             }
         }
     }

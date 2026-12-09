@@ -669,6 +669,13 @@ fun BotsScreen(
                     unreadMailCount = unreadMailCount,
                     bots = bots,
                     onSendMention = { msg -> vm.sendBotRoomMention(msg) },
+                    onShareTranscript = {
+                        vm.shareBotRoomTranscript(roomMessages.map { (it.fromBotId.ifBlank { "bot" }) to it.body })
+                    },
+                    onPickPhotos = { vm.addImages(it) },
+                    onPickDocuments = { vm.addDocuments(it) },
+                    attachmentCount = vm.attachments.size,
+                    docNames = vm.docs.map { it.name },
                     onIncreaseWalletLimit = { botId, missionId -> vm.increaseBotWalletLimit(botId, missionId) },
                     onStopWalletMission = { msg ->
                         ioScope.launch(Dispatchers.IO) {
@@ -1550,6 +1557,11 @@ private fun BotGroupRoomCard(
     onIncreaseWalletLimit: (botId: String, missionId: String?) -> Unit,
     onStopWalletMission: (MailMessage) -> Unit,
     onMarkAllRead: () -> Unit,
+    onShareTranscript: () -> Unit = {},
+    onPickPhotos: (List<android.net.Uri>) -> Unit = {},
+    onPickDocuments: (List<android.net.Uri>) -> Unit = {},
+    attachmentCount: Int = 0,
+    docNames: List<String> = emptyList(),
 ) {
     val isDark = LocalIsDark.current
     val ink = MaterialTheme.colorScheme.onSurface
@@ -1656,6 +1668,16 @@ private fun BotGroupRoomCard(
                     )
                 }
             }
+            if (docNames.isNotEmpty()) {
+                ChatDocChips(docNames) { }
+            }
+            ChatAttachmentBar(
+                photoCount = attachmentCount,
+                hasTranscript = roomMessages.isNotEmpty(),
+                onPhotos = onPickPhotos,
+                onDocuments = onPickDocuments,
+                onShareTranscript = onShareTranscript,
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = mentionDraft,
@@ -1666,7 +1688,7 @@ private fun BotGroupRoomCard(
                     modifier = Modifier.weight(1f),
                 )
                 Button(
-                    enabled = mentionDraft.isNotBlank(),
+                    enabled = mentionDraft.isNotBlank() || docNames.isNotEmpty(),
                     onClick = {
                         val txt = mentionDraft.trim()
                         mentionDraft = ""

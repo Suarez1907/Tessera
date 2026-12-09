@@ -49,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.History
@@ -594,6 +595,9 @@ fun ChatScreen(
                     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImagePrep.MAX_IMAGES)) { uris ->
                         vm.addImages(uris)
                     }
+                    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                        if (uris.isNotEmpty()) vm.addDocuments(uris)
+                    }
                     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { spoken ->
                             val polished = vm.polishVoice(spoken)
@@ -641,6 +645,20 @@ fun ChatScreen(
                                 )
                             }
                             if (vm.attachments.isNotEmpty()) AttachmentRow(vm.attachments) { vm.removeImage(it) }
+                            if (vm.docs.isNotEmpty()) {
+                                ChatDocChips(vm.docs.map { it.name }) { name ->
+                                    vm.docs.firstOrNull { it.name == name }?.let { vm.removeDocument(it.id) }
+                                }
+                            }
+                            ChatAttachmentBar(
+                                photoCount = vm.attachments.size,
+                                hasTranscript = vm.messages.isNotEmpty(),
+                                onPhotos = { vm.addImages(it) },
+                                onDocuments = { vm.addDocuments(it) },
+                                onShareTranscript = {
+                                    Toast.makeText(context, vm.shareChatTranscript(), Toast.LENGTH_SHORT).show()
+                                },
+                            )
                             SlashSuggestions(input, vm.settings.promptTemplates) { text -> input = text; vm.onInputChanged(text) }
                             InputRow(
                                 text = input,
@@ -650,12 +668,14 @@ fun ChatScreen(
                                 onSend = { vm.send(input); if (vm.visionWarning == null) input = "" },
                                 onStop = { vm.stop() },
                                 onPick = {
-                                    if (vm.attachments.size >= ImagePrep.MAX_IMAGES) {
-                                        Toast.makeText(context, "En fazla ${ImagePrep.MAX_IMAGES} görsel", Toast.LENGTH_SHORT).show()
+                                    val msg = photoRoomMessage(vm.attachments.size)
+                                    if (msg != null) {
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     } else {
                                         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     }
                                 },
+                                onPickDocument = { docPicker.launch(ChatTranscriptExporter.DOCUMENT_MIME_TYPES) },
                                 onMic = {
                                     val lang = if (Locale.getDefault().language == "tr") "tr-TR" else Locale.getDefault().toLanguageTag()
                                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -854,6 +874,10 @@ private fun ChatTopBar(
                 DropdownMenuItem(
                     text = { Text("Bot profillerini yönet") },
                     onClick = { overflowMenu = false; onOpenBotSettings() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Sohbeti dosya olarak paylaş") },
+                    onClick = { overflowMenu = false; vm.shareChatTranscript() },
                 )
                 DropdownMenuItem(
                     text = { Text("Ayarlar") },
@@ -1572,6 +1596,7 @@ private fun InputRow(
     onStop: () -> Unit,
     onPick: () -> Unit,
     onMic: () -> Unit,
+    onPickDocument: () -> Unit = {},
 ) {
     Row(
         Modifier
@@ -1581,6 +1606,9 @@ private fun InputRow(
     ) {
         IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
             Icon(Icons.Outlined.Image, "Görsel ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
+        }
+        IconButton(onClick = onPickDocument, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+            Icon(Icons.Outlined.AttachFile, "Dosya ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
         }
         OutlinedTextField(
             value = text,

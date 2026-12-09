@@ -11,7 +11,8 @@ import java.util.UUID
 object ImagePrep {
     const val MAX_EDGE = 1568
     const val JPEG_QUALITY = 80
-    const val MAX_IMAGES = 3
+    /** Ana sohbet, Konsey ve Bot sohbetlerinde ortak çoklu fotoğraf eki üst sınırı. */
+    const val MAX_IMAGES = 10
 
     /** Target size keeping the aspect ratio, long edge at most [max] (never upscales). */
     fun targetSize(w: Int, h: Int, max: Int = MAX_EDGE): Pair<Int, Int> {

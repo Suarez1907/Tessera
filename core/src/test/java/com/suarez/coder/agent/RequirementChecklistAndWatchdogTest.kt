@@ -73,6 +73,50 @@ class RequirementChecklistAndWatchdogTest {
     }
 
     @Test
+    fun fix1_numbered_markdown_headings_are_extracted_alongside_plain_items() {
+        val prompt =
+            """
+            Görev özeti.
+            ### 1. IO dispatcher güvenliği
+            PersistentVpsRunnerClient içinde blocking çağrıları IO'ya al.
+            #### 2. Free Tier kokpit kartı
+            CockpitScreen içinde canlı havuz kartı göster.
+            3. Düz madde satırı da sayılmalı
+            #### 4. Checklist başlık ayrıştırması
+            RequirementChecklistGate numaralı başlıkları da okumalı.
+            """.trimIndent()
+
+        val gate = RequirementChecklistGate.fromPrompt(prompt)
+        assertTrue(gate.isActive)
+        assertEquals(listOf(1, 2, 3, 4), gate.items.map { it.number })
+        assertTrue(gate.items.first { it.number == 1 }.title.contains("IO dispatcher", ignoreCase = true))
+        assertTrue(gate.items.first { it.number == 2 }.title.contains("Free Tier", ignoreCase = true))
+        assertTrue(gate.items.first { it.number == 4 }.title.contains("Checklist", ignoreCase = true))
+
+        val eval =
+            gate.evaluate(
+                summaryText = "Completed #1 #2 #3 #4",
+                touchedFiles = emptyList(),
+            )
+        assertTrue(eval.allAddressed)
+    }
+
+    @Test
+    fun fix1_four_numbered_h4_headings_are_all_extracted() {
+        val prompt =
+            """
+            #### 1. Birinci gereksinim başlığı
+            #### 2. İkinci gereksinim başlığı
+            #### 3. Üçüncü gereksinim başlığı
+            #### 4. Dördüncü gereksinim başlığı
+            """.trimIndent()
+
+        val gate = RequirementChecklistGate.fromPrompt(prompt)
+        assertTrue(gate.isActive)
+        assertEquals(listOf(1, 2, 3, 4), gate.items.map { it.number })
+    }
+
+    @Test
     fun fix2_watchdog_advances_on_passing_tests_new_errors_and_unique_exploration_but_stops_on_stagnation() {
         var now = 0L
         val watchdog = ExecutionWatchdog(hardStopStagnationMs = 15 * 60_000L, clock = { now })

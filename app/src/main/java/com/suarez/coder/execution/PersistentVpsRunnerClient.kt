@@ -565,7 +565,8 @@ class PersistentVpsRunnerClient(
                 )
             }
             // Uçak modu / 5G geçişinde bayat soketleri temizle: yeniden bağlanmadan önce havuzu boşalt.
-            streamHttp.connectionPool.evictAll()
+            // Blocking pool işi çağıran dispatcher'da (ana thread dahil) asla çalışmaz.
+            withContext(Dispatchers.IO) { streamHttp.connectionPool.evictAll() }
             reconnectedSignalPending = true
             onReconnect?.invoke(consecutiveDisconnects, lastEventId, failureReason ?: "bağlantı koptu")
             val backoffMs = reconnectDelayMs(consecutiveDisconnects, reconnectBackoffMs)
@@ -579,29 +580,33 @@ class PersistentVpsRunnerClient(
         action: JobControlAction,
     ): ControlResult {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
-        val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
-        val payload = JSONObject().put("action", action.wire).toString()
-        val req =
-            Request
-                .Builder()
-                .url("$cleanBaseUrl/v2/jobs/$encodedId/control")
-                .header("Accept", "application/json")
-                .withAuth()
-                .post(payload.toRequestBody(JSON_MEDIA))
-                .build()
-        val client =
-            http
-                .newBuilder()
-                .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build()
-        val res = Http.execute(req, client)
-        val obj = runCatching { JSONObject(res.body) }.getOrNull()
-        val ok = res.code in 200..299 && (obj?.optBoolean("ok", true) ?: true)
-        val status = obj?.optString("status").orEmpty().ifBlank { action.wire }
-        val message = obj?.optString("message").orEmpty().ifBlank { res.body.take(240) }
-        return ControlResult(ok = ok, action = action, status = status, code = res.code, message = message)
+        // Blocking HTTP yürütmesi çağıran dispatcher'da (ana thread dahil) asla çalışmaz:
+        // pause/resume/cancel mobilde NetworkOnMainThreadException fırlatamaz.
+        return withContext(Dispatchers.IO) {
+            val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+            val payload = JSONObject().put("action", action.wire).toString()
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl/v2/jobs/$encodedId/control")
+                    .header("Accept", "application/json")
+                    .withAuth()
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            val res = Http.execute(req, client)
+            val obj = runCatching { JSONObject(res.body) }.getOrNull()
+            val ok = res.code in 200..299 && (obj?.optBoolean("ok", true) ?: true)
+            val status = obj?.optString("status").orEmpty().ifBlank { action.wire }
+            val message = obj?.optString("message").orEmpty().ifBlank { res.body.take(240) }
+            ControlResult(ok = ok, action = action, status = status, code = res.code, message = message)
+        }
     }
 
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
