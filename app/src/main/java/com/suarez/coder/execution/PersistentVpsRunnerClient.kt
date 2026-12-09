@@ -124,6 +124,10 @@ class PersistentVpsRunnerClient(
         /** Free Tier Mode (default off → payload unchanged). When true, [freeTierPool] carries only free endpoints. */
         val freeTierMode: Boolean = false,
         val freeTierPool: List<FreePoolEndpointPayload> = emptyList(),
+        /** Parallel Swarm DAG (default off → payload unchanged). When true, runner may split into 2..3 disjoint subtasks. */
+        val parallelSwarmEnabled: Boolean = false,
+        /** Swarm sub-branch ceiling, clamped to 2..3 on the wire. */
+        val swarmMaxBranches: Int = 3,
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -283,6 +287,10 @@ class PersistentVpsRunnerClient(
         if (req.freeTierMode) {
             payload.put("freeTierMode", true)
             payload.put("freeTierPool", JSONArray().apply { req.freeTierPool.forEach { put(it.toJson()) } })
+        }
+        if (req.parallelSwarmEnabled) {
+            payload.put("parallelSwarmEnabled", true)
+            payload.put("swarmMaxBranches", req.swarmMaxBranches.coerceIn(2, 3))
         }
         return payload
     }

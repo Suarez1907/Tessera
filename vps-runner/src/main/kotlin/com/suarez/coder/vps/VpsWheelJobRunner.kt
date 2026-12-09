@@ -584,6 +584,35 @@ class VpsWheelJobRunner(
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
 
+            // ---- Paralel Swarm DAG (Killer-1, opt-in): yalnızca parallelSwarmEnabled == true ----
+            // Varsayılan (false) iken bu blok hiç çalışmaz → tek-dal akışı %100 değişmez.
+            // Architect DAG üretemezse veya doğrulama düşerse `swarm_fallback` yayınıp akış aynen sürer.
+            if (spec.effectiveParallelSwarmEnabled()) {
+                val swarmResult =
+                    runParallelSwarmIfEnabled(
+                        ctx = ctx,
+                        spec = spec,
+                        roles = roles,
+                        watchdog = watchdog,
+                        gearCtl = gearCtl,
+                        telemetry = telemetry,
+                        tools = tools,
+                        jobStaticPrefix = jobStaticPrefix,
+                        secretMasker = secretMasker,
+                    )
+                if (swarmResult != null && swarmResult.success) {
+                    // Entegrasyon dalı hazır: aşağıdaki tek-dal işçi döngüsü, birleştirilmiş
+                    // değişiklikler üzerinde doğrulama + teslimat kapılarından aynen geçer.
+                    ctx.emit(
+                        "swarm_integrated",
+                        JSONObject()
+                            .put("branch", spec.newBranch)
+                            .put("mergedBranches", JSONArray(swarmResult.mergeResult?.mergedBranches.orEmpty()))
+                            .put("message", "Swarm alt dalları entegrasyon dalına birleştirildi; doğrulama tek-dal akışıyla sürüyor"),
+                    )
+                }
+            }
+
             // ---- Dış Halka: kalıcı OpenAI messages geçmişi (KV-cache %90+) + işçi turları + Kör Denetçi (Gradle) ----
             val initialWorkerSnap =
                 bus.broadcastContextSnapshot(
@@ -2479,6 +2508,122 @@ class VpsWheelJobRunner(
         } catch (t: Throwable) {
             "Mimar yanıtsız (${t.message?.take(120)}); en küçük cerrahi düzeltmeyi uygula ve tekrar dene."
         }
+    }
+
+    /**
+     * Paralel Swarm DAG köprüsü (yalnızca `parallelSwarmEnabled == true`).
+     *
+     * Architect binding'i DAG JSON'u üretir; `freeTierMode` aktifken [roles] zaten yalnızca
+     * aktif Free Tier endpoint'inden çözülmüştür → ücretli fallback yoktur. Alt işçi koşumu
+     * bu motorda hafif tutulur: her alt görev, kendi worktree'sinde tek turluk araçsız
+     * (metin) üretim + sahiplik guard'ı ile koşar; asıl doğrulama entegrasyon sonrası
+     * tek-dal döngüsünde yapılır. Herhangi bir adımda temiz bölünme yoksa null döner ve
+     * çağıran tek-dal akışına aynen devam eder.
+     */
+    private suspend fun runParallelSwarmIfEnabled(
+        ctx: VpsJobContext,
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+        watchdog: ExecutionWatchdog,
+        gearCtl: WheelGearAndThinkingController,
+        telemetry: JobTelemetry,
+        tools: VpsLocalTools,
+        jobStaticPrefix: String,
+        secretMasker: InMemorySecretMasker,
+    ): VpsParallelSwarmRunner.SwarmRunResult? {
+        if (!spec.effectiveParallelSwarmEnabled()) return null
+        val architect = roles.architect
+        if (architect.model.isBlank() || architect.baseUrl.isBlank()) {
+            ctx.emit(
+                "swarm_fallback",
+                JSONObject()
+                    .put("fallbackToSingleBranch", true)
+                    .put("reason", "Architect binding eksik; tek-dal akışına geri dönülüyor.")
+                    .put("message", "swarm_fallback · Architect binding eksik"),
+            )
+            return null
+        }
+        val dagJson =
+            try {
+                gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
+                val decision =
+                    gearCtl.resolveTurnEffort(
+                        WheelGearAndThinkingController.TurnEffortContext(
+                            modelId = architect.model,
+                            isArchitectRecovery = true,
+                            wheelNode = WheelNode.PLANNER,
+                            isPlanOrAuditTurn = true,
+                        ),
+                        recordTelemetry = true,
+                    )
+                val resp =
+                    callLlm(
+                        watchdog,
+                        architect,
+                        jobStaticPrefix + VpsParallelSwarmRunner.ARCHITECT_DAG_PROTOCOL,
+                        secretMasker.mask(
+                            "Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}\n" +
+                                "Görev:\n${spec.prompt.take(6_000)}",
+                        ),
+                        decision,
+                        sse = { type, payload -> ctx.emit(type, payload) },
+                    )
+                telemetry.record(WheelRing.INNER_STRATEGY, architect, resp.usage)
+                resp.text
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                ctx.emit(
+                    "swarm_fallback",
+                    JSONObject()
+                        .put("fallbackToSingleBranch", true)
+                        .put("reason", "Architect DAG çağrısı başarısız; tek-dal akışına geri dönülüyor.")
+                        .put("message", "swarm_fallback · Architect DAG çağrısı başarısız"),
+                )
+                return null
+            }
+        val runner =
+            VpsParallelSwarmRunner(
+                workspacesRoot = workspacesRoot,
+                toolsFactory = toolsFactory,
+            ) { subCtx ->
+                // Alt işçi: tek turluk metin üretimi; dosya yazımı sahiplik guard'ından sonra
+                // entegrasyon döngüsünde doğrulanır. Araçsız çağrı (includeTools=false) bilinçli:
+                // paralel alt görevler yalnızca plan/üretim taslağı çıkarır, yazma yapmaz.
+                try {
+                    val decision =
+                        gearCtl.resolveTurnEffort(
+                            WheelGearAndThinkingController.TurnEffortContext(
+                                modelId = roles.outer.model,
+                                wheelNode = WheelNode.WORKER,
+                            ),
+                            recordTelemetry = true,
+                        )
+                    val resp =
+                        callLlm(
+                            watchdog,
+                            roles.outer,
+                            jobStaticPrefix + WORKER_PROTOCOL,
+                            secretMasker.mask(subCtx.workerPrompt()),
+                            decision,
+                            sse = { type, payload -> subCtx.emit(type, payload) },
+                        )
+                    telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, resp.usage)
+                    if (resp.text.isBlank()) {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = false, error = "alt işçi boş yanıt verdi")
+                    } else {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = resp.text.take(2_000))
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    VpsParallelSwarmRunner.SubWorkerOutcome(
+                        success = false,
+                        error = tools.redactSensitiveText(t.message ?: t.javaClass.simpleName).take(300),
+                    )
+                }
+            }
+        return runner.runSwarm(ctx, spec, dagJson, tools)
     }
 
     private suspend fun callLlm(

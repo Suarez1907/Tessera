@@ -1,0 +1,420 @@
+package com.suarez.coder.vps
+
+import com.suarez.coder.swarm.SwarmDagPlan
+import com.suarez.coder.swarm.SwarmSubtask
+import com.suarez.coder.swarm.SwarmValidationResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Paralel Swarm DAG koşucusu (Killer-1, Divide & Merge).
+ *
+ * Akış:
+ * 1. **Architect binding** görevi ayrık sahipli 2..3 alt göreve böler (JSON DAG).
+ *    `freeTierMode == true` ise yalnızca aktif Free Tier endpoint'i kullanılır; ücretli
+ *    fallback **yoktur** (çağıran, `roles.architect`'i zaten free binding ile çözer).
+ * 2. [SwarmDagPlan.validate] temiz bölünme veremezse `swarm_fallback` SSE yayınıp
+ *    çağıran tek-dal akışına aynen devam eder (kopya kod yolu yok).
+ * 3. Her alt görev izole worktree + yerel dalda (`<newBranch>-part-N`, remote'a asla push
+ *    edilmez) sınırlı paralellikte (`Semaphore`, 2..3) koşar; commit öncesi sahiplik guard'ı
+ *    `git diff --name-only` ile denetlenir.
+ * 4. Alt dallar topolojik sırada entegrasyon dalına `--no-ff` merge edilir; çatışmada
+ *    `git merge --abort` ile temiz geri alınır ve sonuç yapılandırılmış döner.
+ *
+ * `parallelSwarmEnabled == false` (varsayılan) iken bu sınıf hiç çağrılmaz →
+ * tek-dal `VpsWheelJobRunner` davranışı %100 değişmez.
+ */
+class VpsParallelSwarmRunner(
+    private val workspacesRoot: File = File("/opt/workspaces/worktrees"),
+    private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,
+    private val subWorker: suspend (SubWorkerContext) -> SubWorkerOutcome,
+) {
+    /** Tek alt görevin koşum bağlamı (prompt'a sözleşme + talimat + sahiplik enjekte edilir). */
+    data class SubWorkerContext(
+        val jobId: String,
+        val spec: VpsJobSpec,
+        val subtask: SwarmSubtask,
+        val sharedInterfaceContract: String,
+        val subBranch: String,
+        val worktreeDir: File,
+        val tools: VpsLocalTools,
+        val emit: (String, JSONObject) -> Unit,
+    ) {
+        /** İşçi prompt'u: paylaşımlı sözleşme + alt görev talimatı + sahiplenilen yollar. */
+        fun workerPrompt(): String =
+            buildString {
+                appendLine("Görev: ${spec.prompt.take(3_000)}")
+                appendLine()
+                appendLine("[PARALEL SWARM ALT GÖREVİ ${subtask.id}] ${subtask.title}")
+                appendLine("Modül kapsamı: ${subtask.moduleScope}")
+                appendLine("Sahiplendiğin yollar (yalnızca bunları değiştir):")
+                subtask.ownedPaths.forEach { appendLine("- $it") }
+                if (subtask.dependsOn.isNotEmpty()) {
+                    appendLine("Bağımlılıklar (önce bunlar tamamlandı): ${subtask.dependsOn.joinToString(", ")}")
+                }
+                appendLine()
+                appendLine("[PAYLAŞILAN ARAYÜZ SÖZLEŞMESİ]")
+                appendLine(sharedInterfaceContract.take(4_000))
+                appendLine()
+                appendLine("[ALT GÖREV TALİMATI]")
+                appendLine(subtask.instructions.take(4_000))
+                appendLine()
+                appendLine("Doğrulama komutu: ${subtask.verifyCommand}")
+                appendLine(
+                    "Kırmızı çizgiler: app/coder.keystore, .github/workflows/*, docs/screenshots/* yasak. " +
+                        "allowAutoMerge=false; alt dalını remote'a push etme.",
+                )
+            }
+    }
+
+    data class SubWorkerOutcome(
+        val success: Boolean,
+        val summary: String = "",
+        val error: String = "",
+    )
+
+    data class SubtaskRunResult(
+        val subtask: SwarmSubtask,
+        val subBranch: String,
+        val worktreeDir: File,
+        val success: Boolean,
+        val committed: Boolean = false,
+        val commitSha: String = "",
+        val changedFiles: List<String> = emptyList(),
+        val outOfScopeFiles: List<String> = emptyList(),
+        val error: String = "",
+    )
+
+    data class SwarmRunResult(
+        val attempted: Boolean,
+        val fallbackToSingleBranch: Boolean,
+        val fallbackReason: String? = null,
+        val validation: SwarmValidationResult? = null,
+        val plan: SwarmDagPlan? = null,
+        val subtaskResults: List<SubtaskRunResult> = emptyList(),
+        val mergeResult: VpsLocalTools.SwarmMergeResult? = null,
+        val integrationBranch: String? = null,
+    ) {
+        val success: Boolean get() = attempted && !fallbackToSingleBranch && mergeResult?.success == true
+    }
+
+    /**
+     * DAG planını doğrular ve (temizse) alt görevleri paralel koşup entegrasyon dalına merge eder.
+     *
+     * @param integrationTools ana (entegrasyon) worktree araçları; alt worktree'ler bunun
+     *   mirror kilidini paylaşır. Entegrasyon dalı `<newBranch>` olarak ana worktree'de hazır olmalıdır.
+     * @param architectPlanJson Architect'in ürettiği ham DAG JSON'u (fenced markdown toleranslı).
+     */
+    suspend fun runSwarm(
+        ctx: VpsJobContext,
+        spec: VpsJobSpec,
+        architectPlanJson: String,
+        integrationTools: VpsLocalTools,
+    ): SwarmRunResult {
+        val maxBranches = spec.clampedSwarmMaxBranches()
+        val plan = SwarmDagPlan.fromJsonOrNull(architectPlanJson)
+        if (plan == null) {
+            val reason = "Architect DAG JSON'u ayrıştırılamadı; tek-dal akışına geri dönülüyor."
+            emitFallback(ctx, reason, null)
+            return SwarmRunResult(attempted = true, fallbackToSingleBranch = true, fallbackReason = reason)
+        }
+        val validation = plan.validate(maxBranches)
+        if (!validation.ok) {
+            val reason =
+                validation.fallbackReason
+                    ?: "Swarm DAG doğrulaması başarısız (${validation.errors.joinToString("; ").take(600)}); " +
+                    "tek-dal akışına geri dönülüyor."
+            emitFallback(ctx, reason, validation)
+            return SwarmRunResult(
+                attempted = true,
+                fallbackToSingleBranch = true,
+                fallbackReason = reason,
+                validation = validation,
+                plan = plan,
+            )
+        }
+
+        val ordered = validation.topologicalOrder
+        ctx.emit(
+            "swarm_plan",
+            JSONObject()
+                .put("subtasks", ordered.size)
+                .put("order", JSONArray(ordered.map { it.id }))
+                .put("integrationVerifyCommand", plan.integrationVerifyCommand)
+                .put("message", "Paralel Swarm DAG hazır · ${ordered.size} alt görev · sıra: ${ordered.joinToString(" → ") { it.id }}"),
+        )
+
+        val semaphore = Semaphore(maxBranches)
+        val results = ConcurrentHashMap<String, SubtaskRunResult>()
+        try {
+            coroutineScope {
+                ordered
+                    .mapIndexed { index, subtask ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val result = runSubtask(ctx, spec, plan, subtask, index, integrationTools)
+                                results[subtask.id] = result
+                                result
+                            }
+                        }
+                    }.awaitAll()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        }
+
+        val orderedResults = ordered.mapNotNull { results[it.id] }
+        val failed = orderedResults.filter { !it.success }
+        if (failed.isNotEmpty()) {
+            val reason =
+                "Alt görev(ler) başarısız: ${failed.joinToString(", ") { "${it.subtask.id} (${it.error.take(160)})" }}; " +
+                    "merge yapılmadı, tek-dal akışına geri dönülüyor."
+            emitFallback(ctx, reason, validation)
+            cleanupAll(spec, orderedResults)
+            return SwarmRunResult(
+                attempted = true,
+                fallbackToSingleBranch = true,
+                fallbackReason = reason,
+                validation = validation,
+                plan = plan,
+                subtaskResults = orderedResults,
+            )
+        }
+
+        // Merge: yalnızca gerçekten commit'lenmiş alt dallar, topolojik sırada.
+        val mergeBranches = orderedResults.filter { it.committed }.map { it.subBranch }
+        val mergeResult =
+            withContext(Dispatchers.IO) {
+                integrationTools.mergeSubBranchesIntoIntegration(integrationTools.root, mergeBranches)
+            }
+        ctx.emit(
+            "swarm_merge",
+            JSONObject()
+                .put("success", mergeResult.success)
+                .put("mergedBranches", JSONArray(mergeResult.mergedBranches))
+                .put("conflictFiles", JSONArray(mergeResult.conflictFiles))
+                .put(
+                    "message",
+                    if (mergeResult.success) {
+                        "Swarm merge temiz · ${mergeResult.mergedBranches.size} dal entegrasyon dalına birleştirildi"
+                    } else {
+                        "Swarm merge çatışması · ${mergeResult.conflictFiles.joinToString(", ")} (merge --abort uygulandı)"
+                    },
+                ),
+        )
+        cleanupAll(spec, orderedResults)
+        if (!mergeResult.success) {
+            val reason =
+                "Entegrasyon merge'i başarısız (çatışan: ${mergeResult.conflictFiles.joinToString(", ")}); " +
+                    "tek-dal akışına geri dönülüyor."
+            emitFallback(ctx, reason, validation)
+            return SwarmRunResult(
+                attempted = true,
+                fallbackToSingleBranch = true,
+                fallbackReason = reason,
+                validation = validation,
+                plan = plan,
+                subtaskResults = orderedResults,
+                mergeResult = mergeResult,
+            )
+        }
+        return SwarmRunResult(
+            attempted = true,
+            fallbackToSingleBranch = false,
+            validation = validation,
+            plan = plan,
+            subtaskResults = orderedResults,
+            mergeResult = mergeResult,
+            integrationBranch = spec.newBranch,
+        )
+    }
+
+    private suspend fun runSubtask(
+        ctx: VpsJobContext,
+        spec: VpsJobSpec,
+        plan: SwarmDagPlan,
+        subtask: SwarmSubtask,
+        index: Int,
+        integrationTools: VpsLocalTools,
+    ): SubtaskRunResult {
+        val subBranch = "${spec.newBranch}-part-${index + 1}"
+        val worktreeDir = File(workspacesRoot, "${ctx.jobId}-swarm-${index + 1}")
+        val tools = toolsFactory?.invoke(spec, worktreeDir) ?: VpsLocalTools(worktreeDir)
+        ctx.emit(
+            "swarm_subtask",
+            JSONObject()
+                .put("subtaskId", subtask.id)
+                .put("branch", subBranch)
+                .put("ownedPaths", JSONArray(subtask.ownedPaths))
+                .put("message", "Swarm alt görevi başladı · ${subtask.id} (${subtask.title})"),
+        )
+        return try {
+            withContext(Dispatchers.IO) {
+                integrationTools.prepareSubWorktree(
+                    repo = spec.repo,
+                    baseBranch = spec.baseBranch,
+                    githubToken = spec.githubToken,
+                    branchName = subBranch,
+                    worktreeDir = worktreeDir,
+                )
+            }
+            val outcome =
+                subWorker(
+                    SubWorkerContext(
+                        jobId = ctx.jobId,
+                        spec = spec,
+                        subtask = subtask,
+                        sharedInterfaceContract = plan.sharedInterfaceContract,
+                        subBranch = subBranch,
+                        worktreeDir = worktreeDir,
+                        tools = tools,
+                        emit = { type, payload -> ctx.emit(type, payload) },
+                    ),
+                )
+            if (!outcome.success) {
+                return SubtaskRunResult(
+                    subtask = subtask,
+                    subBranch = subBranch,
+                    worktreeDir = worktreeDir,
+                    success = false,
+                    error = outcome.error.ifBlank { outcome.summary }.take(500),
+                )
+            }
+            // Sahiplik guard'ı: commit öncesi değişen dosyalar ownedPaths içinde olmalı.
+            val changed = changedPathsOf(tools, worktreeDir)
+            val violations = SwarmDagPlan.ownedPathViolations(changed, subtask)
+            if (violations.isNotEmpty()) {
+                return SubtaskRunResult(
+                    subtask = subtask,
+                    subBranch = subBranch,
+                    worktreeDir = worktreeDir,
+                    success = false,
+                    changedFiles = changed,
+                    outOfScopeFiles = violations,
+                    error = "Sahiplik dışı yazım tespit edildi: ${violations.joinToString(", ")}",
+                )
+            }
+            val commit =
+                withContext(Dispatchers.IO) {
+                    integrationTools.commitSubWorktreeChanges(
+                        worktreeDir,
+                        "swarm(${subtask.id}): ${subtask.title.take(80)}",
+                    )
+                }
+            ctx.emit(
+                "swarm_subtask_done",
+                JSONObject()
+                    .put("subtaskId", subtask.id)
+                    .put("branch", subBranch)
+                    .put("committed", commit.committed)
+                    .put("commitSha", commit.commitSha)
+                    .put("changedFiles", JSONArray(commit.changedFiles))
+                    .put("message", "Swarm alt görevi tamamlandı · ${subtask.id}"),
+            )
+            SubtaskRunResult(
+                subtask = subtask,
+                subBranch = subBranch,
+                worktreeDir = worktreeDir,
+                success = true,
+                committed = commit.committed,
+                commitSha = commit.commitSha,
+                changedFiles = commit.changedFiles,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SubtaskRunResult(
+                subtask = subtask,
+                subBranch = subBranch,
+                worktreeDir = worktreeDir,
+                success = false,
+                error = integrationTools.redactSensitiveText(t.message ?: t.javaClass.simpleName).take(500),
+            )
+        }
+    }
+
+    private fun changedPathsOf(
+        tools: VpsLocalTools,
+        worktreeDir: File,
+    ): List<String> {
+        // Alt worktree araçları kendi root'una bağlıdır; changedPaths() o kökte çalışır.
+        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+        if (fromTools.isNotEmpty()) return fromTools
+        return runCatching { tools.runCommand(listOf("git", "status", "--porcelain")) }
+            .getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output
+            ?.lineSequence()
+            ?.mapNotNull { line -> if (line.length < 4) null else VpsLocalTools.normalizeChangedPath(line.substring(3)) }
+            ?.filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
+            ?.distinct()
+            ?.sorted()
+            ?.toList()
+            .orEmpty()
+    }
+
+    private fun cleanupAll(
+        spec: VpsJobSpec,
+        results: List<SubtaskRunResult>,
+    ) {
+        for (r in results) {
+            runCatching {
+                // Mirror kilidi prepareSubWorktree ile aynı mirror üzerinden alınır.
+                val probe = VpsLocalTools(r.worktreeDir)
+                probe.cleanupSubWorktree(spec.repo, r.worktreeDir, r.subBranch)
+            }
+        }
+    }
+
+    private fun emitFallback(
+        ctx: VpsJobContext,
+        reason: String,
+        validation: SwarmValidationResult?,
+    ) {
+        val payload =
+            JSONObject()
+                .put("fallbackToSingleBranch", true)
+                .put("reason", reason.take(1_000))
+                .put("message", "swarm_fallback · $reason")
+        if (validation != null) {
+            payload.put("errors", JSONArray(validation.errors))
+            payload.put("fallbackReason", validation.fallbackReason ?: JSONObject.NULL)
+        }
+        ctx.emit("swarm_fallback", payload)
+    }
+
+    companion object {
+        /** Architect'e verilecek DAG üretim protokolü (yalnızca JSON nesnesi istenir). */
+        const val ARCHITECT_DAG_PROTOCOL =
+            "\n[GÖREV — PARALEL SWARM DAG] Görevi, dosya sahipliği ayrık 2..3 alt göreve böl. " +
+                "Yalnızca tek JSON nesnesi yanıtla: {\"sharedInterfaceContract\":\"...\",\"subtasks\":[" +
+                "{\"id\":\"a\",\"title\":\"...\",\"ownedPaths\":[\"core/...\"],\"moduleScope\":\"core\"," +
+                "\"instructions\":\"...\",\"verifyCommand\":\"...\",\"dependsOn\":[]} ]," +
+                "\"integrationVerifyCommand\":\"...\"}. " +
+                "ownedPaths hiçbir alt görevde çakışmamalı (ebeveyn/çocuk dizin dahil); " +
+                "app/coder.keystore, .github/workflows/*, docs/screenshots/* asla sahiplenilemez. " +
+                "Temiz bölünemiyorsa subtasks alanını 1 elemanlı bırak (tek-dal fallback)."
+
+        /** Alt dal adı: `<newBranch>-part-N` (N 1-tabanlı). Remote'a asla push edilmez. */
+        fun subBranchName(
+            newBranch: String,
+            index: Int,
+        ): String = "$newBranch-part-${index + 1}"
+
+        /** Alt worktree dizin adı: `<jobId>-swarm-N`. */
+        fun subWorktreeName(
+            jobId: String,
+            index: Int,
+        ): String = "$jobId-swarm-${index + 1}"
+    }
+}

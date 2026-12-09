@@ -111,6 +111,14 @@ data class VpsJobSpec(
     val freeTierMode: Boolean = false,
     /** Free Tier Modu proaktif rotasyon havuzu (1 → 2 → 3 → 1). */
     val freeTierPool: List<VpsFreePoolEndpoint> = emptyList(),
+    /**
+     * Paralel Swarm DAG (Killer-1). `false` (varsayılan) → tek-dal `VpsWheelJobRunner`
+     * davranışı %100 değişmez. `true` → Architect görevi ayrık sahipli 2..3 alt göreve böler;
+     * bölünemezse tek-dal akışına fallback yapılır.
+     */
+    val parallelSwarmEnabled: Boolean = false,
+    /** Swarm alt-dal üst sınırı; her zaman `2..3` aralığına clamp'lenir. */
+    val swarmMaxBranches: Int = DEFAULT_SWARM_MAX_BRANCHES,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -124,6 +132,11 @@ data class VpsJobSpec(
     fun clampedCiRepairCycles(): Int = maxCiRepairCycles.coerceIn(0, MAX_CI_REPAIR_CYCLES)
 
     fun clampedRebaseRetries(): Int = maxRebaseRetries.coerceIn(0, MAX_REBASE_RETRIES)
+
+    /** Swarm etkin değilse veya salt-okunur işse paralel akış asla açılmaz. */
+    fun effectiveParallelSwarmEnabled(): Boolean = parallelSwarmEnabled && !readOnly
+
+    fun clampedSwarmMaxBranches(): Int = swarmMaxBranches.coerceIn(MIN_SWARM_BRANCHES, MAX_SWARM_BRANCHES)
 
     /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
     fun wipeSecrets() {
@@ -222,6 +235,17 @@ data class VpsJobSpec(
                     },
                 freeTierMode = o.optBoolean("freeTierMode", false) || o.optBoolean("freeTierModeEnabled", false),
                 freeTierPool = parseFreeTierPool(o.opt("freeTierPool") ?: o.opt("freePool")),
+                parallelSwarmEnabled =
+                    !readOnly &&
+                        (
+                            o.optBoolean("parallelSwarmEnabled", false) ||
+                                o.optBoolean("parallelSwarm", false) ||
+                                redLines.optBoolean("parallelSwarmEnabled", false)
+                        ),
+                swarmMaxBranches =
+                    o
+                        .optInt("swarmMaxBranches", DEFAULT_SWARM_MAX_BRANCHES)
+                        .coerceIn(MIN_SWARM_BRANCHES, MAX_SWARM_BRANCHES),
             )
         }
 
@@ -317,6 +341,9 @@ data class VpsJobSpec(
         const val MAX_CI_REPAIR_CYCLES = 5
         const val DEFAULT_REBASE_RETRIES = 2
         const val MAX_REBASE_RETRIES = 5
+        const val MIN_SWARM_BRANCHES = 2
+        const val MAX_SWARM_BRANCHES = 3
+        const val DEFAULT_SWARM_MAX_BRANCHES = 3
 
         const val NPU_HINTS_INSTRUCTION =
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
