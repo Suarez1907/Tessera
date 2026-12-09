@@ -826,6 +826,105 @@ class ChatViewModel(
     )
         private set
 
+    /** Son çark telemetri güncellemesi VPS Persistent SSE akışından geldiyse true (NPU Wheel v2 rozeti). */
+    var wheelTelemetryFromVps by mutableStateOf(false)
+        private set
+
+    /** Bu VPS işine ait kümülatif KV-cache sayaçları; yeni VPS işi başlarken sıfırlanır. */
+    internal var vpsCacheInputTokens: Long = 0L
+        private set
+    internal var vpsCacheHitTokens: Long = 0L
+        private set
+
+    /**
+     * VPS `prefix` / `cache` / `failure_chord` / `swarm_*` olayını canlı çark telemetrisine çevirir.
+     * Yalnızca hash ve sayısal alanlar okunur; ham olay gövdesi saklanmaz ya da loglanmaz.
+     * Saf indirgeme [reduceVpsWheelEvent] içindedir (bkz. VpsWheelReducer.kt).
+     */
+    internal fun applyVpsWheelEvent(
+        kind: String,
+        json: org.json.JSONObject,
+    ) {
+        val normalized = kind.trim().lowercase()
+        val delta =
+            when (normalized) {
+                "prefix" -> {
+                    VpsWheelDelta(activePrefixHash = json.optString("prefixSha256").trim())
+                }
+
+                "cache" -> {
+                    VpsWheelDelta(
+                        cacheInputTokens = json.optLong("inputTokens", 0L).coerceAtLeast(0L),
+                        cacheHitTokens = json.optLong("cachedTokens", 0L).coerceAtLeast(0L),
+                        cachePctFallback = json.optInt("cachePct", 0),
+                    )
+                }
+
+                "swarm_plan" -> {
+                    val order = json.optJSONArray("order")
+                    val planned =
+                        if (order != null && order.length() > 0) {
+                            order.length()
+                        } else {
+                            json.optInt("subtasks", 0)
+                        }
+                    VpsWheelDelta(parallelWorkerCount = planned.coerceIn(1, 3))
+                }
+
+                "swarm_subtask", "swarm_subtask_done" -> {
+                    val active =
+                        maxOf(
+                            _swarmStatus.value.subtasks.size,
+                            wheelTelemetry.parallelWorkerCount,
+                        )
+                    VpsWheelDelta(parallelWorkerCount = active.coerceIn(1, 3))
+                }
+
+                else -> {
+                    VpsWheelDelta()
+                }
+            }
+        val result =
+            reduceVpsWheelEvent(
+                current = wheelTelemetry,
+                cacheInputTokens = vpsCacheInputTokens,
+                cacheHitTokens = vpsCacheHitTokens,
+                kind = normalized,
+                delta = delta,
+            )
+        wheelTelemetry = result.state
+        vpsCacheInputTokens = result.cacheInputTokens
+        vpsCacheHitTokens = result.cacheHitTokens
+        if (result.fromVps) wheelTelemetryFromVps = true
+        if (result.failureChord) {
+            agent.npuImpact.recordFailureChordEpisodicHit()
+        }
+    }
+
+    /** Yeni VPS işi başlarken kümülatif VPS cache sayaçlarını sıfırlar. */
+    internal fun resetVpsWheelCacheAccumulators() {
+        vpsCacheInputTokens = 0L
+        vpsCacheHitTokens = 0L
+    }
+
+    /**
+     * VPS işi terminale ulaştığında kümülatif VPS KV-cache yüzdesini NPU etki defterine yazar.
+     * Açık tur yoksa önce [NpuImpactTelemetry.beginRun] ile boş bir tur açılır; defter zaten
+     * açık bir turu kapatıyorsa (Hibrit köprüsü) o tur VPS yüzdesiyle mühürlenir.
+     */
+    internal fun recordVpsWheelCacheOnCompletion() {
+        if (vpsCacheInputTokens <= 0L) return
+        val kvCachePercent =
+            ((vpsCacheHitTokens.coerceIn(0L, vpsCacheInputTokens) * 100.0) / vpsCacheInputTokens.toDouble())
+                .toInt()
+                .coerceIn(0, 100)
+        if (agent.npuImpact.liveSnapshot().openRun == null) {
+            agent.npuImpact.beginRun()
+        }
+        agent.npuImpact.endRun(kvCachePercent = kvCachePercent)
+        npuImpact = agent.npuImpact.liveSnapshot()
+    }
+
     /**
      * Session Benchmark & Savings Ledger: VPS `benchmark_summary` olaylarının yerel JSON defteri
      * (app files dir, son 50 koşu). Kokpit "Benchmark & A/B" bölümü bu listeyi okur.
@@ -2268,6 +2367,7 @@ class ChatViewModel(
             vpsJobStreams[sid] = currentJob
             lastVpsJobStreams[sid] = currentJob
         }
+        resetVpsWheelCacheAccumulators()
         try {
             val usageMark = synchronized(work) { work.size }
             val terminal =
@@ -2398,6 +2498,7 @@ class ChatViewModel(
                     }
 
                 val client = buildPersistentRunnerClient(targetUrl)
+                resetVpsWheelCacheAccumulators()
                 var terminal: PersistentVpsRunnerClient.JobEvent? = null
                 try {
                     val usageMark = synchronized(work) { work.size }
@@ -2660,7 +2761,20 @@ class ChatViewModel(
 
                     "swarm_plan", "swarm_subtask", "swarm_subtask_done", "swarm_merge", "swarm_integrated", "swarm_fallback" -> {
                         // Canlı Swarm DAG durumu (Kokpit kartı). Yalnızca id/branch/status/özet okunur.
-                        evt.json?.let { applySwarmEvent(kind, it) }
+                        evt.json?.let {
+                            applySwarmEvent(kind, it)
+                            applyVpsWheelEvent(kind, it)
+                        }
+                        agentUi.meaningfulProgress(now)
+                        if (text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
+                    }
+
+                    "prefix", "cache", "failure_chord" -> {
+                        // Canlı VPS çark telemetrisi (NPU Wheel v2 kartı). Ham gövde saklanmaz.
+                        evt.json?.let { applyVpsWheelEvent(kind, it) }
                         agentUi.meaningfulProgress(now)
                         if (text.isNotBlank()) {
                             work += ChatMessage.Notice(text)
@@ -2684,6 +2798,17 @@ class ChatViewModel(
                             val fallbackModel = activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider)
                             activeUsageIndex = upsertVpsUsageRecord(work, activeUsageIndex, snap, fallbackModel)
                             withContext(Dispatchers.Main.immediate) {
+                                agentUi.update()
+                            }
+                        }
+                        if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
+                    }
+
+                    "done", "completed", "failed", "error", "cancelled", "canceled", "hard_stop", "stalled", "watchdog_stagnation" -> {
+                        if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
+                        if (!evt.isTerminal) {
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
                                 agentUi.update()
                             }
                         }
