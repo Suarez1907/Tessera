@@ -25,14 +25,16 @@ import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
 
 object Http {
-    val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        // A non-streaming Gemini hop may take up to 10 minutes (long decode).
-        .readTimeout(11, TimeUnit.MINUTES)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    val client: OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            // A non-streaming Gemini hop may take up to 10 minutes (long decode).
+            .readTimeout(11, TimeUnit.MINUTES)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
 
     val JSON = "application/json; charset=utf-8".toMediaType()
 
@@ -46,18 +48,39 @@ object Http {
         base: OkHttpClient = client,
     ): OkHttpClient {
         val readMs = idleTimeoutMs.coerceAtLeast(1_000L)
-        val b = base.newBuilder()
-            .readTimeout(readMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(minOf(readMs, 120_000L), TimeUnit.MILLISECONDS)
-            .callTimeout(0, TimeUnit.MILLISECONDS)
+        val b =
+            base
+                .newBuilder()
+                .readTimeout(readMs, TimeUnit.MILLISECONDS)
+                .writeTimeout(minOf(readMs, 120_000L), TimeUnit.MILLISECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
         if (freshSocket) {
             b.connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
         }
         return b.build()
     }
 
-    data class Result(val code: Int, val body: String, val contentType: String?, val retryAfter: String? = null, val location: String? = null,
-                      val etag: String? = null, val mcpSessionId: String? = null)
+    data class Result(
+        val code: Int,
+        val body: String,
+        val contentType: String?,
+        val retryAfter: String? = null,
+        val location: String? = null,
+        val etag: String? = null,
+        val mcpSessionId: String? = null,
+        /** Rate-limit headers (lower-cased keys); empty for non-LLM calls. Free Tier Mode only reads these. */
+        val rateLimitHeaders: Map<String, String> = emptyMap(),
+    )
+
+    /** Free Tier Mode rate-limit headers captured on every response (case-insensitive via OkHttp). */
+    val RATE_LIMIT_HEADERS =
+        listOf(
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-limit-tokens",
+            "retry-after",
+        )
 
     /** 5G DNS / soket dalgalanmalarında artan bekleme süreleri (maks. 3 yeniden deneme: 500ms, 1500ms, 3000ms + jitter). */
     val RETRY_BACKOFF_MS: List<Long> = listOf(500L, 1_500L, 3_000L)
@@ -96,8 +119,10 @@ object Http {
      * UnknownHostException, SocketTimeoutException, ConnectException, or SocketException;
      * never swallows coroutine cancellation.
      */
-    suspend fun execute(request: Request, client: OkHttpClient = this.client): Result =
-        executeWithRetry(request, client)
+    suspend fun execute(
+        request: Request,
+        client: OkHttpClient = this.client,
+    ): Result = executeWithRetry(request, client)
 
     suspend fun executeWithRetry(
         request: Request,
@@ -130,36 +155,57 @@ object Http {
         throw lastErr ?: IOException("HTTP error")
     }
 
-    private suspend fun executeOnce(request: Request, client: OkHttpClient): Result =
+    private suspend fun executeOnce(
+        request: Request,
+        client: OkHttpClient,
+    ): Result =
         withContext(Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val call = client.newCall(request)
                 cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        response.use {
-                            val body = try { it.body?.string() ?: "" } catch (e: IOException) {
-                                if (cont.isActive) cont.resumeWithException(e)
-                                return
-                            }
-                            if (cont.isActive) cont.resume(
-                                Result(
-                                    it.code,
-                                    body,
-                                    it.header("Content-Type"),
-                                    it.header("Retry-After"),
-                                    it.header("Location"),
-                                    it.header("ETag"),
-                                    it.header("Mcp-Session-Id"),
-                                ),
-                            )
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (cont.isActive) cont.resumeWithException(e)
                         }
-                    }
-                })
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            response.use {
+                                val body =
+                                    try {
+                                        it.body?.string() ?: ""
+                                    } catch (e: IOException) {
+                                        if (cont.isActive) cont.resumeWithException(e)
+                                        return
+                                    }
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        Result(
+                                            it.code,
+                                            body,
+                                            it.header("Content-Type"),
+                                            it.header("Retry-After"),
+                                            it.header("Location"),
+                                            it.header("ETag"),
+                                            it.header("Mcp-Session-Id"),
+                                            rateLimitHeaders =
+                                                RATE_LIMIT_HEADERS
+                                                    .mapNotNull { name ->
+                                                        it.header(name)?.let { name.lowercase() to it }
+                                                    }.toMap(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
             }
         }
 }

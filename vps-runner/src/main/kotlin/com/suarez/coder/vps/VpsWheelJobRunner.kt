@@ -14,6 +14,8 @@ import com.suarez.coder.cost.FreePoolEndpoint
 import com.suarez.coder.cost.FreeTierPoolException
 import com.suarez.coder.cost.FreeTierPoolRouter
 import com.suarez.coder.cost.Pricing
+import com.suarez.coder.cost.RateLimitSnapshot
+import com.suarez.coder.handoff.HandoffRenderer
 import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
@@ -763,27 +765,179 @@ class VpsWheelJobRunner(
                         )
                     telemetry.recordStickyDecision(affinityDecision.isWarm)
                     // Free Tier Modu: proaktif rotasyon — bu turdan önce uygun ücretsiz uca geç (1 → 2 → 3 → 1).
+                    // Provider değişirse reasoning/thinking strip + ModelHandoffPacket enjeksiyonu (aynı worktree).
                     val activeFreeRouter = freeRouter
-                    if (activeFreeRouter != null) {
-                        val sel = activeFreeRouter.select()
+                    var freeTierCtx: FreeTierCallContext? = null
+                    if (activeFreeRouter != null && freeActiveEndpointId != null) {
+                        var sel = activeFreeRouter.select()
+                        var cooldownWaitedMs = 0L
+                        while (sel == null && cooldownWaitedMs <= FREE_POOL_MAX_COOLDOWN_WAIT_MS) {
+                            val waitMs =
+                                (activeFreeRouter.waitMsUntilNextAvailable() ?: 0L)
+                                    .coerceIn(1L, FREE_POOL_COOLDOWN_CAP_MS)
+                            cooldownWaitedMs += waitMs
+                            watchdog.recordProgress(
+                                ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
+                                "free_pool_cooldown_wait",
+                            )
+                            ctx.emit(
+                                "free_tier_cooldown_wait",
+                                JSONObject()
+                                    .put("waitMs", waitMs)
+                                    .put("message", "Free Tier havuzu cooldown'da; ${waitMs}ms bekleniyor"),
+                            )
+                            delay(waitMs)
+                            sel = activeFreeRouter.select()
+                        }
                         if (sel != null && sel.endpoint.id != freeActiveEndpointId) {
+                            val fromProvider = roles.outer.provider
+                            val to = sel.endpoint
                             roles =
                                 roles.copy(
-                                    outer = sel.endpoint.toFreeBinding("worker"),
-                                    inner = sel.endpoint.toFreeBinding("planner"),
+                                    outer = to.toFreeBinding("worker"),
+                                    inner = to.toFreeBinding("planner"),
+                                    architect = to.toFreeBinding("architect"),
                                 )
-                            freeActiveEndpointId = sel.endpoint.id
+                            freeActiveEndpointId = to.id
                             ctx.emit(
                                 "free_tier_rotate",
                                 JSONObject()
-                                    .put("active", sel.endpoint.id)
-                                    .put("activeLabel", sel.endpoint.label)
+                                    .put("active", to.id)
+                                    .put("activeLabel", to.label)
+                                    .put("provider", to.provider)
+                                    .put("model", to.model)
                                     .put("switchedFrom", sel.switchedFromId ?: JSONObject.NULL)
                                     .put("reason", sel.switchReason ?: "")
                                     .put("rotationCount", activeFreeRouter.status().rotationCount)
-                                    .put("message", "Free Tier rotasyon · ${sel.endpoint.label} (${sel.switchReason})"),
+                                    .put("message", "Free Tier rotasyon · ${to.label} (${sel.switchReason})"),
                             )
+                            if (!to.provider.equals(fromProvider, ignoreCase = true)) {
+                                val stripped = stripProviderSpecificMessageKeys(workerMessages.toList())
+                                val diffStat =
+                                    runCatching {
+                                        tools.runCommand(listOf("git", "diff", "--stat")).output
+                                    }.getOrDefault("")
+                                val remaining =
+                                    checklistGate
+                                        .evaluate(
+                                            workerSummaries.joinToString("\n"),
+                                            allTouchedFiles,
+                                        ).missingItems
+                                        .map { "#${it.number} ${it.title}" }
+                                val packet =
+                                    ModelHandoffPacket.create(
+                                        goal = spec.prompt.take(1_200),
+                                        lockedConstraints =
+                                            listOf(
+                                                "allowAutoMerge=false",
+                                                "hedef yalnızca ${spec.newBranch}",
+                                                "Free Tier: yalnızca ücretsiz uçlar",
+                                            ),
+                                        verifiedFacts =
+                                            buildList {
+                                                if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
+                                                if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
+                                                if (gradleSummary.isNotBlank()) add("Son doğrulama: ${gradleSummary.take(300)}")
+                                            },
+                                        openFailures =
+                                            if (gradleSummary.isNotBlank()) {
+                                                listOf(
+                                                    com.suarez.coder.handoff
+                                                        .OpenFailure("verification", gradleSummary.take(300)),
+                                                )
+                                            } else {
+                                                emptyList()
+                                            },
+                                        nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
+                                        sensitiveValues = sensitiveValues,
+                                    )
+                                emitHandoff(fromProvider, to.provider, packet)
+                                // Append-only: strip edilmiş kopya + handoff yeni mesajlar olarak eklenir (önek baytları korunur).
+                                workerMessages.appendTurnTail(
+                                    JSONObject()
+                                        .put("role", "system")
+                                        .put("content", freeTierHandoffSystemPrefix(to)),
+                                )
+                                workerMessages.appendTurnTail(
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put("content", HandoffRenderer.render(packet)),
+                                )
+                                @Suppress("UNUSED_EXPRESSION")
+                                stripped
+                            }
                         }
+                        freeTierCtx =
+                            FreeTierCallContext(
+                                router = activeFreeRouter,
+                                activeEndpointId = freeActiveEndpointId!!,
+                                activeProvider = roles.outer.provider,
+                                onRotate = { ep, reason ->
+                                    roles =
+                                        roles.copy(
+                                            outer = ep.toFreeBinding("worker"),
+                                            inner = ep.toFreeBinding("planner"),
+                                            architect = ep.toFreeBinding("architect"),
+                                        )
+                                    freeActiveEndpointId = ep.id
+                                    ctx.emit(
+                                        "free_tier_rotate",
+                                        JSONObject()
+                                            .put("active", ep.id)
+                                            .put("activeLabel", ep.label)
+                                            .put("provider", ep.provider)
+                                            .put("model", ep.model)
+                                            .put("reason", reason)
+                                            .put("rotationCount", activeFreeRouter.status().rotationCount)
+                                            .put("message", "Free Tier rotasyon · ${ep.label} ($reason)"),
+                                    )
+                                },
+                                buildHandoffMessages = { fromProvider, to ->
+                                    val diffStat =
+                                        runCatching {
+                                            tools.runCommand(listOf("git", "diff", "--stat")).output
+                                        }.getOrDefault("")
+                                    val remaining =
+                                        checklistGate
+                                            .evaluate(
+                                                workerSummaries.joinToString("\n"),
+                                                allTouchedFiles,
+                                            ).missingItems
+                                            .map { "#${it.number} ${it.title}" }
+                                    val packet =
+                                        ModelHandoffPacket.create(
+                                            goal = spec.prompt.take(1_200),
+                                            lockedConstraints =
+                                                listOf(
+                                                    "allowAutoMerge=false",
+                                                    "hedef yalnızca ${spec.newBranch}",
+                                                    "Free Tier: yalnızca ücretsiz uçlar",
+                                                ),
+                                            verifiedFacts =
+                                                buildList {
+                                                    if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
+                                                    if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
+                                                },
+                                            openFailures =
+                                                if (gradleSummary.isNotBlank()) {
+                                                    listOf(
+                                                        com.suarez.coder.handoff
+                                                            .OpenFailure("verification", gradleSummary.take(300)),
+                                                    )
+                                                } else {
+                                                    emptyList()
+                                                },
+                                            nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
+                                            sensitiveValues = sensitiveValues,
+                                        )
+                                    emitHandoff(fromProvider, to.provider, packet)
+                                    stripProviderSpecificMessageKeys(workerMessages.toList()) +
+                                        listOf(
+                                            JSONObject().put("role", "system").put("content", freeTierHandoffSystemPrefix(to)),
+                                            JSONObject().put("role", "user").put("content", HandoffRenderer.render(packet)),
+                                        )
+                                },
+                            )
                     }
                     val (llmResp, usedBinding) =
                         callOuterWithInnerFallback(
@@ -798,16 +952,9 @@ class VpsWheelJobRunner(
                             secretMasker = secretMasker,
                             immutablePrefixCount = 2,
                             sse = { type, payload -> ctx.emit(type, payload) },
+                            freeTier = freeTierCtx,
                         )
-                    if (activeFreeRouter != null) {
-                        freeActiveEndpointId?.let { id ->
-                            activeFreeRouter.recordResponse(
-                                id,
-                                200,
-                                tokensUsed = llmResp.usage.input + llmResp.usage.output,
-                            )
-                        }
-                    }
+                    // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
                     val usedRoute = stickyRouteKey(usedBinding)
                     stickyCacheTracker.recordTurn(
                         sessionKey = affinityKey,
@@ -2238,6 +2385,7 @@ class VpsWheelJobRunner(
         secretMasker: InMemorySecretMasker? = null,
         immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
+        freeTier: FreeTierCallContext? = null,
     ): Pair<LlmResponse, VpsModelBinding> =
         try {
             callLlmMessages(
@@ -2250,6 +2398,7 @@ class VpsWheelJobRunner(
                 secretMasker = secretMasker,
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
+                freeTier = freeTier,
             ).also {
                 telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
             } to roles.outer
@@ -2276,6 +2425,7 @@ class VpsWheelJobRunner(
                 secretMasker = secretMasker,
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
+                freeTier = freeTier,
             ).also {
                 telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
             } to roles.inner
@@ -2352,6 +2502,15 @@ class VpsWheelJobRunner(
             sse = sse,
         )
 
+    /** Free Tier runtime context threaded into [callLlmMessages]; null in Normal Mode. */
+    private class FreeTierCallContext(
+        val router: FreeTierPoolRouter,
+        var activeEndpointId: String,
+        var activeProvider: String,
+        val onRotate: (endpoint: FreePoolEndpoint, reason: String) -> Unit,
+        val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,
+    )
+
     private suspend fun callLlmMessages(
         watchdog: ExecutionWatchdog,
         binding: VpsModelBinding,
@@ -2362,23 +2521,29 @@ class VpsWheelJobRunner(
         secretMasker: InMemorySecretMasker? = null,
         immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
+        freeTier: FreeTierCallContext? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
-        val url = resolveChatCompletionsUrl(binding.baseUrl)
-        val outgoingMessages =
+        var activeBinding = binding
+        var url = resolveChatCompletionsUrl(binding.baseUrl)
+        var outgoingMessages =
             if (secretMasker != null) {
                 secretMasker.maskAppendOnlyMessages(messages, immutablePrefixCount = immutablePrefixCount)
             } else {
                 messages
             }
-        val msgArray = JSONArray()
-        for (m in outgoingMessages) msgArray.put(JSONObject(m.toString()))
-        val body =
-            JSONObject()
-                .put("model", binding.model)
-                .put("messages", msgArray)
+
+        fun buildBody(
+            currentBinding: VpsModelBinding,
+            currentMessages: List<JSONObject>,
+        ): JSONObject {
+            val msgArray = JSONArray()
+            for (m in currentMessages) msgArray.put(JSONObject(m.toString()))
+            return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
+        }
+        var body = buildBody(activeBinding, outgoingMessages)
         if (binding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
             binding.provider.trim().equals("openrouter", ignoreCase = true)
         ) {
@@ -2412,13 +2577,66 @@ class VpsWheelJobRunner(
                 Request
                     .Builder()
                     .url(url)
-                    .header("Authorization", "Bearer ${binding.apiKey}")
+                    .header("Authorization", "Bearer ${activeBinding.apiKey}")
                     .header("Accept", "application/json")
                     .post(CanonicalJson.write(payload).toRequestBody(Http.JSON))
-            if (isAzureEndpoint(binding.baseUrl, binding.provider)) {
-                reqBuilder.header("api-key", binding.apiKey)
+            if (isAzureEndpoint(activeBinding.baseUrl, activeBinding.provider)) {
+                reqBuilder.header("api-key", activeBinding.apiKey)
             }
             return reqBuilder.build()
+        }
+
+        // Free Tier: record every response (200 and non-200) with parsed rate-limit headers.
+        fun recordFreeResponse(
+            httpStatus: Int,
+            headers: Map<String, String>,
+            tokensUsed: Long = 0L,
+        ) {
+            val ctx = freeTier ?: return
+            ctx.router.recordResponse(
+                ctx.activeEndpointId,
+                httpStatus,
+                snapshot = rateLimitSnapshotFromHeaders(headers),
+                tokensUsed = tokensUsed,
+            )
+        }
+
+        // Free Tier: rotate to next healthy endpoint; wait out full cooldown when none is available.
+        // Returns true when the caller should retry the turn on the rotated endpoint (same worktree).
+        suspend fun tryFreeTierRotate(reason: String): Boolean {
+            val ctx = freeTier ?: return false
+            var waitedMs = 0L
+            while (true) {
+                val sel = ctx.router.select()
+                if (sel != null && sel.endpoint.id != ctx.activeEndpointId) {
+                    val fromProvider = ctx.activeProvider
+                    val to = sel.endpoint
+                    ctx.activeEndpointId = to.id
+                    ctx.activeProvider = to.provider
+                    activeBinding = to.toFreeBinding(binding.role)
+                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    if (!to.provider.equals(fromProvider, ignoreCase = true)) {
+                        outgoingMessages = ctx.buildHandoffMessages(fromProvider, to)
+                        body = buildBody(activeBinding, outgoingMessages)
+                        if (includeTools) body.put("tools", workerToolDefinitions(readOnly))
+                        body.put("reasoning_effort", decision.wireValue)
+                    } else {
+                        body.put("model", activeBinding.model)
+                    }
+                    ctx.onRotate(to, sel.switchReason ?: reason)
+                    return true
+                }
+                if (sel != null) return false // same endpoint still selected; let transient retry handle it
+                val waitMs = (ctx.router.waitMsUntilNextAvailable() ?: 0L).coerceIn(1L, FREE_POOL_COOLDOWN_CAP_MS)
+                if (waitedMs + waitMs > FREE_POOL_MAX_COOLDOWN_WAIT_MS) return false
+                waitedMs += waitMs
+                watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "free_pool_cooldown_wait")
+                sse?.invoke(
+                    "free_tier_cooldown_wait",
+                    JSONObject().put("waitMs", waitMs).put("message", "Free Tier havuzu cooldown'da; ${waitMs}ms bekleniyor"),
+                )
+                delay(waitMs)
+            }
         }
         // Akışsız derin çıkarım bayt üretmez. 60 sn stream idle bu çağrıları keser.
         val idleMs = if (binding.role == "architect") 300_000L else 180_000L
@@ -2463,6 +2681,13 @@ class VpsWheelJobRunner(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (idle: StreamIdleTimeoutException) {
+                        if (freeTier != null) {
+                            freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
+                            if (tryFreeTierRotate("idle_timeout")) {
+                                currentRequest = buildRequest(body)
+                                continue
+                            }
+                        }
                         if (tryScheduleTransientRetry(
                                 reason = "idle_timeout",
                                 message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor",
@@ -2472,6 +2697,13 @@ class VpsWheelJobRunner(
                         }
                         throw idle
                     } catch (io: IOException) {
+                        if (freeTier != null && isTransientLlmIoException(io)) {
+                            freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
+                            if (tryFreeTierRotate(io.javaClass.simpleName)) {
+                                currentRequest = buildRequest(body)
+                                continue
+                            }
+                        }
                         if (isTransientLlmIoException(io) &&
                             tryScheduleTransientRetry(
                                 reason = io.javaClass.simpleName,
@@ -2505,6 +2737,13 @@ class VpsWheelJobRunner(
                 }
 
                 if (res.code !in 200..299) {
+                    recordFreeResponse(res.code, res.rateLimitHeaders)
+                    if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
+                        if (tryFreeTierRotate("http_${res.code}")) {
+                            currentRequest = buildRequest(body)
+                            continue
+                        }
+                    }
                     if (isTransientLlmHttpCode(res.code) &&
                         tryScheduleTransientRetry(
                             httpCode = res.code,
@@ -2519,8 +2758,14 @@ class VpsWheelJobRunner(
 
                 val parsed = parseLlmHttpBody(res.body, binding.role)
                 if (parsed.response != null) {
+                    recordFreeResponse(
+                        res.code,
+                        res.rateLimitHeaders,
+                        tokensUsed = parsed.response.usage.input + parsed.response.usage.output,
+                    )
                     return@awaitWithSseHeartbeat parsed.response
                 }
+                recordFreeResponse(res.code, res.rateLimitHeaders)
                 if (parsed.retryable &&
                     tryScheduleTransientRetry(
                         httpCode = res.code,
@@ -3257,6 +3502,58 @@ class VpsWheelJobRunner(
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         internal fun isTransientLlmHttpCode(code: Int): Boolean = code in TRANSIENT_HTTP_CODES
+
+        const val FREE_POOL_COOLDOWN_CAP_MS = 65_000L
+        const val FREE_POOL_MAX_COOLDOWN_WAIT_MS = 10 * 60_000L
+
+        /** Parses rate-limit headers (case-insensitive keys) into a snapshot; retry-after may be seconds or HTTP-date. */
+        internal fun rateLimitSnapshotFromHeaders(headers: Map<String, String>): RateLimitSnapshot {
+            val lower = headers.entries.associate { it.key.lowercase(Locale.ROOT) to it.value.trim() }
+
+            fun intHeader(name: String): Int? = lower[name]?.toIntOrNull()?.takeIf { it >= 0 }
+            val retryAfterSec =
+                lower["retry-after"]?.let { raw ->
+                    raw.toLongOrNull()?.takeIf { it >= 0 }
+                        ?: runCatching { java.time.ZonedDateTime.parse(raw, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME) }
+                            .getOrNull()
+                            ?.let {
+                                java.time.Duration
+                                    .between(java.time.ZonedDateTime.now(it.zone), it)
+                                    .seconds
+                            }?.takeIf { it >= 0 }
+                }
+            return RateLimitSnapshot(
+                remainingRequests = intHeader("x-ratelimit-remaining-requests"),
+                limitRequests = intHeader("x-ratelimit-limit-requests"),
+                remainingTokens = intHeader("x-ratelimit-remaining-tokens"),
+                limitTokens = intHeader("x-ratelimit-limit-tokens"),
+                retryAfterSeconds = retryAfterSec,
+            )
+        }
+
+        /** Strips provider-specific reasoning/thinking keys so a new provider never gets HTTP 400. */
+        internal fun stripProviderSpecificMessageKeys(messages: List<JSONObject>): List<JSONObject> {
+            val strip = setOf("reasoning_content", "thinking", "thinking_signature", "signature", "reasoning_details")
+            return messages.map { msg ->
+                val copy = JSONObject(msg.toString())
+                strip.forEach { copy.remove(it) }
+                val content = copy.opt("content")
+                if (content is JSONArray) {
+                    for (i in 0 until content.length()) {
+                        val part = content.optJSONObject(i) ?: continue
+                        strip.forEach { part.remove(it) }
+                        if (part.optString("type").equals("thinking", ignoreCase = true)) part.remove("thinking")
+                    }
+                }
+                copy
+            }
+        }
+
+        /** Deterministic fresh system prefix for the new provider after a mid-job rotation. */
+        internal fun freeTierHandoffSystemPrefix(to: FreePoolEndpoint): String =
+            "[FREE TIER HANDOFF] Provider changed to ${to.provider}/${to.model} (${to.label}). " +
+                "Continue seamlessly from the current git worktree; do not restart, reset, or re-read unchanged files. " +
+                "Provider-specific reasoning/thinking fields were stripped; rely on the handoff packet below."
 
         internal fun resolveLlmRetryDelayMs(
             attemptIndex: Int,
