@@ -10,6 +10,9 @@ import com.suarez.coder.benchmark.BenchmarkExecutionMode
 import com.suarez.coder.benchmark.BenchmarkOutcome
 import com.suarez.coder.benchmark.SessionBenchmarkRecord
 import com.suarez.coder.context.RepoKnowledgeGraph
+import com.suarez.coder.cost.FreePoolEndpoint
+import com.suarez.coder.cost.FreeTierPoolException
+import com.suarez.coder.cost.FreeTierPoolRouter
 import com.suarez.coder.cost.Pricing
 import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
@@ -340,7 +343,9 @@ class VpsWheelJobRunner(
             "KIRMIZI ÇİZGİ: hedef dal taban dalla aynı olamaz (${spec.baseBranch})"
         }
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
-        val roles = resolveRoles(spec)
+        var roles = resolveRoles(spec)
+        var freeRouter: FreeTierPoolRouter? = null
+        var freeActiveEndpointId: String? = null
         val backend = JvmCoreEmbeddingBackend()
         val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
         val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu)
@@ -365,7 +370,7 @@ class VpsWheelJobRunner(
         val readDeduplicator = SessionReadDeduplicator()
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
-            (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey })
+            (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey } + spec.freeTierPool.map { it.apiKey })
                 .filter { it.isNotBlank() }
                 .distinct()
         val secretMasker = InMemorySecretMasker(knownSecrets = sensitiveValues)
@@ -405,6 +410,40 @@ class VpsWheelJobRunner(
         }
         try {
             ctx.checkpoint()
+            // ---- Free Tier Modu: sert ücretsiz izolasyon + fail-fast + proaktif rotasyon ----
+            // freeTierMode == false (varsayılan) iken bu blok hiç çalışmaz → Normal Mode bit-bit değişmez.
+            if (spec.freeTierMode) {
+                val router = FreeTierPoolRouter(spec.freeTierPool.map { it.toCoreFreeEndpoint() })
+                val rejected = router.rejectedEndpoints()
+                if (rejected.isNotEmpty()) {
+                    throw FreeTierPoolException(
+                        "Free Tier Modu: havuzda ücretli/izin verilmeyen sağlayıcı var (" +
+                            rejected.joinToString(", ") { "${it.provider}/${it.model}" } +
+                            "); ücretli sağlayıcılar sert şekilde reddedilir.",
+                    )
+                }
+                val selection = router.selectOrThrow()
+                val outerBinding = selection.endpoint.toFreeBinding("worker")
+                roles =
+                    ResolvedRoles(
+                        inner = selection.endpoint.toFreeBinding("planner"),
+                        outer = outerBinding,
+                        architect = selection.endpoint.toFreeBinding("architect"),
+                    )
+                freeRouter = router
+                freeActiveEndpointId = selection.endpoint.id
+                ctx.emit(
+                    "free_tier",
+                    JSONObject()
+                        .put("active", selection.endpoint.id)
+                        .put("activeLabel", selection.endpoint.label)
+                        .put("provider", selection.endpoint.provider)
+                        .put("model", selection.endpoint.model)
+                        .put("rotationCount", 1)
+                        .put("status", router.status().renderSummary())
+                        .put("message", "Free Tier Modu aktif · ${selection.endpoint.label} (ücretli uçlar kapalı)"),
+                )
+            }
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "worktree")
             tools.prepareWorktree(
                 repo = spec.repo,
@@ -723,6 +762,29 @@ class VpsWheelJobRunner(
                             nowMs = watchdogClock(),
                         )
                     telemetry.recordStickyDecision(affinityDecision.isWarm)
+                    // Free Tier Modu: proaktif rotasyon — bu turdan önce uygun ücretsiz uca geç (1 → 2 → 3 → 1).
+                    val activeFreeRouter = freeRouter
+                    if (activeFreeRouter != null) {
+                        val sel = activeFreeRouter.select()
+                        if (sel != null && sel.endpoint.id != freeActiveEndpointId) {
+                            roles =
+                                roles.copy(
+                                    outer = sel.endpoint.toFreeBinding("worker"),
+                                    inner = sel.endpoint.toFreeBinding("planner"),
+                                )
+                            freeActiveEndpointId = sel.endpoint.id
+                            ctx.emit(
+                                "free_tier_rotate",
+                                JSONObject()
+                                    .put("active", sel.endpoint.id)
+                                    .put("activeLabel", sel.endpoint.label)
+                                    .put("switchedFrom", sel.switchedFromId ?: JSONObject.NULL)
+                                    .put("reason", sel.switchReason ?: "")
+                                    .put("rotationCount", activeFreeRouter.status().rotationCount)
+                                    .put("message", "Free Tier rotasyon · ${sel.endpoint.label} (${sel.switchReason})"),
+                            )
+                        }
+                    }
                     val (llmResp, usedBinding) =
                         callOuterWithInnerFallback(
                             watchdog,
@@ -737,6 +799,15 @@ class VpsWheelJobRunner(
                             immutablePrefixCount = 2,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
+                    if (activeFreeRouter != null) {
+                        freeActiveEndpointId?.let { id ->
+                            activeFreeRouter.recordResponse(
+                                id,
+                                200,
+                                tokensUsed = llmResp.usage.input + llmResp.usage.output,
+                            )
+                        }
+                    }
                     val usedRoute = stickyRouteKey(usedBinding)
                     stickyCacheTracker.recordTurn(
                         sessionKey = affinityKey,
@@ -1511,14 +1582,16 @@ class VpsWheelJobRunner(
                         )
                     }
                     heldSecurity = finalGate.checklist
-                    if (spec.enableCriticReview && !spec.readOnly) {
+                    if (spec.enableCriticReview && !spec.readOnly && freeRouter == null) {
                         val criticBinding = resolveCriticBinding(spec, roles)
                         if (criticBinding == null) {
                             val missingReason =
                                 "Bağımsız Critic/Architect model binding'i bulunamadı (Tek Model modu); " +
                                     "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı."
                             criticReviewSummary = "UNAVAILABLE_DEGRADED — $missingReason"
-                            handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (bağımsız binding yok; Draft PR uyarı ile açıldı)")
+                            handoffLedger.recordVerifiedFact(
+                                "Adversarial Critic: UNAVAILABLE_DEGRADED (bağımsız binding yok; Draft PR uyarı ile açıldı)",
+                            )
                             ctx.emit(
                                 "critic_review",
                                 JSONObject()
@@ -1546,6 +1619,7 @@ class VpsWheelJobRunner(
                             emitHandoff("WORKER", "CRITIC", criticHandoff)
 
                             var diffUnavailableWarning: String? = null
+
                             suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
                                 try {
                                     withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
@@ -1564,10 +1638,11 @@ class VpsWheelJobRunner(
                                     }
                                 } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
                                     val safeReason =
-                                        tools.redactSensitiveText(
-                                            incomplete.message.orEmpty().ifBlank { "Critic bağlamı için gerekli diff toplanamadı." },
-                                            reviewSecrets,
-                                        ).take(300)
+                                        tools
+                                            .redactSensitiveText(
+                                                incomplete.message.orEmpty().ifBlank { "Critic bağlamı için gerekli diff toplanamadı." },
+                                                reviewSecrets,
+                                            ).take(300)
                                     diffUnavailableWarning = safeReason
                                     adversarialReviewer.parseResponse("").copy(
                                         warning = "Critic diff/bağlam toplanamadı: $safeReason",
@@ -1699,6 +1774,10 @@ class VpsWheelJobRunner(
                         }
                     } else if (spec.readOnly) {
                         criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
+                    } else if (freeRouter != null) {
+                        criticReviewSummary =
+                            "SKIPPED — Free Tier Modu; bağımsız Critic için ücretli uç çalıştırılmaz " +
+                            "(allowAutoMerge=false korunur)."
                     }
                     val pushedUrl =
                         tools.commitPushAndDraftPr(
@@ -2041,6 +2120,7 @@ class VpsWheelJobRunner(
             mmu.ledger.releaseFileLocks(WORKER_ID)
             // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
             secretMasker.wipe()
+            freeRouter?.wipeSecrets()
             spec.wipeSecrets()
         }
     }
@@ -3097,6 +3177,32 @@ class VpsWheelJobRunner(
         }
 
     companion object {
+        /** `:vps-runner` tel modeli → `:core` saf-JVM uç noktası (yalnızca freeTierMode; Normal Mode etkilenmez). */
+        internal fun VpsFreePoolEndpoint.toCoreFreeEndpoint(): FreePoolEndpoint =
+            FreePoolEndpoint(
+                id = id,
+                label = label.ifBlank { id },
+                provider = provider,
+                model = model,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                rpmLimit = rpmLimit,
+                tpmLimit = tpmLimit,
+                priority = priority,
+                enabled = enabled,
+            )
+
+        /** `:core` ücretsiz uç noktası → çağrı bağlaması. Kilitli: ücretli uca asla düşülmez. */
+        internal fun FreePoolEndpoint.toFreeBinding(role: String): VpsModelBinding =
+            VpsModelBinding(
+                role = role.trim().lowercase(Locale.ROOT),
+                provider = provider.trim().lowercase(Locale.ROOT),
+                model = model,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                locked = true,
+            )
+
         const val MAX_WORKER_TURNS = 140
         const val MAX_REPEAT_READ_SEARCH = 2
 

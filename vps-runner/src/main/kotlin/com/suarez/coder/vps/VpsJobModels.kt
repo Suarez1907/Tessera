@@ -17,6 +17,46 @@ data class VpsModelBinding(
 )
 
 /**
+ * Free Tier Modu (`Free Tier Modu`) için tek bir ücretsiz / sıfır-marjinal-maliyet uç noktası.
+ * [apiKey] yalnızca bellekte tutulur; iş sonunda `wipeSecrets()` ile temizlenir.
+ */
+data class VpsFreePoolEndpoint(
+    val id: String,
+    val label: String = "",
+    val provider: String = "",
+    val model: String = "",
+    val baseUrl: String = "",
+    var apiKey: String = "",
+    val rpmLimit: Int = 15,
+    val tpmLimit: Int = 60_000,
+    val priority: Int = 0,
+    val enabled: Boolean = true,
+) {
+    fun wipeSecret() {
+        apiKey = ""
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): VpsFreePoolEndpoint? {
+            val id = o.optString("id").trim().ifBlank { o.optString("label").trim() }
+            if (id.isBlank()) return null
+            return VpsFreePoolEndpoint(
+                id = id,
+                label = o.optString("label").trim().ifBlank { id },
+                provider = o.optString("provider").trim(),
+                model = o.optString("model").trim(),
+                baseUrl = o.optString("baseUrl").trim().trimEnd('/'),
+                apiKey = o.optString("apiKey"),
+                rpmLimit = o.optInt("rpmLimit", 15).coerceAtLeast(0),
+                tpmLimit = o.optInt("tpmLimit", 60_000).coerceAtLeast(0),
+                priority = o.optInt("priority", 0),
+                enabled = o.optBoolean("enabled", true),
+            )
+        }
+    }
+}
+
+/**
  * `POST /v2/jobs` gövdesinin normalize edilmiş hali.
  * Kırmızı çizgiler sabittir: [allowAutoMerge] her zaman false, [blockMain] her zaman true.
  */
@@ -64,6 +104,13 @@ data class VpsJobSpec(
     val maxBudgetUsd: Double = 0.0,
     /** Opt-in remote push for early-stop WIP checkpoints. Local WIP commit remains enabled by default. */
     val pushWipCheckpoint: Boolean = false,
+    /**
+     * Free Tier Modu. `false` (varsayılan) → Normal Mode bit-bit değişmez.
+     * `true` → yalnızca ücretsiz uç noktalar kullanılır; ücretli sağlayıcılar sert şekilde hariç tutulur.
+     */
+    val freeTierMode: Boolean = false,
+    /** Free Tier Modu proaktif rotasyon havuzu (1 → 2 → 3 → 1). */
+    val freeTierPool: List<VpsFreePoolEndpoint> = emptyList(),
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -83,6 +130,7 @@ data class VpsJobSpec(
         githubToken = ""
         apiKey = ""
         bindings.forEach { it.apiKey = "" }
+        freeTierPool.forEach { it.apiKey = "" }
     }
 
     companion object {
@@ -93,11 +141,12 @@ data class VpsJobSpec(
         fun resolveGithubToken(
             rawToken: String = "",
             envProvider: (String) -> String? = System::getenv,
-        ): String = rawToken.trim().ifBlank {
-            envProvider("GITHUB_TOKEN")?.trim().orEmpty().ifBlank {
-                envProvider("GH_TOKEN")?.trim().orEmpty()
+        ): String =
+            rawToken.trim().ifBlank {
+                envProvider("GITHUB_TOKEN")?.trim().orEmpty().ifBlank {
+                    envProvider("GH_TOKEN")?.trim().orEmpty()
+                }
             }
-        }
 
         /** `modelBindings` hem JSONArray hem JSONObject (role -> binding) kabul edilir. */
         fun fromJson(
@@ -111,6 +160,7 @@ data class VpsJobSpec(
                     val b = raw.optJSONObject(i) ?: continue
                     bindings += bindingFrom(b.optString("role"), b)
                 }
+
                 is JSONObject -> for (role in raw.keys()) {
                     val b = raw.optJSONObject(role) ?: continue
                     bindings += bindingFrom(role, b)
@@ -118,10 +168,17 @@ data class VpsJobSpec(
             }
             val redLines = o.optJSONObject("redLines") ?: JSONObject()
             val base = o.optString("baseBranch").trim()
-            val newBr = o.optString("newBranch").ifBlank { o.optString("branch") }.trim()
-                .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
-            val rawGithubToken = o.optString("githubToken").trim()
-                .ifBlank { o.optString("ghToken").trim() }
+            val newBr =
+                o
+                    .optString("newBranch")
+                    .ifBlank { o.optString("branch") }
+                    .trim()
+                    .ifBlank { "feat/vps-${jobId.removePrefix("job-").take(12)}" }
+            val rawGithubToken =
+                o
+                    .optString("githubToken")
+                    .trim()
+                    .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
             val budget = o.optDouble("maxBudgetUsd", 0.0)
             return VpsJobSpec(
@@ -140,30 +197,68 @@ data class VpsJobSpec(
                 autoRebase = if (readOnly) false else o.optBoolean("autoRebase", true),
                 waitForCi = if (readOnly) false else o.optBoolean("waitForCi", true),
                 enableCriticReview = o.optBoolean("enableCriticReview", true),
-                maxCriticReviewCycles = o.optInt("maxCriticReviewCycles", DEFAULT_CRITIC_REVIEW_CYCLES)
-                    .coerceIn(0, MAX_CRITIC_REVIEW_CYCLES),
-                maxCiRepairCycles = o.optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
-                    .coerceIn(0, MAX_CI_REPAIR_CYCLES),
-                maxRebaseRetries = o.optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
-                    .coerceIn(0, MAX_REBASE_RETRIES),
+                maxCriticReviewCycles =
+                    o
+                        .optInt("maxCriticReviewCycles", DEFAULT_CRITIC_REVIEW_CYCLES)
+                        .coerceIn(0, MAX_CRITIC_REVIEW_CYCLES),
+                maxCiRepairCycles =
+                    o
+                        .optInt("maxCiRepairCycles", DEFAULT_CI_REPAIR_CYCLES)
+                        .coerceIn(0, MAX_CI_REPAIR_CYCLES),
+                maxRebaseRetries =
+                    o
+                        .optInt("maxRebaseRetries", DEFAULT_REBASE_RETRIES)
+                        .coerceIn(0, MAX_REBASE_RETRIES),
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
                 maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
-                pushWipCheckpoint = if (readOnly) false else (
-                    o.optBoolean("pushWipCheckpoint", false) || o.optBoolean("pushWipRemote", false)
-                    ),
+                pushWipCheckpoint =
+                    if (readOnly) {
+                        false
+                    } else {
+                        (
+                            o.optBoolean("pushWipCheckpoint", false) || o.optBoolean("pushWipRemote", false)
+                        )
+                    },
+                freeTierMode = o.optBoolean("freeTierMode", false) || o.optBoolean("freeTierModeEnabled", false),
+                freeTierPool = parseFreeTierPool(o.opt("freeTierPool") ?: o.opt("freePool")),
             )
         }
 
-        /** `npu_semantic_hints` JSONObject veya JSON string olarak kabul edilir; bozuk veri null sayılır. */
-        fun parseNpuSemanticHints(raw: Any?): JSONObject? = when (raw) {
-            is JSONObject -> raw.takeIf { it.length() > 0 }
-            is String -> runCatching {
-                val t = raw.trim()
-                if (t.startsWith("{")) JSONObject(t).takeIf { it.length() > 0 } else null
-            }.getOrNull()
-            else -> null
+        /** `freeTierPool` yalnızca JSONArray kabul edilir; bozuk/eksik veri boş liste sayılır (geriye uyumlu). */
+        fun parseFreeTierPool(raw: Any?): List<VpsFreePoolEndpoint> {
+            val arr =
+                when (raw) {
+                    is JSONArray -> raw
+                    is String -> runCatching { JSONArray(raw.trim()) }.getOrNull()
+                    else -> null
+                } ?: return emptyList()
+            val out = ArrayList<VpsFreePoolEndpoint>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                VpsFreePoolEndpoint.fromJson(obj)?.let { out += it }
+            }
+            return out
         }
+
+        /** `npu_semantic_hints` JSONObject veya JSON string olarak kabul edilir; bozuk veri null sayılır. */
+        fun parseNpuSemanticHints(raw: Any?): JSONObject? =
+            when (raw) {
+                is JSONObject -> {
+                    raw.takeIf { it.length() > 0 }
+                }
+
+                is String -> {
+                    runCatching {
+                        val t = raw.trim()
+                        if (t.startsWith("{")) JSONObject(t).takeIf { it.length() > 0 } else null
+                    }.getOrNull()
+                }
+
+                else -> {
+                    null
+                }
+            }
 
         /**
          * İşçi sistem/başlangıç bağlamına enjekte edilen deterministik NPU ipucu bloğu.
@@ -206,7 +301,11 @@ data class VpsJobSpec(
                 val backend = hints.optString("npuBackend").trim()
                 val latencyMs = hints.optLong("latencyMs", 0L)
                 if (backend.isNotBlank() || latencyMs > 0L) {
-                    append("Backend: ").append(backend.ifBlank { "NPU" }).append(" · ").append(latencyMs).append(" ms")
+                    append("Backend: ")
+                        .append(backend.ifBlank { "NPU" })
+                        .append(" · ")
+                        .append(latencyMs)
+                        .append(" ms")
                 }
             }.trimEnd()
         }
@@ -223,14 +322,18 @@ data class VpsJobSpec(
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
                 "kör repo taraması yapmak yerine önce bunları windowed read_file (start_line/end_line) ile incele."
 
-        private fun bindingFrom(role: String, b: JSONObject): VpsModelBinding = VpsModelBinding(
-            role = role.trim().lowercase(),
-            provider = b.optString("provider").trim().lowercase(),
-            model = b.optString("model").trim(),
-            baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
-            apiKey = b.optString("apiKey"),
-            locked = b.optBoolean("locked", false),
-        )
+        private fun bindingFrom(
+            role: String,
+            b: JSONObject,
+        ): VpsModelBinding =
+            VpsModelBinding(
+                role = role.trim().lowercase(),
+                provider = b.optString("provider").trim().lowercase(),
+                model = b.optString("model").trim(),
+                baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
+                apiKey = b.optString("apiKey"),
+                locked = b.optBoolean("locked", false),
+            )
     }
 }
 
