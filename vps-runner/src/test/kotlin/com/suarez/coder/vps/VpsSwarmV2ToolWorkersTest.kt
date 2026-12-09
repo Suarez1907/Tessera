@@ -108,6 +108,8 @@ class VpsSwarmV2ToolWorkersTest {
         // adımlarını no-op yapar, geri kalan tüm git işlemleri gerçektir (aşağıda bkz.).
         val mirror = File(root, "Suarez1907-Tessera-mirror.git")
         git(root, "clone", "--mirror", seed.absolutePath, mirror.absolutePath)
+        git(mirror, "config", "user.email", "test@tessera.local")
+        git(mirror, "config", "user.name", "Tessera Test")
         val integration = File(root, "integration")
         git(mirror, "worktree", "add", "-b", "feat/swarm-v2-test", integration.absolutePath, "main")
         return RealRepo(root, mirror, integration)
