@@ -199,6 +199,71 @@ class ParallelSwarmDagPlanTest {
     }
 
     @Test
+    fun topologicalWavesParallelRootsThenDependent() {
+        val p =
+            plan(
+                subtask("b", listOf("core/B.kt"), dependsOn = listOf("a")),
+                subtask("a", listOf("core/A.kt")),
+                subtask("c", listOf("core/C.kt")),
+            )
+        assertEquals(
+            listOf(listOf("a", "c"), listOf("b")),
+            p.topologicalWaves().map { w -> w.map { it.id } },
+        )
+        val validated = p.validate()
+        assertTrue(validated.ok)
+        assertEquals(
+            listOf(listOf("a", "c"), listOf("b")),
+            validated.topologicalWaves.map { w -> w.map { it.id } },
+        )
+    }
+
+    @Test
+    fun topologicalWavesMultiHopChain() {
+        val p =
+            plan(
+                subtask("c", listOf("core/C.kt"), dependsOn = listOf("b")),
+                subtask("b", listOf("core/B.kt"), dependsOn = listOf("a")),
+                subtask("a", listOf("core/A.kt")),
+            )
+        assertEquals(
+            listOf(listOf("a"), listOf("b"), listOf("c")),
+            p.topologicalWaves().map { w -> w.map { it.id } },
+        )
+    }
+
+    @Test
+    fun topologicalWavesDeterministicTieBreaking() {
+        val p =
+            plan(
+                subtask("z", listOf("core/Z.kt")),
+                subtask("m", listOf("core/M.kt")),
+                subtask("a", listOf("core/A.kt")),
+            )
+        assertEquals(listOf(listOf("a", "m", "z")), p.topologicalWaves().map { w -> w.map { it.id } })
+        assertEquals(p.topologicalWaves(), p.topologicalWaves())
+    }
+
+    @Test
+    fun topologicalWavesNeverThrowsOnCycleOrUnknownDep() {
+        val cyclic =
+            plan(
+                subtask("a", listOf("core/A.kt"), dependsOn = listOf("b")),
+                subtask("b", listOf("core/B.kt"), dependsOn = listOf("a")),
+                subtask("c", listOf("core/C.kt")),
+            )
+        assertEquals(listOf(listOf("c")), cyclic.topologicalWaves().map { w -> w.map { it.id } })
+
+        val unknown =
+            plan(
+                subtask("a", listOf("core/A.kt"), dependsOn = listOf("ghost")),
+                subtask("b", listOf("core/B.kt")),
+            )
+        assertEquals(listOf(listOf("b")), unknown.topologicalWaves().map { w -> w.map { it.id } })
+        assertTrue(plan().topologicalWaves().isEmpty())
+    }
+
+    @Test
     fun normalizePathHandlesVariants() {
         assertEquals("core/src/A.kt", SwarmDagPlan.normalizePath("./core\\src//A.kt"))
         assertEquals("core", SwarmDagPlan.normalizePath("core/"))
