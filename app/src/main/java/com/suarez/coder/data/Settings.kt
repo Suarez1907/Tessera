@@ -451,6 +451,18 @@ class Settings(
         get() = bool("tournament_enabled", false)
         set(v) = putBool("tournament_enabled", v)
 
+    // ---- Parallel Swarm DAG (Killer-1, opt-in; default off → single-branch flow unchanged) ----
+
+    /** VPS görevi 2..3 ayrık alt göreve bölünüp paralel dallarda koşsun mu. Default false. */
+    var parallelSwarmEnabled: Boolean
+        get() = bool("parallel_swarm_enabled", false)
+        set(v) = putBool("parallel_swarm_enabled", v)
+
+    /** Swarm alt dal tavanı (2..3). Default 3; get/set her ikisinde de clamp uygulanır. */
+    var swarmMaxBranches: Int
+        get() = prefs.getInt("swarm_max_branches", 3).coerceIn(2, 3)
+        set(v) = prefs.edit().putInt("swarm_max_branches", v.coerceIn(2, 3)).apply()
+
     /** Bildirilen son webhook olayı özeti (aynı olay için tekrar bildirim atmamak için). */
     var lastWebhookEvent: String
         get() = str("last_webhook_event")
