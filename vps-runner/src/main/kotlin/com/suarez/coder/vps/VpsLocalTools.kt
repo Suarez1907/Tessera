@@ -345,12 +345,15 @@ class VpsLocalTools(
         githubToken: String,
         branchName: String,
         worktreeDir: File,
+        startRef: String = baseBranch,
     ) {
         require(isSafeRepository(repo)) { "repo geçersiz" }
         require(isSafeBranch(branchName)) { "branchName geçersiz" }
         require(!branchName.equals("main", ignoreCase = true)) { "KIRMIZI ÇİZGİ: main alt dalı açılamaz" }
         require(!branchName.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master alt dalı açılamaz" }
         require(baseBranch.isNotBlank()) { "baseBranch boş olamaz" }
+        require(startRef.isNotBlank()) { "startRef boş olamaz" }
+        require(isSafeBranch(startRef) || startRef == baseBranch) { "startRef geçersiz" }
         require(worktreeDir.absolutePath != root.absolutePath) { "alt worktree ana worktree olamaz" }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
@@ -382,12 +385,42 @@ class VpsLocalTools(
                 commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", "refs/heads/$branchName"), mirror)
             }
             worktreeDir.parentFile?.mkdirs()
+            val effectiveStartRef = resolveSubWorktreeStartRef(mirror, startRef, baseBranch)
             checked(
-                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "-b", branchName, worktreeDir.absolutePath, baseBranch),
+                listOf("git", "-C", mirror.absolutePath, "worktree", "add", "-b", branchName, worktreeDir.absolutePath, effectiveStartRef),
                 mirror,
                 "git worktree add (swarm sub)",
             )
         }
+    }
+
+    /**
+     * [startRef] mirror'da yerel dal olarak varsa onu, yoksa [baseBranch]'i döner.
+     * Entegrasyon dalı (`spec.newBranch`) ana worktree'de yerel daldır; mirror fetch'i
+     * onu `refs/heads/<newBranch>` olarak yansıtır. Bulunamazsa sessizce tabana düşülür.
+     */
+    internal fun resolveSubWorktreeStartRef(
+        mirror: File,
+        startRef: String,
+        baseBranch: String,
+    ): String {
+        if (startRef.isBlank() || startRef == baseBranch) return baseBranch
+        val local =
+            runCatching {
+                commandRunner.run(
+                    listOf("git", "-C", mirror.absolutePath, "rev-parse", "--verify", "--quiet", "refs/heads/$startRef"),
+                    mirror,
+                )
+            }.getOrNull()
+        if (local != null && local.exitCode == 0) return startRef
+        val remote =
+            runCatching {
+                commandRunner.run(
+                    listOf("git", "-C", mirror.absolutePath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/$startRef"),
+                    mirror,
+                )
+            }.getOrNull()
+        return if (remote != null && remote.exitCode == 0) "origin/$startRef" else baseBranch
     }
 
     /**

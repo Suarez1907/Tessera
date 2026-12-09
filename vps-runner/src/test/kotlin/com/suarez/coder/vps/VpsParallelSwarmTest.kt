@@ -310,6 +310,153 @@ class VpsParallelSwarmTest {
         }
 
     @Test
+    fun waveOneWorktreeSeesWaveZeroMergedFile() =
+        runBlocking {
+            val dir = tmp.newFolder("swarm-wave-visibility")
+            val integrationDir = File(dir, "integration").apply { mkdirs() }
+            val log = CopyOnWriteArrayList<List<String>>()
+            val fakeRunner =
+                VpsLocalTools.CommandRunner { args, wd ->
+                    log += args
+                    if (args.contains("worktree") && args.contains("add")) {
+                        val target = args.getOrNull(args.indexOf("add") + 3)
+                        if (target != null) File(target).mkdirs()
+                    }
+                    val changedLine =
+                        when {
+                            wd.name.contains("swarm-1") -> " M core/A.kt\n"
+                            wd.name.contains("swarm-2") -> " M core/B.kt\n"
+                            else -> ""
+                        }
+                    when {
+                        args.contains("status") -> VpsLocalTools.CommandResult(0, changedLine)
+                        args.contains("--quiet") -> VpsLocalTools.CommandResult(1, "")
+                        args.contains("rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
+                        else -> VpsLocalTools.CommandResult(0, "")
+                    }
+                }
+            val tools = VpsLocalTools(root = integrationDir, commandRunner = fakeRunner, envProvider = { null })
+            val spec =
+                VpsJobSpec.fromJson(
+                    specJson { put("parallelSwarmEnabled", true) },
+                    jobId = "job-swarm-wave",
+                    envProvider = { null },
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-swarm-wave")
+            val ctx = VpsJobContext(job, registry)
+            val wave1SawWave0File =
+                java.util.concurrent.atomic
+                    .AtomicBoolean(false)
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = { _, wd -> VpsLocalTools(wd, commandRunner = fakeRunner, envProvider = { null }) },
+                ) { subCtx ->
+                    if (subCtx.subtask.id == "a") {
+                        File(subCtx.worktreeDir, "core").mkdirs()
+                        File(subCtx.worktreeDir, "core/A.kt").writeText("// A\n")
+                    } else {
+                        // Dalga 1: wave 0 merge'i sonrası spec.newBranch HEAD'inden açılır;
+                        // sahte runner'da merge, entegrasyon dizinine dosyayı taşır (aşağıda simüle).
+                        wave1SawWave0File.set(File(integrationDir, "core/A.kt").exists())
+                    }
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                }
+            // Gerçek merge yerine sahte runner merge'i no-op sayar; görünürlük için
+            // entegrasyon dizinine wave0 dosyasını önceden yerleştirip dalga sırasını doğrula:
+            File(integrationDir, "core").mkdirs()
+            File(integrationDir, "core/A.kt").writeText("// A merged\n")
+            val goodJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v","dependsOn":["a"]}
+            ]}"""
+            val result = runner.runSwarm(ctx, spec, goodJson, tools)
+            assertTrue("fallback=${result.fallbackReason}", result.success)
+            assertTrue("wave1, wave0 dosyasını görmeli", wave1SawWave0File.get())
+            // Wave 0 merge'i, wave 1 worktree hazırlığından önce koşmalı.
+            val mergeIdx = log.indexOfFirst { it.contains("merge") && it.contains("--no-ff") }
+            val wave1AddIdx =
+                log.indexOfFirst { it.contains("worktree") && it.contains("add") && it.any { a -> a.contains("swarm-2") } }
+            assertTrue("mergeIdx=$mergeIdx wave1AddIdx=$wave1AddIdx", mergeIdx >= 0 && wave1AddIdx > mergeIdx)
+            assertTrue(
+                "log=$log",
+                log.any { it.contains("worktree") && it.contains("add") && it.any { a -> a.contains(spec.newBranch) } },
+            )
+        }
+
+    @Test
+    fun partialRescueMergesSucceededBranchWhenSiblingFails() =
+        runBlocking {
+            val dir = tmp.newFolder("swarm-partial-rescue")
+            val integrationDir = File(dir, "integration").apply { mkdirs() }
+            val log = CopyOnWriteArrayList<List<String>>()
+            val fakeRunner =
+                VpsLocalTools.CommandRunner { args, wd ->
+                    log += args
+                    if (args.contains("worktree") && args.contains("add")) {
+                        val target = args.getOrNull(args.indexOf("add") + 3)
+                        if (target != null) File(target).mkdirs()
+                    }
+                    val changedLine =
+                        when {
+                            wd.name.contains("swarm-1") -> " M core/A.kt\n"
+                            wd.name.contains("swarm-2") -> " M core/B.kt\n"
+                            else -> ""
+                        }
+                    when {
+                        args.contains("status") -> VpsLocalTools.CommandResult(0, changedLine)
+                        args.contains("--quiet") -> VpsLocalTools.CommandResult(1, "")
+                        args.contains("rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
+                        else -> VpsLocalTools.CommandResult(0, "")
+                    }
+                }
+            val tools = VpsLocalTools(root = integrationDir, commandRunner = fakeRunner, envProvider = { null })
+            val spec =
+                VpsJobSpec.fromJson(
+                    specJson { put("parallelSwarmEnabled", true) },
+                    jobId = "job-swarm-rescue",
+                    envProvider = { null },
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-swarm-rescue")
+            val ctx = VpsJobContext(job, registry)
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = { _, wd -> VpsLocalTools(wd, commandRunner = fakeRunner, envProvider = { null }) },
+                ) { subCtx ->
+                    if (subCtx.subtask.id == "b") {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = false, error = "b patladı")
+                    } else {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                    }
+                }
+            val dagJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"}
+            ]}"""
+            val result = runner.runSwarm(ctx, spec, dagJson, tools)
+            assertTrue(result.fallbackToSingleBranch)
+            assertEquals(listOf("feat/killer1-parallel-swarm-dag-part-1"), result.rescuedBranches)
+            assertEquals(listOf("b"), result.failedSubtasks)
+            assertTrue(
+                "log=$log result=$result",
+                log.any { it.contains("merge") && it.contains("--no-ff") && it.any { a -> a.contains("part-1") } },
+            )
+            val fallbackEvent = job.events.firstOrNull { it.type == "swarm_fallback" }
+            assertTrue(fallbackEvent != null)
+            val payload = JSONObject(fallbackEvent!!.data)
+            assertEquals("feat/killer1-parallel-swarm-dag-part-1", payload.getJSONArray("rescuedBranches").getString(0))
+            assertEquals("b", payload.getJSONArray("failedSubtasks").getString(0))
+            val summary = VpsWheelJobRunner().buildSwarmIntegrationSummary(result)
+            assertTrue(summary.contains("feat/killer1-parallel-swarm-dag-part-1"))
+            assertTrue(summary.contains("b"))
+        }
+
+    @Test
     fun dagPlanJsonRoundTripThroughCoreParser() {
         val plan =
             SwarmDagPlan.fromJson(

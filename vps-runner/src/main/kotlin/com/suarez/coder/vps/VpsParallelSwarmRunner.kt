@@ -110,6 +110,10 @@ class VpsParallelSwarmRunner(
         val subtaskResults: List<SubtaskRunResult> = emptyList(),
         val mergeResult: VpsLocalTools.SwarmMergeResult? = null,
         val integrationBranch: String? = null,
+        /** Partial-rescue ile entegrasyon dalına zaten birleştirilmiş alt dallar. */
+        val rescuedBranches: List<String> = emptyList(),
+        /** Başarısız / merge edilemeyen / henüz koşulmamış alt görev id'leri. */
+        val failedSubtasks: List<String> = emptyList(),
     ) {
         val success: Boolean get() = attempted && !fallbackToSingleBranch && mergeResult?.success == true
     }
@@ -151,42 +155,110 @@ class VpsParallelSwarmRunner(
         }
 
         val ordered = validation.topologicalOrder
+        val waves = validation.topologicalWaves.ifEmpty { listOf(ordered) }
+        val indexById = ordered.mapIndexed { idx, s -> s.id to idx }.toMap()
         ctx.emit(
             "swarm_plan",
             JSONObject()
                 .put("subtasks", ordered.size)
                 .put("order", JSONArray(ordered.map { it.id }))
+                .put("waves", JSONArray(waves.map { w -> JSONArray(w.map { it.id }) }))
                 .put("integrationVerifyCommand", plan.integrationVerifyCommand)
                 .put("message", "Paralel Swarm DAG hazır · ${ordered.size} alt görev · sıra: ${ordered.joinToString(" → ") { it.id }}"),
         )
 
         val semaphore = Semaphore(maxBranches)
         val results = ConcurrentHashMap<String, SubtaskRunResult>()
-        try {
-            coroutineScope {
-                ordered
-                    .mapIndexed { index, subtask ->
-                        async(Dispatchers.IO) {
-                            semaphore.withPermit {
-                                val result = runSubtask(ctx, spec, plan, subtask, index, integrationTools)
-                                results[subtask.id] = result
-                                result
-                            }
-                        }
-                    }.awaitAll()
+        val rescuedBranches = ArrayList<String>()
+        var lastMergeResult: VpsLocalTools.SwarmMergeResult? = null
+        var failureReason: String? = null
+        val failedIds = LinkedHashSet<String>()
+
+        for ((waveIndex, wave) in waves.withIndex()) {
+            if (failureReason != null) {
+                wave.forEach { failedIds += it.id }
+                continue
             }
-        } catch (ce: CancellationException) {
-            throw ce
+            try {
+                coroutineScope {
+                    wave
+                        .map { subtask ->
+                            val index = indexById[subtask.id] ?: 0
+                            async(Dispatchers.IO) {
+                                semaphore.withPermit {
+                                    val result = runSubtask(ctx, spec, plan, subtask, index, integrationTools)
+                                    results[subtask.id] = result
+                                    result
+                                }
+                            }
+                        }.awaitAll()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+            val waveResults = wave.mapNotNull { results[it.id] }
+            val waveFailed = waveResults.filter { !it.success }
+            // Partial-rescue adayları: başarılı + commit'li + sahiplik temiz.
+            val rescuable =
+                waveResults.filter { r ->
+                    r.success && r.committed &&
+                        SwarmDagPlan.ownedPathViolations(r.changedFiles, r.subtask).isEmpty()
+                }
+            if (rescuable.isNotEmpty()) {
+                val mergeResult =
+                    withContext(Dispatchers.IO) {
+                        integrationTools.mergeSubBranchesIntoIntegration(
+                            integrationTools.root,
+                            rescuable.map { it.subBranch },
+                        )
+                    }
+                lastMergeResult = mergeResult
+                rescuedBranches += mergeResult.mergedBranches
+                ctx.emit(
+                    "swarm_merge",
+                    JSONObject()
+                        .put("success", mergeResult.success)
+                        .put("wave", waveIndex)
+                        .put("mergedBranches", JSONArray(mergeResult.mergedBranches))
+                        .put("rescuedBranches", JSONArray(rescuedBranches))
+                        .put("failedSubtasks", JSONArray(failedIds + waveFailed.map { it.subtask.id }))
+                        .put("conflictFiles", JSONArray(mergeResult.conflictFiles))
+                        .put(
+                            "message",
+                            if (mergeResult.success) {
+                                "Swarm dalga $waveIndex merge temiz · ${mergeResult.mergedBranches.size} dal entegrasyon dalına birleştirildi"
+                            } else {
+                                "Swarm dalga $waveIndex merge çatışması · ${mergeResult.conflictFiles.joinToString(
+                                    ", ",
+                                )} (merge --abort uygulandı)"
+                            },
+                        ),
+                )
+                if (!mergeResult.success) {
+                    val notMerged = rescuable.map { it.subBranch }.filter { it !in mergeResult.mergedBranches }
+                    failedIds += waveResults.filter { it.subBranch in notMerged }.map { it.subtask.id }
+                    failureReason =
+                        "Dalga $waveIndex merge'i başarısız (çatışan: ${mergeResult.conflictFiles.joinToString(", ")}); " +
+                        "kısmi kurtarma (${rescuedBranches.size} dal) entegrasyon dalında, tek-dal akışına geri dönülüyor."
+                }
+            }
+            if (waveFailed.isNotEmpty() && failureReason == null) {
+                failedIds += waveFailed.map { it.subtask.id }
+                failureReason =
+                    "Alt görev(ler) başarısız: ${waveFailed.joinToString(", ") { "${it.subtask.id} (${it.error.take(160)})" }}; " +
+                    "başarılı dallar kısmi kurtarma ile birleştirildi, tek-dal akışına geri dönülüyor."
+            } else {
+                failedIds += waveFailed.map { it.subtask.id }
+            }
+            // Bu dalganın worktree'leri temizlenir; sonraki dalga spec.newBranch HEAD'inden açılır.
+            cleanupAll(spec, waveResults)
         }
 
         val orderedResults = ordered.mapNotNull { results[it.id] }
-        val failed = orderedResults.filter { !it.success }
-        if (failed.isNotEmpty()) {
-            val reason =
-                "Alt görev(ler) başarısız: ${failed.joinToString(", ") { "${it.subtask.id} (${it.error.take(160)})" }}; " +
-                    "merge yapılmadı, tek-dal akışına geri dönülüyor."
-            emitFallback(ctx, reason, validation)
-            cleanupAll(spec, orderedResults)
+        if (failureReason != null) {
+            val reason = failureReason!!
+            val allFailed = (failedIds + ordered.filter { !results.containsKey(it.id) }.map { it.id }).distinct()
+            emitFallback(ctx, reason, validation, rescuedBranches, allFailed)
             return SwarmRunResult(
                 attempted = true,
                 fallbackToSingleBranch = true,
@@ -194,54 +266,30 @@ class VpsParallelSwarmRunner(
                 validation = validation,
                 plan = plan,
                 subtaskResults = orderedResults,
+                mergeResult = lastMergeResult,
+                integrationBranch = spec.newBranch,
+                rescuedBranches = rescuedBranches.toList(),
+                failedSubtasks = allFailed,
             )
         }
-
-        // Merge: yalnızca gerçekten commit'lenmiş alt dallar, topolojik sırada.
-        val mergeBranches = orderedResults.filter { it.committed }.map { it.subBranch }
-        val mergeResult =
-            withContext(Dispatchers.IO) {
-                integrationTools.mergeSubBranchesIntoIntegration(integrationTools.root, mergeBranches)
-            }
-        ctx.emit(
-            "swarm_merge",
-            JSONObject()
-                .put("success", mergeResult.success)
-                .put("mergedBranches", JSONArray(mergeResult.mergedBranches))
-                .put("conflictFiles", JSONArray(mergeResult.conflictFiles))
-                .put(
-                    "message",
-                    if (mergeResult.success) {
-                        "Swarm merge temiz · ${mergeResult.mergedBranches.size} dal entegrasyon dalına birleştirildi"
-                    } else {
-                        "Swarm merge çatışması · ${mergeResult.conflictFiles.joinToString(", ")} (merge --abort uygulandı)"
-                    },
-                ),
-        )
-        cleanupAll(spec, orderedResults)
-        if (!mergeResult.success) {
-            val reason =
-                "Entegrasyon merge'i başarısız (çatışan: ${mergeResult.conflictFiles.joinToString(", ")}); " +
-                    "tek-dal akışına geri dönülüyor."
-            emitFallback(ctx, reason, validation)
-            return SwarmRunResult(
-                attempted = true,
-                fallbackToSingleBranch = true,
-                fallbackReason = reason,
-                validation = validation,
-                plan = plan,
-                subtaskResults = orderedResults,
-                mergeResult = mergeResult,
+        val mergedAll = rescuedBranches.toList()
+        val finalMerge =
+            VpsLocalTools.SwarmMergeResult(
+                success = true,
+                mergedBranches = mergedAll,
+                conflictFiles = lastMergeResult?.conflictFiles.orEmpty(),
+                errorOutput = lastMergeResult?.errorOutput.orEmpty(),
             )
-        }
         return SwarmRunResult(
             attempted = true,
             fallbackToSingleBranch = false,
             validation = validation,
             plan = plan,
             subtaskResults = orderedResults,
-            mergeResult = mergeResult,
+            mergeResult = finalMerge,
             integrationBranch = spec.newBranch,
+            rescuedBranches = mergedAll,
+            failedSubtasks = emptyList(),
         )
     }
 
@@ -273,6 +321,7 @@ class VpsParallelSwarmRunner(
                     githubToken = spec.githubToken,
                     branchName = subBranch,
                     worktreeDir = worktreeDir,
+                    startRef = spec.newBranch,
                 )
             }
             val outcome =
@@ -396,11 +445,15 @@ class VpsParallelSwarmRunner(
         ctx: VpsJobContext,
         reason: String,
         validation: SwarmValidationResult?,
+        rescuedBranches: List<String> = emptyList(),
+        failedSubtasks: List<String> = emptyList(),
     ) {
         val payload =
             JSONObject()
                 .put("fallbackToSingleBranch", true)
                 .put("reason", reason.take(1_000))
+                .put("rescuedBranches", JSONArray(rescuedBranches))
+                .put("failedSubtasks", JSONArray(failedSubtasks))
                 .put("message", "swarm_fallback · $reason")
         if (validation != null) {
             payload.put("errors", JSONArray(validation.errors))

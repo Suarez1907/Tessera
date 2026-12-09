@@ -2726,18 +2726,22 @@ class VpsWheelJobRunner(
                 }
             }
         val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools)
-        if (swarmResult.success && swarmResult.mergeResult?.mergedBranches?.isNotEmpty() == true) {
+        val mergedBranches =
+            (swarmResult.mergeResult?.mergedBranches.orEmpty() + swarmResult.rescuedBranches).distinct()
+        if (mergedBranches.isNotEmpty()) {
             val summary = buildSwarmIntegrationSummary(swarmResult)
             ctx.emit(
                 "swarm_integration_summary",
                 JSONObject()
                     .put("branch", spec.newBranch)
-                    .put("mergedBranches", JSONArray(swarmResult.mergeResult!!.mergedBranches))
+                    .put("mergedBranches", JSONArray(mergedBranches))
+                    .put("rescuedBranches", JSONArray(swarmResult.rescuedBranches))
+                    .put("failedSubtasks", JSONArray(swarmResult.failedSubtasks))
                     .put("summary", summary)
-                    .put("message", "Swarm entegrasyon özeti hazır · ${swarmResult.mergeResult!!.mergedBranches.size} dal birleştirildi"),
+                    .put("message", "Swarm entegrasyon özeti hazır · ${mergedBranches.size} dal birleştirildi"),
             )
             // Entegrasyon bağlamı: ana işçi döngüsü bu özeti workerUser üzerinden görür;
-            // ayrıca handoff defterine doğrulanmış gerçek olarak işlenir.
+            // kısmi kurtarmada da fallback işçisi yalnızca kalan işi bitirir.
             swarmIntegrationSummaryHolder = summary
         }
         return swarmResult
@@ -2748,17 +2752,30 @@ class VpsWheelJobRunner(
     internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String =
         buildString {
             appendLine("[SWARM v2 DOĞRULANMIŞ ENTEGRASYON ÖZETİ]")
-            appendLine("Birleştirilen dallar: ${result.mergeResult?.mergedBranches.orEmpty().joinToString(", ")}")
+            val merged =
+                (result.mergeResult?.mergedBranches.orEmpty() + result.rescuedBranches).distinct()
+            appendLine("Birleştirilen dallar: ${merged.joinToString(", ")}")
+            if (result.rescuedBranches.isNotEmpty()) {
+                appendLine("Kısmi kurtarma ile birleştirilen dallar: ${result.rescuedBranches.joinToString(", ")}")
+            }
             for (r in result.subtaskResults) {
                 appendLine(
                     "- ${r.subtask.id} (${r.subBranch}): ${r.changedFiles.joinToString(", ").ifBlank { "(değişiklik yok)" }}",
                 )
                 if (r.summary.isNotBlank()) appendLine("  Özet: ${r.summary.take(600)}")
             }
-            appendLine(
-                "Bu dosyalar zaten entegrasyon dalına birleştirildi ve alt işçi doğrulamasından geçti; " +
-                    "yeniden yazma. Yalnızca çapraz-modül yapıştırma (glue) ve tam doğrulama (run_gradle) yap.",
-            )
+            if (result.failedSubtasks.isNotEmpty()) {
+                appendLine("Başarısız / kalan alt görevler: ${result.failedSubtasks.joinToString(", ")}")
+                appendLine(
+                    "Yukarıdaki birleştirilmiş dallar zaten entegrasyon dalında; yalnızca kalan alt görevleri bitir, " +
+                        "birleştirilmiş dosyaları yeniden yazma.",
+                )
+            } else {
+                appendLine(
+                    "Bu dosyalar zaten entegrasyon dalına birleştirildi ve alt işçi doğrulamasından geçti; " +
+                        "yeniden yazma. Yalnızca çapraz-modül yapıştırma (glue) ve tam doğrulama (run_gradle) yap.",
+                )
+            }
         }
 
     /**

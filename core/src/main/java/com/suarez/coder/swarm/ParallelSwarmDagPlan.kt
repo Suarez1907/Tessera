@@ -29,6 +29,7 @@ data class SwarmValidationResult(
     val fallbackReason: String? = null,
     val normalizedSubtasks: List<SwarmSubtask> = emptyList(),
     val topologicalOrder: List<SwarmSubtask> = emptyList(),
+    val topologicalWaves: List<List<SwarmSubtask>> = emptyList(),
 ) {
     /** Topolojik sıradaki alt görev id'leri (deterministik). */
     val topologicalOrderIds: List<String> get() = topologicalOrder.map { it.id }
@@ -87,6 +88,52 @@ data class SwarmDagPlan(
     fun topologicalOrderIds(): List<String> = topologicalOrder().map { it.id.trim() }
 
     /**
+     * Deterministik Kahn seviye-seviye dalga gruplaması (Swarm v2.1).
+     * Her dalga, `dependsOn`'larının tamamı önceki dalgalarda olan alt görevleri içerir;
+     * dalga içi sıra id'ye göre alfabetiktir. Bilinmeyen/self bağımlılık düğümü engeller,
+     * döngüde kalan düğümler dalgalara alınmaz. Asla fırlatmaz; bozuk grafikte kısmi liste döner.
+     */
+    fun topologicalWaves(): List<List<SwarmSubtask>> {
+        val byId = LinkedHashMap<String, SwarmSubtask>()
+        for (s in subtasks) {
+            val id = s.id.trim()
+            if (id.isNotBlank() && id !in byId) byId[id] = s
+        }
+        if (byId.isEmpty()) return emptyList()
+        val indegree = HashMap<String, Int>()
+        val dependents = HashMap<String, MutableList<String>>()
+        val blocked = HashSet<String>()
+        for ((id, s) in byId) {
+            val deps =
+                s.dependsOn
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+            if (deps.any { it == id || it !in byId }) blocked += id
+            val known = deps.filter { it in byId && it != id }
+            indegree[id] = known.size
+            for (d in known) dependents.getOrPut(d) { ArrayList() } += id
+        }
+        val waves = ArrayList<List<SwarmSubtask>>()
+        val done = HashSet<String>()
+        var ready = byId.keys.filter { (indegree[it] ?: 0) == 0 && it !in blocked }.sorted()
+        while (ready.isNotEmpty()) {
+            waves += ready.mapNotNull { byId[it] }
+            val next = ArrayList<String>()
+            for (id in ready) {
+                done += id
+                for (dep in dependents[id].orEmpty()) {
+                    val deg = (indegree[dep] ?: 0) - 1
+                    indegree[dep] = deg
+                    if (deg == 0 && dep !in blocked && dep !in done) next += dep
+                }
+            }
+            ready = next.distinct().sorted()
+        }
+        return waves
+    }
+
+    /**
      * Sıkı doğrulama:
      * - subtask sayısı `2..maxBranches.coerceIn(2,3)`; `< 2` → tek-dala fallback gerekçesi.
      * - paralel alt görevler arasında **ayrık** dosya/dizin sahipliği (normalize sonrası
@@ -109,6 +156,7 @@ data class SwarmDagPlan(
                 fallbackToSingleBranch = true,
                 fallbackReason = reason,
                 normalizedSubtasks = normalizeSubtasks(subtasks),
+                topologicalWaves = topologicalWaves(),
             )
         }
         if (subtasks.size > effectiveMax) {
@@ -190,6 +238,12 @@ data class SwarmDagPlan(
             fallbackReason = null,
             normalizedSubtasks = normalized,
             topologicalOrder = if (ok) order else emptyList(),
+            topologicalWaves =
+                if (ok) {
+                    SwarmDagPlan(sharedInterfaceContract, normalized, integrationVerifyCommand).topologicalWaves()
+                } else {
+                    emptyList()
+                },
         )
     }
 
