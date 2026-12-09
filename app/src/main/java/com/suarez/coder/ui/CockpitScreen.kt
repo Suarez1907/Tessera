@@ -282,6 +282,8 @@ fun CockpitScreen(
 
                     FreeTierPoolCard(vm = vm)
 
+                    ParallelSwarmCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
@@ -421,6 +423,143 @@ fun FreeTierPoolCard(vm: ChatViewModel) {
                         "Rotasyon sayısı: ${status.rotationCount}",
                         style = Mono.tiny,
                         color = coder.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Parallel Swarm DAG canlı kontrol kartı: anahtar `vm.setParallelSwarmEnabled`'a,
+ * dal seçici `vm.setSwarmMaxBranches`'a bağlıdır; canlı haplar `vm.swarmStatus` akışından gelir.
+ * Anahtar bilgisi bu kartta asla gösterilmez.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ParallelSwarmCard(vm: ChatViewModel) {
+    val status by vm.swarmStatus.collectAsState()
+
+    @Suppress("UNUSED_VARIABLE")
+    val version = vm.settingsVersion
+    val enabled = status.enabled
+    val isDark = LocalIsDark.current
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Hub,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Parallel Swarm DAG",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (enabled) "VPS görevi 2..3 paralel dala bölünür" else "Kapalı · tek dal akışı",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TesseraFacetSwitch(
+                    checked = enabled,
+                    onCheckedChange = { vm.setParallelSwarmEnabled(it) },
+                    activeColor = TesseraSpatialPalette.PrimaryBlue,
+                    contentDescription = "Parallel Swarm DAG",
+                )
+            }
+            if (enabled) {
+                TesseraSegmentedControl(
+                    options =
+                        listOf(
+                            "2" to "2 Dal",
+                            "3" to "3 Dal",
+                        ),
+                    selectedKey = status.maxBranches.toString(),
+                    onSelect = { vm.setSwarmMaxBranches(it.toIntOrNull() ?: 3) },
+                    accentColor = TesseraSpatialPalette.PrimaryBlue,
+                )
+                if (status.subtasks.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        status.subtasks.forEachIndexed { index, subtask ->
+                            val label =
+                                listOf("Dal ${index + 1}", subtask.status)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CockpitBg,
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TesseraSpatialPalette.CockpitFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                val phaseLabel =
+                    when (status.phase) {
+                        SwarmPhase.IDLE -> "Hazır"
+                        SwarmPhase.PLANNING -> "Planlanıyor"
+                        SwarmPhase.RUNNING -> "Çalışıyor"
+                        SwarmPhase.MERGING -> "Birleştiriliyor"
+                        SwarmPhase.INTEGRATED -> "Entegre edildi"
+                        SwarmPhase.FALLBACK -> "Tek dala düşüldü"
+                    }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color =
+                        if (status.phase == SwarmPhase.FALLBACK) {
+                            TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.16f)
+                        } else if (isDark) {
+                            SapphirePalette.Interactive
+                        } else {
+                            TesseraSpatialPalette.CockpitBg
+                        },
+                ) {
+                    Text(
+                        phaseLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (status.mergedBranches.isNotEmpty()) {
+                    Text(
+                        "Birleşen dallar: ${status.mergedBranches.size}",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (status.summary.isNotBlank()) {
+                    Text(
+                        status.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coder.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

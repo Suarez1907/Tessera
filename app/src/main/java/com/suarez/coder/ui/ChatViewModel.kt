@@ -98,6 +98,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -159,6 +160,37 @@ data class FreeTierPoolStatus(
     val activeProvider: String = "",
     val activeModel: String = "",
     val rotationCount: Int = 0,
+    val summary: String = "",
+)
+
+/** Parallel Swarm DAG canlı fazı (Kokpit `ParallelSwarmCard` bunu okur). */
+enum class SwarmPhase {
+    IDLE,
+    PLANNING,
+    RUNNING,
+    MERGING,
+    INTEGRATED,
+    FALLBACK,
+}
+
+/** Swarm alt görevi canlı satırı: yalnızca id/branch/status; payload gövdesi saklanmaz. */
+data class SwarmSubtaskUi(
+    val id: String,
+    val branch: String,
+    val status: String,
+)
+
+/**
+ * Parallel Swarm DAG canlı durumu (Kokpit kartı bunu okur).
+ * Kırmızı çizgi: bu modelde anahtar/token alanı YOKTUR; SSE olaylarından yalnızca
+ * subtask id / branch / status / mergedBranches / kısa özet alınır.
+ */
+data class SwarmUiStatus(
+    val enabled: Boolean = false,
+    val maxBranches: Int = 3,
+    val phase: SwarmPhase = SwarmPhase.IDLE,
+    val subtasks: List<SwarmSubtaskUi> = emptyList(),
+    val mergedBranches: List<String> = emptyList(),
     val summary: String = "",
 )
 
@@ -479,6 +511,159 @@ class ChatViewModel(
                 summary = if (enabled) _freeTierPoolStatus.value.summary else "",
             )
         refreshSettings()
+    }
+
+    private val _swarmStatus =
+        MutableStateFlow(
+            SwarmUiStatus(
+                enabled = settings.parallelSwarmEnabled,
+                maxBranches = settings.swarmMaxBranches,
+            ),
+        )
+
+    /** Parallel Swarm DAG canlı durumu; `swarm_*` SSE olaylarıyla güncellenir. */
+    val swarmStatus: StateFlow<SwarmUiStatus> = _swarmStatus.asStateFlow()
+
+    /** Kokpit anahtarı: ayarı yazar ve canlı durumu anında yansıtır. Kapatınca faz IDLE'a döner. */
+    fun setParallelSwarmEnabled(enabled: Boolean) {
+        settings.parallelSwarmEnabled = enabled
+        _swarmStatus.value =
+            if (enabled) {
+                _swarmStatus.value.copy(enabled = true)
+            } else {
+                _swarmStatus.value.copy(
+                    enabled = false,
+                    phase = SwarmPhase.IDLE,
+                    subtasks = emptyList(),
+                    mergedBranches = emptyList(),
+                    summary = "",
+                )
+            }
+        refreshSettings()
+    }
+
+    /** Kokpit dal seçici: 2..3 clamp'li değeri yazar ve canlı duruma yansıtır. */
+    fun setSwarmMaxBranches(count: Int) {
+        val clamped = count.coerceIn(2, 3)
+        settings.swarmMaxBranches = clamped
+        _swarmStatus.value = _swarmStatus.value.copy(maxBranches = clamped)
+        refreshSettings()
+    }
+
+    /**
+     * VPS `swarm_plan` / `swarm_subtask` / `swarm_subtask_done` / `swarm_merge` /
+     * `swarm_integrated` / `swarm_fallback` olayını canlı duruma çevirir.
+     * Yalnızca subtask id / branch / status / mergedBranches / kısa özet okunur;
+     * olay gövdesinin tamamı saklanmaz ya da loglanmaz.
+     */
+    internal fun applySwarmEvent(
+        kind: String,
+        json: org.json.JSONObject,
+    ) {
+        val message = json.optString("message").trim()
+        val summary = message.ifBlank { _swarmStatus.value.summary }
+        when (kind.lowercase()) {
+            "swarm_plan" -> {
+                val order = json.optJSONArray("order")
+                val subtasks =
+                    if (order != null && order.length() > 0) {
+                        (0 until order.length()).map { i ->
+                            SwarmSubtaskUi(
+                                id = order.optString(i).trim().ifBlank { "subtask-${i + 1}" },
+                                branch = "",
+                                status = "planned",
+                            )
+                        }
+                    } else {
+                        val count = json.optInt("subtasks", 0)
+                        (1..count.coerceIn(0, 3)).map { n ->
+                            SwarmSubtaskUi(id = "subtask-$n", branch = "", status = "planned")
+                        }
+                    }
+                _swarmStatus.value =
+                    _swarmStatus.value.copy(
+                        enabled = true,
+                        phase = SwarmPhase.PLANNING,
+                        subtasks = subtasks,
+                        mergedBranches = emptyList(),
+                        summary = summary,
+                    )
+            }
+
+            "swarm_subtask", "swarm_subtask_done" -> {
+                val id =
+                    json.optString("subtaskId").trim().ifBlank { json.optString("id").trim() }
+                if (id.isBlank()) return
+                val branch = json.optString("branch").trim()
+                val status =
+                    json.optString("status").trim().ifBlank {
+                        if (kind.equals("swarm_subtask_done", ignoreCase = true)) "done" else "running"
+                    }
+                val current = _swarmStatus.value.subtasks
+                val next =
+                    if (current.any { it.id == id }) {
+                        current.map { if (it.id == id) SwarmSubtaskUi(id, branch.ifBlank { it.branch }, status) else it }
+                    } else {
+                        current + SwarmSubtaskUi(id, branch, status)
+                    }
+                _swarmStatus.value =
+                    _swarmStatus.value.copy(
+                        enabled = true,
+                        phase = SwarmPhase.RUNNING,
+                        subtasks = next,
+                        summary = summary,
+                    )
+            }
+
+            "swarm_merge" -> {
+                val merged = json.optJSONArray("mergedBranches")
+                val branches =
+                    if (merged != null && merged.length() > 0) {
+                        (0 until merged.length()).mapNotNull { merged.optString(it).trim().takeIf { b -> b.isNotBlank() } }
+                    } else {
+                        _swarmStatus.value.mergedBranches
+                    }
+                _swarmStatus.value =
+                    _swarmStatus.value.copy(
+                        enabled = true,
+                        phase = SwarmPhase.MERGING,
+                        mergedBranches = branches,
+                        summary = summary,
+                    )
+            }
+
+            "swarm_integrated" -> {
+                val merged = json.optJSONArray("mergedBranches")
+                val branches =
+                    if (merged != null && merged.length() > 0) {
+                        (0 until merged.length()).mapNotNull { merged.optString(it).trim().takeIf { b -> b.isNotBlank() } }
+                    } else {
+                        _swarmStatus.value.mergedBranches
+                    }
+                _swarmStatus.value =
+                    _swarmStatus.value.copy(
+                        enabled = true,
+                        phase = SwarmPhase.INTEGRATED,
+                        mergedBranches = branches,
+                        summary = summary,
+                    )
+            }
+
+            "swarm_fallback" -> {
+                val reason =
+                    json.optString("reason").trim().ifBlank { json.optString("fallbackReason").trim() }
+                _swarmStatus.value =
+                    _swarmStatus.value.copy(
+                        enabled = true,
+                        phase = SwarmPhase.FALLBACK,
+                        summary = reason.ifBlank { summary },
+                    )
+            }
+
+            else -> {
+                Unit
+            }
+        }
     }
 
     /**
@@ -1634,6 +1819,12 @@ class ChatViewModel(
             npuSemanticHints = npuSemanticHints,
             freeTierMode = settings.freeTierModeEnabled,
             freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
+            // Read-only jobs never run the swarm DAG; the runner also enforces this server-side.
+            parallelSwarmEnabled =
+                settings.parallelSwarmEnabled &&
+                    !a.forcedReadOnly &&
+                    a.botProfile?.sanitized()?.readOnly != true,
+            swarmMaxBranches = settings.swarmMaxBranches,
         )
     }
 
@@ -2349,6 +2540,16 @@ class ChatViewModel(
                         // Canlı Free Tier havuz durumu (Kokpit kartı). Anahtar alanı asla okunmaz/saklanmaz.
                         applyFreeTierEvent(kind, evt.json)
                         agentUi.meaningfulProgress(now)
+                    }
+
+                    "swarm_plan", "swarm_subtask", "swarm_subtask_done", "swarm_merge", "swarm_integrated", "swarm_fallback" -> {
+                        // Canlı Swarm DAG durumu (Kokpit kartı). Yalnızca id/branch/status/özet okunur.
+                        evt.json?.let { applySwarmEvent(kind, it) }
+                        agentUi.meaningfulProgress(now)
+                        if (text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
                     }
 
                     "telemetry", "usage" -> {
