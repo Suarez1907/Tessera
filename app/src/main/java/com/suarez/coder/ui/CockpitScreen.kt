@@ -1,3 +1,5 @@
+@file:Suppress("ktlint:standard:function-naming")
+
 package com.suarez.coder.ui
 
 import androidx.compose.foundation.BorderStroke
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -277,6 +280,8 @@ fun CockpitScreen(
                         },
                     )
 
+                    FreeTierPoolCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
@@ -313,6 +318,111 @@ fun CockpitScreen(
                 }
 
                 Spacer(Modifier.navigationBarsPadding().height(12.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Free Tier Mode canlı kontrol kartı: anahtar `vm.settings.freeTierModeEnabled`'a bağlıdır;
+ * aktif ücretsiz sağlayıcı hapı ve rotasyon/cooldown özeti `vm.freeTierPoolStatus` akışından gelir.
+ * Anahtar bilgisi bu kartta asla gösterilmez.
+ */
+@Composable
+fun FreeTierPoolCard(vm: ChatViewModel) {
+    val status by vm.freeTierPoolStatus.collectAsState()
+
+    @Suppress("UNUSED_VARIABLE")
+    val version = vm.settingsVersion
+    val enabled = vm.settings.freeTierModeEnabled
+    val isDark = LocalIsDark.current
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.AccountBalanceWallet,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Free Tier Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (enabled) "Yalnızca ücretsiz uçlar · ücretli uçlar kapalı" else "Kapalı · Normal Mode",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (enabled) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            "$0.00",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = TesseraSpatialPalette.SuccessEmerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                TesseraFacetSwitch(
+                    checked = enabled,
+                    onCheckedChange = { vm.setFreeTierModeEnabled(it) },
+                    activeColor = TesseraSpatialPalette.SuccessEmerald,
+                    contentDescription = "Free Tier Mode",
+                )
+            }
+            if (enabled) {
+                val pillLabel =
+                    status.activeLabel.ifBlank {
+                        listOf(status.activeProvider, status.activeModel)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                    }
+                if (pillLabel.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CockpitBg,
+                    ) {
+                        Text(
+                            pillLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TesseraSpatialPalette.CockpitFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Text(
+                    when {
+                        status.summary.isNotBlank() -> status.summary
+                        status.rotationCount > 0 -> "Rotasyon: ${status.rotationCount}"
+                        else -> "Aktif ücretsiz uç bekleniyor…"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = coder.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (status.rotationCount > 0) {
+                    Text(
+                        "Rotasyon sayısı: ${status.rotationCount}",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                    )
+                }
             }
         }
     }
@@ -625,7 +735,11 @@ private fun HarnessMeshTelemetryCard(vm: ChatViewModel) {
     val wt = vm.wheelTelemetry
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Harness v5 — Atomik Mesh Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                "Harness v5 — Atomik Mesh Telemetrisi",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             val totalRuns = mesh?.totalRuns ?: 0
             val greenPct = mesh?.firstPassGreenPercent ?: 0
             val avgUsd = mesh?.avgCostUsd ?: 0.0
@@ -684,7 +798,14 @@ private fun AgslEngineControlCard(
                             vm.refreshSettings()
                         },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (selected) TesseraTone.CHAT.containerColor(isDark) else (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface),
+                        color =
+                            if (selected) {
+                                TesseraTone.CHAT.containerColor(
+                                    isDark,
+                                )
+                            } else {
+                                (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface)
+                            },
                         modifier = Modifier.pressScale(hapticOnPress = false),
                     ) {
                         Text(
@@ -762,7 +883,11 @@ fun SapphireVpsCockpitCard(
                     iconSize = 18.dp,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Canlı VPS & LSP Kokpiti", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "Canlı VPS & LSP Kokpiti",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Text(
                         when {
                             loadingTelemetry -> "Ölçülüyor…"
@@ -959,7 +1084,11 @@ fun SapphireBalanceBadgesCard(
                     iconSize = 17.dp,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Canlı API Bakiyeleri & Anahtar Havuzu", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(
+                        "Canlı API Bakiyeleri & Anahtar Havuzu",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Text(
                         "OpenRouter & DeepSeek canlı bakiye; diğerleri yerel kullanım özeti.",
                         style = MaterialTheme.typography.bodySmall,
@@ -973,7 +1102,13 @@ fun SapphireBalanceBadgesCard(
                         onRefresh()
                     },
                     modifier = Modifier.pressScale(hapticOnPress = false),
-                ) { Text(if (balLoading) "…" else "Yenile", style = MaterialTheme.typography.labelLarge, color = TesseraSpatialPalette.CockpitFg) }
+                ) {
+                    Text(
+                        if (balLoading) "…" else "Yenile",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TesseraSpatialPalette.CockpitFg,
+                    )
+                }
             }
             balances.forEach { b ->
                 val poolCount = CredentialPoolManager.parseKeys(s.keyFor(b.provider)).size

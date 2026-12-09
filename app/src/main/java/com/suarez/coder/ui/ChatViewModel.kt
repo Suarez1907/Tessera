@@ -95,6 +95,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -142,6 +146,20 @@ class PendingConfirm(
     val okText: String,
     val cancelText: String,
     val answer: CompletableDeferred<Boolean>,
+)
+
+/**
+ * Free Tier havuzunun canlı durumu (Kokpit kartı bunu okur).
+ * Kırmızı çizgi: bu modelde API anahtarı alanı YOKTUR; SSE olaylarından yalnızca
+ * sağlayıcı etiketi / model / rotasyon sayısı / özet alınır, anahtar asla saklanmaz ya da loglanmaz.
+ */
+data class FreeTierPoolStatus(
+    val enabled: Boolean = false,
+    val activeLabel: String = "",
+    val activeProvider: String = "",
+    val activeModel: String = "",
+    val rotationCount: Int = 0,
+    val summary: String = "",
 )
 
 /** State of an in-app APK download, keyed by the link it came from. */
@@ -445,6 +463,64 @@ class ChatViewModel(
         private set
     var providerBalances by mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList())
         private set
+
+    private val _freeTierPoolStatus = MutableStateFlow(FreeTierPoolStatus())
+
+    /** Free Tier havuzunun canlı durumu; `"free_tier"` / `"free_tier_rotate"` SSE olaylarıyla güncellenir. */
+    val freeTierPoolStatus: StateFlow<FreeTierPoolStatus> =
+        _freeTierPoolStatus.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), FreeTierPoolStatus())
+
+    /** Kokpit anahtarı: ayarı yazar ve canlı durumu anında yansıtır (anahtar bilgisi içermez). */
+    fun setFreeTierModeEnabled(enabled: Boolean) {
+        settings.freeTierModeEnabled = enabled
+        _freeTierPoolStatus.value =
+            _freeTierPoolStatus.value.copy(
+                enabled = enabled,
+                summary = if (enabled) _freeTierPoolStatus.value.summary else "",
+            )
+        refreshSettings()
+    }
+
+    /**
+     * VPS `free_tier` / `free_tier_rotate` olayını canlı duruma çevirir.
+     * Yalnızca etiket/sağlayıcı/model/rotasyon/özet okunur; olayda anahtar alanı olsa bile yok sayılır.
+     */
+    internal fun applyFreeTierEvent(
+        kind: String,
+        json: org.json.JSONObject?,
+    ) {
+        if (json == null) return
+        val label = json.optString("activeLabel").ifBlank { json.optString("active") }
+        val provider = json.optString("provider")
+        val model = json.optString("model")
+        val rotations = json.optInt("rotationCount", _freeTierPoolStatus.value.rotationCount)
+        val message = json.optString("message")
+        val status = json.optString("status")
+        val reason = json.optString("reason")
+        val summary =
+            listOf(message, status, reason.takeIf { it.isNotBlank() }?.let { "neden: $it" })
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { _freeTierPoolStatus.value.summary }
+        _freeTierPoolStatus.value =
+            FreeTierPoolStatus(
+                enabled = true,
+                activeLabel = label.ifBlank { _freeTierPoolStatus.value.activeLabel },
+                activeProvider = provider.ifBlank { _freeTierPoolStatus.value.activeProvider },
+                activeModel = model.ifBlank { _freeTierPoolStatus.value.activeModel },
+                rotationCount =
+                    if (kind ==
+                        "free_tier_rotate"
+                    ) {
+                        maxOf(rotations, _freeTierPoolStatus.value.rotationCount + 1)
+                    } else {
+                        rotations
+                    },
+                summary = summary,
+            )
+    }
+
     var harnessTelemetry by mutableStateOf<com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary?>(null)
         private set
     var evolutionVelocity by mutableStateOf(EvolutionVelocitySnapshot())
@@ -1340,6 +1416,52 @@ class ChatViewModel(
         docStatus = null
     }
 
+    /** Konsey/Bot bestecileri için: eklenen belgelerin okunmuş metin blokları (henüz gönderilmedi). */
+    fun pendingDocBlocks(): List<String> =
+        docs.mapNotNull { d ->
+            d.text?.let {
+                com.suarez.coder.docs.DocumentReader
+                    .block(d.name, it)
+            }
+        }
+
+    /** Konsey/Bot gönderiminde belgeler tüketildikten sonra çağrılır. */
+    fun clearPendingDocs() {
+        docs.clear()
+        docStatus = null
+    }
+
+    /** Ana sohbet transcript'ini Markdown dosyası olarak paylaşır (FileProvider + ACTION_SEND). */
+    fun shareChatTranscript(): String {
+        val markdown = ChatTranscriptExporter.formatMarkdown(headerTitle, messages.toList())
+        return ChatTranscriptExporter.shareTextFile(
+            getApplication(),
+            ChatTranscriptExporter.timestampedFileName("tessera-sohbet"),
+            markdown,
+        )
+    }
+
+    /** Konsey transcript'ini Markdown dosyası olarak paylaşır. */
+    fun shareKonseyTranscript(): String {
+        val lines = konseyState.messages.map { it.senderName to it.text }
+        val markdown = ChatTranscriptExporter.formatKonseyMarkdown(konseyState.topic, lines)
+        return ChatTranscriptExporter.shareTextFile(
+            getApplication(),
+            ChatTranscriptExporter.timestampedFileName("tessera-konsey"),
+            markdown,
+        )
+    }
+
+    /** Bot grup odası transcript'ini Markdown dosyası olarak paylaşır. */
+    fun shareBotRoomTranscript(lines: List<Pair<String, String>>): String {
+        val markdown = ChatTranscriptExporter.formatBotRoomMarkdown(lines)
+        return ChatTranscriptExporter.shareTextFile(
+            getApplication(),
+            ChatTranscriptExporter.timestampedFileName("tessera-bot-odasi"),
+            markdown,
+        )
+    }
+
     /** Resizes picked images on a background thread (long edge ≤ 1568 px, JPEG 80%). */
     fun addImages(uris: List<Uri>) {
         val room = ImagePrep.MAX_IMAGES - attachments.size
@@ -2220,6 +2342,12 @@ class ChatViewModel(
                     "benchmark_summary" -> {
                         // Yapılandırılmış koşu karnesi: yerel deftere yazılır, Kokpit A/B bunu okur.
                         recordBenchmarkSummary(evt.json)
+                        agentUi.meaningfulProgress(now)
+                    }
+
+                    "free_tier", "free_tier_rotate" -> {
+                        // Canlı Free Tier havuz durumu (Kokpit kartı). Anahtar alanı asla okunmaz/saklanmaz.
+                        applyFreeTierEvent(kind, evt.json)
                         agentUi.meaningfulProgress(now)
                     }
 
@@ -5945,8 +6073,12 @@ class ChatViewModel(
         text: String,
         onStatus: ((String) -> Unit)? = null,
     ) {
-        val clean = text.trim()
+        val docBlocks = pendingDocBlocks()
+        val clean =
+            (text.trim() + if (docBlocks.isNotEmpty()) "\n\n" + docBlocks.joinToString("\n\n") else "")
+                .trim()
         if (clean.isBlank()) return
+        clearPendingDocs()
         viewModelScope.launch(Dispatchers.IO) {
             val routed = botPool.dispatchMention(clean, repoNow())
             if (routed != null) {
@@ -6866,8 +6998,12 @@ class ChatViewModel(
     }
 
     fun sendKonseyMessage(text: String) {
-        val clean = text.trim()
+        val docBlocks = pendingDocBlocks()
+        val clean =
+            (text.trim() + if (docBlocks.isNotEmpty()) "\n\n" + docBlocks.joinToString("\n\n") else "")
+                .trim()
         if (clean.isBlank()) return
+        clearPendingDocs()
         val orch = ensureKonseyOrchestrator()
         if (konseyRunJob?.isActive == true) {
             orch.injectUserIntervention(clean)

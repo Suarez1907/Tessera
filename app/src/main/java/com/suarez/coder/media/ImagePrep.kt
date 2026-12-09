@@ -11,10 +11,16 @@ import java.util.UUID
 object ImagePrep {
     const val MAX_EDGE = 1568
     const val JPEG_QUALITY = 80
-    const val MAX_IMAGES = 3
+
+    /** Ana sohbet, Konsey ve Bot sohbetlerinde ortak çoklu fotoğraf eki üst sınırı. */
+    const val MAX_IMAGES = 10
 
     /** Target size keeping the aspect ratio, long edge at most [max] (never upscales). */
-    fun targetSize(w: Int, h: Int, max: Int = MAX_EDGE): Pair<Int, Int> {
+    fun targetSize(
+        w: Int,
+        h: Int,
+        max: Int = MAX_EDGE,
+    ): Pair<Int, Int> {
         val long = maxOf(w, h)
         if (long <= max) return w to h
         val scale = max.toDouble() / long
@@ -22,21 +28,29 @@ object ImagePrep {
     }
 
     /** Largest power-of-two subsampling that still decodes at least [max] on the long edge (keeps memory low). */
-    fun sampleSize(w: Int, h: Int, max: Int = MAX_EDGE): Int {
+    fun sampleSize(
+        w: Int,
+        h: Int,
+        max: Int = MAX_EDGE,
+    ): Int {
         var s = 1
         while (maxOf(w, h) / (s * 2) >= max) s *= 2
         return s
     }
 
     /** Decodes, resizes and saves the image as JPEG under filesDir/images; returns the file path. */
-    fun prepare(context: Context, uri: Uri): String {
+    fun prepare(
+        context: Context,
+        uri: Uri,
+    ): String {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalArgumentException("Görsel okunamadı")
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight) }
-        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            ?: throw IllegalArgumentException("Görsel okunamadı")
+        val decoded =
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                ?: throw IllegalArgumentException("Görsel okunamadı")
         val (tw, th) = targetSize(decoded.width, decoded.height)
         val scaled = if (tw != decoded.width || th != decoded.height) Bitmap.createScaledBitmap(decoded, tw, th, true) else decoded
         val dir = File(context.filesDir, "images").apply { mkdirs() }
