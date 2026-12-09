@@ -4,23 +4,35 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import com.suarez.coder.cost.FreePoolEndpoint
+import com.suarez.coder.cost.FreeTierPoolRouter
 
 /** Stores API keys and preferences, encrypted on the device. */
-class Settings(context: Context) {
-    private val prefs: SharedPreferences = try {
-        EncryptedSharedPreferences.create(
-            "coder_secure",
-            MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
-            context,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    } catch (e: Exception) {
-        context.getSharedPreferences("coder_plain", Context.MODE_PRIVATE)
-    }
+class Settings(
+    context: Context,
+) {
+    private val prefs: SharedPreferences =
+        try {
+            EncryptedSharedPreferences.create(
+                "coder_secure",
+                MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+                context,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        } catch (e: Exception) {
+            context.getSharedPreferences("coder_plain", Context.MODE_PRIVATE)
+        }
 
-    private fun str(key: String, def: String = "") = prefs.getString(key, def) ?: def
-    private fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
+    private fun str(
+        key: String,
+        def: String = "",
+    ) = prefs.getString(key, def) ?: def
+
+    private fun put(
+        key: String,
+        value: String,
+    ) = prefs.edit().putString(key, value).apply()
 
     var geminiKey: String
         get() = str("gemini_key")
@@ -129,29 +141,34 @@ class Settings(context: Context) {
         get() = str("azure_ai_catalog").lines().filter { it.isNotBlank() }
         set(v) = put("azure_ai_catalog", v.distinct().joinToString("\n"))
 
-    fun keyFor(p: Provider): String = when (p) {
-        Provider.GEMINI -> geminiKey
-        Provider.DEEPSEEK -> deepseekKey
-        Provider.OPENROUTER -> openrouterKey
-        Provider.ANTHROPIC -> anthropicKey
-        Provider.QWEN -> qwenKey
-        Provider.NVIDIA_NIM -> nvidiaNimKey
-        Provider.AWS_BEDROCK -> awsBedrockKey
-        Provider.AZURE_AI -> azureAiKey
-    }
+    fun keyFor(p: Provider): String =
+        when (p) {
+            Provider.GEMINI -> geminiKey
+            Provider.DEEPSEEK -> deepseekKey
+            Provider.OPENROUTER -> openrouterKey
+            Provider.ANTHROPIC -> anthropicKey
+            Provider.QWEN -> qwenKey
+            Provider.NVIDIA_NIM -> nvidiaNimKey
+            Provider.AWS_BEDROCK -> awsBedrockKey
+            Provider.AZURE_AI -> azureAiKey
+        }
 
-    fun modelFor(p: Provider): String = when (p) {
-        Provider.GEMINI -> geminiModel
-        Provider.DEEPSEEK -> deepseekModel
-        Provider.OPENROUTER -> openrouterModel
-        Provider.ANTHROPIC -> anthropicModel
-        Provider.QWEN -> qwenModel
-        Provider.NVIDIA_NIM -> nvidiaNimModel
-        Provider.AWS_BEDROCK -> awsBedrockModel
-        Provider.AZURE_AI -> azureAiModel
-    }
+    fun modelFor(p: Provider): String =
+        when (p) {
+            Provider.GEMINI -> geminiModel
+            Provider.DEEPSEEK -> deepseekModel
+            Provider.OPENROUTER -> openrouterModel
+            Provider.ANTHROPIC -> anthropicModel
+            Provider.QWEN -> qwenModel
+            Provider.NVIDIA_NIM -> nvidiaNimModel
+            Provider.AWS_BEDROCK -> awsBedrockModel
+            Provider.AZURE_AI -> azureAiModel
+        }
 
-    fun setModelFor(p: Provider, model: String) = when (p) {
+    fun setModelFor(
+        p: Provider,
+        model: String,
+    ) = when (p) {
         Provider.GEMINI -> geminiModel = model
         Provider.DEEPSEEK -> deepseekModel = model
         Provider.OPENROUTER -> openrouterModel = model
@@ -162,16 +179,17 @@ class Settings(context: Context) {
         Provider.AZURE_AI -> azureAiModel = model
     }
 
-    fun baseUrlFor(p: Provider): String = when (p) {
-        Provider.GEMINI -> "https://generativelanguage.googleapis.com"
-        Provider.DEEPSEEK -> deepseekBaseUrl
-        Provider.OPENROUTER -> com.suarez.coder.llm.OpenRouterCatalog.BASE_URL
-        Provider.ANTHROPIC -> anthropicBaseUrl
-        Provider.QWEN -> qwenBaseUrl
-        Provider.NVIDIA_NIM -> nvidiaNimBaseUrl
-        Provider.AWS_BEDROCK -> awsBedrockBaseUrl
-        Provider.AZURE_AI -> azureAiBaseUrl
-    }
+    fun baseUrlFor(p: Provider): String =
+        when (p) {
+            Provider.GEMINI -> "https://generativelanguage.googleapis.com"
+            Provider.DEEPSEEK -> deepseekBaseUrl
+            Provider.OPENROUTER -> com.suarez.coder.llm.OpenRouterCatalog.BASE_URL
+            Provider.ANTHROPIC -> anthropicBaseUrl
+            Provider.QWEN -> qwenBaseUrl
+            Provider.NVIDIA_NIM -> nvidiaNimBaseUrl
+            Provider.AWS_BEDROCK -> awsBedrockBaseUrl
+            Provider.AZURE_AI -> azureAiBaseUrl
+        }
 
     // ---- Per-role independent API + Model + Lock Matrix ----
 
@@ -189,19 +207,31 @@ class Settings(context: Context) {
 
     fun isRoleLocked(role: AgentRole): Boolean = roleRoutingMatrix.isLocked(role)
 
-    fun setRoleBinding(role: AgentRole, binding: RoleEndpointBinding?) {
+    fun setRoleBinding(
+        role: AgentRole,
+        binding: RoleEndpointBinding?,
+    ) {
         val next = roleRoutingMatrix.withBinding(role, binding)
         roleRoutingMatrix = next
         if (binding != null && binding.modelId.isNotBlank()) {
             val key = "${binding.provider.name.lowercase()}/${binding.modelId.trim()}"
             when (role) {
-                AgentRole.ARCHITECT -> architectModel = key
-                AgentRole.IMPLEMENTER -> editorModel = key
+                AgentRole.ARCHITECT -> {
+                    architectModel = key
+                }
+
+                AgentRole.IMPLEMENTER -> {
+                    editorModel = key
+                }
+
                 AgentRole.AGENT -> {
                     provider = binding.provider
                     setModelFor(binding.provider, binding.modelId.trim())
                 }
-                else -> Unit
+
+                else -> {
+                    Unit
+                }
             }
         }
     }
@@ -212,7 +242,10 @@ class Settings(context: Context) {
 
     var defaultRepo: String
         get() = str("default_repo")
-        set(v) { put("default_repo", v.trim()); updateActive { it.copy(repo = v.trim()) } }
+        set(v) {
+            put("default_repo", v.trim())
+            updateActive { it.copy(repo = v.trim()) }
+        }
 
     var geminiModel: String
         get() = str("gemini_model", "gemini-2.5-pro")
@@ -232,7 +265,10 @@ class Settings(context: Context) {
 
     var customInstructions: String
         get() = str("custom_instructions")
-        set(v) { put("custom_instructions", v); updateActive { it.copy(instructions = v) } }
+        set(v) {
+            put("custom_instructions", v)
+            updateActive { it.copy(instructions = v) }
+        }
 
     var maxSteps: Int
         get() = prefs.getInt("max_steps", 120)
@@ -247,16 +283,19 @@ class Settings(context: Context) {
         /** Gemini 4 long decode allows up to the 1M-token context window. */
         const val MAX_OUTPUT = 1_048_576
 
-        val DEFAULT_TEMPLATES = listOf(
-            "release" to "Ana daldaki son değişikliklerle yeni bir sürüm çıkar: sürüm numarasını artır, gerekiyorsa CHANGELOG'u güncelle, " +
-                "release workflow'unu çalıştır ve ci_wait ile sonucunu bekle. Bitince APK bağlantısını ver.",
-            "ui-fix" to "Ekteki ekran görüntüsündeki arayüz sorununu düzelt: ilgili ekranı bul, taşma ve hizalama sorunlarını onar, " +
-                "değişikliği küçük tut. ",
-            "review" to "Son commit'teki (veya açık PR'daki) değişiklikleri incele: hata, güvenlik ve performans sorunlarını listele; " +
-                "her biri için dosya:satır ve kısa düzeltme önerisi ver. Kodu değiştirme.",
-            "notes" to ".coder/NOTES.md dosyasını projenin güncel durumuna göre oluştur veya güncelle: amaç, yapı, önemli dosyalar, " +
-                "derleme/test komutları, dikkat edilecekler. 60 satırı geçme.",
-        )
+        val DEFAULT_TEMPLATES =
+            listOf(
+                "release" to
+                    "Ana daldaki son değişikliklerle yeni bir sürüm çıkar: sürüm numarasını artır, gerekiyorsa CHANGELOG'u güncelle, " +
+                    "release workflow'unu çalıştır ve ci_wait ile sonucunu bekle. Bitince APK bağlantısını ver.",
+                "ui-fix" to "Ekteki ekran görüntüsündeki arayüz sorununu düzelt: ilgili ekranı bul, taşma ve hizalama sorunlarını onar, " +
+                    "değişikliği küçük tut. ",
+                "review" to
+                    "Son commit'teki (veya açık PR'daki) değişiklikleri incele: hata, güvenlik ve performans sorunlarını listele; " +
+                    "her biri için dosya:satır ve kısa düzeltme önerisi ver. Kodu değiştirme.",
+                "notes" to ".coder/NOTES.md dosyasını projenin güncel durumuna göre oluştur veya güncelle: amaç, yapı, önemli dosyalar, " +
+                    "derleme/test komutları, dikkat edilecekler. 60 satırı geçme.",
+            )
     }
 
     val currentModel: String
@@ -267,8 +306,15 @@ class Settings(context: Context) {
         get() = str("draft_judge_model")
         set(v) = put("draft_judge_model", v.trim())
 
-    private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
-    private fun putBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
+    private fun bool(
+        key: String,
+        def: Boolean,
+    ) = prefs.getBoolean(key, def)
+
+    private fun putBool(
+        key: String,
+        v: Boolean,
+    ) = prefs.edit().putBoolean(key, v).apply()
 
     // ---- Cost optimisation ----
 
@@ -448,8 +494,8 @@ class Settings(context: Context) {
         get() = bool("token_preview", true)
         set(v) = putBool("token_preview", v)
 
-    /** Models fetched from the APIs, as "provider/model" lines. */
-    /** When the model lists were last fetched (daily background refresh). */
+    // Models fetched from the APIs, as "provider/model" lines.
+    // When the model lists were last fetched (daily background refresh).
     var catalogAt: Long
         get() = prefs.getLong("catalog_at", 0L)
         set(v) = prefs.edit().putLong("catalog_at", v).apply()
@@ -500,8 +546,8 @@ class Settings(context: Context) {
         get() = prefs.getInt("request_timeout_sec", 180)
         set(v) = prefs.edit().putInt("request_timeout_sec", v.coerceIn(30, 900)).apply()
 
-    /** Architect first tries to plan in one call (map + context, no read tools). */
-    /** Executor self-repair attempts per file group before the run pauses for the user (never the architect). */
+    // Architect first tries to plan in one call (map + context, no read tools).
+    // Executor self-repair attempts per file group before the run pauses for the user (never the architect).
     var maxExecutorRetries: Int
         get() = prefs.getInt("max_executor_retries", 10).coerceIn(1, 15)
         set(v) = prefs.edit().putInt("max_executor_retries", v.coerceIn(1, 15)).apply()
@@ -526,7 +572,14 @@ class Settings(context: Context) {
         }
         set(v) {
             val arr = org.json.JSONArray()
-            v.forEach { (n, t) -> arr.put(org.json.JSONObject().put("name", n).put("text", t)) }
+            v.forEach { (n, t) ->
+                arr.put(
+                    org.json
+                        .JSONObject()
+                        .put("name", n)
+                        .put("text", t),
+                )
+            }
             put("prompt_templates", arr.toString())
         }
 
@@ -537,7 +590,9 @@ class Settings(context: Context) {
 
     /** AGSL Sapphire Studio kalite modu: FULL_120HZ (default), BALANCED_60HZ, POWER_SAVE_0FPS. */
     var agslQualityMode: com.suarez.coder.ui.shader.AgslQualityMode
-        get() = com.suarez.coder.ui.shader.AgslQualityMode.from(str("agsl_quality_mode", "FULL_120HZ"))
+        get() =
+            com.suarez.coder.ui.shader.AgslQualityMode
+                .from(str("agsl_quality_mode", "FULL_120HZ"))
         set(v) = put("agsl_quality_mode", v.name)
 
     /** Kalıcı ham kalite modu adı (bilinmeyen değerler de olduğu gibi okunur). */
@@ -600,14 +655,24 @@ class Settings(context: Context) {
     var autonomyLevel: Int
         get() = prefs.getInt("autonomy_level", 1).coerceIn(1, 3)
         set(v) = prefs.edit().putInt("autonomy_level", v.coerceIn(1, 3)).apply()
+
     /** 0 = best quality whatever it costs … 1 = cheapest that still works. */
     var costWeight: Double
         get() = str("cost_weight", "0.5").toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: 0.5
         set(v) = put("cost_weight", v.coerceIn(0.0, 1.0).toString())
+
     /** Models the manager may choose from ("provider/model"); fewer than two = the user's fixed choice. */
     var modelPool: List<String>
         get() = str("model_pool").lines().map { it.trim() }.filter { it.isNotBlank() }
-        set(v) = put("model_pool", v.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString("\n"))
+        set(v) =
+            put(
+                "model_pool",
+                v
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n"),
+            )
     var learnedRouting: Boolean
         get() = bool("learned_routing", true)
         set(v) = putBool("learned_routing", v)
@@ -617,6 +682,7 @@ class Settings(context: Context) {
     var scoutEnabled: Boolean
         get() = bool("scout_enabled", true)
         set(v) = putBool("scout_enabled", v)
+
     /** The user's goal in their own words (shown in the manager card). */
     var managerGoal: String
         get() = str("manager_goal")
@@ -636,6 +702,7 @@ class Settings(context: Context) {
     var evoSelfPr: Boolean
         get() = bool("evo_k3", true)
         set(v) = putBool("evo_k3", v)
+
     /** OPENROUTER or GEMINI. Independent of the chat provider and of the architect model. */
     var evoProvider: String
         get() = if (str("evo_provider", "OPENROUTER").equals("GEMINI", true)) "GEMINI" else "OPENROUTER"
@@ -680,7 +747,8 @@ class Settings(context: Context) {
         set(v) = put("model_preset_overrides", v.trim().ifBlank { "{}" })
 
     fun presetFor(modelId: String): com.suarez.coder.llm.ModelPreset =
-        com.suarez.coder.llm.ModelPresetRegistry.resolve(modelId, modelPresetOverrides.takeIf { modelPresetsEnabled })
+        com.suarez.coder.llm.ModelPresetRegistry
+            .resolve(modelId, modelPresetOverrides.takeIf { modelPresetsEnabled })
 
     /** Distinct sessions required before a repeated failure may open a self-PR. */
     var clusterMinSessions: Int
@@ -719,14 +787,17 @@ class Settings(context: Context) {
     var workflowDeclined: Set<String>
         get() = str("workflow_declined").split('\n').filter { it.isNotBlank() }.toSet()
         set(v) = put("workflow_declined", v.joinToString("\n"))
+
     /** Code index in GitHub Actions (ctags + usages) for precise references and reading single symbols. */
     var codeIndex: Boolean
         get() = bool("code_index", true)
         set(v) = putBool("code_index", v)
+
     /** Quick check also runs the tests that exercise the changed files. */
     var targetedTests: Boolean
         get() = bool("targeted_tests", true)
         set(v) = putBool("targeted_tests", v)
+
     /** Android evaluation drives the app with Maestro flows written from the acceptance criteria. */
     var androidUiTests: Boolean
         get() = bool("android_ui_tests", true)
@@ -736,6 +807,7 @@ class Settings(context: Context) {
     var promptEvolution: Boolean
         get() = bool("prompt_evolution", true)
         set(v) = putBool("prompt_evolution", v)
+
     /** Recurring successful procedures become skill candidates (tested by exams). */
     var procedureMining: Boolean
         get() = bool("procedure_mining", true)
@@ -758,14 +830,17 @@ class Settings(context: Context) {
     var riskModel: Boolean
         get() = bool("risk_model", true)
         set(v) = putBool("risk_model", v)
+
     /** Predicted failure probability from which candidates are made. */
     var riskThreshold: Double
         get() = str("risk_threshold", "0.35").toDoubleOrNull()?.coerceIn(0.05, 0.95) ?: 0.35
         set(v) = put("risk_threshold", v.coerceIn(0.05, 0.95).toString())
+
     /** Skip the quick check for changes the trained risk model rates very safe. */
     var quickCheckAdaptive: Boolean
         get() = bool("quick_check_adaptive", true)
         set(v) = putBool("quick_check_adaptive", v)
+
     /** Measure how sure a plan is (independent guesses of the files) and ask when it is unclear. */
     var planUncertainty: Boolean
         get() = bool("plan_uncertainty", true)
@@ -830,6 +905,154 @@ class Settings(context: Context) {
     var freeOnlyMode: Boolean
         get() = bool("free_only_mode", false)
         set(v) = putBool("free_only_mode", v)
+
+    // ---- Free Tier Mode (isolated; Normal Mode unchanged when disabled) ----
+
+    /** Free Tier Mode: VPS jobs rotate only among configured free endpoints. Default off. */
+    var freeTierModeEnabled: Boolean
+        get() = bool("free_tier_mode_enabled", false)
+        set(v) = putBool("free_tier_mode_enabled", v)
+
+    /** Include Qwen flat-rate endpoint in the free pool when a Qwen key is configured. Default on. */
+    var freeTierIncludeQwenFlatRate: Boolean
+        get() = bool("free_tier_include_qwen", true)
+        set(v) = putBool("free_tier_include_qwen", v)
+
+    /**
+     * User-added OpenAI-compatible custom free endpoints as JSON array
+     * (id,label,provider="CUSTOM_FREE",model,baseUrl,apiKey,rpmLimit,tpmLimit,priority,enabled).
+     * Stored only in encrypted prefs; never logged.
+     */
+    var freeTierCustomEndpointsJson: String
+        get() = str("free_tier_custom_endpoints", "[]")
+        set(v) = put("free_tier_custom_endpoints", v.ifBlank { "[]" })
+
+    /** Parsed custom free endpoints; malformed entries are skipped. */
+    fun freeTierCustomEndpoints(): List<FreePoolEndpoint> =
+        FreeTierCustomEndpointParser.parseFreeTierCustomEndpoints(freeTierCustomEndpointsJson)
+
+    /**
+     * Builds the free pool from configured keys only: NVIDIA NIM, Gemini (OpenAI-compat),
+     * OpenRouter `:free`, Qwen flat-rate (opt-in), plus CUSTOM_FREE user endpoints.
+     * Paid providers (DeepSeek/Anthropic/Azure/Bedrock/OpenAI) are never included.
+     * Returns empty when [freeTierModeEnabled] is false.
+     */
+    fun buildFreeTierPool(): List<FreePoolEndpoint> {
+        if (!freeTierModeEnabled) return emptyList()
+        val out = ArrayList<FreePoolEndpoint>()
+        if (nvidiaNimKey.isNotBlank()) {
+            out +=
+                FreePoolEndpoint(
+                    id = "nvidia-nim",
+                    label = "NVIDIA NIM",
+                    provider = "NVIDIA_NIM",
+                    model = nvidiaNimModel.ifBlank { "nvidia/llama-3.3-nemotron-super-49b-v1.5" },
+                    baseUrl = nvidiaNimBaseUrl,
+                    apiKey = nvidiaNimKey,
+                    rpmLimit = 40,
+                    tpmLimit = 60_000,
+                    priority = 0,
+                )
+        }
+        if (geminiKey.isNotBlank()) {
+            out +=
+                FreePoolEndpoint(
+                    id = "gemini-free",
+                    label = "Gemini Free",
+                    provider = "GEMINI",
+                    model = geminiModel.removePrefix("gemini/").ifBlank { "gemini-2.5-flash" },
+                    baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+                    apiKey = geminiKey,
+                    rpmLimit = 15,
+                    tpmLimit = 250_000,
+                    priority = 1,
+                )
+        }
+        if (openrouterKey.isNotBlank() && openrouterModel.endsWith(":free", ignoreCase = true)) {
+            out +=
+                FreePoolEndpoint(
+                    id = "openrouter-free",
+                    label = "OpenRouter Free",
+                    provider = "OPENROUTER",
+                    model = openrouterModel,
+                    baseUrl = com.suarez.coder.llm.OpenRouterCatalog.BASE_URL,
+                    apiKey = openrouterKey,
+                    rpmLimit = 20,
+                    tpmLimit = 50_000,
+                    priority = 2,
+                )
+        }
+        if (freeTierIncludeQwenFlatRate && qwenKey.isNotBlank()) {
+            out +=
+                FreePoolEndpoint(
+                    id = "qwen-flat",
+                    label = "Qwen Flat-Rate",
+                    provider = "QWEN",
+                    model = qwenModel,
+                    baseUrl = qwenBaseUrl,
+                    apiKey = qwenKey,
+                    rpmLimit = 60,
+                    tpmLimit = 100_000,
+                    priority = 3,
+                )
+        }
+        out += freeTierCustomEndpoints()
+        return out
+            .filter { FreeTierPoolRouter.isAllowedInFreeTier(it.provider, it.model) }
+            .distinctBy { it.id }
+            .sortedBy { it.priority }
+    }
+
+    object FreeTierCustomEndpointParser {
+        /** Parses CUSTOM_FREE endpoints; provider is forced to CUSTOM_FREE, malformed rows skipped. */
+        fun parseFreeTierCustomEndpoints(json: String): List<FreePoolEndpoint> {
+            val arr = runCatching { org.json.JSONArray(json.trim().ifBlank { "[]" }) }.getOrNull() ?: return emptyList()
+            val out = ArrayList<FreePoolEndpoint>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim().ifBlank { o.optString("label").trim() }
+                val model = o.optString("model").trim()
+                val baseUrl = o.optString("baseUrl").trim().trimEnd('/')
+                if (id.isBlank() || model.isBlank() || baseUrl.isBlank()) continue
+                out +=
+                    FreePoolEndpoint(
+                        id = id,
+                        label = o.optString("label").trim().ifBlank { id },
+                        provider = "CUSTOM_FREE",
+                        model = model,
+                        baseUrl = baseUrl,
+                        apiKey = o.optString("apiKey"),
+                        rpmLimit = o.optInt("rpmLimit", 15).coerceAtLeast(0),
+                        tpmLimit = o.optInt("tpmLimit", 60_000).coerceAtLeast(0),
+                        priority = o.optInt("priority", 10),
+                        enabled = o.optBoolean("enabled", true),
+                    )
+            }
+            return out
+        }
+
+        /** Serializes endpoints to the persisted JSON shape (apiKey kept only in encrypted prefs). */
+        fun freeTierCustomEndpointsToJson(endpoints: List<FreePoolEndpoint>): String {
+            val arr = org.json.JSONArray()
+            endpoints.forEach { ep ->
+                arr.put(
+                    org.json
+                        .JSONObject()
+                        .put("id", ep.id)
+                        .put("label", ep.label)
+                        .put("provider", "CUSTOM_FREE")
+                        .put("model", ep.model)
+                        .put("baseUrl", ep.baseUrl)
+                        .put("apiKey", ep.apiKey)
+                        .put("rpmLimit", ep.rpmLimit)
+                        .put("tpmLimit", ep.tpmLimit)
+                        .put("priority", ep.priority)
+                        .put("enabled", ep.enabled),
+                )
+            }
+            return arr.toString()
+        }
+    }
 
     /** Queue runs only between these local hours (start..end, may wrap midnight); -1 = any time. */
     var queueWindowStart: Int
@@ -1022,7 +1245,17 @@ class Settings(context: Context) {
 
     var sentinelRepos: String
         get() = str("sentinel_repos")
-        set(v) = put("sentinel_repos", v.lines().map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5).joinToString("\n"))
+        set(v) =
+            put(
+                "sentinel_repos",
+                v
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(5)
+                    .joinToString("\n"),
+            )
 
     var sentinelBudget: Double
         get() = str("sentinel_budget", "0.10").toDoubleOrNull()?.coerceIn(0.0, 5.0) ?: 0.10
@@ -1076,7 +1309,10 @@ class Settings(context: Context) {
     var executionMode: com.suarez.coder.execution.ExecutionMode
         get() {
             val saved = str("execution_mode")
-            if (saved.isNotBlank()) return com.suarez.coder.execution.ExecutionMode.fromIdOrName(saved)
+            if (saved.isNotBlank()) {
+                return com.suarez.coder.execution.ExecutionMode
+                    .fromIdOrName(saved)
+            }
             if (prefs.contains("execution_backend") && str("execution_backend") == "github") {
                 return com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS
             }
@@ -1156,15 +1392,19 @@ class Settings(context: Context) {
         get() {
             val saved = str("embedding_gemma_model_url")
             if (saved.isNotBlank()) {
-                return com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(saved)
+                return com.suarez.coder.memory.OnDeviceEmbeddingManager
+                    .resolveModelUrl(saved)
             }
             val legacy = str("embedding_gemma_text_url")
-            return com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(legacy)
+            return com.suarez.coder.memory.OnDeviceEmbeddingManager
+                .resolveModelUrl(legacy)
         }
-        set(v) = put(
-            "embedding_gemma_model_url",
-            com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(v),
-        )
+        set(v) =
+            put(
+                "embedding_gemma_model_url",
+                com.suarez.coder.memory.OnDeviceEmbeddingManager
+                    .resolveModelUrl(v),
+            )
 
     var embeddingGemmaEnabled: Boolean
         get() = bool("embedding_gemma_enabled", embeddingGemmaTextEnabled)
@@ -1176,22 +1416,24 @@ class Settings(context: Context) {
 
     /** Legacy key preserved for backward compatibility; defaults to ONNX INT8 URL. */
     var embeddingGemmaTextUrl: String
-        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
-            str(
-                "embedding_gemma_text_url",
-                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
-            ),
-        )
+        get() =
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
+                str(
+                    "embedding_gemma_text_url",
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
+                ),
+            )
         set(v) = put("embedding_gemma_text_url", v.trim())
 
     /** Legacy key preserved for backward compatibility; defaults to ONNX INT8 URL. */
     var embeddingGemmaVisionUrl: String
-        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
-            str(
-                "embedding_gemma_vision_url",
-                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
-            ),
-        )
+        get() =
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.resolveModelUrl(
+                str(
+                    "embedding_gemma_vision_url",
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
+                ),
+            )
         set(v) = put("embedding_gemma_vision_url", v.trim())
 
     var embeddingGemmaTextEnabled: Boolean
@@ -1208,27 +1450,34 @@ class Settings(context: Context) {
 
     /** EmbeddingGemma 2 çıktı boyutu: tam kalite 768-dim (varsayılan) veya Matryoshka 256-dim. */
     var embeddingGemmaTargetDim: Int
-        get() = com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(
-            prefs.getInt(
-                "embedding_gemma_target_dim",
-                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
-            ),
-        )
-        set(v) = prefs.edit().putInt(
-            "embedding_gemma_target_dim",
-            com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(v),
-        ).apply()
+        get() =
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.normalizeTargetDimension(
+                prefs.getInt(
+                    "embedding_gemma_target_dim",
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_TARGET_DIMS,
+                ),
+            )
+        set(v) =
+            prefs
+                .edit()
+                .putInt(
+                    "embedding_gemma_target_dim",
+                    com.suarez.coder.memory.OnDeviceEmbeddingManager
+                        .normalizeTargetDimension(v),
+                ).apply()
 
     /** İndirilebilir EmbeddingGemma 2 Vision Tower (.onnx) URL'si (APK içine gömülmez). */
     var embeddingGemmaVisionOnnxUrl: String
-        get() = str(
-            "embedding_gemma_vision_onnx_url",
-            com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL,
-        ).ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL }
-        set(v) = put(
-            "embedding_gemma_vision_onnx_url",
-            v.trim().ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL },
-        )
+        get() =
+            str(
+                "embedding_gemma_vision_onnx_url",
+                com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL,
+            ).ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL }
+        set(v) =
+            put(
+                "embedding_gemma_vision_onnx_url",
+                v.trim().ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_GEMMA2_VISION_ONNX_URL },
+            )
 
     var embeddingGemmaVisionTowerEnabled: Boolean
         get() = bool("embedding_gemma_vision_tower_enabled", true)
@@ -1255,11 +1504,17 @@ class Settings(context: Context) {
 
     var contextRef: String
         get() = str("context_ref")
-        set(v) { put("context_ref", v.trim()); updateActive { it.copy(contextRef = v.trim()) } }
+        set(v) {
+            put("context_ref", v.trim())
+            updateActive { it.copy(contextRef = v.trim()) }
+        }
 
     var contextFiles: List<String>
         get() = str("context_files").lines().filter { it.isNotBlank() }
-        set(v) { put("context_files", v.distinct().joinToString("\n")); updateActive { it.copy(contextFiles = v.distinct()) } }
+        set(v) {
+            put("context_files", v.distinct().joinToString("\n"))
+            updateActive { it.copy(contextFiles = v.distinct()) }
+        }
 
     // ---- Project profiles ----
     // The active profile is mirrored into defaultRepo / customInstructions / context*: everything that reads those
@@ -1267,7 +1522,10 @@ class Settings(context: Context) {
 
     var defaultBranch: String
         get() = str("default_branch")
-        set(v) { put("default_branch", v.trim()); updateActive { it.copy(branch = v.trim()) } }
+        set(v) {
+            put("default_branch", v.trim())
+            updateActive { it.copy(branch = v.trim()) }
+        }
 
     val activeProfileId: String get() = str("active_profile")
 
@@ -1275,10 +1533,14 @@ class Settings(context: Context) {
     fun profiles(): List<ProjectProfile> {
         val stored = ProfileJson.fromJson(str("profiles", "[]"))
         if (stored.isNotEmpty()) return stored
-        val first = ProjectProfile(
-            repo = defaultRepo, branch = str("default_branch"), instructions = customInstructions,
-            contextRef = contextRef, contextFiles = contextFiles,
-        )
+        val first =
+            ProjectProfile(
+                repo = defaultRepo,
+                branch = str("default_branch"),
+                instructions = customInstructions,
+                contextRef = contextRef,
+                contextFiles = contextFiles,
+            )
         put("profiles", ProfileJson.toJson(listOf(first)))
         put("active_profile", first.id)
         return listOf(first)

@@ -1,8 +1,8 @@
 package com.suarez.coder.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -94,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -141,8 +141,18 @@ private enum class Page(
     val tone: TesseraTone,
 ) {
     HOME("Ayarlar", Icons.Outlined.Tune, "", TesseraTone.SETTINGS),
-    PROVIDERS("Sağlayıcılar & API", Icons.Outlined.Key, "Anahtarlar, Bedrock, Azure AI, NVIDIA NIM ve bağlantı testi", TesseraTone.SETTINGS),
-    ROLE_ROUTING("Rol Bazlı API & Model Yönlendirme", Icons.Outlined.Hub, "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri", TesseraTone.CHAT),
+    PROVIDERS(
+        "Sağlayıcılar & API",
+        Icons.Outlined.Key,
+        "Anahtarlar, Bedrock, Azure AI, NVIDIA NIM ve bağlantı testi",
+        TesseraTone.SETTINGS,
+    ),
+    ROLE_ROUTING(
+        "Rol Bazlı API & Model Yönlendirme",
+        Icons.Outlined.Hub,
+        "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim kilitleri",
+        TesseraTone.CHAT,
+    ),
     ARCHITECT("Mimar & Yönlendirme", Icons.Outlined.Tune, "Düşünme, çıktı sınırları, Decision 1, Flex", TesseraTone.COCKPIT),
     CACHE("Önbellek & Bağlam", Icons.Outlined.Layers, "Context Caching, sıkıştırma, geçmiş", TesseraTone.BOTS),
     GITHUB("GitHub & Bütçe", Icons.Outlined.AccountBalanceWallet, "Token, repo, onay, bütçe ve fiyatlar", TesseraTone.VPS),
@@ -163,7 +173,9 @@ fun SettingsScreen(
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     val isDark = LocalIsDark.current
     val vScroll = rememberScrollState()
-    @Suppress("UNUSED_VARIABLE") val settingsVer = vm.settingsVersion
+
+    @Suppress("UNUSED_VARIABLE")
+    val settingsVer = vm.settingsVersion
     val shaderTelemetry = rememberShaderTelemetryState(vm.settings)
     LaunchedEffect(vm.settingsVersion) {
         shaderTelemetry.qualityMode = vm.settings.agslQualityMode
@@ -201,7 +213,14 @@ fun SettingsScreen(
                         title = {
                             Text(
                                 page.title,
-                                style = if (page == Page.HOME) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
+                                style =
+                                    if (page ==
+                                        Page.HOME
+                                    ) {
+                                        MaterialTheme.typography.headlineMedium
+                                    } else {
+                                        MaterialTheme.typography.titleLarge
+                                    },
                             )
                         },
                         navigationIcon = {
@@ -238,11 +257,12 @@ fun SettingsScreen(
                     if (currentPage == Page.ROLE_ROUTING) {
                         RoleRoutingPage(
                             vm = vm,
-                            modifier = Modifier
-                                .padding(pad)
-                                .consumeWindowInsets(pad)
-                                .fillMaxSize()
-                                .imePadding(),
+                            modifier =
+                                Modifier
+                                    .padding(pad)
+                                    .consumeWindowInsets(pad)
+                                    .fillMaxSize()
+                                    .imePadding(),
                             bottomDockSpace = dockBottomSpace,
                         )
                     } else {
@@ -285,29 +305,37 @@ fun SettingsScreen(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
+private fun HomePage(
+    vm: ChatViewModel,
+    open: (Page) -> Unit,
+) {
     val s = vm.settings
     val isDark = LocalIsDark.current
     var theme by remember(s.themeMode) { mutableStateOf(s.themeMode) }
     val isVps = s.executionMode != com.suarez.coder.execution.ExecutionMode.ZERO_VPS_ACTIONS && s.sandboxUrl.isNotBlank()
-    val status = listOf(
-        "Gemini" to s.geminiKey.isNotBlank(),
-        "DeepSeek" to s.deepseekKey.isNotBlank(),
-        "OpenRouter" to s.openrouterKey.isNotBlank(),
-        "Claude" to s.anthropicKey.isNotBlank(),
-        "Qwen" to s.qwenKey.isNotBlank(),
-        "NVIDIA" to s.nvidiaNimKey.isNotBlank(),
-        "Bedrock" to s.awsBedrockKey.isNotBlank(),
-        "Azure" to s.azureAiKey.isNotBlank(),
-        "GitHub" to s.githubToken.isNotBlank(),
-    )
+    val status =
+        listOf(
+            "Gemini" to s.geminiKey.isNotBlank(),
+            "DeepSeek" to s.deepseekKey.isNotBlank(),
+            "OpenRouter" to s.openrouterKey.isNotBlank(),
+            "Claude" to s.anthropicKey.isNotBlank(),
+            "Qwen" to s.qwenKey.isNotBlank(),
+            "NVIDIA" to s.nvidiaNimKey.isNotBlank(),
+            "Bedrock" to s.awsBedrockKey.isNotBlank(),
+            "Azure" to s.azureAiKey.isNotBlank(),
+            "GitHub" to s.githubToken.isNotBlank(),
+        )
 
     TesseraSurfaceCard {
         Column(
             Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -322,7 +350,13 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text("Tessera", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            if (s.architectMode) "Mimar · ${shortModel(vm.agent.architectRef().model)}" else "Tek Model · ${shortModel(vm.agent.singleRef().model)}",
+                            if (s.architectMode) {
+                                "Mimar · ${shortModel(
+                                    vm.agent.architectRef().model,
+                                )}"
+                            } else {
+                                "Tek Model · ${shortModel(vm.agent.singleRef().model)}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = coder.muted,
                         )
@@ -339,7 +373,12 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(envColor))
-                        Text(if (isVps) "Sıcak VPS" else "GitHub CI", style = MaterialTheme.typography.labelSmall, color = envColor, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (isVps) "Sıcak VPS" else "GitHub CI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = envColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -377,7 +416,11 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
     ViewSelector(
         options = listOf("spatial" to "Spatial", "oled" to "OLED", "dark" to "Koyu", "system" to "Sistem"),
         selected = theme,
-    ) { theme = it; s.themeMode = it; vm.refreshSettings() }
+    ) {
+        theme = it
+        s.themeMode = it
+        vm.refreshSettings()
+    }
 
     TesseraSurfaceCard {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -386,11 +429,12 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
                 Text(agslQuality.label, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = TesseraSpatialPalette.SettingsFg)
             }
             ViewSelector(
-                options = listOf(
-                    AgslQualityMode.FULL_120HZ.name to "Tam 120Hz",
-                    AgslQualityMode.BALANCED_60HZ.name to "Dengeli 60Hz",
-                    AgslQualityMode.POWER_SAVE_0FPS.name to "Pil Tasarrufu 0 FPS",
-                ),
+                options =
+                    listOf(
+                        AgslQualityMode.FULL_120HZ.name to "Tam 120Hz",
+                        AgslQualityMode.BALANCED_60HZ.name to "Dengeli 60Hz",
+                        AgslQualityMode.POWER_SAVE_0FPS.name to "Pil Tasarrufu 0 FPS",
+                    ),
                 selected = agslQuality.name,
             ) { name ->
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -404,7 +448,19 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
 
     TesseraSurfaceCard {
         Column(Modifier.fillMaxWidth()) {
-            val pages = listOf(Page.PROVIDERS, Page.ROLE_ROUTING, Page.ARCHITECT, Page.CACHE, Page.GITHUB, Page.TEMPLATES, Page.SKILLS, Page.EVOLUTION, Page.MCP, Page.EXECUTION)
+            val pages =
+                listOf(
+                    Page.PROVIDERS,
+                    Page.ROLE_ROUTING,
+                    Page.ARCHITECT,
+                    Page.CACHE,
+                    Page.GITHUB,
+                    Page.TEMPLATES,
+                    Page.SKILLS,
+                    Page.EVOLUTION,
+                    Page.MCP,
+                    Page.EXECUTION,
+                )
             pages.forEachIndexed { i, p ->
                 Row(
                     Modifier
@@ -420,19 +476,37 @@ private fun HomePage(vm: ChatViewModel, open: (Page) -> Unit) {
                         tone = p.tone,
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(p.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
-                        Text(p.blurb, style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            p.title,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            p.blurb,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = coder.muted, modifier = Modifier.size(19.dp))
                 }
-                if (i < pages.lastIndex) HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 64.dp))
+                if (i <
+                    pages.lastIndex
+                ) {
+                    HorizontalDivider(color = coder.border, thickness = 0.5.dp, modifier = Modifier.padding(start = 64.dp))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ViewSelector(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+private fun ViewSelector(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
     val isDark = LocalIsDark.current
     val compact = options.any { it.second.length > 14 }
     Row(
@@ -452,19 +526,21 @@ private fun ViewSelector(options: List<Pair<String, String>>, selected: String, 
                     .background(
                         if (isSelected) {
                             if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface
-                        } else Color.Transparent,
-                    )
-                    .pressScale(targetScale = 0.96f, hapticOnPress = false)
+                        } else {
+                            Color.Transparent
+                        },
+                    ).pressScale(targetScale = 0.96f, hapticOnPress = false)
                     .clickable { onSelect(value) }
                     .padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = if (compact) 11.sp else 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
+                    style =
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontSize = if (compact) 11.sp else 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else coder.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -513,7 +589,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             .filter { it.isNotBlank() }
             .distinct()
 
-    fun applyPickedModel(p: Provider, picked: String) {
+    fun applyPickedModel(
+        p: Provider,
+        picked: String,
+    ) {
         s.setModelFor(p, picked)
         modelVersion++
         vm.refreshSettings()
@@ -528,7 +607,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     LaunchedEffect(Unit) {
         balLoading = true
-        vm.fetchProviderBalances(forceRefresh = false) { balances = it; balLoading = false }
+        vm.fetchProviderBalances(forceRefresh = false) {
+            balances = it
+            balLoading = false
+        }
     }
 
     pickerProvider?.let { activeProvider ->
@@ -562,7 +644,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         balLoading = balLoading,
         onRefresh = {
             balLoading = true
-            vm.fetchProviderBalances(forceRefresh = true) { balances = it; balLoading = false }
+            vm.fetchProviderBalances(forceRefresh = true) {
+                balances = it
+                balLoading = false
+            }
         },
     )
 
@@ -576,7 +661,11 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 val keyOk = s.keyFor(p).isNotBlank()
                 FilterChip(
                     selected = provider == p,
-                    onClick = { provider = p; s.provider = p; vm.refreshSettings() },
+                    onClick = {
+                        provider = p
+                        s.provider = p
+                        vm.refreshSettings()
+                    },
                     leadingIcon = {
                         Box(
                             Modifier
@@ -593,9 +682,17 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         ProviderCardHeader("Gemini", s.geminiKey)
-        TextSetting("API anahtarı", s.geminiKey, secret = true) { s.geminiKey = it; vm.refreshSettings() }
+        TextSetting("API anahtarı", s.geminiKey, secret = true) {
+            s.geminiKey = it
+            vm.refreshSettings()
+        }
         TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
-        key(modelVersion) { TextSetting("Model", s.geminiModel, mono = true) { s.geminiModel = it.ifBlank { "gemini-2.5-pro" }; vm.refreshSettings() } }
+        key(modelVersion) {
+            TextSetting("Model", s.geminiModel, mono = true) {
+                s.geminiModel = it.ifBlank { "gemini-2.5-pro" }
+                vm.refreshSettings()
+            }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { pickerProvider = Provider.GEMINI },
@@ -604,11 +701,17 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Gemini modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.GEMINI).size} Gemini modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.GEMINI).size} Gemini modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = { scope.launch { geminiPing = "Test ediliyor…"; geminiPing = vm.testProviderConnection(Provider.GEMINI) } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    geminiPing = "Test ediliyor…"
+                    geminiPing = vm.testProviderConnection(Provider.GEMINI)
+                }
+            }) {
                 Text("Bağlantıyı test et")
             }
         }
@@ -617,9 +720,17 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         ProviderCardHeader("DeepSeek", s.deepseekKey, "OpenAI uyumlu herhangi bir API de kullanılabilir: adresi değiştirin.")
-        TextSetting("API anahtarı", s.deepseekKey, secret = true) { s.deepseekKey = it; vm.refreshSettings() }
+        TextSetting("API anahtarı", s.deepseekKey, secret = true) {
+            s.deepseekKey = it
+            vm.refreshSettings()
+        }
         TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text("Anahtar al: platform.deepseek.com") }
-        key(modelVersion) { TextSetting("Model", s.deepseekModel, mono = true) { s.deepseekModel = it.ifBlank { "deepseek-chat" }; vm.refreshSettings() } }
+        key(modelVersion) {
+            TextSetting("Model", s.deepseekModel, mono = true) {
+                s.deepseekModel = it.ifBlank { "deepseek-chat" }
+                vm.refreshSettings()
+            }
+        }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -629,25 +740,41 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "DeepSeek modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.DEEPSEEK).size} DeepSeek modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.DEEPSEEK).size} DeepSeek modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = { scope.launch { deepseekPing = "Test ediliyor…"; deepseekPing = vm.testProviderConnection(Provider.DEEPSEEK) } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    deepseekPing = "Test ediliyor…"
+                    deepseekPing =
+                        vm.testProviderConnection(Provider.DEEPSEEK)
+                }
+            }) {
                 Text("Bağlantıyı test et")
             }
         }
         if (deepseekPing.isNotBlank()) Text(deepseekPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
-        ProviderCardHeader("OpenRouter", s.openrouterKey, "Tek anahtarla Claude, GPT, Llama, Qwen ve diğer yüzlerce model. Liste alınınca fiyatlar ve görsel desteği otomatik öğrenilir; " +
-            "yalnızca araç çağırabilen modeller listelenir. Maliyet OpenRouter'ın bildirdiği gerçek tutardır; düşünme seviyesi destekleyen modellere gönderilir. " +
-            "Geçici hatalar (429, 502, 503…) 3 kez yeniden denenir.")
-        TextSetting("API anahtarı", s.openrouterKey, secret = true) { s.openrouterKey = it; vm.refreshSettings() }
+        ProviderCardHeader(
+            "OpenRouter",
+            s.openrouterKey,
+            "Tek anahtarla Claude, GPT, Llama, Qwen ve diğer yüzlerce model. Liste alınınca fiyatlar ve görsel " +
+                "desteği otomatik öğrenilir; yalnızca araç çağırabilen modeller listelenir. Maliyet OpenRouter'ın " +
+                "bildirdiği gerçek tutardır; düşünme seviyesi destekleyen modellere gönderilir. " +
+                "Geçici hatalar (429, 502, 503…) 3 kez yeniden denenir.",
+        )
+        TextSetting("API anahtarı", s.openrouterKey, secret = true) {
+            s.openrouterKey = it
+            vm.refreshSettings()
+        }
         TextButton(onClick = { uri.openUri("https://openrouter.ai/settings/keys") }) { Text("Anahtar al: openrouter.ai") }
         key(modelVersion) {
             TextSetting("Model", s.openrouterModel, mono = true, placeholder = "anthropic/claude-sonnet-4.5") {
-                s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }; vm.refreshSettings()
+                s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }
+                vm.refreshSettings()
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -658,23 +785,38 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "OpenRouter modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.OPENROUTER).size} OpenRouter modeli (araç destekli)" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.OPENROUTER).size} OpenRouter modeli (araç destekli)" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = { scope.launch { openrouterPing = "Test ediliyor…"; openrouterPing = vm.testProviderConnection(Provider.OPENROUTER) } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    openrouterPing = "Test ediliyor…"
+                    openrouterPing =
+                        vm.testProviderConnection(Provider.OPENROUTER)
+                }
+            }) {
                 Text("Bağlantıyı test et")
             }
         }
         if (openrouterPing.isNotBlank()) Text(openrouterPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
-        ProviderCardHeader("Claude (Anthropic)", s.anthropicKey, "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.")
-        TextSetting("API anahtarı", s.anthropicKey, secret = true) { s.anthropicKey = it; vm.refreshSettings() }
+        ProviderCardHeader(
+            "Claude (Anthropic)",
+            s.anthropicKey,
+            "Doğrudan Anthropic Messages API: prompt caching (ephemeral), genişletilmiş düşünme, görsel okuma ve araç çağrısı. Geçici hatalar (429/529/5xx) otomatik yeniden denenir.",
+        )
+        TextSetting("API anahtarı", s.anthropicKey, secret = true) {
+            s.anthropicKey = it
+            vm.refreshSettings()
+        }
         TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text("Anahtar al: console.anthropic.com") }
         key(modelVersion) {
             TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-6") {
-                s.anthropicModel = it.ifBlank { "claude-sonnet-4-6" }; vm.refreshSettings()
+                s.anthropicModel = it.ifBlank { "claude-sonnet-4-6" }
+                vm.refreshSettings()
             }
         }
         TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
@@ -686,26 +828,46 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Claude modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.ANTHROPIC).size} Claude modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.ANTHROPIC).size} Claude modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = { scope.launch { anthropicPing = "Test ediliyor…"; anthropicPing = vm.testProviderConnection(Provider.ANTHROPIC) } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    anthropicPing = "Test ediliyor…"
+                    anthropicPing =
+                        vm.testProviderConnection(Provider.ANTHROPIC)
+                }
+            }) {
                 Text("Bağlantıyı test et")
             }
         }
         if (anthropicPing.isNotBlank()) Text(anthropicPing, style = Mono.tiny, color = coder.muted)
     }
     Group {
-        ProviderCardHeader("Qwen (Alibaba DashScope)", s.qwenKey, "OpenAI uyumlu DashScope API üzerinden doğrudan Qwen3-Coder ve Qwen3 modelleri.")
-        TextSetting("API anahtarı", s.qwenKey, secret = true) { s.qwenKey = it; vm.refreshSettings() }
-        TextButton(onClick = { uri.openUri("https://dashscope.console.aliyun.com/apiKey") }) { Text("Anahtar al: dashscope.console.aliyun.com") }
+        ProviderCardHeader(
+            "Qwen (Alibaba DashScope)",
+            s.qwenKey,
+            "OpenAI uyumlu DashScope API üzerinden doğrudan Qwen3-Coder ve Qwen3 modelleri.",
+        )
+        TextSetting("API anahtarı", s.qwenKey, secret = true) {
+            s.qwenKey = it
+            vm.refreshSettings()
+        }
+        TextButton(
+            onClick = { uri.openUri("https://dashscope.console.aliyun.com/apiKey") },
+        ) { Text("Anahtar al: dashscope.console.aliyun.com") }
         key(modelVersion) {
             TextSetting("Model", s.qwenModel, mono = true, placeholder = "qwen3-coder-plus") {
-                s.qwenModel = it.ifBlank { "qwen3-coder-plus" }; vm.refreshSettings()
+                s.qwenModel = it.ifBlank { "qwen3-coder-plus" }
+                vm.refreshSettings()
             }
         }
-        TextSetting("API adresi", s.qwenBaseUrl, mono = true) { s.qwenBaseUrl = it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" } }
+        TextSetting("API adresi", s.qwenBaseUrl, mono = true) {
+            s.qwenBaseUrl =
+                it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { pickerProvider = Provider.QWEN },
@@ -714,11 +876,17 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Qwen modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.QWEN).size} Qwen modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.QWEN).size} Qwen modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = { scope.launch { qwenPing = "Test ediliyor…"; qwenPing = vm.testProviderConnection(Provider.QWEN) } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    qwenPing = "Test ediliyor…"
+                    qwenPing = vm.testProviderConnection(Provider.QWEN)
+                }
+            }) {
                 Text("Bağlantıyı test et")
             }
         }
@@ -735,7 +903,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.nvidiaNimKey,
             secret = true,
             placeholder = "nvapi-...",
-        ) { s.nvidiaNimKey = it; vm.refreshSettings() }
+        ) {
+            s.nvidiaNimKey = it
+            vm.refreshSettings()
+        }
         if (s.nvidiaNimKey.isNotBlank() && !NvidiaNimProvider.hasValidNvapiKey(s.nvidiaNimKey)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
@@ -745,7 +916,8 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text("Anahtar al: build.nvidia.com") }
         key(modelVersion) {
             TextSetting("Model", s.nvidiaNimModel, mono = true, placeholder = NvidiaNimProvider.DEFAULT_MODEL) {
-                s.nvidiaNimModel = it.ifBlank { NvidiaNimProvider.DEFAULT_MODEL }; vm.refreshSettings()
+                s.nvidiaNimModel = it.ifBlank { NvidiaNimProvider.DEFAULT_MODEL }
+                vm.refreshSettings()
             }
         }
         TextSetting("API adresi", s.nvidiaNimBaseUrl, mono = true, placeholder = NvidiaNimProvider.DEFAULT_BASE_URL) {
@@ -759,8 +931,9 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "NVIDIA NIM modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.NVIDIA_NIM).size} NVIDIA NIM modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.NVIDIA_NIM).size} NVIDIA NIM modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
             OutlinedButton(onClick = {
@@ -778,21 +951,30 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.awsBedrockKey,
             "OpenAI uyumlu Bedrock Mantle (${RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL}) + Claude modelleri için otomatik bedrock-runtime.{region}.amazonaws.com/anthropic (Authorization: Bearer) yönlendirmesi.",
         )
-        TextSetting("Bedrock API anahtarı (Bearer token)", s.awsBedrockKey, secret = true) { s.awsBedrockKey = it; vm.refreshSettings() }
+        TextSetting("Bedrock API anahtarı (Bearer token)", s.awsBedrockKey, secret = true) {
+            s.awsBedrockKey = it
+            vm.refreshSettings()
+        }
         TextSetting("Bölge (Region)", s.awsBedrockRegion, mono = true, placeholder = "us-east-1") {
-            s.awsBedrockRegion = it.ifBlank { "us-east-1" }; vm.refreshSettings()
+            s.awsBedrockRegion = it.ifBlank { "us-east-1" }
+            vm.refreshSettings()
         }
         key(modelVersion) {
             TextSetting("Model", s.awsBedrockModel, mono = true, placeholder = "anthropic.claude-sonnet-4-6") {
-                s.awsBedrockModel = it.ifBlank { "anthropic.claude-sonnet-4-6" }; vm.refreshSettings()
+                s.awsBedrockModel = it.ifBlank { "anthropic.claude-sonnet-4-6" }
+                vm.refreshSettings()
             }
         }
         TextSetting("Mantle / API adresi", s.awsBedrockBaseUrl, mono = true, placeholder = RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL) {
-            s.awsBedrockBaseUrl = it.ifBlank { RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }; vm.refreshSettings()
+            s.awsBedrockBaseUrl = it.ifBlank { RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }
+            vm.refreshSettings()
         }
         if (RoleBindingResolver.isBedrockClaudeModel(s.awsBedrockModel)) {
             Text(
-                "Claude uç noktası: ${RoleBindingResolver.bedrockAnthropicBaseUrl(s.awsBedrockBaseUrl, s.awsBedrockRegion)} (Authorization: Bearer)",
+                "Claude uç noktası: ${RoleBindingResolver.bedrockAnthropicBaseUrl(
+                    s.awsBedrockBaseUrl,
+                    s.awsBedrockRegion,
+                )} (Authorization: Bearer)",
                 style = Mono.tiny,
                 color = TesseraSpatialPalette.PrimaryBlue,
             )
@@ -805,8 +987,9 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "AWS Bedrock modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.AWS_BEDROCK).size} AWS Bedrock modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.AWS_BEDROCK).size} AWS Bedrock modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
             OutlinedButton(onClick = {
@@ -824,14 +1007,19 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.azureAiKey,
             "Azure AI Foundry / Azure OpenAI (${RoleBindingResolver.AZURE_AI_DEFAULT_URL}). İsteklerde hem api-key hem Authorization: Bearer başlıklarını birlikte gönderir.",
         )
-        TextSetting("Azure API anahtarı", s.azureAiKey, secret = true) { s.azureAiKey = it; vm.refreshSettings() }
+        TextSetting("Azure API anahtarı", s.azureAiKey, secret = true) {
+            s.azureAiKey = it
+            vm.refreshSettings()
+        }
         key(modelVersion) {
             TextSetting("Model / Deployment", s.azureAiModel, mono = true, placeholder = "gpt-5.4") {
-                s.azureAiModel = it.ifBlank { "gpt-5.4" }; vm.refreshSettings()
+                s.azureAiModel = it.ifBlank { "gpt-5.4" }
+                vm.refreshSettings()
             }
         }
         TextSetting("Azure API adresi", s.azureAiBaseUrl, mono = true, placeholder = RoleBindingResolver.AZURE_AI_DEFAULT_URL) {
-            s.azureAiBaseUrl = it.ifBlank { RoleBindingResolver.AZURE_AI_DEFAULT_URL }; vm.refreshSettings()
+            s.azureAiBaseUrl = it.ifBlank { RoleBindingResolver.AZURE_AI_DEFAULT_URL }
+            vm.refreshSettings()
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -841,8 +1029,9 @@ private fun ProvidersPage(vm: ChatViewModel) {
             OutlinedButton(onClick = {
                 scope.launch {
                     fetchStatus = "Azure AI modelleri alınıyor…"
-                    fetchStatus = runCatching { "${refreshProviderModels(Provider.AZURE_AI).size} Azure AI modeli" }
-                        .getOrElse { it.message ?: "Hata" }
+                    fetchStatus =
+                        runCatching { "${refreshProviderModels(Provider.AZURE_AI).size} Azure AI modeli" }
+                            .getOrElse { it.message ?: "Hata" }
                 }
             }) { Text("Modelleri getir") }
             OutlinedButton(onClick = {
@@ -858,18 +1047,31 @@ private fun ProvidersPage(vm: ChatViewModel) {
 
     Group {
         Title("Bağlantı", "Tekil, Mimar, Uygulayıcı ve atanmış rol modellerine küçük bir istek gönderir; süreyi veya hatayı gösterir.")
-        OutlinedButton(onClick = { scope.launch { ping = "Test ediliyor…"; ping = vm.testConnections() } }) { Text("Tüm bağlantıları test et") }
+        OutlinedButton(onClick = {
+            scope.launch {
+                ping = "Test ediliyor…"
+                ping = vm.testConnections()
+            }
+        }) { Text("Tüm bağlantıları test et") }
         if (ping.isNotBlank()) Text(ping, style = Mono.small)
     }
 }
 
 @Composable
-private fun ProviderCardHeader(title: String, rawKeys: String, info: String? = null) {
+private fun ProviderCardHeader(
+    title: String,
+    rawKeys: String,
+    info: String? = null,
+) {
     val keys = CredentialPoolManager.parseKeys(rawKeys)
     val ok = keys.isNotEmpty()
     val dotColor = if (ok) TesseraSpatialPalette.SuccessEmerald else coder.muted.copy(alpha = 0.45f)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
             TesseraDuotoneIcon(
                 icon = Icons.Outlined.Key,
                 tone = TesseraTone.SETTINGS,
@@ -904,7 +1106,9 @@ private fun ProviderCardHeader(title: String, rawKeys: String, info: String? = n
     }
 }
 
-private enum class ModelPickerFilter(val label: String) {
+private enum class ModelPickerFilter(
+    val label: String,
+) {
     ALL("Tümü"),
     THINKING("Düşünme"),
     FREE("Ücretsiz"),
@@ -930,24 +1134,35 @@ private fun ModelPickerBottomSheet(
     var liveModels by remember(provider, models) { mutableStateOf(models) }
     var refreshing by remember(provider) { mutableStateOf(false) }
 
-    val filtered = remember(liveModels, query, filter, provider, vm.settingsVersion) {
-        val q = query.trim()
-        liveModels.filter { m ->
-            val matchesQuery = q.isBlank() || m.contains(q, ignoreCase = true)
-            val matchesFilter = when (filter) {
-                ModelPickerFilter.ALL -> true
-                ModelPickerFilter.THINKING -> ModelPresetRegistry.supportsThinking(m)
-                ModelPickerFilter.FREE -> RoleBindingResolver.isFreeEndpoint(vm.settings, provider, m)
-                ModelPickerFilter.CODE -> {
-                    val low = m.lowercase()
-                    low.contains("coder") || low.contains("codex") || low.contains("devstral") ||
-                        low.contains("sonnet") || low.contains("opus") || low.contains("neon") ||
-                        low.contains("pro") || low.contains("gpt-5") || low.contains("deepseek")
-                }
+    val filtered =
+        remember(liveModels, query, filter, provider, vm.settingsVersion) {
+            val q = query.trim()
+            liveModels.filter { m ->
+                val matchesQuery = q.isBlank() || m.contains(q, ignoreCase = true)
+                val matchesFilter =
+                    when (filter) {
+                        ModelPickerFilter.ALL -> {
+                            true
+                        }
+
+                        ModelPickerFilter.THINKING -> {
+                            ModelPresetRegistry.supportsThinking(m)
+                        }
+
+                        ModelPickerFilter.FREE -> {
+                            RoleBindingResolver.isFreeEndpoint(vm.settings, provider, m)
+                        }
+
+                        ModelPickerFilter.CODE -> {
+                            val low = m.lowercase()
+                            low.contains("coder") || low.contains("codex") || low.contains("devstral") ||
+                                low.contains("sonnet") || low.contains("opus") || low.contains("neon") ||
+                                low.contains("pro") || low.contains("gpt-5") || low.contains("deepseek")
+                        }
+                    }
+                matchesQuery && matchesFilter
             }
-            matchesQuery && matchesFilter
         }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -955,11 +1170,12 @@ private fun ModelPickerBottomSheet(
         containerColor = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -1003,13 +1219,16 @@ private fun ModelPickerBottomSheet(
                 onValueChange = { query = it },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Temizle", modifier = Modifier.size(16.dp))
+                trailingIcon =
+                    if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Temizle", modifier = Modifier.size(16.dp))
+                            }
                         }
-                    }
-                } else null,
+                    } else {
+                        null
+                    },
                 placeholder = { Text("Model ara (ör. claude, gemini-4-neon, gpt-5.4, deepseek)") },
                 textStyle = Mono.small,
                 modifier = Modifier.fillMaxWidth(),
@@ -1029,10 +1248,11 @@ private fun ModelPickerBottomSheet(
             }
 
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 400.dp)
-                    .testTag("model_picker_list_${provider.name}"),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 400.dp)
+                        .testTag("model_picker_list_${provider.name}"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val customId = query.trim()
@@ -1042,9 +1262,10 @@ private fun ModelPickerBottomSheet(
                             shape = RoundedCornerShape(12.dp),
                             color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
                             border = BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(customId) },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(customId) },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1077,27 +1298,31 @@ private fun ModelPickerBottomSheet(
                         val isSelected = candidate == selectedModel
                         val preset = remember(candidate) { ModelPresetRegistry.resolve(candidate) }
                         val supportsThinking = remember(candidate) { ModelPresetRegistry.supportsThinking(candidate) }
-                        val isFree = remember(candidate, provider, vm.settingsVersion) {
-                            RoleBindingResolver.isFreeEndpoint(vm.settings, provider, candidate)
-                        }
+                        val isFree =
+                            remember(candidate, provider, vm.settingsVersion) {
+                                RoleBindingResolver.isFreeEndpoint(vm.settings, provider, candidate)
+                            }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) {
-                                TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.14f)
-                            } else if (isDark) {
-                                SapphirePalette.Interactive
-                            } else {
-                                TesseraSpatialPalette.CanvasGrouped
-                            },
-                            border = if (isSelected) {
-                                BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.6f))
-                            } else {
-                                BorderStroke(0.5.dp, coder.border)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("model_option_${provider.name}_$candidate")
-                                .clickable { onSelect(candidate) },
+                            color =
+                                if (isSelected) {
+                                    TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.14f)
+                                } else if (isDark) {
+                                    SapphirePalette.Interactive
+                                } else {
+                                    TesseraSpatialPalette.CanvasGrouped
+                                },
+                            border =
+                                if (isSelected) {
+                                    BorderStroke(1.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.6f))
+                                } else {
+                                    BorderStroke(0.5.dp, coder.border)
+                                },
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("model_option_${provider.name}_$candidate")
+                                    .clickable { onSelect(candidate) },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1197,17 +1422,19 @@ private fun RoleRoutingPage(
         }
 
         items(AgentRole.entries, key = { it.name }) { role ->
-            val resolved = remember(role, matrix, vm.settingsVersion) {
-                RoleBindingResolver.resolve(s, role)
-            }
-            val explicitBinding = remember(role, matrix, vm.settingsVersion) {
-                matrix.bindingFor(role) ?: RoleEndpointBinding(
-                    provider = resolved.ref.provider,
-                    modelId = resolved.ref.model,
-                    effortOverride = resolved.effortOverride,
-                    locked = resolved.locked,
-                )
-            }
+            val resolved =
+                remember(role, matrix, vm.settingsVersion) {
+                    RoleBindingResolver.resolve(s, role)
+                }
+            val explicitBinding =
+                remember(role, matrix, vm.settingsVersion) {
+                    matrix.bindingFor(role) ?: RoleEndpointBinding(
+                        provider = resolved.ref.provider,
+                        modelId = resolved.ref.model,
+                        effortOverride = resolved.effortOverride,
+                        locked = resolved.locked,
+                    )
+                }
             val isExpanded = role.name in expandedRoleNames
             RoleBindingAccordionCard(
                 role = role,
@@ -1215,11 +1442,12 @@ private fun RoleRoutingPage(
                 hasExplicit = matrix.bindingFor(role) != null,
                 expanded = isExpanded,
                 onToggleExpand = {
-                    expandedRoleNames = if (isExpanded) {
-                        expandedRoleNames - role.name
-                    } else {
-                        expandedRoleNames + role.name
-                    }
+                    expandedRoleNames =
+                        if (isExpanded) {
+                            expandedRoleNames - role.name
+                        } else {
+                            expandedRoleNames + role.name
+                        }
                 },
                 vm = vm,
                 onUpdate = { updated ->
@@ -1257,9 +1485,10 @@ private fun RoleBindingAccordionCard(
     var locked by remember(role, initial.locked) { mutableStateOf(initial.locked) }
     var showModelPicker by remember(role) { mutableStateOf(false) }
 
-    val availableModels = remember(selectedProvider, vm.settingsVersion) {
-        vm.modelOptionsFor(selectedProvider)
-    }
+    val availableModels =
+        remember(selectedProvider, vm.settingsVersion) {
+            vm.modelOptionsFor(selectedProvider)
+        }
     val keyConfigured = s.keyFor(selectedProvider).isNotBlank()
 
     fun commit(
@@ -1329,9 +1558,10 @@ private fun RoleBindingAccordionCard(
                             if (locked) "Kilitli" else "Esnek",
                             style = Mono.micro,
                             color = if (locked) tone.fg else coder.muted,
-                            modifier = Modifier
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                .testTag("role_lock_badge_${role.name}"),
+                            modifier =
+                                Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("role_lock_badge_${role.name}"),
                         )
                     }
                 }
@@ -1453,7 +1683,13 @@ private fun RoleBindingAccordionCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Efor:", style = Mono.tiny, color = coder.muted)
-                    listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (valKey, label) ->
+                    listOf(
+                        "auto" to "Oto",
+                        "minimal" to "minimal",
+                        "low" to "low",
+                        "medium" to "medium",
+                        "high" to "high",
+                    ).forEach { (valKey, label) ->
                         FilterChip(
                             selected = effort == valKey,
                             onClick = {
@@ -1469,28 +1705,36 @@ private fun RoleBindingAccordionCard(
     }
 }
 
-private fun roleIcon(role: AgentRole): androidx.compose.ui.graphics.vector.ImageVector = when (role) {
-    AgentRole.ARCHITECT -> Icons.Outlined.Hub
-    AgentRole.IMPLEMENTER -> Icons.Outlined.Terminal
-    AgentRole.AGENT -> Icons.Outlined.Memory
-    AgentRole.PLANNER -> Icons.Outlined.Layers
-    AgentRole.VERIFIER -> Icons.Outlined.Tune
-    AgentRole.EVOLUTION -> Icons.Outlined.Star
-}
+private fun roleIcon(role: AgentRole): androidx.compose.ui.graphics.vector.ImageVector =
+    when (role) {
+        AgentRole.ARCHITECT -> Icons.Outlined.Hub
+        AgentRole.IMPLEMENTER -> Icons.Outlined.Terminal
+        AgentRole.AGENT -> Icons.Outlined.Memory
+        AgentRole.PLANNER -> Icons.Outlined.Layers
+        AgentRole.VERIFIER -> Icons.Outlined.Tune
+        AgentRole.EVOLUTION -> Icons.Outlined.Star
+    }
 
 // ---- 2. Architect & routing ----
 
 @Composable
-private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
+private fun ArchitectPage(
+    vm: ChatViewModel,
+    openPage: (Page) -> Unit = {},
+) {
     val s = vm.settings
     val levels = listOf("minimal", "low", "medium", "high").map { it to it }
 
     Group {
-        Title("Rol Bazlı API & Model Yönlendirme", "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim için bağımsız sağlayıcı ve sert kilitler.")
-        val lockedSummary = AgentRole.entries.filter { s.isRoleLocked(it) }.joinToString(" · ") { r ->
-            val resolved = RoleBindingResolver.resolve(s, r)
-            "${r.label}: ${resolved.ref.provider.label}"
-        }
+        Title(
+            "Rol Bazlı API & Model Yönlendirme",
+            "Mimar, Uygulayıcı, Ajan, Planlayıcı, Doğrulayıcı ve Evrim için bağımsız sağlayıcı ve sert kilitler.",
+        )
+        val lockedSummary =
+            AgentRole.entries.filter { s.isRoleLocked(it) }.joinToString(" · ") { r ->
+                val resolved = RoleBindingResolver.resolve(s, r)
+                "${r.label}: ${resolved.ref.provider.label}"
+            }
         Text(
             if (lockedSummary.isBlank()) "Kilitli rol yok" else "Kilitli: $lockedSummary",
             style = Mono.tiny,
@@ -1508,27 +1752,99 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
             "Yalnızca Ücretsiz Modeller (Free-Only)",
             "Ücretli modele otomatik yükseltme yapılmaz; kapatınca kilitli Mimar korunur",
             freeOnly,
-        ) { freeOnly = it; s.freeOnlyMode = it; vm.refreshSettings() }
+        ) {
+            freeOnly = it
+            s.freeOnlyMode = it
+            vm.refreshSettings()
+        }
     }
 
     Group {
-        Title("Düşünme seviyesi", "Düşünme tokenları çıktı fiyatından ödenir. 'minimal' yalnızca bazı Flash modellerinde vardır; diğerlerinde 'low' kullanılır. Tek model ajanın seviyesi sohbet ekranındaki kontrol çubuğundan seçilir.")
+        Title(
+            "Free Tier Modu",
+            "VPS işleri yalnızca yapılandırılmış ücretsiz uçlar arasında döner (NVIDIA NIM, Gemini Free, OpenRouter :free, Qwen flat-rate, CUSTOM_FREE). Ücretli uçlar sert şekilde dışlanır; kapatınca Normal Mode aynen sürer.",
+        )
+        var freeTier by remember(s.freeTierModeEnabled) { mutableStateOf(s.freeTierModeEnabled) }
+        SwitchSetting(
+            "Free Tier Modu",
+            "429/5xx'te sıradaki sağlıklı ücretsiz uca geç, aynı worktree'de devam et",
+            freeTier,
+        ) {
+            freeTier = it
+            s.freeTierModeEnabled = it
+            vm.refreshSettings()
+        }
+        var includeQwen by remember(s.freeTierIncludeQwenFlatRate) { mutableStateOf(s.freeTierIncludeQwenFlatRate) }
+        SwitchSetting(
+            "Qwen flat-rate dahil",
+            "Qwen anahtarı varsa havuza ekle",
+            includeQwen,
+        ) {
+            includeQwen = it
+            s.freeTierIncludeQwenFlatRate = it
+            vm.refreshSettings()
+        }
+        TextSetting(
+            "Özel ücretsiz uçlar (JSON)",
+            s.freeTierCustomEndpointsJson,
+            mono = true,
+            singleLine = false,
+            placeholder =
+                """[{"id":"meta-muse","label":"Meta Muse","provider":"CUSTOM_FREE","model":"muse-ember-1.1",""" +
+                    """"baseUrl":"https://api.meta.ai/v1","apiKey":"","rpmLimit":15,"tpmLimit":60000,""" +
+                    """"priority":10,"enabled":true}]""",
+            info =
+                "OpenAI-uyumlu CUSTOM_FREE uçlar: Meta Muse, AMD/vLLM, Groq, Cerebras. " +
+                    "apiKey yalnızca şifreli ayarda saklanır, loglanmaz.",
+        ) {
+            s.freeTierCustomEndpointsJson = it
+            vm.refreshSettings()
+        }
+        val poolSize =
+            remember(s.freeTierModeEnabled, s.freeTierIncludeQwenFlatRate, s.freeTierCustomEndpointsJson) {
+                s.buildFreeTierPool().size
+            }
+        Text(
+            if (!freeTier) "Free Tier kapalı · Normal Mode" else "Havuz: $poolSize ücretsiz uç yapılandırıldı",
+            style = Mono.tiny,
+            color = TesseraSpatialPalette.PrimaryBlue,
+        )
+    }
+
+    Group {
+        Title(
+            "Düşünme seviyesi",
+            "Düşünme tokenları çıktı fiyatından ödenir. 'minimal' yalnızca bazı Flash modellerinde vardır; diğerlerinde 'low' kullanılır. Tek model ajanın seviyesi sohbet ekranındaki kontrol çubuğundan seçilir.",
+        )
         var arch by remember(s.thinkingArchitect) { mutableStateOf(s.thinkingArchitect) }
         var editor by remember(s.thinkingEditor) { mutableStateOf(s.thinkingEditor) }
         Label("Mimar", coder.architect)
-        Segmented(levels, arch) { arch = it; s.thinkingArchitect = it }
+        Segmented(levels, arch) {
+            arch = it
+            s.thinkingArchitect = it
+        }
         Label("Uygulayıcı", coder.editor)
-        Segmented(levels, editor) { editor = it; s.thinkingEditor = it }
+        Segmented(levels, editor) {
+            editor = it
+            s.thinkingEditor = it
+        }
     }
 
     Group {
-        Title("Çıktı sınırları (token)", "Gemini'de düşünme tokenları da dahildir. Kesilen yanıt bir kez iki katıyla yeniden denenir. En fazla 1.048.576; Gemini 4'te uzun yanıtlar parça parça (devam ettirme ile) alınır. Uzun yanıtlar pahalıdır (Carbon'da 100k çıktı ≈ \$1).")
+        Title(
+            "Çıktı sınırları (token)",
+            "Gemini'de düşünme tokenları da dahildir. Kesilen yanıt bir kez iki katıyla yeniden denenir. En fazla 1.048.576; Gemini 4'te uzun yanıtlar parça parça (devam ettirme ile) alınır. Uzun yanıtlar pahalıdır (Carbon'da 100k çıktı ≈ \$1).",
+        )
         var adaptive by remember(s.adaptiveBudget) { mutableStateOf(s.adaptiveBudget) }
         SwitchSetting(
             "Uyarlanabilir çıktı bütçesi",
             "Gerçek yanıtlardan öğrenilen tavan; kod rollerinde en az 8192 token",
             adaptive,
-        ) { adaptive = it; s.adaptiveBudget = it; vm.refreshSettings() }
+        ) {
+            adaptive = it
+            s.adaptiveBudget = it
+            vm.refreshSettings()
+        }
         NumberSetting("Mimar", s.maxOutArchitect) { s.maxOutArchitect = it }
         NumberSetting("Uygulayıcı", s.maxOutEditor) { s.maxOutEditor = it }
         NumberSetting("Tek model ajan", s.maxOutAgent) { s.maxOutAgent = it }
@@ -1536,68 +1852,200 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
 
     Group {
         Title("Mimar")
-        SwitchSetting("Tek seferde planla", "Önce araçsız tek çağrı", s.architectSingleShot,
-            "Mimar önce yalnızca harita ve bağlamla tek çağrıda plan yapar; bilgi yetmezse istediği dosyalar okunup araçlı adımlara geçilir.") { s.architectSingleShot = it }
-        SwitchSetting("Repo Haritası", "Ham kod yerine imzalar", s.repoMapForArchitect,
-            "Mimar'a dosya yolları, sınıflar ve fonksiyon imzalarından oluşan hafif bir harita gönderilir; en fazla 3 dosya okur.") { s.repoMapForArchitect = it }
-        SwitchSetting("Sadece Diff", "Açıklamasız, kısa yanıtlar", s.terseMode,
-            "Selamlama, açıklama ve özet yazılmaz; kod yalnızca SEARCH/REPLACE bloklarıyla değişir.") { s.terseMode = it }
-        SwitchSetting("Proje notları", ".coder/NOTES.md", s.projectNotes,
-            "Repodaki kalıcı proje notları sabit bağlama eklenir; ajan önemli değişikliklerde aynı commit'te günceller.") { s.projectNotes = it }
-        SwitchSetting("Karmaşık görevlerde kodlama öncesi Spec onayı", "3+ dosya veya kontratlı DAG", s.specApproval,
-            "Küçük işler bölünmez. Açıkken kilitli Mimar bir spec kartı üretir; onaydan sonra yürütme başlar. Mimar modeli değişmez.") { s.specApproval = it }
-        SwitchSetting("Ekonomi modu (Flex)", "%50 ucuz, dakikalar sürebilir", s.economyMode,
-            "Gemini istekleri Flex kademesinden gider: yarı fiyat, ama yanıtlar 1-15 dakika sürebilir ve kapasite dolabilir. Kapasite dolarsa standart fiyata geçmeden önce sorulur.") { s.economyMode = it; vm.refreshSettings() }
-        TextSetting("Orta zorlukta Mimar modeli", s.architectModelMedium, mono = true, placeholder = "gemini/gemini-3.8-flash",
-            info = "Decision 1 işin zorluğunu 0-3 arası puanlar; 1.5'in altındaysa bu model ve düşük düşünme kullanılır. Boş = kapalı.") { s.architectModelMedium = it }
-        TextSetting("Yükseltme modeli", s.escalationModel, mono = true, placeholder = "boş = otomatik, none = kapalı",
-            info = "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model).") { s.escalationModel = it }
-    }
-
-    Group {
-        Title("Otonom Botlar", "Farklı repolardaki botlar birbirini beklemeden paralel çalışır; aynı repo+dal hedefleyenler sıraya girer. Normal sohbet bundan etkilenmez.")
-        NumberSetting("Paralel bot yuvası (1-8)", s.maxConcurrentBots,
-            info = "Aynı anda kaç bot görevi çalışır. Ücretsiz (:free) modeller 3,2 sn arayla ortak hız freniyle istenir.") { s.maxConcurrentBots = it }
-    }
-
-    Group {
-        Title("Faz 7–9 canlı bağlantılar", "Hepsi modele ek çağrı yapmadan ya da yalnızca normal turda çalışır. Kapalıyken ilgili kapı/harfiyat devre dışı kalır; Mimar modeli ve sabit sistem öneki değişmez.")
-        SwitchSetting("Değişmez kapısı", ".coder/invariants.json commit öncesi ($0)", s.architecturalImmunityEnabled,
-            "Kanıt taşıyan yama kapısı: commit'ten önce tüm değişmezler doğrulanır, biri kırılırsa commit durur ve sohbete monokrom bir uyarı düşer.") { s.architecturalImmunityEnabled = it }
-        SwitchSetting("Kademe 0 onarım kancası", "$0 mekanik onarım tarifi", s.tier0RepairHook,
-            "Kırmızı CI'da derleyici hataları mekanikse (eksik import, @OptIn, val→var, çift import) model çağrısı yapmadan deterministik tarif eklenir.") { s.tier0RepairHook = it }
-        SwitchSetting("Çıktı diyeti", "Sıkı max_tokens + düşünme tavanı", s.outputDietEnabled,
-            "Zorluğa göre düşünme bütçesi ve hedef satır sayısına göre sıkı çıktı tavanı; yalnızca kesilmede bir kez 2x genişler.") { s.outputDietEnabled = it }
-        SwitchSetting("Spekülatif ön-getirme", "İlk turdan önce bağlam hazır", s.speculativePrefetchEnabled,
-            "Kullanıcı yazarken repo haritası ve sık dosyalar önceden hazırlanır; ilk yanıt gecikmesi kısalır.") { s.speculativePrefetchEnabled = it }
-        SwitchSetting("Sıfır maliyet şelalesi", "Ücretsiz kota → ucuz → ücretli", s.zeroCostWaterfallEnabled,
-            "İstek önce ücretsiz kota ve yerel Tier-0'a, sonra ucuz modele, en son ücretli modele gider.") { s.zeroCostWaterfallEnabled = it }
-    }
-
-    Group {
-        Title("Orkestratör", "Yalnızca Mimar'a giden (çok dosyalı) işlerde kullanılır. Kapalı: normal akış, ek çağrı yok. " +
-            "Hafif Sıralı: plan → alt görevler sırayla, her biri ayrı commit. Tam: plan → dosyaları çakışmayan işçiler paralel → " +
-            "İnceleyici → tek commit. Sohbet ekranındaki kontrol panelinden görev başına değiştirilebilir.")
-        var orch by remember(s.orchestratorMode) { mutableStateOf(s.orchestratorMode) }
-        Segmented(com.suarez.coder.orchestrator.OrchestratorMode.entries.map { it.name to it.label }, orch) {
-            orch = it; s.orchestratorMode = it; vm.refreshSettings()
+        SwitchSetting(
+            "Tek seferde planla",
+            "Önce araçsız tek çağrı",
+            s.architectSingleShot,
+            "Mimar önce yalnızca harita ve bağlamla tek çağrıda plan yapar; bilgi yetmezse istediği dosyalar okunup araçlı adımlara geçilir.",
+        ) {
+            s.architectSingleShot =
+                it
         }
-        NumberSetting("Tam mod: en fazla paralel işçi (1-3)", s.orchMaxParallel,
-            info = "Mobil ağ ve hız sınırları için 2 önerilir.") { s.orchMaxParallel = it }
-        NumberSetting("Tam mod: en fazla inceleme turu", s.orchMaxReviewRounds,
-            info = "İnceleyici'nin açabileceği düzeltme turu; sınırda durup size sorar.") { s.orchMaxReviewRounds = it }
-        SwitchSetting("Başarısız alt görevi otomatik dene", "Devam Et beklemeden toparla", s.autoRetryFailedSubtask,
-            "Ön-kontrol veya derleme hatası alan alt görev önce uygulayıcıyla, yine düşerse kilitli Mimara danışılarak otomatik yeniden denenir.") { s.autoRetryFailedSubtask = it }
-        NumberSetting("Alt görev otomatik deneme (0-5)", s.maxSubtaskAutoRetries,
-            info = "1. deneme uygulayıcıya hata çıktısıyla, 2.+ deneme kilitli Mimara danışılarak yapılır; yalnızca sınırda veya bütçe tavanında durur.") { s.maxSubtaskAutoRetries = it }
+        SwitchSetting(
+            "Repo Haritası",
+            "Ham kod yerine imzalar",
+            s.repoMapForArchitect,
+            "Mimar'a dosya yolları, sınıflar ve fonksiyon imzalarından oluşan hafif bir harita gönderilir; en fazla 3 dosya okur.",
+        ) {
+            s.repoMapForArchitect =
+                it
+        }
+        SwitchSetting(
+            "Sadece Diff",
+            "Açıklamasız, kısa yanıtlar",
+            s.terseMode,
+            "Selamlama, açıklama ve özet yazılmaz; kod yalnızca SEARCH/REPLACE bloklarıyla değişir.",
+        ) { s.terseMode = it }
+        SwitchSetting(
+            "Proje notları",
+            ".coder/NOTES.md",
+            s.projectNotes,
+            "Repodaki kalıcı proje notları sabit bağlama eklenir; ajan önemli değişikliklerde aynı commit'te günceller.",
+        ) {
+            s.projectNotes =
+                it
+        }
+        SwitchSetting(
+            "Karmaşık görevlerde kodlama öncesi Spec onayı",
+            "3+ dosya veya kontratlı DAG",
+            s.specApproval,
+            "Küçük işler bölünmez. Açıkken kilitli Mimar bir spec kartı üretir; onaydan sonra yürütme başlar. Mimar modeli değişmez.",
+        ) {
+            s.specApproval =
+                it
+        }
+        SwitchSetting(
+            "Ekonomi modu (Flex)",
+            "%50 ucuz, dakikalar sürebilir",
+            s.economyMode,
+            "Gemini istekleri Flex kademesinden gider: yarı fiyat, ama yanıtlar 1-15 dakika sürebilir ve kapasite dolabilir. Kapasite dolarsa standart fiyata geçmeden önce sorulur.",
+        ) {
+            s.economyMode =
+                it
+            ; vm.refreshSettings()
+        }
+        TextSetting(
+            "Orta zorlukta Mimar modeli",
+            s.architectModelMedium,
+            mono = true,
+            placeholder = "gemini/gemini-3.8-flash",
+            info = "Decision 1 işin zorluğunu 0-3 arası puanlar; 1.5'in altındaysa bu model ve düşük düşünme kullanılır. Boş = kapalı.",
+        ) {
+            s.architectModelMedium =
+                it
+        }
+        TextSetting(
+            "Yükseltme modeli",
+            s.escalationModel,
+            mono = true,
+            placeholder = "boş = otomatik, none = kapalı",
+            info = "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model).",
+        ) { s.escalationModel = it }
     }
 
     Group {
-        Title("Model önayarları (22 parametre)", "Claude, GPT, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, Kimi, GLM ve MiniMax için sıcaklık, düşünme modu, JSON şeması, önbellek ve watchdog sınırlarını otomatik ayarlar.")
+        Title(
+            "Otonom Botlar",
+            "Farklı repolardaki botlar birbirini beklemeden paralel çalışır; aynı repo+dal hedefleyenler sıraya girer. Normal sohbet bundan etkilenmez.",
+        )
+        NumberSetting(
+            "Paralel bot yuvası (1-8)",
+            s.maxConcurrentBots,
+            info = "Aynı anda kaç bot görevi çalışır. Ücretsiz (:free) modeller 3,2 sn arayla ortak hız freniyle istenir.",
+        ) {
+            s.maxConcurrentBots =
+                it
+        }
+    }
+
+    Group {
+        Title(
+            "Faz 7–9 canlı bağlantılar",
+            "Hepsi modele ek çağrı yapmadan ya da yalnızca normal turda çalışır. Kapalıyken ilgili kapı/harfiyat devre dışı kalır; Mimar modeli ve sabit sistem öneki değişmez.",
+        )
+        SwitchSetting(
+            "Değişmez kapısı",
+            ".coder/invariants.json commit öncesi ($0)",
+            s.architecturalImmunityEnabled,
+            "Kanıt taşıyan yama kapısı: commit'ten önce tüm değişmezler doğrulanır, biri kırılırsa commit durur ve sohbete monokrom bir uyarı düşer.",
+        ) {
+            s.architecturalImmunityEnabled =
+                it
+        }
+        SwitchSetting(
+            "Kademe 0 onarım kancası",
+            "$0 mekanik onarım tarifi",
+            s.tier0RepairHook,
+            "Kırmızı CI'da derleyici hataları mekanikse (eksik import, @OptIn, val→var, çift import) model çağrısı yapmadan deterministik tarif eklenir.",
+        ) {
+            s.tier0RepairHook =
+                it
+        }
+        SwitchSetting(
+            "Çıktı diyeti",
+            "Sıkı max_tokens + düşünme tavanı",
+            s.outputDietEnabled,
+            "Zorluğa göre düşünme bütçesi ve hedef satır sayısına göre sıkı çıktı tavanı; yalnızca kesilmede bir kez 2x genişler.",
+        ) {
+            s.outputDietEnabled =
+                it
+        }
+        SwitchSetting(
+            "Spekülatif ön-getirme",
+            "İlk turdan önce bağlam hazır",
+            s.speculativePrefetchEnabled,
+            "Kullanıcı yazarken repo haritası ve sık dosyalar önceden hazırlanır; ilk yanıt gecikmesi kısalır.",
+        ) {
+            s.speculativePrefetchEnabled =
+                it
+        }
+        SwitchSetting(
+            "Sıfır maliyet şelalesi",
+            "Ücretsiz kota → ucuz → ücretli",
+            s.zeroCostWaterfallEnabled,
+            "İstek önce ücretsiz kota ve yerel Tier-0'a, sonra ucuz modele, en son ücretli modele gider.",
+        ) { s.zeroCostWaterfallEnabled = it }
+    }
+
+    Group {
+        Title(
+            "Orkestratör",
+            "Yalnızca Mimar'a giden (çok dosyalı) işlerde kullanılır. Kapalı: normal akış, ek çağrı yok. " +
+                "Hafif Sıralı: plan → alt görevler sırayla, her biri ayrı commit. Tam: plan → dosyaları çakışmayan işçiler paralel → " +
+                "İnceleyici → tek commit. Sohbet ekranındaki kontrol panelinden görev başına değiştirilebilir.",
+        )
+        var orch by remember(s.orchestratorMode) { mutableStateOf(s.orchestratorMode) }
+        Segmented(
+            com.suarez.coder.orchestrator.OrchestratorMode.entries
+                .map { it.name to it.label },
+            orch,
+        ) {
+            orch = it
+            s.orchestratorMode = it
+            vm.refreshSettings()
+        }
+        NumberSetting(
+            "Tam mod: en fazla paralel işçi (1-3)",
+            s.orchMaxParallel,
+            info = "Mobil ağ ve hız sınırları için 2 önerilir.",
+        ) { s.orchMaxParallel = it }
+        NumberSetting(
+            "Tam mod: en fazla inceleme turu",
+            s.orchMaxReviewRounds,
+            info = "İnceleyici'nin açabileceği düzeltme turu; sınırda durup size sorar.",
+        ) { s.orchMaxReviewRounds = it }
+        SwitchSetting(
+            "Başarısız alt görevi otomatik dene",
+            "Devam Et beklemeden toparla",
+            s.autoRetryFailedSubtask,
+            "Ön-kontrol veya derleme hatası alan alt görev önce uygulayıcıyla, yine düşerse kilitli Mimara danışılarak otomatik yeniden denenir.",
+        ) {
+            s.autoRetryFailedSubtask =
+                it
+        }
+        NumberSetting(
+            "Alt görev otomatik deneme (0-5)",
+            s.maxSubtaskAutoRetries,
+            info =
+                "1. deneme uygulayıcıya hata çıktısıyla, 2.+ deneme kilitli Mimara danışılarak yapılır; " +
+                    "yalnızca sınırda veya bütçe tavanında durur.",
+        ) {
+            s.maxSubtaskAutoRetries =
+                it
+        }
+    }
+
+    Group {
+        Title(
+            "Model önayarları (22 parametre)",
+            "Claude, GPT, Gemini, DeepSeek, Qwen, Grok, Llama, Mistral, Kimi, GLM ve MiniMax için sıcaklık, düşünme modu, JSON şeması, önbellek ve watchdog sınırlarını otomatik ayarlar.",
+        )
         var presetsOn by remember(s.modelPresetsEnabled) { mutableStateOf(s.modelPresetsEnabled) }
         var overrideVer by remember { mutableIntStateOf(0) }
         SwitchSetting("Otomatik model önayarları", "${com.suarez.coder.llm.ModelPresetRegistry.PRESETS.size} yerleşik profil", presetsOn) {
-            presetsOn = it; s.modelPresetsEnabled = it; vm.refreshSettings()
+            presetsOn = it
+            s.modelPresetsEnabled = it
+            vm.refreshSettings()
         }
         val archPreset = remember(s.architectModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.architectModel) }
         val edPreset = remember(s.editorModel, s.modelPresetOverrides, presetsOn, overrideVer) { s.presetFor(s.editorModel) }
@@ -1618,7 +2066,9 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
                 mono = true,
                 singleLine = false,
                 placeholder = "{\"anthropic/claude-sonnet-4.6\": {\"editorTemperature\": 0.0}}",
-                info = "Model kimliğine göre 22 parametreden herhangi birini ezebilirsiniz (ör. editorTemperature, watchdogProseLimit, defaultEditorThinking).",
+                info =
+                    "Model kimliğine göre 22 parametreden herhangi birini ezebilirsiniz " +
+                        "(ör. editorTemperature, watchdogProseLimit, defaultEditorThinking).",
             ) {
                 s.modelPresetOverrides = it
                 overrideVer++
@@ -1626,7 +2076,11 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
             }
         }
         if (s.modelPresetOverrides.trim() != "{}" && s.modelPresetOverrides.isNotBlank()) {
-            OutlinedButton(onClick = { s.modelPresetOverrides = "{}"; overrideVer++; vm.refreshSettings() }) {
+            OutlinedButton(onClick = {
+                s.modelPresetOverrides = "{}"
+                overrideVer++
+                vm.refreshSettings()
+            }) {
                 Text("Özel önayarları sıfırla")
             }
         }
@@ -1634,29 +2088,66 @@ private fun ArchitectPage(vm: ChatViewModel, openPage: (Page) -> Unit = {}) {
 
     Group {
         Title("Yönlendirme", "Akıllı Yönlendirme açıkken sıra: yerel kural ($0) → Decision 1 → ucuz model → manuel ayar.")
-        SwitchSetting("Akıllı Yönlendirme", "Görevi otomatik sınıflandır", s.smartRouting) { s.smartRouting = it; vm.refreshSettings() }
-        SwitchSetting("Decision 1 kullan", "Sınıflandırma + dosya seçimi + zorluk", s.useDecision1,
-            "Kapalıysa yalnızca yerel kural ve ucuz model kullanılır.") { s.useDecision1 = it }
+        SwitchSetting("Akıllı Yönlendirme", "Görevi otomatik sınıflandır", s.smartRouting) {
+            s.smartRouting = it
+            vm.refreshSettings()
+        }
+        SwitchSetting(
+            "Decision 1 kullan",
+            "Sınıflandırma + dosya seçimi + zorluk",
+            s.useDecision1,
+            "Kapalıysa yalnızca yerel kural ve ucuz model kullanılır.",
+        ) { s.useDecision1 = it }
         var dp by remember(s.decisionProvider) { mutableStateOf(s.decisionProvider) }
         Label("Karar sağlayıcısı", coder.muted)
-        Segmented(listOf("gemini" to "Google", "openrouter" to "OpenRouter", "auto" to "Yedekli"), dp) { dp = it; s.decisionProvider = it }
-        Text(when (dp) {
-            "gemini" -> "Yalnızca Gemini Decisions (Gemini anahtarı gerekir)."
-            "openrouter" -> "Yalnızca OpenRouter Decisions, ör. Jev (OpenRouter anahtarı gerekir)."
-            else -> "Önce Gemini; kota, hata veya zaman aşımında hemen OpenRouter. İkisi de olmazsa ucuz model ve yerel kurallar."
-        }, style = MaterialTheme.typography.bodySmall, color = coder.muted)
+        Segmented(listOf("gemini" to "Google", "openrouter" to "OpenRouter", "auto" to "Yedekli"), dp) {
+            dp = it
+            s.decisionProvider = it
+        }
+        Text(
+            when (dp) {
+                "gemini" -> "Yalnızca Gemini Decisions (Gemini anahtarı gerekir)."
+                "openrouter" -> "Yalnızca OpenRouter Decisions, ör. Jev (OpenRouter anahtarı gerekir)."
+                else -> "Önce Gemini; kota, hata veya zaman aşımında hemen OpenRouter. İkisi de olmazsa ucuz model ve yerel kurallar."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = coder.muted,
+        )
         TextSetting("Gemini karar modeli", s.decisionModel, mono = true) { s.decisionModel = it.ifBlank { "gemini-decision-1" } }
-        TextSetting("OpenRouter karar modeli", s.openrouterDecisionModel, mono = true, placeholder = "typesafe/jev-1.14",
-            info = "Decisions API'deki karar modelleri (ör. typesafe/jev-1.14 veya ~typesafe/jev-latest). Sohbet modeli değildir; kod yazmaz.") {
+        TextSetting(
+            "OpenRouter karar modeli",
+            s.openrouterDecisionModel,
+            mono = true,
+            placeholder = "typesafe/jev-1.14",
+            info =
+                "Decisions API'deki karar modelleri (ör. typesafe/jev-1.14 veya ~typesafe/jev-latest). " +
+                    "Sohbet modeli değildir; kod yazmaz.",
+        ) {
             s.openrouterDecisionModel = it.ifBlank { "typesafe/jev-1.14" }
         }
         TextSetting("Karar zaman aşımı (sn)", (s.decisionTimeoutMs / 1000.0).toString(), keyboard = KeyboardType.Decimal) {
             s.decisionTimeoutMs = ((it.replace(',', '.').toDoubleOrNull() ?: 2.0) * 1000).toLong()
         }
-        TextSetting("Ucuz sınıflandırma modeli", s.routerModel, mono = true, placeholder = "boş = otomatik",
-            info = "Yerel kural emin olamazsa ve Decision 1 kullanılamazsa tek kelimelik sınıflandırma yapan model (sağlayıcı/model).") { s.routerModel = it }
-        TextSetting("Hakem modeli (taslak kurallar)", s.draftJudgeModel, mono = true, placeholder = "boş = mevcut model",
-            info = "Taslak (DRAFT) kural ve antikorları değerlendirir. Boşsa aktif model kullanılır; Mimar modelini değiştirmez.") { s.draftJudgeModel = it }
+        TextSetting(
+            "Ucuz sınıflandırma modeli",
+            s.routerModel,
+            mono = true,
+            placeholder = "boş = otomatik",
+            info = "Yerel kural emin olamazsa ve Decision 1 kullanılamazsa tek kelimelik sınıflandırma yapan model (sağlayıcı/model).",
+        ) {
+            s.routerModel =
+                it
+        }
+        TextSetting(
+            "Hakem modeli (taslak kurallar)",
+            s.draftJudgeModel,
+            mono = true,
+            placeholder = "boş = mevcut model",
+            info = "Taslak (DRAFT) kural ve antikorları değerlendirir. Boşsa aktif model kullanılır; Mimar modelini değiştirmez.",
+        ) {
+            s.draftJudgeModel =
+                it
+        }
     }
 }
 
@@ -1669,15 +2160,30 @@ private fun CachePage(vm: ChatViewModel) {
     var cacheMsg by remember { mutableStateOf(vm.agent.cacheStatus) }
 
     Group {
-        Title("Context Caching", "Otomatik (implicit) önbellek her zaman çalışır. Bu ayarlar açık (explicit) önbelleği yönetir; Gemini 4 modelleri yalnızca otomatik önbellek destekler.")
+        Title(
+            "Context Caching",
+            "Otomatik (implicit) önbellek her zaman çalışır. Bu ayarlar açık (explicit) önbelleği yönetir; Gemini 4 modelleri yalnızca otomatik önbellek destekler.",
+        )
         SwitchSetting("Açık önbellek", "Sabit bağlam büyükse önbelleğe al", s.cacheEnabled) { s.cacheEnabled = it }
-        SwitchSetting("Ölçüme göre kullan", "Otomatik önbellek tutuyorsa kapalı", s.explicitCacheAuto,
-            "Otomatik önbelleğin isabet oranı ölçülür; iyi tutuyorsa açık önbellek (ve saatlik depolama ücreti) kullanılmaz.") { s.explicitCacheAuto = it }
+        SwitchSetting(
+            "Ölçüme göre kullan",
+            "Otomatik önbellek tutuyorsa kapalı",
+            s.explicitCacheAuto,
+            "Otomatik önbelleğin isabet oranı ölçülür; iyi tutuyorsa açık önbellek (ve saatlik depolama ücreti) kullanılmaz.",
+        ) {
+            s.explicitCacheAuto =
+                it
+        }
         NumberSetting("Önbellek süresi (dakika)", s.cacheTtlMinutes) { s.cacheTtlMinutes = it }
-        NumberSetting("En az sabit bağlam (token)", s.cacheMinTokens,
-            info = "Açık önbellek yalnızca sistem talimatı + araçlar + sabit bağlam bu boyutu aşarsa oluşturulur.") { s.cacheMinTokens = it }
+        NumberSetting(
+            "En az sabit bağlam (token)",
+            s.cacheMinTokens,
+            info = "Açık önbellek yalnızca sistem talimatı + araçlar + sabit bağlam bu boyutu aşarsa oluşturulur.",
+        ) { s.cacheMinTokens = it }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { scope.launch { cacheMsg = runCatching { vm.agent.clearCache() }.getOrElse { it.message ?: "Hata" } } }) {
+            OutlinedButton(
+                onClick = { scope.launch { cacheMsg = runCatching { vm.agent.clearCache() }.getOrElse { it.message ?: "Hata" } } },
+            ) {
                 Text("Önbelleği Temizle")
             }
         }
@@ -1685,7 +2191,10 @@ private fun CachePage(vm: ChatViewModel) {
     }
 
     Group {
-        Title("Geçmiş", "Geçmiş eşiğe kadar yalnızca büyür (önbellek tutar); aşınca eski kısım bir kerede kısaltılır ve gerekirse özetlenir.")
+        Title(
+            "Geçmiş",
+            "Geçmiş eşiğe kadar yalnızca büyür (önbellek tutar); aşınca eski kısım bir kerede kısaltılır ve gerekirse özetlenir.",
+        )
         NumberSetting("Toplu sıkıştırma eşiği (karakter)", s.compactTailChars) { s.compactTailChars = it }
         NumberSetting("Tam gönderilecek son tur", s.keepTurns) { s.keepTurns = it }
     }
@@ -1699,25 +2208,48 @@ private fun GitHubPage(vm: ChatViewModel) {
     val uri = LocalUriHandler.current
 
     Group {
-        Title("GitHub", "Klasik token için 'repo' ve 'workflow' izinleri; ince ayarlı token için Contents, Pull requests ve Actions: Read and write.")
+        Title(
+            "GitHub",
+            "Klasik token için 'repo' ve 'workflow' izinleri; ince ayarlı token için Contents, Pull requests ve Actions: Read and write.",
+        )
         TextSetting("Token", s.githubToken, secret = true) { s.githubToken = it }
         TextButton(onClick = { uri.openUri("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Coder%20Android") }) {
             Text("Token oluştur: github.com")
         }
-        TextSetting("Varsayılan repo", s.defaultRepo, mono = true, placeholder = "sahip/isim") { s.defaultRepo = it; vm.refreshSettings() }
-        TextSetting("Varsayılan branch", s.defaultBranch, mono = true, placeholder = "main") { s.defaultBranch = it; vm.refreshSettings() }
-        Text("Repo, branch ve özel talimatlar etkin proje profiline kaydedilir. Profiller arasında üst çubuktaki repo rozetine dokunarak geçiş yapılır.",
-            style = MaterialTheme.typography.bodySmall, color = coder.muted)
+        TextSetting("Varsayılan repo", s.defaultRepo, mono = true, placeholder = "sahip/isim") {
+            s.defaultRepo = it
+            vm.refreshSettings()
+        }
+        TextSetting("Varsayılan branch", s.defaultBranch, mono = true, placeholder = "main") {
+            s.defaultBranch = it
+            vm.refreshSettings()
+        }
+        Text(
+            "Repo, branch ve özel talimatlar etkin proje profiline kaydedilir. Profiller arasında üst çubuktaki repo rozetine dokunarak geçiş yapılır.",
+            style = MaterialTheme.typography.bodySmall,
+            color = coder.muted,
+        )
     }
 
     Group {
         Title("Ajan")
         SwitchSetting("Değişiklikleri otomatik onayla", "Commit, PR, merge için sorma", s.autoApprove) { s.autoApprove = it }
         NumberSetting("Bir istekte en fazla adım", s.maxSteps) { s.maxSteps = it }
-        NumberSetting("Uygulayıcı yeniden deneme", s.maxExecutorRetries,
-            info = "Dosya grubu başına öz-onarım denemesi (1..15, varsayılan 10); tükenirse koşu kullanıcı için duraklar, Mimar otomatik çağrılmaz.") { s.maxExecutorRetries = it }
-        NumberSetting("İstek zaman aşımı (sn)", s.requestTimeoutSec,
-            info = "Akış sırasında bu süre boyunca hiç veri gelmezse istek takıldı sayılır (Flex hariç).") { s.requestTimeoutSec = it }
+        NumberSetting(
+            "Uygulayıcı yeniden deneme",
+            s.maxExecutorRetries,
+            info =
+                "Dosya grubu başına öz-onarım denemesi (1..15, varsayılan 10); tükenirse koşu kullanıcı için " +
+                    "duraklar, Mimar otomatik çağrılmaz.",
+        ) {
+            s.maxExecutorRetries =
+                it
+        }
+        NumberSetting(
+            "İstek zaman aşımı (sn)",
+            s.requestTimeoutSec,
+            info = "Akış sırasında bu süre boyunca hiç veri gelmezse istek takıldı sayılır (Flex hariç).",
+        ) { s.requestTimeoutSec = it }
         TextSetting("Özel talimatlar", s.customInstructions, singleLine = false) { s.customInstructions = it }
     }
 
@@ -1729,22 +2261,52 @@ private fun GitHubPage(vm: ChatViewModel) {
         TextSetting("Dolar kuru (1 USD = ? TL)", s.usdTry.toString(), keyboard = KeyboardType.Decimal, mono = true) {
             it.replace(',', '.').toDoubleOrNull()?.let { v -> s.usdTry = v }
         }
-        SwitchSetting("Token önizlemesi", "Gönderim öncesi tahmini maliyet", s.tokenPreview,
-            "Gemini'nin ücretsiz countTokens ucuyla hesaplanır.") { s.tokenPreview = it }
-        SwitchSetting("Canlı akış devre kesicisi", "Tekrar, düzyazı ve tam dosya yazımını keser", s.streamWatchdog,
-            "Yanıt raydan çıkarsa akış durur, tüketilen token kaydedilir ve en fazla bir kez yeniden denenir. Kilitli mimar modeli değişmez.") {
+        SwitchSetting(
+            "Token önizlemesi",
+            "Gönderim öncesi tahmini maliyet",
+            s.tokenPreview,
+            "Gemini'nin ücretsiz countTokens ucuyla hesaplanır.",
+        ) { s.tokenPreview = it }
+        SwitchSetting(
+            "Canlı akış devre kesicisi",
+            "Tekrar, düzyazı ve tam dosya yazımını keser",
+            s.streamWatchdog,
+            "Yanıt raydan çıkarsa akış durur, tüketilen token kaydedilir ve en fazla bir kez yeniden denenir. Kilitli mimar modeli değişmez.",
+        ) {
             s.streamWatchdog = it
         }
-        SwitchSetting("Arka plan Flex/Ekonomik katman arbitrajı", "Acil olmayan işlerde indirimli uç", s.flexArbitrage,
-            "Evolution, beceri sentezi ve repo sentinel arka plan işleri destekleyen sağlayıcıda Flex veya ekonomik yönlendirme kullanır. Destek yoksa standart uç noktaya düşer.") {
+        SwitchSetting(
+            "Arka plan Flex/Ekonomik katman arbitrajı",
+            "Acil olmayan işlerde indirimli uç",
+            s.flexArbitrage,
+            "Evolution, beceri sentezi ve repo sentinel arka plan işleri destekleyen sağlayıcıda Flex veya ekonomik yönlendirme kullanır. Destek yoksa standart uç noktaya düşer.",
+        ) {
             s.flexArbitrage = it
         }
-        SwitchSetting("Turn-0 bağlam paketi", "İlk yazma turundan önce ilgili semboller", s.turn0Pack,
-            "Paket sabit sistem talimatına yazılmaz; yalnızca ilk görev mesajına eklenir.") { s.turn0Pack = it }
-        NumberSetting("Turn-0 karakter tavanı", s.turn0CharCap,
-            "Varsayılan 14000. Sıra: hedef semboller, çağrı noktaları, test, kurallar.") { s.turn0CharCap = it }
-        TextSetting("Fiyat düzeltmeleri", s.priceOverrides, singleLine = false, mono = true, placeholder = "gemini-2.5-pro = 1.25, 10, 0.125, 4.5",
-            info = "Satır başına: model = giriş, çıkış, önbellekli giriş, saatlik depolama (1M token başına USD). Boşsa yerleşik tablo kullanılır; tabloda olmayan modeller maliyet özetinde * ile işaretlenir.") { s.priceOverrides = it }
+        SwitchSetting(
+            "Turn-0 bağlam paketi",
+            "İlk yazma turundan önce ilgili semboller",
+            s.turn0Pack,
+            "Paket sabit sistem talimatına yazılmaz; yalnızca ilk görev mesajına eklenir.",
+        ) { s.turn0Pack = it }
+        NumberSetting(
+            "Turn-0 karakter tavanı",
+            s.turn0CharCap,
+            "Varsayılan 14000. Sıra: hedef semboller, çağrı noktaları, test, kurallar.",
+        ) { s.turn0CharCap = it }
+        TextSetting(
+            "Fiyat düzeltmeleri",
+            s.priceOverrides,
+            singleLine = false,
+            mono = true,
+            placeholder = "gemini-2.5-pro = 1.25, 10, 0.125, 4.5",
+            info =
+                "Satır başına: model = giriş, çıkış, önbellekli giriş, saatlik depolama (1M token başına USD). " +
+                    "Boşsa yerleşik tablo kullanılır; tabloda olmayan modeller maliyet özetinde * ile işaretlenir.",
+        ) {
+            s.priceOverrides =
+                it
+        }
     }
 }
 
@@ -1755,10 +2317,17 @@ private fun TemplatesPage(vm: ChatViewModel) {
     val s = vm.settings
     var list by remember { mutableStateOf(s.promptTemplates) }
     var version by remember { mutableIntStateOf(0) }
-    fun save(new: List<Pair<String, String>>) { list = new; s.promptTemplates = new }
 
-    Text("Sohbette mesaj kutusuna / yazınca bu şablonlar listelenir; seçilen metin kutuya yerleşir.",
-        style = MaterialTheme.typography.bodySmall, color = coder.muted)
+    fun save(new: List<Pair<String, String>>) {
+        list = new
+        s.promptTemplates = new
+    }
+
+    Text(
+        "Sohbette mesaj kutusuna / yazınca bu şablonlar listelenir; seçilen metin kutuya yerleşir.",
+        style = MaterialTheme.typography.bodySmall,
+        color = coder.muted,
+    )
     list.forEachIndexed { i, (name, text) ->
         key(version, i) {
             Group {
@@ -1771,15 +2340,24 @@ private fun TemplatesPage(vm: ChatViewModel) {
                             save(list.toMutableList().also { it[i] = clean to it[i].second })
                         }
                     }
-                    TextButton(onClick = { save(list.filterIndexed { j, _ -> j != i }); version++ }) { Text("Sil", color = coder.warn) }
+                    TextButton(onClick = {
+                        save(list.filterIndexed { j, _ -> j != i })
+                        version++
+                    }) { Text("Sil", color = coder.warn) }
                 }
                 TextSetting("Metin", text, singleLine = false) { v -> save(list.toMutableList().also { it[i] = it[i].first to v }) }
             }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { save(list + ("yeni${list.size + 1}" to "")); version++ }) { Text("+ Şablon ekle") }
-        TextButton(onClick = { save(com.suarez.coder.data.Settings.DEFAULT_TEMPLATES); version++ }) { Text("Varsayılanlara dön") }
+        OutlinedButton(onClick = {
+            save(list + ("yeni${list.size + 1}" to ""))
+            version++
+        }) { Text("+ Şablon ekle") }
+        TextButton(onClick = {
+            save(com.suarez.coder.data.Settings.DEFAULT_TEMPLATES)
+            version++
+        }) { Text("Varsayılanlara dön") }
     }
 }
 
@@ -1793,20 +2371,34 @@ private fun Group(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Title(text: String, info: String? = null) {
+private fun Title(
+    text: String,
+    info: String? = null,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f, fill = false))
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f, fill = false),
+        )
         if (info != null) InfoButton(text, info)
     }
 }
 
 @Composable
-private fun Label(text: String, color: androidx.compose.ui.graphics.Color) {
+private fun Label(
+    text: String,
+    color: androidx.compose.ui.graphics.Color,
+) {
     Text(text, style = MaterialTheme.typography.labelLarge, color = color)
 }
 
 @Composable
-private fun InfoButton(title: String, info: String) {
+private fun InfoButton(
+    title: String,
+    info: String,
+) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }, modifier = Modifier.size(32.dp)) {
         Icon(Icons.Outlined.Info, "Bilgi", tint = coder.muted, modifier = Modifier.size(18.dp))
@@ -1823,19 +2415,25 @@ private fun InfoButton(title: String, info: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+private fun Segmented(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         options.forEachIndexed { i, (value, label) ->
             SegmentedButton(
                 selected = value == selected,
                 onClick = { onSelect(value) },
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    inactiveContainerColor = MaterialTheme.colorScheme.surface,
-                    activeBorderColor = coder.border, inactiveBorderColor = coder.border,
-                ),
+                colors =
+                    SegmentedButtonDefaults.colors(
+                        activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        inactiveContainerColor = MaterialTheme.colorScheme.surface,
+                        activeBorderColor = coder.border,
+                        inactiveBorderColor = coder.border,
+                    ),
                 icon = {},
             ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) }
         }
@@ -1844,10 +2442,19 @@ private fun Segmented(options: List<Pair<String, String>>, selected: String, onS
 
 /** Saved immediately on toggle. */
 @Composable
-private fun SwitchSetting(title: String, subtitle: String, initial: Boolean, info: String? = null, onChange: (Boolean) -> Unit) {
+private fun SwitchSetting(
+    title: String,
+    subtitle: String,
+    initial: Boolean,
+    info: String? = null,
+    onChange: (Boolean) -> Unit,
+) {
     var value by remember(initial) { mutableStateOf(initial) }
     Row(
-        Modifier.fillMaxWidth().clickable { value = !value; onChange(value) },
+        Modifier.fillMaxWidth().clickable {
+            value = !value
+            onChange(value)
+        },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1860,7 +2467,10 @@ private fun SwitchSetting(title: String, subtitle: String, initial: Boolean, inf
         }
         TesseraFacetSwitch(
             checked = value,
-            onCheckedChange = { value = it; onChange(it) },
+            onCheckedChange = {
+                value = it
+                onChange(it)
+            },
             activeColor = TesseraSpatialPalette.SettingsFg,
             contentDescription = title,
         )
@@ -1905,23 +2515,43 @@ private fun TextSetting(
         textStyle = if (mono) Mono.body else MaterialTheme.typography.bodyLarge,
         visualTransformation = if (secret && !show) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard),
-        trailingIcon = when {
-            secret -> { { TextButton(onClick = { show = !show }) { Text(if (show) "Gizle" else "Göster") } } }
-            info != null -> { { InfoButton(label, info) } }
-            else -> null
-        },
-        supportingText = if (justSaved) { { Text("✓ Kaydedildi", color = coder.cacheGood, style = MaterialTheme.typography.labelSmall) } } else null,
+        trailingIcon =
+            when {
+                secret -> {
+                    { TextButton(onClick = { show = !show }) { Text(if (show) "Gizle" else "Göster") } }
+                }
+
+                info != null -> {
+                    { InfoButton(label, info) }
+                }
+
+                else -> {
+                    null
+                }
+            },
+        supportingText =
+            if (justSaved) {
+                { Text("✓ Kaydedildi", color = coder.cacheGood, style = MaterialTheme.typography.labelSmall) }
+            } else {
+                null
+            },
         shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedBorderColor = coder.border,
-            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-        ),
+        colors =
+            OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = coder.border,
+                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+            ),
         modifier = Modifier.fillMaxWidth(),
     )
 }
 
 @Composable
-private fun NumberSetting(label: String, initial: Int, info: String? = null, onSave: (Int) -> Unit) {
+private fun NumberSetting(
+    label: String,
+    initial: Int,
+    info: String? = null,
+    onSave: (Int) -> Unit,
+) {
     TextSetting(label, initial.toString(), mono = true, keyboard = KeyboardType.Number, info = info) { v ->
         v.filter(Char::isDigit).toIntOrNull()?.let(onSave)
     }
@@ -1931,7 +2561,11 @@ private fun NumberSetting(label: String, initial: Int, info: String? = null, onS
 private fun McpPage(vm: ChatViewModel) {
     val s = vm.settings
     var version by remember { mutableIntStateOf(0) }
-    val servers = remember(version, s.mcpServers) { com.suarez.coder.mcp.McpRegistry.serversFromJson(s.mcpServers) }
+    val servers =
+        remember(version, s.mcpServers) {
+            com.suarez.coder.mcp.McpRegistry
+                .serversFromJson(s.mcpServers)
+        }
     Group {
         Title("Context7", "Anahtar isteğe bağlıdır. Boşsa belge araması anahtarsız devam eder.")
         TextSetting("Context7 API anahtarı", s.context7Key, secret = true) { s.context7Key = it }
@@ -1939,21 +2573,41 @@ private fun McpPage(vm: ChatViewModel) {
         OutlinedButton(onClick = { vm.clearDocsCache() }) { Text("Belge önbelleğini temizle") }
     }
     Group {
-        Title("MCP sunucuları", "Salt okunur sunucular doğrudan çalışır. Yazma etkili araçlar onay ister. Özet alfabetik sıradadır ve sabit önekin dışındadır.")
+        Title(
+            "MCP sunucuları",
+            "Salt okunur sunucular doğrudan çalışır. Yazma etkili araçlar onay ister. Özet alfabetik sıradadır ve sabit önekin dışındadır.",
+        )
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("") }
         var auth by remember { mutableStateOf("") }
         var readOnly by remember { mutableStateOf(true) }
-        OutlinedTextField(name, { name = it }, label = { Text("Ad") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(url, { url = it }, label = { Text("Uç nokta") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(auth, { auth = it }, label = { Text("Yetki başlığı") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            name,
+            { name = it },
+            label = { Text("Ad") },
+            singleLine = true,
+            textStyle = Mono.body,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(url, {
+            url = it
+        }, label = { Text("Uç nokta") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(auth, {
+            auth = it
+        }, label = { Text("Yetki başlığı") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
         SwitchSetting("Salt okunur", "Yazma araçları çalışmaz", readOnly) { readOnly = it }
         OutlinedButton(onClick = {
             if (name.isBlank() || url.isBlank()) return@OutlinedButton
-            val next = servers.filterNot { it.name.equals(name.trim(), true) } +
-                com.suarez.coder.mcp.McpServerConfig(name.trim(), url.trim(), auth.trim().ifBlank { null }, true, readOnly)
-            s.mcpServers = com.suarez.coder.mcp.McpRegistry.serversToJson(next)
-            name = ""; url = ""; auth = ""
+            val next =
+                servers.filterNot { it.name.equals(name.trim(), true) } +
+                    com.suarez.coder.mcp
+                        .McpServerConfig(name.trim(), url.trim(), auth.trim().ifBlank { null }, true, readOnly)
+            s.mcpServers =
+                com.suarez.coder.mcp.McpRegistry
+                    .serversToJson(next)
+            name = ""
+            url = ""
+            auth = ""
             version++
             vm.refreshSettings()
         }) { Text("Sunucu ekle") }
@@ -1961,10 +2615,17 @@ private fun McpPage(vm: ChatViewModel) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(server.name, style = Mono.small)
-                    Text(server.endpointUrl + if (server.readOnly) " · salt okunur" else " · onaylı yazma", style = Mono.tiny, color = coder.muted, maxLines = 1)
+                    Text(
+                        server.endpointUrl + if (server.readOnly) " · salt okunur" else " · onaylı yazma",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                    )
                 }
                 TextButton(onClick = {
-                    s.mcpServers = com.suarez.coder.mcp.McpRegistry.serversToJson(servers.filterNot { it.name == server.name })
+                    s.mcpServers =
+                        com.suarez.coder.mcp.McpRegistry
+                            .serversToJson(servers.filterNot { it.name == server.name })
                     version++
                 }) { Text("Sil") }
             }
@@ -1980,14 +2641,19 @@ private fun ExecutionPage(vm: ChatViewModel) {
     var ping by remember { mutableStateOf("") }
     var telemetry by remember { mutableStateOf<com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry?>(null) }
     var loadingTelemetry by remember { mutableStateOf(false) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { s.tier0ModelPath = uri.toString(); vm.refreshSettings() }
-    }
-    val pickEmbeddingModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.importUnifiedEmbeddingModel(uri)
+    val pick =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                s.tier0ModelPath = uri.toString()
+                vm.refreshSettings()
+            }
         }
-    }
+    val pickEmbeddingModel =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                vm.importUnifiedEmbeddingModel(uri)
+            }
+        }
     LaunchedEffect(s.sandboxUrl) {
         if (s.sandboxUrl.isNotBlank()) {
             loadingTelemetry = true
@@ -2004,17 +2670,24 @@ private fun ExecutionPage(vm: ChatViewModel) {
         )
         val execMode = remember(s.executionMode, vm.settingsVersion) { s.executionMode }
         Segmented(
-            com.suarez.coder.execution.ExecutionMode.entries.map { it.name to it.badgeLabel },
+            com.suarez.coder.execution.ExecutionMode.entries
+                .map { it.name to it.badgeLabel },
             execMode.name,
         ) { picked ->
-            vm.setExecutionMode(com.suarez.coder.execution.ExecutionMode.fromIdOrName(picked))
+            vm.setExecutionMode(
+                com.suarez.coder.execution.ExecutionMode
+                    .fromIdOrName(picked),
+            )
         }
         Text(execMode.description, style = Mono.tiny, color = coder.muted)
         if (!vm.executionModeNotice.isNullOrBlank()) {
             Text(vm.executionModeNotice.orEmpty(), style = Mono.tiny, color = TesseraSpatialPalette.WarningAmber)
         }
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://34.x.y.z.sslip.io") { s.sandboxUrl = it }
-        TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") { s.sandboxWakeUrl = it }
+        TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") {
+            s.sandboxWakeUrl =
+                it
+        }
         TextSetting("Bearer token", s.sandboxToken, secret = true) { s.sandboxToken = it }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -2054,8 +2727,13 @@ private fun ExecutionPage(vm: ChatViewModel) {
 
     Group {
         Title("Proaktif Brifing & Bildirim", "Sabah/Akşam bot brifingini ve gece sürekli görev bildirimlerini yönetir.")
-        SwitchSetting("Proaktif Brifing Bildirimi", "Tamamlanan işler, bekleyen onaylar ve Araştırmacı bulguları", s.proactiveBriefingEnabled) {
-            s.proactiveBriefingEnabled = it; vm.refreshSettings()
+        SwitchSetting(
+            "Proaktif Brifing Bildirimi",
+            "Tamamlanan işler, bekleyen onaylar ve Araştırmacı bulguları",
+            s.proactiveBriefingEnabled,
+        ) {
+            s.proactiveBriefingEnabled = it
+            vm.refreshSettings()
         }
         var briefHour by remember(s.proactiveBriefingHour) { mutableIntStateOf(s.proactiveBriefingHour) }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2078,12 +2756,23 @@ private fun ExecutionPage(vm: ChatViewModel) {
                             vm.refreshSettings()
                         },
                         shape = CircleShape,
-                        color = if (selected) SapphirePalette.SapphireAccent.copy(alpha = 0.18f) else (if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant),
+                        color =
+                            if (selected) {
+                                SapphirePalette.SapphireAccent.copy(
+                                    alpha = 0.18f,
+                                )
+                            } else {
+                                (if (LocalIsDark.current) SapphirePalette.Interactive else MaterialTheme.colorScheme.surfaceVariant)
+                            },
                         modifier = Modifier.pressScale(hapticOnPress = false),
                     ) {
                         Text(
                             String.format(java.util.Locale.US, "%02d:00", h),
-                            style = SapphireType.numericStyle.copy(fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                            style =
+                                SapphireType.numericStyle.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
                             color = if (selected) SapphirePalette.SapphireAccent else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
@@ -2111,24 +2800,28 @@ private fun ExecutionPage(vm: ChatViewModel) {
         val embState by vm.embeddingManager.state.collectAsState()
         val unified = embState.unifiedModel
         val visionTower = embState.visionTower
-        val intel = remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
-            vm.onDeviceIntelligenceTelemetry()
-        }
+        val intel =
+            remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
+                vm.onDeviceIntelligenceTelemetry()
+            }
         var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
         var visionUrl by remember(s.embeddingGemmaVisionOnnxUrl) { mutableStateOf(s.embeddingGemmaVisionOnnxUrl) }
-        val activeAccel = com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
-            embState.activeAccelerator,
-        )
-        val accelColor = when (activeAccel) {
-            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> Color(0xFF10B981)
-            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.CPU -> SapphirePalette.SapphireAccent
-            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> coder.muted
-        }
-        val embSizeText = if (embState.totalDownloadedBytes > 0L) {
-            String.format(java.util.Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
-        } else {
-            "0 MB (İndirilmedi)"
-        }
+        val activeAccel =
+            com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(
+                embState.activeAccelerator,
+            )
+        val accelColor =
+            when (activeAccel) {
+                com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> Color(0xFF10B981)
+                com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.CPU -> SapphirePalette.SapphireAccent
+                com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> coder.muted
+            }
+        val embSizeText =
+            if (embState.totalDownloadedBytes > 0L) {
+                String.format(java.util.Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
+            } else {
+                "0 MB (İndirilmedi)"
+            }
         val embBenchText = embState.lastBenchmarkMs?.let { "$it ms" } ?: "Henüz ölçülmedi"
 
         Row(
@@ -2196,8 +2889,11 @@ private fun ExecutionPage(vm: ChatViewModel) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (embState.benchmarkSummary.isNotBlank()) "Son Test: ${embState.benchmarkSummary}"
-                else "Öncelik: ONNX NNAPI → CPU (XNNPACK) → BM25/VPS · Süre: $embBenchText",
+                if (embState.benchmarkSummary.isNotBlank()) {
+                    "Son Test: ${embState.benchmarkSummary}"
+                } else {
+                    "Öncelik: ONNX NNAPI → CPU (XNNPACK) → BM25/VPS · Süre: $embBenchText"
+                },
                 style = Mono.tiny,
                 color = coder.muted,
             )
@@ -2231,17 +2927,19 @@ private fun ExecutionPage(vm: ChatViewModel) {
             val diagIsError = activeAccel == com.suarez.coder.memory.OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (diagIsError) {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
-                } else if (LocalIsDark.current) {
-                    SapphirePalette.Interactive
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (diagIsError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else coder.border,
-                ),
+                color =
+                    if (diagIsError) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                    } else if (LocalIsDark.current) {
+                        SapphirePalette.Interactive
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    },
+                border =
+                    BorderStroke(
+                        1.dp,
+                        if (diagIsError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else coder.border,
+                    ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 androidx.compose.foundation.text.selection.SelectionContainer {
@@ -2285,27 +2983,39 @@ private fun ExecutionPage(vm: ChatViewModel) {
         )
     }
     Group {
-        Title("Cihaz-içi Tier-0", "Ağırlıklar APK'ya gömülmez. .litertlm ve .task için NPU, GPU, sonra CPU. .gguf köprüsü yok. Köprü yoksa HeuristicFallback.")
+        Title(
+            "Cihaz-içi Tier-0",
+            "Ağırlıklar APK'ya gömülmez. .litertlm ve .task için NPU, GPU, sonra CPU. .gguf köprüsü yok. Köprü yoksa HeuristicFallback.",
+        )
         Text(vm.tier0Status(), style = Mono.tiny, color = coder.muted)
         Text(s.tier0ModelPath.ifBlank { "Model seçilmedi" }, style = Mono.tiny, color = coder.muted, maxLines = 2)
         OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Model dosyası seç") }
-        TextButton(onClick = { s.tier0ModelPath = ""; vm.refreshSettings() }) { Text("Modeli kaldır") }
+        TextButton(onClick = {
+            s.tier0ModelPath = ""
+            vm.refreshSettings()
+        }) { Text("Modeli kaldır") }
         SwitchSetting("Gizlilik maskeleme", "Buluta gitmeden [REDACTED_N]", s.tier0Redact) { s.tier0Redact = it }
         SwitchSetting("Sesli not düzeni", "Dağınık isteği maddeye çevirir", s.tier0Voice) { s.tier0Voice = it }
         SwitchSetting("Çevrimdışı ön-sınıflandırma", "Basit işi kuyruğa alır", s.tier0Classify) { s.tier0Classify = it }
     }
     Group {
-        Title("Kapılar & Turnuva", "Modellerin ürettiği yamaları doğrular; turnuva modu açıksa adaylar VPS worktree'lerde paralel derlenir.")
+        Title(
+            "Kapılar & Turnuva",
+            "Modellerin ürettiği yamaları doğrular; turnuva modu açıksa adaylar VPS worktree'lerde paralel derlenir.",
+        )
         SwitchSetting("Best-of-N Worktree Turnuvası", "Aday yamaları VPS worktree'lerde paralel doğrula", s.tournamentEnabled) {
-            s.tournamentEnabled = it; vm.refreshSettings()
+            s.tournamentEnabled = it
+            vm.refreshSettings()
         }
         SwitchSetting("Tembel araç şeması yükleme", "İkincil/MCP araçlarını discover_tools ile aç", s.lazyToolSchemas) {
-            s.lazyToolSchemas = it; vm.refreshSettings()
+            s.lazyToolSchemas = it
+            vm.refreshSettings()
         }
         SwitchSetting("Görsel QA", "Önizleme artifact'larını denetler", s.visualQa) { s.visualQa = it }
         SwitchSetting("Karşıt eleştirmen", "Merge öncesi farklı model ailesi", s.adversarialCritic) { s.adversarialCritic = it }
         SwitchSetting("Mağaza Uyumluluk Kapısı", "Merge öncesi Play Store / App Store BLOCKER denetimi", s.storeComplianceGate) {
-            s.storeComplianceGate = it; vm.refreshSettings()
+            s.storeComplianceGate = it
+            vm.refreshSettings()
         }
     }
 }
@@ -2325,34 +3035,50 @@ private fun EmbeddingGemmaUnifiedCard(
 ) {
     val downloadedMb = unifiedState.downloadedBytes / (1024f * 1024f)
     val totalMb = unifiedState.totalBytes / (1024f * 1024f)
-    val statusLabel = when (unifiedState.status) {
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> "İndirilmedi"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-            val fileTag = unifiedState.activeFileLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-            if (unifiedState.totalBytes > 0L) {
+    val statusLabel =
+        when (unifiedState.status) {
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
+                "İndirilmedi"
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                val fileTag =
+                    unifiedState.activeFileLabel
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " ($it)" }
+                        .orEmpty()
+                if (unifiedState.totalBytes > 0L) {
+                    String.format(
+                        java.util.Locale.US,
+                        "%%%d · %.1f MB / %.1f MB%s",
+                        unifiedState.progressPercent,
+                        downloadedMb,
+                        totalMb,
+                        fileTag,
+                    )
+                } else {
+                    String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
+                }
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                "İptal edildi"
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> {
                 String.format(
                     java.util.Locale.US,
-                    "%%%d · %.1f MB / %.1f MB%s",
-                    unifiedState.progressPercent,
+                    "Hazır · %s (%.1f MB%s)",
+                    unifiedState.fileName.ifBlank { "model.onnx" },
                     downloadedMb,
-                    totalMb,
-                    fileTag,
+                    if (unifiedState.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik!",
                 )
-            } else {
-                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
+                "Hata: ${unifiedState.errorMessage ?: "bilinmeyen"}"
             }
         }
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
-            java.util.Locale.US,
-            "Hazır · %s (%.1f MB%s)",
-            unifiedState.fileName.ifBlank { "model.onnx" },
-            downloadedMb,
-            if (unifiedState.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik!",
-        )
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
-            "Hata: ${unifiedState.errorMessage ?: "bilinmeyen"}"
-    }
     val isDark = LocalIsDark.current
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -2387,11 +3113,12 @@ private fun EmbeddingGemmaUnifiedCard(
             Text(
                 "Durum: $statusLabel",
                 style = Mono.tiny,
-                color = if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    coder.muted
-                },
+                color =
+                    if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        coder.muted
+                    },
             )
             if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
                 if (unifiedState.totalBytes > 0L) {
@@ -2434,10 +3161,11 @@ private fun EmbeddingGemmaUnifiedCard(
                 singleLine = true,
                 textStyle = Mono.small,
                 shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor = coder.border,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                ),
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = coder.border,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    ),
                 modifier = Modifier.fillMaxWidth(),
             )
             FlowRow(
@@ -2486,34 +3214,49 @@ private fun EmbeddingGemmaVisionTowerCard(
 ) {
     val downloadedMb = visionState.downloadedBytes / (1024f * 1024f)
     val totalMb = visionState.totalBytes / (1024f * 1024f)
-    val statusLabel = when (visionState.status) {
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED ->
-            "İndirilmedi (yokken metin-only akış sorunsuz sürer)"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-            val fileTag = visionState.activeFileLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-            if (visionState.totalBytes > 0L) {
+    val statusLabel =
+        when (visionState.status) {
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
+                "İndirilmedi (yokken metin-only akış sorunsuz sürer)"
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                val fileTag =
+                    visionState.activeFileLabel
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " ($it)" }
+                        .orEmpty()
+                if (visionState.totalBytes > 0L) {
+                    String.format(
+                        java.util.Locale.US,
+                        "%%%d · %.1f MB / %.1f MB%s",
+                        visionState.progressPercent,
+                        downloadedMb,
+                        totalMb,
+                        fileTag,
+                    )
+                } else {
+                    String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
+                }
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                "İptal edildi"
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> {
                 String.format(
                     java.util.Locale.US,
-                    "%%%d · %.1f MB / %.1f MB%s",
-                    visionState.progressPercent,
+                    "Hazır · %s (%.1f MB)",
+                    visionState.fileName.ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
                     downloadedMb,
-                    totalMb,
-                    fileTag,
                 )
-            } else {
-                String.format(java.util.Locale.US, "İndiriliyor · %.1f MB%s", downloadedMb, fileTag)
+            }
+
+            com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
+                "Hata: ${visionState.errorMessage ?: "bilinmeyen"}"
             }
         }
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
-            java.util.Locale.US,
-            "Hazır · %s (%.1f MB)",
-            visionState.fileName.ifBlank { com.suarez.coder.memory.OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
-            downloadedMb,
-        )
-        com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
-            "Hata: ${visionState.errorMessage ?: "bilinmeyen"}"
-    }
     val isDark = LocalIsDark.current
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -2548,11 +3291,12 @@ private fun EmbeddingGemmaVisionTowerCard(
             Text(
                 "Durum: $statusLabel",
                 style = Mono.tiny,
-                color = if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    coder.muted
-                },
+                color =
+                    if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        coder.muted
+                    },
             )
             if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
                 if (visionState.totalBytes > 0L) {
@@ -2573,10 +3317,11 @@ private fun EmbeddingGemmaVisionTowerCard(
                 singleLine = true,
                 textStyle = Mono.small,
                 shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor = coder.border,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                ),
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = coder.border,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    ),
                 modifier = Modifier.fillMaxWidth(),
             )
             FlowRow(

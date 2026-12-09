@@ -19,7 +19,10 @@ object BotVpsJobPlanner {
         val branch: String,
     )
 
-    fun branchFor(profile: BotProfile, mission: BotMission): String {
+    fun branchFor(
+        profile: BotProfile,
+        mission: BotMission,
+    ): String {
         val safe = profile.sanitized()
         val existing = mission.branchName.trim()
         if (existing.isNotBlank() &&
@@ -28,11 +31,13 @@ object BotVpsJobPlanner {
         ) {
             return existing
         }
-        val slug = mission.userIdea.lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .trim('-')
-            .take(36)
-            .ifBlank { mission.missionId.take(12) }
+        val slug =
+            mission.userIdea
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+                .take(36)
+                .ifBlank { mission.missionId.take(12) }
         return safe.branchPrefix + slug
     }
 
@@ -46,6 +51,8 @@ object BotVpsJobPlanner {
         critic: PersistentVpsRunnerClient.ModelBindingPayload? = null,
         npuHints: JSONObject? = null,
         lessons: List<String> = emptyList(),
+        freeTierMode: Boolean = false,
+        freeTierPool: List<PersistentVpsRunnerClient.FreePoolEndpointPayload> = emptyList(),
     ): Plan {
         val safe = profile.sanitized()
         val branch = branchFor(safe, mission)
@@ -86,37 +93,45 @@ object BotVpsJobPlanner {
             )
         }
         val hints = attachLessons(npuHints, lessons)
-        val bindings = buildList {
-            worker?.let { add(it.copy(role = it.role.ifBlank { "implementer" })) }
-            architect?.let { add(it.copy(role = "architect", locked = true)) }
-            // Preserve the user's resolved Verifier/Critic model and its lock bit unchanged.
-            critic?.let { add(it.copy(role = "critic")) }
-        }
+        val bindings =
+            buildList {
+                worker?.let { add(it.copy(role = it.role.ifBlank { "implementer" })) }
+                architect?.let { add(it.copy(role = "architect", locked = true)) }
+                // Preserve the user's resolved Verifier/Critic model and its lock bit unchanged.
+                critic?.let { add(it.copy(role = "critic")) }
+            }
         val lockedArchitect = architect?.model?.trim().orEmpty()
-        val request = PersistentVpsRunnerClient.CreateJobRequest(
-            repo = repo,
-            baseBranch = baseBranch.trim(),
-            prompt = mission.userIdea,
-            modelBindings = bindings,
-            redLines = PersistentVpsRunnerClient.RedLines(
-                allowAutoMerge = false,
-                blockMain = true,
-                lockedArchitectModel = lockedArchitect,
-            ),
-            npuSemanticHints = hints,
-            newBranch = branch,
-            maxWorkerTurns = safe.maxWorkerTurns,
-            autoRebase = safe.autoRebase,
-            waitForCi = safe.waitForCi,
-            maxCiRepairCycles = safe.maxCiRepairCycles,
-            maxBudgetUsd = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else safe.maxBudgetUsd,
-            branchPrefix = safe.branchPrefix,
-        )
+        val request =
+            PersistentVpsRunnerClient.CreateJobRequest(
+                repo = repo,
+                baseBranch = baseBranch.trim(),
+                prompt = mission.userIdea,
+                modelBindings = bindings,
+                redLines =
+                    PersistentVpsRunnerClient.RedLines(
+                        allowAutoMerge = false,
+                        blockMain = true,
+                        lockedArchitectModel = lockedArchitect,
+                    ),
+                npuSemanticHints = hints,
+                newBranch = branch,
+                maxWorkerTurns = safe.maxWorkerTurns,
+                autoRebase = safe.autoRebase,
+                waitForCi = safe.waitForCi,
+                maxCiRepairCycles = safe.maxCiRepairCycles,
+                maxBudgetUsd = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else safe.maxBudgetUsd,
+                branchPrefix = safe.branchPrefix,
+                freeTierMode = freeTierMode,
+                freeTierPool = if (freeTierMode) freeTierPool else emptyList(),
+            )
         return Plan(useVps = true, fallbackReason = null, request = request, branch = branch)
     }
 
     /** Keeps at most [MAX_HINT_FILES] paths, highest score first, without dropping earlier unique paths. */
-    fun mergeHintFiles(paths: List<Pair<String, Double>>, limit: Int = MAX_HINT_FILES): List<Pair<String, Double>> {
+    fun mergeHintFiles(
+        paths: List<Pair<String, Double>>,
+        limit: Int = MAX_HINT_FILES,
+    ): List<Pair<String, Double>> {
         val out = LinkedHashMap<String, Double>()
         for ((path, score) in paths) {
             val clean = path.trim()
@@ -136,15 +151,21 @@ object BotVpsJobPlanner {
         latencyMs: Long = 0L,
     ): JSONObject? {
         val mergedFiles = mergeHintFiles(files)
-        val capsule = buildString {
-            if (semanticCapsule.isNotBlank()) append(semanticCapsule.trim())
-            val cleanLessons = lessons.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8)
-            if (cleanLessons.isNotEmpty()) {
-                if (isNotEmpty()) append('\n')
-                append("Önceki düzeltme dersleri:\n")
-                cleanLessons.forEach { append("- ").append(it.take(180)).append('\n') }
-            }
-        }.trim().take(2_500)
+        val capsule =
+            buildString {
+                if (semanticCapsule.isNotBlank()) append(semanticCapsule.trim())
+                val cleanLessons =
+                    lessons
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .take(8)
+                if (cleanLessons.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    append("Önceki düzeltme dersleri:\n")
+                    cleanLessons.forEach { append("- ").append(it.take(180)).append('\n') }
+                }
+            }.trim().take(2_500)
         if (mergedFiles.isEmpty() && capsule.isBlank()) return null
         return JSONObject()
             .put(
@@ -154,23 +175,31 @@ object BotVpsJobPlanner {
                         put(JSONObject().put("path", path).put("score", score).put("matchedLineRanges", JSONArray()))
                     }
                 },
-            )
-            .put("semanticCapsule", capsule)
+            ).put("semanticCapsule", capsule)
             .put("npuBackend", npuBackend)
             .put("latencyMs", latencyMs.coerceAtLeast(0L))
     }
 
-    fun attachLessons(hints: JSONObject?, lessons: List<String>): JSONObject? {
-        val clean = lessons.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(8)
+    fun attachLessons(
+        hints: JSONObject?,
+        lessons: List<String>,
+    ): JSONObject? {
+        val clean =
+            lessons
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(8)
         if (hints == null && clean.isEmpty()) return null
         val obj = if (hints == null) JSONObject() else JSONObject(hints.toString())
         if (clean.isNotEmpty()) {
             val existing = obj.optString("semanticCapsule").trim()
             val block = clean.joinToString("\n") { "- ${it.take(180)}" }
-            val merged = listOf(existing, "Önceki düzeltme dersleri:\n$block")
-                .filter { it.isNotBlank() }
-                .joinToString("\n")
-                .take(2_500)
+            val merged =
+                listOf(existing, "Önceki düzeltme dersleri:\n$block")
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                    .take(2_500)
             obj.put("semanticCapsule", merged)
         }
         val files = obj.optJSONArray("topFiles")
@@ -186,14 +215,19 @@ object BotVpsJobPlanner {
     }
 
     /** One or two short repo lessons pulled from a finished VPS summary. */
-    fun extractLessons(summary: String, limit: Int = 2): List<String> {
-        val lines = summary.lineSequence()
-            .map { it.trim().trimStart('-', '*', '•').trim() }
-            .filter { it.length in 12..180 }
-            .filterNot { it.startsWith("Wheel v4") || it.startsWith("allowAutoMerge") || it.startsWith("{") }
-            .distinct()
-            .take(limit)
-            .toList()
+    fun extractLessons(
+        summary: String,
+        limit: Int = 2,
+    ): List<String> {
+        val lines =
+            summary
+                .lineSequence()
+                .map { it.trim().trimStart('-', '*', '•').trim() }
+                .filter { it.length in 12..180 }
+                .filterNot { it.startsWith("Wheel v4") || it.startsWith("allowAutoMerge") || it.startsWith("{") }
+                .distinct()
+                .take(limit)
+                .toList()
         return lines.map { line ->
             val body = line.take(160)
             if (body.startsWith("Repo dersi:")) body else "Repo dersi: $body"
