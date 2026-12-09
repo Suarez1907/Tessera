@@ -194,6 +194,32 @@ data class SwarmUiStatus(
     val summary: String = "",
 )
 
+/** Mutation Kill Score canlı fazı (Kokpit `MutationGateCard` bunu okur). */
+enum class MutationPhase {
+    IDLE,
+    RUNNING,
+    DONE,
+    UNAVAILABLE,
+}
+
+/**
+ * Mutation Kill Score canlı durumu (Kokpit kartı bunu okur).
+ * Kırmızı çizgi: bu modelde anahtar/token alanı YOKTUR; SSE olayından yalnızca
+ * killScorePercent / killed / survived / compileErrors / timeouts / survived konumları alınır.
+ */
+data class MutationUiStatus(
+    val enabled: Boolean = false,
+    val maxMutants: Int = 6,
+    val phase: MutationPhase = MutationPhase.IDLE,
+    val killScorePercent: Int = 100,
+    val killed: Int = 0,
+    val survived: Int = 0,
+    val compileErrors: Int = 0,
+    val timeouts: Int = 0,
+    val survivedLocations: List<String> = emptyList(),
+    val summary: String = "",
+)
+
 /** State of an in-app APK download, keyed by the link it came from. */
 sealed class DownloadState {
     data class Running(
@@ -548,6 +574,90 @@ class ChatViewModel(
         settings.swarmMaxBranches = clamped
         _swarmStatus.value = _swarmStatus.value.copy(maxBranches = clamped)
         refreshSettings()
+    }
+
+    private val _mutationStatus =
+        MutableStateFlow(
+            MutationUiStatus(
+                enabled = settings.mutationGateEnabled,
+                maxMutants = settings.mutationMaxMutants,
+            ),
+        )
+
+    /** Mutation Kill Score canlı durumu; `mutation_kill_score` SSE olayıyla güncellenir. */
+    val mutationStatus: StateFlow<MutationUiStatus> = _mutationStatus.asStateFlow()
+
+    /** Kokpit anahtarı: ayarı yazar ve canlı durumu anında yansıtır. Kapatınca faz IDLE'a döner. */
+    fun setMutationGateEnabled(enabled: Boolean) {
+        settings.mutationGateEnabled = enabled
+        _mutationStatus.value =
+            if (enabled) {
+                _mutationStatus.value.copy(enabled = true)
+            } else {
+                _mutationStatus.value.copy(
+                    enabled = false,
+                    phase = MutationPhase.IDLE,
+                    killScorePercent = 100,
+                    killed = 0,
+                    survived = 0,
+                    compileErrors = 0,
+                    timeouts = 0,
+                    survivedLocations = emptyList(),
+                    summary = "",
+                )
+            }
+        refreshSettings()
+    }
+
+    /** Kokpit mutant seçici: 1..12 clamp'li değeri yazar ve canlı duruma yansıtır. */
+    fun setMutationMaxMutants(count: Int) {
+        val clamped = count.coerceIn(1, 12)
+        settings.mutationMaxMutants = clamped
+        _mutationStatus.value = _mutationStatus.value.copy(maxMutants = clamped)
+        refreshSettings()
+    }
+
+    /**
+     * VPS `mutation_kill_score` olayını canlı duruma çevirir.
+     * Yalnızca killScorePercent / killed / survived / compileErrors / timeouts /
+     * survived `file:line` konumları / kısa özet okunur; olay gövdesinin tamamı saklanmaz.
+     */
+    internal fun applyMutationEvent(
+        kind: String,
+        json: org.json.JSONObject,
+    ) {
+        val message = json.optString("message").trim()
+        val status = json.optString("status").trim()
+        val outcomes = json.optJSONArray("outcomes")
+        val survivedLocations =
+            if (outcomes != null && outcomes.length() > 0) {
+                (0 until outcomes.length()).mapNotNull { i ->
+                    val o = outcomes.optJSONObject(i) ?: return@mapNotNull null
+                    if (!o.optString("status").equals("SURVIVED", ignoreCase = true)) return@mapNotNull null
+                    val path = o.optString("filePath").trim()
+                    val line = o.optInt("lineNumber", 0)
+                    if (path.isBlank() || line <= 0) null else "$path:$line"
+                }
+            } else {
+                _mutationStatus.value.survivedLocations
+            }
+        _mutationStatus.value =
+            _mutationStatus.value.copy(
+                enabled = true,
+                phase =
+                    if (status.equals("UNAVAILABLE", ignoreCase = true)) {
+                        MutationPhase.UNAVAILABLE
+                    } else {
+                        MutationPhase.DONE
+                    },
+                killScorePercent = json.optInt("killScorePercent", _mutationStatus.value.killScorePercent),
+                killed = json.optInt("killed", _mutationStatus.value.killed),
+                survived = json.optInt("survived", _mutationStatus.value.survived),
+                compileErrors = json.optInt("compileErrors", _mutationStatus.value.compileErrors),
+                timeouts = json.optInt("timeouts", _mutationStatus.value.timeouts),
+                survivedLocations = survivedLocations,
+                summary = message.ifBlank { _mutationStatus.value.summary },
+            )
     }
 
     /**
@@ -1825,6 +1935,12 @@ class ChatViewModel(
                     !a.forcedReadOnly &&
                     a.botProfile?.sanitized()?.readOnly != true,
             swarmMaxBranches = settings.swarmMaxBranches,
+            // Read-only jobs never run the mutation gate; the runner also enforces this server-side.
+            mutationGateEnabled =
+                settings.mutationGateEnabled &&
+                    !a.forcedReadOnly &&
+                    a.botProfile?.sanitized()?.readOnly != true,
+            mutationMaxMutants = settings.mutationMaxMutants,
         )
     }
 
@@ -2545,6 +2661,16 @@ class ChatViewModel(
                     "swarm_plan", "swarm_subtask", "swarm_subtask_done", "swarm_merge", "swarm_integrated", "swarm_fallback" -> {
                         // Canlı Swarm DAG durumu (Kokpit kartı). Yalnızca id/branch/status/özet okunur.
                         evt.json?.let { applySwarmEvent(kind, it) }
+                        agentUi.meaningfulProgress(now)
+                        if (text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
+                    }
+
+                    "mutation_kill_score" -> {
+                        // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
+                        evt.json?.let { applyMutationEvent(kind, it) }
                         agentUi.meaningfulProgress(now)
                         if (text.isNotBlank()) {
                             work += ChatMessage.Notice(text)

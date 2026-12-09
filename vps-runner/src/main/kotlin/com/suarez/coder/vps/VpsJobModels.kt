@@ -119,6 +119,13 @@ data class VpsJobSpec(
     val parallelSwarmEnabled: Boolean = false,
     /** Swarm alt-dal üst sınırı; her zaman `2..3` aralığına clamp'lenir. */
     val swarmMaxBranches: Int = DEFAULT_SWARM_MAX_BRANCHES,
+    /**
+     * Mutation Kill Score kapısı (Killer-2). `false` (varsayılan) → VPS runner ve app davranışı
+     * %100 değişmez. `true` → teslimat öncesi diff-kapsamlı sentetik mutantlar koşulur.
+     */
+    val mutationGateEnabled: Boolean = false,
+    /** Denenecek mutant üst sınırı; her zaman `1..12` aralığına clamp'lenir. */
+    val mutationMaxMutants: Int = DEFAULT_MUTATION_MAX_MUTANTS,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -137,6 +144,11 @@ data class VpsJobSpec(
     fun effectiveParallelSwarmEnabled(): Boolean = parallelSwarmEnabled && !readOnly
 
     fun clampedSwarmMaxBranches(): Int = swarmMaxBranches.coerceIn(MIN_SWARM_BRANCHES, MAX_SWARM_BRANCHES)
+
+    /** Mutation kapısı etkin değilse veya salt-okunur işse mutant koşusu asla açılmaz. */
+    fun effectiveMutationGateEnabled(): Boolean = mutationGateEnabled && !readOnly
+
+    fun clampedMutationMaxMutants(): Int = mutationMaxMutants.coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS)
 
     /** finally bloğunda çağrılır: tüm API/GitHub token'larını bellekten siler. */
     fun wipeSecrets() {
@@ -246,6 +258,17 @@ data class VpsJobSpec(
                     o
                         .optInt("swarmMaxBranches", DEFAULT_SWARM_MAX_BRANCHES)
                         .coerceIn(MIN_SWARM_BRANCHES, MAX_SWARM_BRANCHES),
+                mutationGateEnabled =
+                    !readOnly &&
+                        (
+                            o.optBoolean("mutationGateEnabled", false) ||
+                                o.optBoolean("mutationGate", false) ||
+                                redLines.optBoolean("mutationGateEnabled", false)
+                        ),
+                mutationMaxMutants =
+                    o
+                        .optInt("mutationMaxMutants", DEFAULT_MUTATION_MAX_MUTANTS)
+                        .coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS),
             )
         }
 
@@ -344,6 +367,9 @@ data class VpsJobSpec(
         const val MIN_SWARM_BRANCHES = 2
         const val MAX_SWARM_BRANCHES = 3
         const val DEFAULT_SWARM_MAX_BRANCHES = 3
+        const val MIN_MUTATION_MAX_MUTANTS = 1
+        const val MAX_MUTATION_MAX_MUTANTS = 12
+        const val DEFAULT_MUTATION_MAX_MUTANTS = 6
 
         const val NPU_HINTS_INSTRUCTION =
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
