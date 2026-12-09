@@ -34,6 +34,7 @@ import com.suarez.coder.prompt.StickyCacheAffinityTracker
 import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
+import com.suarez.coder.swarm.SwarmDagPlan
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
 import com.suarez.coder.wheel.WheelGear
@@ -101,6 +102,7 @@ class VpsWheelJobRunner(
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
     private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),
     private val retrySleeper: suspend (Long) -> Unit = { delay(it) },
+    private val maxSwarmSubWorkerTurns: Int = MAX_SWARM_SUB_WORKER_TURNS,
 ) : VpsJobEngine {
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -411,6 +413,7 @@ class VpsWheelJobRunner(
             )
         }
         try {
+            swarmIntegrationSummaryHolder = ""
             ctx.checkpoint()
             // ---- Free Tier Modu: sert ücretsiz izolasyon + fail-fast + proaktif rotasyon ----
             // freeTierMode == false (varsayılan) iken bu blok hiç çalışmaz → Normal Mode bit-bit değişmez.
@@ -599,6 +602,7 @@ class VpsWheelJobRunner(
                         tools = tools,
                         jobStaticPrefix = jobStaticPrefix,
                         secretMasker = secretMasker,
+                        freeRouter = freeRouter,
                     )
                 if (swarmResult != null && swarmResult.success) {
                     // Entegrasyon dalı hazır: aşağıdaki tek-dal işçi döngüsü, birleştirilmiş
@@ -643,7 +647,7 @@ class VpsWheelJobRunner(
                         ),
                         JSONObject().put("role", "user").put(
                             "content",
-                            workerUser(spec, plan, "", mmu, plannerHandoff.renderSummary(), graphBlock),
+                            workerUser(spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock),
                         ),
                     ),
                 )
@@ -2566,6 +2570,7 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         jobStaticPrefix: String,
         secretMasker: InMemorySecretMasker,
+        freeRouter: FreeTierPoolRouter? = null,
     ): VpsParallelSwarmRunner.SwarmRunResult? {
         if (!spec.effectiveParallelSwarmEnabled()) return null
         val architect = roles.architect
@@ -2623,33 +2628,17 @@ class VpsWheelJobRunner(
                 workspacesRoot = workspacesRoot,
                 toolsFactory = toolsFactory,
             ) { subCtx ->
-                // Alt işçi: tek turluk metin üretimi; dosya yazımı sahiplik guard'ından sonra
-                // entegrasyon döngüsünde doğrulanır. Araçsız çağrı (includeTools=false) bilinçli:
-                // paralel alt görevler yalnızca plan/üretim taslağı çıkarır, yazma yapmaz.
                 try {
-                    val decision =
-                        gearCtl.resolveTurnEffort(
-                            WheelGearAndThinkingController.TurnEffortContext(
-                                modelId = roles.outer.model,
-                                wheelNode = WheelNode.WORKER,
-                            ),
-                            recordTelemetry = true,
-                        )
-                    val resp =
-                        callLlm(
-                            watchdog,
-                            roles.outer,
-                            jobStaticPrefix + WORKER_PROTOCOL,
-                            secretMasker.mask(subCtx.workerPrompt()),
-                            decision,
-                            sse = { type, payload -> subCtx.emit(type, payload) },
-                        )
-                    telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, resp.usage)
-                    if (resp.text.isBlank()) {
-                        VpsParallelSwarmRunner.SubWorkerOutcome(success = false, error = "alt işçi boş yanıt verdi")
-                    } else {
-                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = resp.text.take(2_000))
-                    }
+                    runSwarmSubWorkerLoop(
+                        subCtx = subCtx,
+                        roles = roles,
+                        watchdog = watchdog,
+                        gearCtl = gearCtl,
+                        telemetry = telemetry,
+                        jobStaticPrefix = jobStaticPrefix,
+                        secretMasker = secretMasker,
+                        freeRouter = freeRouter,
+                    )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -2659,7 +2648,303 @@ class VpsWheelJobRunner(
                     )
                 }
             }
-        return runner.runSwarm(ctx, spec, dagJson, tools)
+        val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools)
+        if (swarmResult.success && swarmResult.mergeResult?.mergedBranches?.isNotEmpty() == true) {
+            val summary = buildSwarmIntegrationSummary(swarmResult)
+            ctx.emit(
+                "swarm_integration_summary",
+                JSONObject()
+                    .put("branch", spec.newBranch)
+                    .put("mergedBranches", JSONArray(swarmResult.mergeResult!!.mergedBranches))
+                    .put("summary", summary)
+                    .put("message", "Swarm entegrasyon özeti hazır · ${swarmResult.mergeResult!!.mergedBranches.size} dal birleştirildi"),
+            )
+            // Entegrasyon bağlamı: ana işçi döngüsü bu özeti workerUser üzerinden görür;
+            // ayrıca handoff defterine doğrulanmış gerçek olarak işlenir.
+            swarmIntegrationSummaryHolder = summary
+        }
+        return swarmResult
+    }
+
+    @Volatile private var swarmIntegrationSummaryHolder: String = ""
+
+    internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String =
+        buildString {
+            appendLine("[SWARM v2 DOĞRULANMIŞ ENTEGRASYON ÖZETİ]")
+            appendLine("Birleştirilen dallar: ${result.mergeResult?.mergedBranches.orEmpty().joinToString(", ")}")
+            for (r in result.subtaskResults) {
+                appendLine(
+                    "- ${r.subtask.id} (${r.subBranch}): ${r.changedFiles.joinToString(", ").ifBlank { "(değişiklik yok)" }}",
+                )
+                if (r.summary.isNotBlank()) appendLine("  Özet: ${r.summary.take(600)}")
+            }
+            appendLine(
+                "Bu dosyalar zaten entegrasyon dalına birleştirildi ve alt işçi doğrulamasından geçti; " +
+                    "yeniden yazma. Yalnızca çapraz-modül yapıştırma (glue) ve tam doğrulama (run_gradle) yap.",
+            )
+        }
+
+    /**
+     * Gerçek sınırlı tool-calling mini-worker döngüsü (Swarm v2).
+     * Deterministik statik sistem öneki + append-only mesajlar (KV-cache sıcak kalır);
+     * araçlar yalnızca izole alt worktree'nin [VpsParallelSwarmRunner.SubWorkerContext.tools]'una karşı koşar.
+     */
+    private suspend fun runSwarmSubWorkerLoop(
+        subCtx: VpsParallelSwarmRunner.SubWorkerContext,
+        roles: ResolvedRoles,
+        watchdog: ExecutionWatchdog,
+        gearCtl: WheelGearAndThinkingController,
+        telemetry: JobTelemetry,
+        jobStaticPrefix: String,
+        secretMasker: InMemorySecretMasker,
+        freeRouter: FreeTierPoolRouter? = null,
+        maxTurns: Int = maxSwarmSubWorkerTurns,
+    ): VpsParallelSwarmRunner.SubWorkerOutcome {
+        val bindingInfo = resolveSwarmBranchBinding(subCtx.branchIndex, subCtx.spec, freeRouter, roles)
+        var binding = bindingInfo.binding
+        val systemContent = jobStaticPrefix + WORKER_PROTOCOL
+        val messages =
+            mutableListOf(
+                JSONObject().put("role", "system").put("content", systemContent),
+                JSONObject().put("role", "user").put("content", secretMasker.mask(subCtx.workerPrompt())),
+            )
+        val turnCap = maxTurns.coerceIn(1, MAX_SWARM_SUB_WORKER_TURNS)
+        var lastText = ""
+        for (turn in 1..turnCap) {
+            watchdog.recordProgress(
+                ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
+                "swarm_subtask_${subCtx.subtask.id}",
+            )
+            val decision =
+                gearCtl.resolveTurnEffort(
+                    WheelGearAndThinkingController.TurnEffortContext(
+                        modelId = binding.model,
+                        wheelNode = WheelNode.WORKER,
+                    ),
+                    recordTelemetry = true,
+                )
+            val resp =
+                try {
+                    callLlmMessages(
+                        watchdog = watchdog,
+                        binding = binding,
+                        messages = messages,
+                        decision = decision,
+                        includeTools = true,
+                        readOnly = false,
+                        secretMasker = secretMasker,
+                        immutablePrefixCount = 2,
+                        sse = { type, payload -> subCtx.emit(type, payload) },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    // Free Tier: 429/5xx sonrası router'a geri bildirim + bir sonraki dalda rotasyon.
+                    if (freeRouter != null && bindingInfo.endpointId != null) {
+                        val status = if (t.message.orEmpty().contains("429")) 429 else 500
+                        freeRouter.recordResponse(bindingInfo.endpointId, status)
+                        runCatching {
+                            binding = resolveSwarmBranchBinding(subCtx.branchIndex, subCtx.spec, freeRouter, roles).binding
+                        }
+                    }
+                    throw t
+                }
+            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, binding, resp.usage)
+            val assistantMsg = JSONObject(resp.rawMessage.toString())
+            if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
+            messages += assistantMsg
+            if (resp.text.isNotBlank()) lastText = resp.text
+            if (resp.toolCalls.isEmpty()) {
+                // Final non-tool-call response: scoped verify (best-effort, in isolated worktree).
+                val verifyNote = runScopedVerify(subCtx)
+                val summary =
+                    buildString {
+                        append(lastText.take(2_000))
+                        if (verifyNote.isNotBlank()) append("\nDoğrulama: $verifyNote")
+                    }
+                return VpsParallelSwarmRunner.SubWorkerOutcome(
+                    success = true,
+                    summary = summary.ifBlank { "alt işçi tamamlandı" },
+                    assignedModel = binding.model.takeIf { it.isNotBlank() },
+                    assignedProvider = binding.provider.takeIf { it.isNotBlank() },
+                )
+            }
+            // Execute tool calls strictly against subCtx.tools, read-only batches in parallel.
+            val batches = partitionToolCallBatches(resp.toolCalls.map { it.name })
+            for (batch in batches) {
+                val batchResults: List<Pair<String, Boolean>> =
+                    if (batch.size > 1) {
+                        val permits = Semaphore(MAX_PARALLEL_READ_TOOLS)
+                        coroutineScope {
+                            batch
+                                .map { index ->
+                                    async(Dispatchers.IO) {
+                                        permits.withPermit {
+                                            val tc = resp.toolCalls[index]
+                                            executeSwarmSubTool(subCtx, tc.name.trim(), tc.args, watchdog)
+                                        }
+                                    }
+                                }.awaitAll()
+                        }
+                    } else {
+                        val tc = resp.toolCalls[batch.first()]
+                        listOf(executeSwarmSubTool(subCtx, tc.name.trim(), tc.args, watchdog))
+                    }
+                for ((offset, index) in batch.withIndex()) {
+                    val tc = resp.toolCalls[index]
+                    val (out, _) = batchResults[offset]
+                    val safeOut = secretMasker.mask(out)
+                    messages +=
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", tc.id)
+                            .put("content", safeOut)
+                    subCtx.emit(
+                        "tool",
+                        JSONObject()
+                            .put("tool", tc.name)
+                            .put("path", toolTarget(tc.args))
+                            .put("subtaskId", subCtx.subtask.id)
+                            .put("result", safeOut.take(500))
+                            .put("message", formatToolMessage(turn, tc.name.trim(), toolTarget(tc.args))),
+                    )
+                }
+            }
+        }
+        return VpsParallelSwarmRunner.SubWorkerOutcome(
+            success = false,
+            error = "alt işçi tur sınırı aşıldı ($turnCap tur); son yanıt: ${lastText.take(300)}",
+            assignedModel = binding.model.takeIf { it.isNotBlank() },
+            assignedProvider = binding.provider.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun runScopedVerify(subCtx: VpsParallelSwarmRunner.SubWorkerContext): String {
+        val cmd = subCtx.subtask.verifyCommand.trim()
+        if (cmd.isBlank()) return ""
+        return runCatching {
+            val r = subCtx.tools.runShell(cmd, timeoutSec = 300)
+            "exit=${r.exitCode} · ${r.output.take(800)}"
+        }.getOrElse { "doğrulama çalıştırılamadı: ${it.message?.take(200)}" }
+    }
+
+    /**
+     * Tek swarm tool çağrısı: in-flight ownedPaths yazma guard'ı + watchdog ilerlemesi.
+     * Guard ihlalinde araç çalıştırılmaz; işçiye kapsam içi düzeltme talimatı döner.
+     */
+    internal fun executeSwarmSubTool(
+        subCtx: VpsParallelSwarmRunner.SubWorkerContext,
+        toolName: String,
+        args: JSONObject,
+        watchdog: ExecutionWatchdog? = null,
+    ): Pair<String, Boolean> {
+        val norm = toolName.trim()
+        watchdog?.recordProgress(
+            ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
+            "swarm_subtask_${subCtx.subtask.id}",
+        )
+        if (norm in FILE_EDIT_TOOLS) {
+            val targetPath = args.optString("path").trim()
+            if (targetPath.isNotBlank()) {
+                val violations = SwarmDagPlan.ownedPathViolations(listOf(targetPath), subCtx.subtask)
+                if (violations.isNotEmpty()) {
+                    val owned = subCtx.subtask.ownedPaths.joinToString(", ")
+                    return (
+                        "ARAÇ HATASI (ownedPaths guard): '$targetPath' bu alt görevin sahipliği dışında. " +
+                            "Yalnızca ownedPaths içinde düzenle: [$owned]. Kapsam dışı yazım engellendi; " +
+                            "işi kendi ownedPaths içindeki bir dosyaya taşı ve yeniden dene."
+                    ) to false
+                }
+            }
+        }
+        return try {
+            executeTool(subCtx.tools, norm, args) to (norm in FILE_EDIT_TOOLS)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            "ARAÇ HATASI ($norm): ${t.message?.take(300) ?: t.javaClass.simpleName}" to false
+        }
+    }
+
+    /** Per-branch model yayılımı (Swarm v2 Req 3). Sır taşımaz; yalnızca binding referansı döner. */
+    internal fun resolveSwarmBranchBinding(
+        branchIndex: Int,
+        spec: VpsJobSpec,
+        freeRouter: FreeTierPoolRouter?,
+        roles: ResolvedRoles? = null,
+    ): SwarmBranchBinding {
+        val idx = branchIndex.coerceAtLeast(0)
+        if (freeRouter != null) {
+            val order = freeRouter.rotationOrder()
+            if (order.isNotEmpty()) {
+                val ep = order[idx % order.size]
+                return SwarmBranchBinding(
+                    binding = ep.toFreeBinding("worker"),
+                    endpointId = ep.id,
+                    model = ep.model,
+                    provider = ep.provider,
+                    baseUrl = ep.baseUrl,
+                )
+            }
+            val sel = freeRouter.select()
+            if (sel != null) {
+                val ep = sel.endpoint
+                return SwarmBranchBinding(
+                    binding = ep.toFreeBinding("worker"),
+                    endpointId = ep.id,
+                    model = ep.model,
+                    provider = ep.provider,
+                    baseUrl = ep.baseUrl,
+                )
+            }
+            // No free endpoint available: never fall back to paid. Use roles.outer only if it is itself free.
+            val outer = roles?.outer
+            if (outer != null && isZeroMarginalCostEndpoint(outer.baseUrl, outer.model, outer.provider)) {
+                return SwarmBranchBinding(
+                    binding = outer,
+                    endpointId = null,
+                    model = outer.model,
+                    provider = outer.provider,
+                    baseUrl = outer.baseUrl,
+                )
+            }
+            throw FreeTierPoolException("Free Tier Modu: swarm dalı $idx için uygun ücretsiz uç yok; ücretli fallback yapılmaz.")
+        }
+        val workerBindings =
+            spec.bindings.filter {
+                it.role.trim().equals("worker", ignoreCase = true) && it.model.isNotBlank() && it.baseUrl.isNotBlank()
+            }
+        val distinctWorkers = workerBindings.distinctBy { "${it.provider}|${it.baseUrl}|${it.model}" }
+        val chosen =
+            if (distinctWorkers.size > 1) {
+                distinctWorkers[idx % distinctWorkers.size]
+            } else {
+                roles?.outer ?: distinctWorkers.firstOrNull()
+                    ?: VpsModelBinding("worker", model = spec.model, baseUrl = spec.baseUrl, apiKey = spec.apiKey)
+            }
+        return SwarmBranchBinding(
+            binding = chosen,
+            endpointId = null,
+            model = chosen.model,
+            provider = chosen.provider,
+            baseUrl = chosen.baseUrl,
+        )
+    }
+
+    /** Swarm dalı binding özeti; apiKey asla serialize edilmez. */
+    data class SwarmBranchBinding(
+        val binding: VpsModelBinding,
+        val endpointId: String?,
+        val model: String,
+        val provider: String,
+        val baseUrl: String,
+    ) {
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("endpointId", endpointId ?: JSONObject.NULL)
+                .put("model", model)
+                .put("provider", provider)
+                .put("baseUrl", baseUrl)
     }
 
     private suspend fun callLlm(
@@ -3630,6 +3915,7 @@ class VpsWheelJobRunner(
             )
 
         const val MAX_WORKER_TURNS = 140
+        const val MAX_SWARM_SUB_WORKER_TURNS = 28
         const val MAX_REPEAT_READ_SEARCH = 2
 
         /** Bir tur içinde paralel koşabilen saf salt-okunur araçlar (yan etkisiz). */

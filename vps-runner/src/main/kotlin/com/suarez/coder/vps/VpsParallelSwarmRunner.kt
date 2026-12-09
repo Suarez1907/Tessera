@@ -49,6 +49,7 @@ class VpsParallelSwarmRunner(
         val worktreeDir: File,
         val tools: VpsLocalTools,
         val emit: (String, JSONObject) -> Unit,
+        val branchIndex: Int = 0,
     ) {
         /** İşçi prompt'u: paylaşımlı sözleşme + alt görev talimatı + sahiplenilen yollar. */
         fun workerPrompt(): String =
@@ -81,6 +82,8 @@ class VpsParallelSwarmRunner(
         val success: Boolean,
         val summary: String = "",
         val error: String = "",
+        val assignedModel: String? = null,
+        val assignedProvider: String? = null,
     )
 
     data class SubtaskRunResult(
@@ -93,6 +96,9 @@ class VpsParallelSwarmRunner(
         val changedFiles: List<String> = emptyList(),
         val outOfScopeFiles: List<String> = emptyList(),
         val error: String = "",
+        val summary: String = "",
+        val assignedModel: String? = null,
+        val assignedProvider: String? = null,
     )
 
     data class SwarmRunResult(
@@ -255,6 +261,7 @@ class VpsParallelSwarmRunner(
             JSONObject()
                 .put("subtaskId", subtask.id)
                 .put("branch", subBranch)
+                .put("branchIndex", index)
                 .put("ownedPaths", JSONArray(subtask.ownedPaths))
                 .put("message", "Swarm alt görevi başladı · ${subtask.id} (${subtask.title})"),
         )
@@ -279,6 +286,7 @@ class VpsParallelSwarmRunner(
                         worktreeDir = worktreeDir,
                         tools = tools,
                         emit = { type, payload -> ctx.emit(type, payload) },
+                        branchIndex = index,
                     ),
                 )
             if (!outcome.success) {
@@ -288,6 +296,9 @@ class VpsParallelSwarmRunner(
                     worktreeDir = worktreeDir,
                     success = false,
                     error = outcome.error.ifBlank { outcome.summary }.take(500),
+                    summary = outcome.summary.take(2_000),
+                    assignedModel = outcome.assignedModel?.takeIf { it.isNotBlank() },
+                    assignedProvider = outcome.assignedProvider?.takeIf { it.isNotBlank() },
                 )
             }
             // Sahiplik guard'ı: commit öncesi değişen dosyalar ownedPaths içinde olmalı.
@@ -311,16 +322,18 @@ class VpsParallelSwarmRunner(
                         "swarm(${subtask.id}): ${subtask.title.take(80)}",
                     )
                 }
-            ctx.emit(
-                "swarm_subtask_done",
+            val donePayload =
                 JSONObject()
                     .put("subtaskId", subtask.id)
                     .put("branch", subBranch)
+                    .put("branchIndex", index)
                     .put("committed", commit.committed)
                     .put("commitSha", commit.commitSha)
                     .put("changedFiles", JSONArray(commit.changedFiles))
-                    .put("message", "Swarm alt görevi tamamlandı · ${subtask.id}"),
-            )
+                    .put("message", "Swarm alt görevi tamamlandı · ${subtask.id}")
+            outcome.assignedModel?.takeIf { it.isNotBlank() }?.let { donePayload.put("assignedModel", it) }
+            outcome.assignedProvider?.takeIf { it.isNotBlank() }?.let { donePayload.put("assignedProvider", it) }
+            ctx.emit("swarm_subtask_done", donePayload)
             SubtaskRunResult(
                 subtask = subtask,
                 subBranch = subBranch,
@@ -329,6 +342,9 @@ class VpsParallelSwarmRunner(
                 committed = commit.committed,
                 commitSha = commit.commitSha,
                 changedFiles = commit.changedFiles,
+                summary = outcome.summary.take(2_000),
+                assignedModel = outcome.assignedModel?.takeIf { it.isNotBlank() },
+                assignedProvider = outcome.assignedProvider?.takeIf { it.isNotBlank() },
             )
         } catch (ce: CancellationException) {
             throw ce
