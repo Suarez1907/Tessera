@@ -463,6 +463,18 @@ class Settings(
         get() = prefs.getInt("swarm_max_branches", 3).coerceIn(2, 3)
         set(v) = prefs.edit().putInt("swarm_max_branches", v.coerceIn(2, 3)).apply()
 
+    // ---- Mutation Kill Score kapısı (Killer-2, opt-in; default off → VPS akışı değişmez) ----
+
+    /** VPS teslimatı öncesi diff-kapsamlı mutant koşusu. Default false. */
+    var mutationGateEnabled: Boolean
+        get() = bool("mutation_gate_enabled", false)
+        set(v) = putBool("mutation_gate_enabled", v)
+
+    /** Denenecek mutant üst sınırı (1..12). Default 6; get/set her ikisinde de clamp uygulanır. */
+    var mutationMaxMutants: Int
+        get() = prefs.getInt("mutation_max_mutants", 6).coerceIn(1, 12)
+        set(v) = prefs.edit().putInt("mutation_max_mutants", v.coerceIn(1, 12)).apply()
+
     /** Bildirilen son webhook olayı özeti (aynı olay için tekrar bildirim atmamak için). */
     var lastWebhookEvent: String
         get() = str("last_webhook_event")

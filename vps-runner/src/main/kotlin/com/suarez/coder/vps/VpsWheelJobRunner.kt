@@ -694,6 +694,7 @@ class VpsWheelJobRunner(
                     "SKIPPED — uygun bağımsız Critic binding yok"
                 }
             var criticRepairCycles = 0
+            var mutationSummary = ""
             val fixedCriticFindings = ArrayList<VpsAdversarialReviewer.Finding>()
             var forceWithLeasePush = false
             val ciWatch =
@@ -1955,6 +1956,40 @@ class VpsWheelJobRunner(
                             "SKIPPED — Free Tier Modu; bağımsız Critic için ücretli uç çalıştırılmaz " +
                             "(allowAutoMerge=false korunur)."
                     }
+                    // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
+                    // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
+                    // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
+                    if (spec.effectiveMutationGateEnabled()) {
+                        val mutationRunner =
+                            VpsMutationGateRunner(
+                                tools = tools,
+                                gradleTask = gradleTask,
+                            )
+                        val mutationReport =
+                            runCatching {
+                                mutationRunner.run(
+                                    changedPaths = tools.changedPaths(),
+                                    maxMutants = spec.clampedMutationMaxMutants(),
+                                    baseBranch = spec.baseBranch,
+                                )
+                            }.getOrNull()
+                        if (mutationReport != null) {
+                            mutationSummary = mutationReport.renderMarkdownCard()
+                            ctx.emit(
+                                "mutation_kill_score",
+                                mutationRunner.eventPayload(mutationReport),
+                            )
+                        } else {
+                            mutationSummary = "Mutation kapısı çalıştırılamadı; kill score hesaplanamadı."
+                            ctx.emit(
+                                "mutation_kill_score",
+                                JSONObject()
+                                    .put("status", "UNAVAILABLE")
+                                    .put("killScorePercent", 100)
+                                    .put("message", "Mutation Kill Score hesaplanamadı; teslimat sürdürülüyor."),
+                            )
+                        }
+                    }
                     val pushedUrl =
                         tools.commitPushAndDraftPr(
                             message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
@@ -1971,6 +2006,7 @@ class VpsWheelJobRunner(
                             forceWithLease = forceWithLeasePush,
                             branchPrefix = spec.branchPrefix,
                             readOnly = spec.readOnly,
+                            mutationSummary = mutationSummary,
                         )
                     if (pushedUrl != null) {
                         heldPrUrl = pushedUrl

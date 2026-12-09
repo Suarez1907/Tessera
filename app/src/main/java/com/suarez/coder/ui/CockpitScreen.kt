@@ -284,6 +284,8 @@ fun CockpitScreen(
 
                     ParallelSwarmCard(vm = vm)
 
+                    MutationGateCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
@@ -552,6 +554,126 @@ fun ParallelSwarmCard(vm: ChatViewModel) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (status.summary.isNotBlank()) {
+                    Text(
+                        status.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = coder.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mutation Kill Score canlı kontrol kartı: anahtar `vm.setMutationGateEnabled`'a,
+ * mutant seçici `vm.setMutationMaxMutants`'a bağlıdır; canlı haplar `vm.mutationStatus` akışından gelir.
+ * Anahtar bilgisi bu kartta asla gösterilmez.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MutationGateCard(vm: ChatViewModel) {
+    val status by vm.mutationStatus.collectAsState()
+
+    @Suppress("UNUSED_VARIABLE")
+    val version = vm.settingsVersion
+    val enabled = status.enabled
+    val isDark = LocalIsDark.current
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Hub,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Mutation Kill Score",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        if (enabled) "VPS teslimatı öncesi diff mutantları koşulur" else "Kapalı · mutant koşusu yok",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TesseraFacetSwitch(
+                    checked = enabled,
+                    onCheckedChange = { vm.setMutationGateEnabled(it) },
+                    activeColor = TesseraSpatialPalette.PrimaryBlue,
+                    contentDescription = "Mutation Kill Score",
+                )
+            }
+            if (enabled) {
+                TesseraSegmentedControl(
+                    options =
+                        listOf(
+                            "3" to "3 Mutant",
+                            "6" to "6 Mutant",
+                            "12" to "12 Mutant",
+                        ),
+                    selectedKey = status.maxMutants.toString(),
+                    onSelect = { vm.setMutationMaxMutants(it.toIntOrNull() ?: 6) },
+                    accentColor = TesseraSpatialPalette.PrimaryBlue,
+                )
+                val phaseLabel =
+                    when (status.phase) {
+                        MutationPhase.IDLE -> "Hazır"
+                        MutationPhase.RUNNING -> "Koşuluyor"
+                        MutationPhase.DONE -> "Kill Score: %${status.killScorePercent}"
+                        MutationPhase.UNAVAILABLE -> "Hesaplanamadı"
+                    }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color =
+                        if (status.phase == MutationPhase.UNAVAILABLE) {
+                            TesseraSpatialPalette.SuccessEmerald.copy(alpha = 0.16f)
+                        } else if (isDark) {
+                            SapphirePalette.Interactive
+                        } else {
+                            TesseraSpatialPalette.CockpitBg
+                        },
+                ) {
+                    Text(
+                        phaseLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (status.phase == MutationPhase.DONE) {
+                    Text(
+                        "Killed: ${status.killed} · Survived: ${status.survived} · " +
+                            "Compile errors: ${status.compileErrors} · Timeouts: ${status.timeouts}",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (status.survivedLocations.isNotEmpty()) {
+                        Text(
+                            "Survived: ${status.survivedLocations.joinToString(", ")}",
+                            style = Mono.tiny,
+                            color = coder.muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (status.summary.isNotBlank()) {
                     Text(

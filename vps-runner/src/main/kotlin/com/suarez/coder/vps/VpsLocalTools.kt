@@ -1486,6 +1486,7 @@ class VpsLocalTools(
         forceWithLease: Boolean = false,
         branchPrefix: String = "",
         readOnly: Boolean = false,
+        mutationSummary: String = "",
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -1615,6 +1616,11 @@ class VpsLocalTools(
                 appendLine()
                 appendLine("## Adversarial Critic Review")
                 appendLine(adversarialReviewSummary.ifBlank { "Critic incelemesi devre dışı veya uygun bağımsız binding yok." }.take(6_000))
+                if (mutationSummary.isNotBlank()) {
+                    appendLine()
+                    appendLine("## Mutation Kill Score")
+                    appendLine(mutationSummary.take(6_000))
+                }
                 appendLine()
                 appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
             }
