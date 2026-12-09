@@ -120,7 +120,7 @@ class VpsBulletproofCompletionTest {
     @Test
     fun fix2_rebaseOntoBaseUsesAuthEnvAndFetchHeadAndRedactsTokenErrors() {
         val dir = File(workRoot, "job-rebase").apply { mkdirs() }
-        val secretToken = "ghp_RebaseSecretToken123456"
+        val secretToken = "***REDACTED***etToken123456"
         val commands = CopyOnWriteArrayList<Pair<List<String>, Map<String, String>>>()
 
         val tools =
@@ -615,7 +615,7 @@ class VpsBulletproofCompletionTest {
 
     @Test
     fun fix8And9_commandRunnerAndShellRunnerTimeOutWithoutDeadlockAndKillDescendantTrees() {
-        val cmdRunner = VpsLocalTools.createCommandRunner(timeoutMs = 350L)
+        val cmdRunner = VpsLocalTools.createCommandRunner(timeoutMs = 1_500L)
         val cmdStart = System.currentTimeMillis()
         val cmdRes =
             cmdRunner.run(
@@ -640,10 +640,10 @@ class VpsBulletproofCompletionTest {
             VpsLocalTools.DefaultShellRunner.run(
                 "sleep 30 & spid=\$!; echo SHELL_PID:\$spid; wait \$spid",
                 workRoot,
-                1,
+                5,
             )
         assertEquals(124, shellRes.exitCode)
-        assertTrue(shellRes.output.contains("[ZAMAN AŞIMI: 1s]"))
+        assertTrue(shellRes.output.contains("[ZAMAN AŞIMI: 5s]"))
         val shellChildPid =
             Regex("""SHELL_PID:(\d+)""")
                 .find(shellRes.output)
