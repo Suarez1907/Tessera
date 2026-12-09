@@ -105,32 +105,33 @@ private data class NpuPresetBenchMeta(
     val tone: TesseraTone,
 )
 
-private val NPU_MODEL_COMPARISONS = listOf(
-    NpuPresetBenchMeta(
-        preset = OnDeviceEmbeddingManager.ModelPreset.MINILM_L6_V2,
-        shortName = "all-MiniLM-L6-v2",
-        sizeLabel = "~22 MB · Hızlı",
-        speedScore = 0.96f,
-        qualityScore = 0.72f,
-        tone = TesseraTone.BOTS,
-    ),
-    NpuPresetBenchMeta(
-        preset = OnDeviceEmbeddingManager.ModelPreset.MULTILINGUAL_E5_SMALL,
-        shortName = "multilingual-e5-small",
-        sizeLabel = "~113 MB · Çok Dilli TR+Kod",
-        speedScore = 0.80f,
-        qualityScore = 0.86f,
-        tone = TesseraTone.CHAT,
-    ),
-    NpuPresetBenchMeta(
-        preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
-        shortName = "EmbeddingGemma 2",
-        sizeLabel = "~330 MB · 768-dim / 256-dim MRL",
-        speedScore = 0.68f,
-        qualityScore = 0.97f,
-        tone = TesseraTone.NPU,
-    ),
-)
+private val NPU_MODEL_COMPARISONS =
+    listOf(
+        NpuPresetBenchMeta(
+            preset = OnDeviceEmbeddingManager.ModelPreset.MINILM_L6_V2,
+            shortName = "all-MiniLM-L6-v2",
+            sizeLabel = "~22 MB · Hızlı",
+            speedScore = 0.96f,
+            qualityScore = 0.72f,
+            tone = TesseraTone.BOTS,
+        ),
+        NpuPresetBenchMeta(
+            preset = OnDeviceEmbeddingManager.ModelPreset.MULTILINGUAL_E5_SMALL,
+            shortName = "multilingual-e5-small",
+            sizeLabel = "~113 MB · Çok Dilli TR+Kod",
+            speedScore = 0.80f,
+            qualityScore = 0.86f,
+            tone = TesseraTone.CHAT,
+        ),
+        NpuPresetBenchMeta(
+            preset = OnDeviceEmbeddingManager.ModelPreset.EMBEDDING_GEMMA_2,
+            shortName = "EmbeddingGemma 2",
+            sizeLabel = "~330 MB · 768-dim / 256-dim MRL",
+            speedScore = 0.68f,
+            qualityScore = 0.97f,
+            tone = TesseraTone.NPU,
+        ),
+    )
 
 internal fun npuPresetSizeLabel(
     preset: OnDeviceEmbeddingManager.ModelPreset,
@@ -163,16 +164,18 @@ fun OnDeviceNpuScreen(
     val embState by vm.embeddingManager.state.collectAsState()
     val unified = embState.unifiedModel
     val visionTower = embState.visionTower
-    val intel = remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
-        vm.onDeviceIntelligenceTelemetry()
-    }
+    val intel =
+        remember(embState, vm.settingsVersion, vm.hybridSearchTestResult) {
+            vm.onDeviceIntelligenceTelemetry()
+        }
     var modelUrl by remember(s.embeddingGemmaModelUrl) { mutableStateOf(s.embeddingGemmaModelUrl) }
     var visionUrl by remember(s.embeddingGemmaVisionOnnxUrl) { mutableStateOf(s.embeddingGemmaVisionOnnxUrl) }
     val listState = rememberLazyListState()
 
-    val pickEmbeddingModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importUnifiedEmbeddingModel(uri)
-    }
+    val pickEmbeddingModel =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) vm.importUnifiedEmbeddingModel(uri)
+        }
 
     val telemetry = rememberShaderTelemetryState(s)
     LaunchedEffect(vm.settingsVersion) { telemetry.qualityMode = s.agslQualityMode }
@@ -180,11 +183,12 @@ fun OnDeviceNpuScreen(
 
     val isReady = unified.status == OnDeviceEmbeddingManager.DownloadStatus.READY
     val isOrbitActive = embState.isBenchmarking || isReady
-    val activeAura = when {
-        embState.isBenchmarking -> AuraState.STREAMING
-        isReady -> AuraState.BOTS_ACTIVE
-        else -> AuraState.IDLE
-    }
+    val activeAura =
+        when {
+            embState.isBenchmarking -> AuraState.STREAMING
+            isReady -> AuraState.BOTS_ACTIVE
+            else -> AuraState.IDLE
+        }
     LaunchedEffect(isOrbitActive, embState.isBenchmarking) {
         telemetry.syncActiveJobs(
             activeJobs = if (isOrbitActive) 1 else 0,
@@ -197,30 +201,35 @@ fun OnDeviceNpuScreen(
     }
 
     val activeAccel = OnnxEmbeddingEngine.ActiveAccelerator.fromLegacy(embState.activeAccelerator)
-    val accelColor = when (activeAccel) {
-        OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> TesseraSpatialPalette.SuccessEmerald
-        OnnxEmbeddingEngine.ActiveAccelerator.CPU -> TesseraSpatialPalette.AccentAzure
-        OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> TesseraSpatialPalette.NpuFg
-    }
-    val sizeText = if (embState.totalDownloadedBytes > 0L) {
-        String.format(Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
-    } else {
-        "0 MB"
-    }
+    val accelColor =
+        when (activeAccel) {
+            OnnxEmbeddingEngine.ActiveAccelerator.NNAPI -> TesseraSpatialPalette.SuccessEmerald
+            OnnxEmbeddingEngine.ActiveAccelerator.CPU -> TesseraSpatialPalette.AccentAzure
+            OnnxEmbeddingEngine.ActiveAccelerator.FALLBACK_BM25 -> TesseraSpatialPalette.NpuFg
+        }
+    val sizeText =
+        if (embState.totalDownloadedBytes > 0L) {
+            String.format(Locale.US, "%.1f MB", embState.totalDownloadedBytes / (1024f * 1024f))
+        } else {
+            "0 MB"
+        }
     val latencyText = embState.lastBenchmarkMs?.let { "$it ms" } ?: "—"
-    val cosineText = embState.lastCosineSimilarity?.let {
-        String.format(Locale.US, "%.3f", it)
-    } ?: "—"
+    val cosineText =
+        embState.lastCosineSimilarity?.let {
+            String.format(Locale.US, "%.3f", it)
+        } ?: "—"
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .tesseraSpatialCanvas(isDark, telemetry, scrollOffset = scrollOffset, aura = activeAura),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .tesseraSpatialCanvas(isDark, telemetry, scrollOffset = scrollOffset, aura = activeAura),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
         ) {
             TesseraScreenHeader(
                 title = "Cihaz-İçi NPU",
@@ -257,9 +266,10 @@ fun OnDeviceNpuScreen(
                 item(key = "npu-hero-orbit") {
                     TesseraDarkSapphireCard(showMosaicGrid = true) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             Row(
@@ -368,10 +378,11 @@ fun OnDeviceNpuScreen(
                                 Button(
                                     onClick = { vm.benchmarkEmbeddings() },
                                     enabled = !embState.isBenchmarking,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = TesseraSpatialPalette.AccentAzure,
-                                        contentColor = Color.White,
-                                    ),
+                                    colors =
+                                        ButtonDefaults.buttonColors(
+                                            containerColor = TesseraSpatialPalette.AccentAzure,
+                                            contentColor = Color.White,
+                                        ),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
                                     Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -396,10 +407,11 @@ fun OnDeviceNpuScreen(
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (selected) TesseraSpatialPalette.AccentAzure else Color.White.copy(alpha = 0.12f),
-                                        border = BorderStroke(
-                                            width = 0.8.dp,
-                                            color = if (selected) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.2f),
-                                        ),
+                                        border =
+                                            BorderStroke(
+                                                width = 0.8.dp,
+                                                color = if (selected) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.2f),
+                                            ),
                                         modifier = Modifier.clickable { vm.setEmbeddingTargetDim(dimValue) },
                                     ) {
                                         Text(
@@ -494,16 +506,19 @@ fun OnDeviceNpuScreen(
                             }
 
                             NPU_MODEL_COMPARISONS.forEach { item ->
-                                val selected = modelUrl.trim() == item.preset.defaultUrl ||
-                                    unified.fileName == item.preset.defaultFileName
-                                val resolvedMeta = item.copy(
-                                    sizeLabel = npuPresetSizeLabel(
-                                        preset = item.preset,
-                                        fallbackLabel = item.sizeLabel,
-                                        targetVectorDim = embState.targetVectorDim,
-                                        selected = selected,
-                                    ),
-                                )
+                                val selected =
+                                    modelUrl.trim() == item.preset.defaultUrl ||
+                                        unified.fileName == item.preset.defaultFileName
+                                val resolvedMeta =
+                                    item.copy(
+                                        sizeLabel =
+                                            npuPresetSizeLabel(
+                                                preset = item.preset,
+                                                fallbackLabel = item.sizeLabel,
+                                                targetVectorDim = embState.targetVectorDim,
+                                                selected = selected,
+                                            ),
+                                    )
                                 NpuModelComparisonBarRow(
                                     meta = resolvedMeta,
                                     selected = selected,
@@ -519,28 +534,40 @@ fun OnDeviceNpuScreen(
 
                 // 3. ONNX Model İndirme & Dosya Seçici Yönetimi (TesseraFacetSwitch)
                 item(key = "npu-model-manager") {
-                    val statusLabel = when (unified.status) {
-                        OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> "İndirilmedi"
-                        OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-                            val mb = unified.downloadedBytes / (1024f * 1024f)
-                            val tot = unified.totalBytes / (1024f * 1024f)
-                            if (unified.totalBytes > 0L) {
-                                String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", unified.progressPercent, mb, tot)
-                            } else {
-                                String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                    val statusLabel =
+                        when (unified.status) {
+                            OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
+                                "İndirilmedi"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                                val mb = unified.downloadedBytes / (1024f * 1024f)
+                                val tot = unified.totalBytes / (1024f * 1024f)
+                                if (unified.totalBytes > 0L) {
+                                    String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", unified.progressPercent, mb, tot)
+                                } else {
+                                    String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                                }
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                                "İptal edildi"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.READY -> {
+                                String.format(
+                                    Locale.US,
+                                    "Hazır · %s (%.1f MB%s)",
+                                    unified.fileName.ifBlank { "model.onnx" },
+                                    unified.downloadedBytes / (1024f * 1024f),
+                                    if (unified.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik",
+                                )
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
+                                "Hata: ${unified.errorMessage ?: "bilinmeyen"}"
                             }
                         }
-                        OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
-                        OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
-                            Locale.US,
-                            "Hazır · %s (%.1f MB%s)",
-                            unified.fileName.ifBlank { "model.onnx" },
-                            unified.downloadedBytes / (1024f * 1024f),
-                            if (unified.tokenizerReady) " · Tokenizer ✓" else " · Tokenizer eksik",
-                        )
-                        OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
-                            "Hata: ${unified.errorMessage ?: "bilinmeyen"}"
-                    }
 
                     TesseraSurfaceCard {
                         Column(
@@ -565,11 +592,12 @@ fun OnDeviceNpuScreen(
                                     Text(
                                         statusLabel,
                                         style = Mono.tiny,
-                                        color = if (unified.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
-                                            TesseraSpatialPalette.AlertCoral
-                                        } else {
-                                            coder.muted
-                                        },
+                                        color =
+                                            if (unified.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                                                TesseraSpatialPalette.AlertCoral
+                                            } else {
+                                                coder.muted
+                                            },
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -607,10 +635,11 @@ fun OnDeviceNpuScreen(
                                 singleLine = true,
                                 textStyle = Mono.tiny,
                                 shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    unfocusedBorderColor = coder.border,
-                                    focusedBorderColor = TesseraSpatialPalette.NpuFg,
-                                ),
+                                colors =
+                                    OutlinedTextFieldDefaults.colors(
+                                        unfocusedBorderColor = coder.border,
+                                        focusedBorderColor = TesseraSpatialPalette.NpuFg,
+                                    ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
@@ -626,10 +655,11 @@ fun OnDeviceNpuScreen(
                                 } else {
                                     Button(
                                         onClick = { vm.downloadUnifiedEmbeddingModel(modelUrl) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = TesseraSpatialPalette.PrimaryBlue,
-                                            contentColor = Color.White,
-                                        ),
+                                        colors =
+                                            ButtonDefaults.buttonColors(
+                                                containerColor = TesseraSpatialPalette.PrimaryBlue,
+                                                contentColor = Color.White,
+                                            ),
                                     ) {
                                         Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
@@ -651,7 +681,12 @@ fun OnDeviceNpuScreen(
                                     unified.status == OnDeviceEmbeddingManager.DownloadStatus.READY
                                 ) {
                                     TextButton(onClick = { vm.deleteUnifiedEmbeddingModel() }) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = TesseraSpatialPalette.AlertCoral)
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = TesseraSpatialPalette.AlertCoral,
+                                        )
                                         Spacer(Modifier.width(4.dp))
                                         Text("Sil", color = TesseraSpatialPalette.AlertCoral)
                                     }
@@ -719,28 +754,39 @@ fun OnDeviceNpuScreen(
 
                 // 4. EmbeddingGemma 2 Vision Tower (Görsel → Compose/UI Ortak Uzay)
                 item(key = "npu-vision-tower") {
-                    val vStatusLabel = when (visionTower.status) {
-                        OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED ->
-                            "İndirilmedi (yokken metin-only sürer)"
-                        OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
-                            val mb = visionTower.downloadedBytes / (1024f * 1024f)
-                            val tot = visionTower.totalBytes / (1024f * 1024f)
-                            if (visionTower.totalBytes > 0L) {
-                                String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", visionTower.progressPercent, mb, tot)
-                            } else {
-                                String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                    val vStatusLabel =
+                        when (visionTower.status) {
+                            OnDeviceEmbeddingManager.DownloadStatus.NOT_DOWNLOADED -> {
+                                "İndirilmedi (yokken metin-only sürer)"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING -> {
+                                val mb = visionTower.downloadedBytes / (1024f * 1024f)
+                                val tot = visionTower.totalBytes / (1024f * 1024f)
+                                if (visionTower.totalBytes > 0L) {
+                                    String.format(Locale.US, "%%%d · %.1f MB / %.1f MB", visionTower.progressPercent, mb, tot)
+                                } else {
+                                    String.format(Locale.US, "İndiriliyor · %.1f MB", mb)
+                                }
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> {
+                                "İptal edildi"
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.READY -> {
+                                String.format(
+                                    Locale.US,
+                                    "Hazır · %s (%.1f MB)",
+                                    visionTower.fileName.ifBlank { OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
+                                    visionTower.downloadedBytes / (1024f * 1024f),
+                                )
+                            }
+
+                            OnDeviceEmbeddingManager.DownloadStatus.ERROR -> {
+                                "Hata: ${visionTower.errorMessage ?: "bilinmeyen"}"
                             }
                         }
-                        OnDeviceEmbeddingManager.DownloadStatus.PAUSED -> "İptal edildi"
-                        OnDeviceEmbeddingManager.DownloadStatus.READY -> String.format(
-                            Locale.US,
-                            "Hazır · %s (%.1f MB)",
-                            visionTower.fileName.ifBlank { OnDeviceEmbeddingManager.GEMMA2_VISION_FILE_NAME },
-                            visionTower.downloadedBytes / (1024f * 1024f),
-                        )
-                        OnDeviceEmbeddingManager.DownloadStatus.ERROR ->
-                            "Hata: ${visionTower.errorMessage ?: "bilinmeyen"}"
-                    }
 
                     TesseraSurfaceCard {
                         Column(
@@ -765,11 +811,12 @@ fun OnDeviceNpuScreen(
                                     Text(
                                         vStatusLabel,
                                         style = Mono.tiny,
-                                        color = if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
-                                            TesseraSpatialPalette.AlertCoral
-                                        } else {
-                                            coder.muted
-                                        },
+                                        color =
+                                            if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.ERROR) {
+                                                TesseraSpatialPalette.AlertCoral
+                                            } else {
+                                                coder.muted
+                                            },
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -807,10 +854,11 @@ fun OnDeviceNpuScreen(
                                 singleLine = true,
                                 textStyle = Mono.tiny,
                                 shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    unfocusedBorderColor = coder.border,
-                                    focusedBorderColor = TesseraSpatialPalette.CockpitFg,
-                                ),
+                                colors =
+                                    OutlinedTextFieldDefaults.colors(
+                                        unfocusedBorderColor = coder.border,
+                                        focusedBorderColor = TesseraSpatialPalette.CockpitFg,
+                                    ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
@@ -826,10 +874,11 @@ fun OnDeviceNpuScreen(
                                 } else {
                                     Button(
                                         onClick = { vm.downloadVisionTower(visionUrl) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = TesseraSpatialPalette.CockpitFg,
-                                            contentColor = Color.White,
-                                        ),
+                                        colors =
+                                            ButtonDefaults.buttonColors(
+                                                containerColor = TesseraSpatialPalette.CockpitFg,
+                                                contentColor = Color.White,
+                                            ),
                                     ) {
                                         Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
@@ -846,7 +895,12 @@ fun OnDeviceNpuScreen(
                                     visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.READY
                                 ) {
                                     TextButton(onClick = { vm.deleteVisionTower() }) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = TesseraSpatialPalette.AlertCoral)
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = TesseraSpatialPalette.AlertCoral,
+                                        )
                                         Spacer(Modifier.width(4.dp))
                                         Text("Sil", color = TesseraSpatialPalette.AlertCoral)
                                     }
@@ -888,18 +942,20 @@ private fun NpuDualOrbitCoreCanvas(
                 color = Color.White.copy(alpha = 0.22f),
                 radius = outerR,
                 center = center,
-                style = Stroke(
-                    width = 1.6.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
-                ),
+                style =
+                    Stroke(
+                        width = 1.6.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                    ),
             )
             val outerAngle = angleBase * 0.85f
             for (i in 0 until 3) {
                 val theta = outerAngle + (i * (2f * PI.toFloat() / 3f))
-                val nodeCenter = Offset(
-                    x = center.x + cos(theta) * outerR,
-                    y = center.y + sin(theta) * outerR,
-                )
+                val nodeCenter =
+                    Offset(
+                        x = center.x + cos(theta) * outerR,
+                        y = center.y + sin(theta) * outerR,
+                    )
                 drawCircle(
                     color = accentColor.copy(alpha = 0.38f),
                     radius = 5.dp.toPx(),
@@ -922,10 +978,11 @@ private fun NpuDualOrbitCoreCanvas(
             val innerAngle = -angleBase * 1.35f + 0.5f
             for (i in 0 until 3) {
                 val theta = innerAngle + (i * (2f * PI.toFloat() / 3f))
-                val nodeCenter = Offset(
-                    x = center.x + cos(theta) * innerR,
-                    y = center.y + sin(theta) * innerR,
-                )
+                val nodeCenter =
+                    Offset(
+                        x = center.x + cos(theta) * innerR,
+                        y = center.y + sin(theta) * innerR,
+                    )
                 drawCircle(
                     color = TesseraSpatialPalette.AuroraViolet.copy(alpha = 0.9f),
                     radius = 2.4.dp.toPx(),
@@ -999,16 +1056,25 @@ private fun NpuModelComparisonBarRow(
     val isDark = LocalIsDark.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) meta.tone.containerColor(isDark) else (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CanvasGrouped),
-        border = BorderStroke(
-            width = if (selected) 1.dp else 0.5.dp,
-            color = if (selected) meta.tone.fg.copy(alpha = 0.45f) else coder.border,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .pressScale(targetScale = 0.985f, hapticOnPress = false)
-            .clickable(onClick = onSelect),
+        color =
+            if (selected) {
+                meta.tone.containerColor(
+                    isDark,
+                )
+            } else {
+                (if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.CanvasGrouped)
+            },
+        border =
+            BorderStroke(
+                width = if (selected) 1.dp else 0.5.dp,
+                color = if (selected) meta.tone.fg.copy(alpha = 0.45f) else coder.border,
+            ),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .pressScale(targetScale = 0.985f, hapticOnPress = false)
+                .clickable(onClick = onSelect),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -1076,18 +1142,20 @@ private fun NpuComparisonTrack(
             modifier = Modifier.width(44.dp),
         )
         Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(coder.border),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(coder.border),
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0.05f, 1f))
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(color),
+                modifier =
+                    Modifier
+                        .fillMaxWidth(fraction.coerceIn(0.05f, 1f))
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(color),
             )
         }
         Text(
@@ -1146,15 +1214,17 @@ fun ExecutionModeSelectorCard(
                     Surface(
                         onClick = { vm.setExecutionMode(mode) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) {
-                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.dp else 0.6.dp,
-                            color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else coder.border,
-                        ),
+                        color =
+                            if (isSelected) {
+                                TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                        border =
+                            BorderStroke(
+                                width = if (isSelected) 1.dp else 0.6.dp,
+                                color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else coder.border,
+                            ),
                         modifier = Modifier.weight(1f).pressScale(hapticOnPress = false).testTag("exec_mode_option_${mode.name}"),
                     ) {
                         Box(
@@ -1163,9 +1233,10 @@ fun ExecutionModeSelectorCard(
                         ) {
                             Text(
                                 text = mode.badgeLabel,
-                                style = Mono.micro.copy(
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
+                                style =
+                                    Mono.micro.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
                                 color = if (isSelected) TesseraSpatialPalette.PrimaryBlue else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
