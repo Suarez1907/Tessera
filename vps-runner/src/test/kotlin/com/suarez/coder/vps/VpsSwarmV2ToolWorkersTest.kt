@@ -28,6 +28,18 @@ class VpsSwarmV2ToolWorkersTest {
 
     companion object {
         private val GIT_LOCK = Any()
+
+        private fun runGitOnce(
+            args: List<String>,
+            wd: File,
+        ): VpsLocalTools.CommandResult {
+            val pb = ProcessBuilder(args)
+            pb.directory(wd)
+            pb.redirectErrorStream(true)
+            val p = pb.start()
+            val out = p.inputStream.readBytes().decodeToString()
+            return VpsLocalTools.CommandResult(p.waitFor(), out)
+        }
     }
 
     private fun specJson(extra: JSONObject.() -> Unit = {}): JSONObject =
@@ -43,14 +55,28 @@ class VpsSwarmV2ToolWorkersTest {
         dir: File,
         vararg args: String,
     ): String {
-        val pb = ProcessBuilder(listOf("git") + args.toList())
-        pb.directory(dir)
-        pb.redirectErrorStream(true)
-        val p = pb.start()
-        val out = p.inputStream.readBytes().decodeToString()
-        val code = p.waitFor()
-        check(code == 0) { "git ${args.joinToString(" ")} başarısız (exit=$code): $out" }
-        return out.trim()
+        // CI'da 190 test paralel koşarken aynı mirror/worktree'lerde index.lock yarışı
+        // oluşabilir; kilit hatalarında kısa beklemeyle yeniden dene (deterministik değil, yarışa dayanıklı).
+        var lastOut = ""
+        var lastCode = -1
+        repeat(6) { attempt ->
+            val pb = ProcessBuilder(listOf("git") + args.toList())
+            pb.directory(dir)
+            pb.redirectErrorStream(true)
+            val p = pb.start()
+            val out = p.inputStream.readBytes().decodeToString()
+            val code = p.waitFor()
+            if (code == 0) return out.trim()
+            lastOut = out
+            lastCode = code
+            val lockRace = out.contains("index.lock") || out.contains("Unable to create") || out.contains("another git process")
+            if (!lockRace || attempt == 5) {
+                check(code == 0) { "git ${args.joinToString(" ")} başarısız (exit=$code): $out" }
+            }
+            Thread.sleep(150L * (attempt + 1))
+        }
+        check(lastCode == 0) { "git ${args.joinToString(" ")} başarısız (exit=$lastCode): $lastOut" }
+        return lastOut.trim()
     }
 
     /** Gerçek yerel repo: mirror + entegrasyon worktree (feat/swarm-v2-test dalında). */
@@ -98,13 +124,21 @@ class VpsSwarmV2ToolWorkersTest {
             } else {
                 // Paralel alt worktree'ler aynı mirror'ı paylaşır; git index.lock yarışını
                 // önlemek için tüm gerçek git çağrılarını tek kilit altında serileştir.
+                // CI yükü altında kilit dosyası kalırsa kısa retry ile toparlan.
                 synchronized(GIT_LOCK) {
-                    val pb = ProcessBuilder(args)
-                    pb.directory(wd)
-                    pb.redirectErrorStream(true)
-                    val p = pb.start()
-                    val out = p.inputStream.readBytes().decodeToString()
-                    VpsLocalTools.CommandResult(p.waitFor(), out)
+                    var result = runGitOnce(args, wd)
+                    var attempt = 0
+                    while (result.exitCode != 0 && attempt < 5 &&
+                        (
+                            result.output.contains("index.lock") || result.output.contains("Unable to create") ||
+                                result.output.contains("another git process")
+                        )
+                    ) {
+                        attempt++
+                        Thread.sleep(150L * attempt)
+                        result = runGitOnce(args, wd)
+                    }
+                    result
                 }
             }
         }
