@@ -6,3 +6,6 @@ local.properties
 .DS_Store
 captures/
 .kotlin/
+
+# Local wheel/harness scratch state (never committed)
+.local/

@@ -11,8 +11,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -46,9 +46,10 @@ class VpsHttpServer(
 
     private val jobCreationLock = Any()
     private var server: HttpServer? = null
-    private val executor = Executors.newCachedThreadPool { r ->
-        Thread(r, "vps-http").apply { isDaemon = false }
-    }
+    private val executor =
+        Executors.newCachedThreadPool { r ->
+            Thread(r, "vps-http").apply { isDaemon = false }
+        }
 
     /** Gerçekte bağlanılan port (port 0 istenmişse OS'un atadığı port). */
     val port: Int get() = server?.address?.port ?: requestedPort
@@ -97,20 +98,41 @@ class VpsHttpServer(
             return
         }
         when {
-            path == "/v2/jobs/health" && exchange.requestMethod == "GET" -> health(exchange)
-            path == "/v2/jobs" && exchange.requestMethod == "POST" -> createJob(exchange)
-            path == "/v2/jobs/tools/shell" && exchange.requestMethod == "POST" -> runToolShell(exchange)
-            path == "/v2/jobs/tools/verify-web-ui" && exchange.requestMethod == "POST" -> verifyToolWebUi(exchange)
-            path == "/v2/jobs/tools/security-gate" && exchange.requestMethod == "POST" -> runToolSecurityGate(exchange)
+            path == "/v2/jobs/health" && exchange.requestMethod == "GET" -> {
+                health(exchange)
+            }
+
+            path == "/v2/jobs" && exchange.requestMethod == "POST" -> {
+                createJob(exchange)
+            }
+
+            path == "/v2/jobs/tools/shell" && exchange.requestMethod == "POST" -> {
+                runToolShell(exchange)
+            }
+
+            path == "/v2/jobs/tools/verify-web-ui" && exchange.requestMethod == "POST" -> {
+                verifyToolWebUi(exchange)
+            }
+
+            path == "/v2/jobs/tools/security-gate" && exchange.requestMethod == "POST" -> {
+                runToolSecurityGate(exchange)
+            }
+
             else -> {
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
                 when {
-                    events != null && exchange.requestMethod == "GET" ->
+                    events != null && exchange.requestMethod == "GET" -> {
                         streamEvents(exchange, decode(events.groupValues[1]))
-                    control != null && exchange.requestMethod == "POST" ->
+                    }
+
+                    control != null && exchange.requestMethod == "POST" -> {
                         control(exchange, decode(control.groupValues[1]))
-                    else -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+                    }
+
+                    else -> {
+                        sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+                    }
                 }
             }
         }
@@ -144,7 +166,8 @@ class VpsHttpServer(
         val tools = org.json.JSONArray()
         VpsToolkitProbe.installedTools().forEach { tools.put(it) }
         sendJson(
-            exchange, 200,
+            exchange,
+            200,
             JSONObject()
                 .put("ok", true)
                 .put("mode", "vps_persistent")
@@ -157,7 +180,13 @@ class VpsHttpServer(
 
     private fun createJob(exchange: HttpExchange) {
         val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
-        val jobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val jobId =
+            "job-" +
+                UUID
+                    .randomUUID()
+                    .toString()
+                    .replace("-", "")
+                    .take(12)
         val spec = VpsJobSpec.fromJson(obj, jobId, envProvider)
         if (spec.repo.isBlank()) {
             spec.wipeSecrets()
@@ -169,23 +198,31 @@ class VpsHttpServer(
         if (isMain(spec.newBranch) || isMaster(spec.newBranch)) {
             spec.wipeSecrets()
             sendJson(
-                exchange, 400,
-                JSONObject().put("ok", false).put("error", "KIRMIZI ÇİZGİ: main/master dalına doğrudan iş açılamaz (blockMain=true, allowAutoMerge=false)"),
+                exchange,
+                400,
+                JSONObject()
+                    .put(
+                        "ok",
+                        false,
+                    ).put("error", "KIRMIZI ÇİZGİ: main/master dalına doğrudan iş açılamaz (blockMain=true, allowAutoMerge=false)"),
             )
             return
         }
-        val (job, existingActiveId) = synchronized(jobCreationLock) {
-            val duplicate = registry.jobs.values.firstOrNull { existing ->
-                !existing.terminal &&
-                    existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
-                    existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+        val (job, existingActiveId) =
+            synchronized(jobCreationLock) {
+                val duplicate =
+                    registry.jobs.values.firstOrNull { existing ->
+                        !existing.terminal &&
+                            existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
+                            existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+                    }
+                if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
             }
-            if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
-        }
         if (job == null) {
             spec.wipeSecrets()
             sendJson(
-                exchange, 409,
+                exchange,
+                409,
                 JSONObject()
                     .put("ok", false)
                     .put("jobId", existingActiveId)
@@ -200,31 +237,34 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
-        val jobSecrets = ArrayList<String>().apply {
-            if (spec.githubToken.isNotBlank()) add(spec.githubToken)
-            if (spec.apiKey.isNotBlank()) add(spec.apiKey)
-            spec.bindings.forEach { b -> if (b.apiKey.isNotBlank()) add(b.apiKey) }
-            envProvider("GITHUB_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
-            envProvider("GH_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
-        }
-        job.coroutine = scope.launch {
-            job.status = "running"
-            job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
-            val ctx = VpsJobContext(job, registry)
-            try {
-                engine.run(ctx)
-                registry.finish(job, "completed", JSONObject().put("summary", "İş tamamlandı."))
-            } catch (ce: CancellationException) {
-                registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
-            } catch (t: Throwable) {
-                val rawMsg = t.message ?: t.javaClass.simpleName
-                val safeMsg = VpsLocalTools.redactShellOutput(rawMsg, jobSecrets)
-                registry.finish(job, "error", JSONObject().put("message", safeMsg))
-            } finally {
-                jobSecrets.clear()
-                spec.wipeSecrets()
+        val jobSecrets =
+            ArrayList<String>().apply {
+                if (spec.githubToken.isNotBlank()) add(spec.githubToken)
+                if (spec.apiKey.isNotBlank()) add(spec.apiKey)
+                spec.bindings.forEach { b -> if (b.apiKey.isNotBlank()) add(b.apiKey) }
+                spec.freeTierPool.forEach { ep -> if (ep.apiKey.isNotBlank()) add(ep.apiKey) }
+                envProvider("GITHUB_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                envProvider("GH_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
             }
-        }
+        job.coroutine =
+            scope.launch {
+                job.status = "running"
+                job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
+                val ctx = VpsJobContext(job, registry)
+                try {
+                    engine.run(ctx)
+                    registry.finish(job, "completed", JSONObject().put("summary", "İş tamamlandı."))
+                } catch (ce: CancellationException) {
+                    registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
+                } catch (t: Throwable) {
+                    val rawMsg = t.message ?: t.javaClass.simpleName
+                    val safeMsg = VpsLocalTools.redactShellOutput(rawMsg, jobSecrets)
+                    registry.finish(job, "error", JSONObject().put("message", safeMsg))
+                } finally {
+                    jobSecrets.clear()
+                    spec.wipeSecrets()
+                }
+            }
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
 
@@ -244,7 +284,11 @@ class VpsHttpServer(
         val tools = openToolWorktree(exchange, repo, branch, shell = true) ?: return
         try {
             val result = tools.runShell(command, timeout)
-            sendJson(exchange, 200, JSONObject().put("ok", result.exitCode == 0).put("exitCode", result.exitCode).put("output", result.output))
+            sendJson(
+                exchange,
+                200,
+                JSONObject().put("ok", result.exitCode == 0).put("exitCode", result.exitCode).put("output", result.output),
+            )
         } catch (t: Throwable) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
         } finally {
@@ -262,11 +306,12 @@ class VpsHttpServer(
         val tools = openToolWorktree(exchange, repo, branch, shell = false) ?: return
         try {
             val report = tools.verifyWebUi(target, captureOcr = captureOcr)
-            val status = when {
-                report.startsWith("verify_web_ui OK") -> "pass"
-                report.startsWith("verify_web_ui FAIL") -> "fail"
-                else -> "unavailable"
-            }
+            val status =
+                when {
+                    report.startsWith("verify_web_ui OK") -> "pass"
+                    report.startsWith("verify_web_ui FAIL") -> "fail"
+                    else -> "unavailable"
+                }
             sendJson(exchange, 200, JSONObject().put("ok", status != "fail").put("status", status).put("report", report))
         } catch (t: Throwable) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
@@ -291,9 +336,14 @@ class VpsHttpServer(
                 findings.put(JSONObject().put("tool", finding.tool).put("status", finding.status).put("detail", finding.detail))
             }
             sendJson(
-                exchange, if (gate.blocked) 422 else 200,
-                JSONObject().put("ok", !gate.blocked).put("blocked", gate.blocked)
-                    .put("findings", findings).put("feedback", gate.feedback).put("checklist", gate.checklist),
+                exchange,
+                if (gate.blocked) 422 else 200,
+                JSONObject()
+                    .put("ok", !gate.blocked)
+                    .put("blocked", gate.blocked)
+                    .put("findings", findings)
+                    .put("feedback", gate.feedback)
+                    .put("checklist", gate.checklist),
             )
         } catch (t: Throwable) {
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", safeToolError(t.message ?: t.javaClass.simpleName)))
@@ -302,7 +352,12 @@ class VpsHttpServer(
         }
     }
 
-    private fun openToolWorktree(exchange: HttpExchange, repo: String, branch: String, shell: Boolean): VpsLocalTools? {
+    private fun openToolWorktree(
+        exchange: HttpExchange,
+        repo: String,
+        branch: String,
+        shell: Boolean,
+    ): VpsLocalTools? {
         if (!VpsLocalTools.isSafeRepository(repo)) {
             badToolRequest(exchange, "repo biçimi geçersiz")
             return null
@@ -330,10 +385,12 @@ class VpsHttpServer(
         }
     }
 
-    private fun readToolJson(exchange: HttpExchange): JSONObject? =
-        readBoundedJson(exchange, MAX_TOOL_BODY_BYTES)
+    private fun readToolJson(exchange: HttpExchange): JSONObject? = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES)
 
-    private fun readBoundedJson(exchange: HttpExchange, maxBytes: Int): JSONObject? {
+    private fun readBoundedJson(
+        exchange: HttpExchange,
+        maxBytes: Int,
+    ): JSONObject? {
         val contentLength = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
         if (contentLength != null && contentLength > maxBytes) {
             sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
@@ -349,26 +406,40 @@ class VpsHttpServer(
         return parsed
     }
 
-    private fun requiredString(body: JSONObject, key: String): String? =
-        (body.opt(key) as? String)?.takeIf { it.isNotBlank() }
+    private fun requiredString(
+        body: JSONObject,
+        key: String,
+    ): String? = (body.opt(key) as? String)?.takeIf { it.isNotBlank() }
 
-    private fun badToolRequest(exchange: HttpExchange, message: String) {
+    private fun badToolRequest(
+        exchange: HttpExchange,
+        message: String,
+    ) {
         sendJson(exchange, 400, JSONObject().put("ok", false).put("error", message))
     }
 
-    private fun safeToolError(message: String): String = VpsLocalTools.redactShellOutput(
-        message,
-        listOf("GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
-            .mapNotNull { envProvider(it)?.takeIf(String::isNotBlank) },
-    ).take(1_000)
+    private fun safeToolError(message: String): String =
+        VpsLocalTools
+            .redactShellOutput(
+                message,
+                listOf("GITHUB_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY")
+                    .mapNotNull { envProvider(it)?.takeIf(String::isNotBlank) },
+            ).take(1_000)
 
-    private fun streamEvents(exchange: HttpExchange, jobId: String) {
+    private fun streamEvents(
+        exchange: HttpExchange,
+        jobId: String,
+    ) {
         val job = registry.jobs[jobId]
         if (job == null) {
             sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
             return
         }
-        var lastId = exchange.requestHeaders.getFirst("Last-Event-ID")?.trim()?.toLongOrNull() ?: 0L
+        var lastId =
+            exchange.requestHeaders
+                .getFirst("Last-Event-ID")
+                ?.trim()
+                ?.toLongOrNull() ?: 0L
         exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
         exchange.responseHeaders.add("Cache-Control", "no-cache")
         exchange.responseHeaders.add("Connection", "keep-alive")
@@ -405,7 +476,10 @@ class VpsHttpServer(
         }
     }
 
-    private fun control(exchange: HttpExchange, jobId: String) {
+    private fun control(
+        exchange: HttpExchange,
+        jobId: String,
+    ) {
         val job = registry.jobs[jobId]
         if (job == null) {
             sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
@@ -414,13 +488,15 @@ class VpsHttpServer(
         val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
         val action = bodyObj.optString("action")
         val outcome = registry.control(job, action)
-        val code = when {
-            outcome.ok -> 200
-            action.isBlank() || action.trim().lowercase() !in setOf("pause", "resume", "cancel") -> 400
-            else -> 409
-        }
+        val code =
+            when {
+                outcome.ok -> 200
+                action.isBlank() || action.trim().lowercase() !in setOf("pause", "resume", "cancel") -> 400
+                else -> 409
+            }
         sendJson(
-            exchange, code,
+            exchange,
+            code,
             JSONObject()
                 .put("ok", outcome.ok)
                 .put("action", action)
@@ -429,7 +505,11 @@ class VpsHttpServer(
         )
     }
 
-    private fun sendJson(exchange: HttpExchange, code: Int, obj: JSONObject) {
+    private fun sendJson(
+        exchange: HttpExchange,
+        code: Int,
+        obj: JSONObject,
+    ) {
         val bytes = obj.toString().toByteArray(Charsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
         exchange.sendResponseHeaders(code, bytes.size.toLong())
@@ -453,11 +533,12 @@ class VpsHttpServer(
         const val DEFAULT_HOST = "0.0.0.0"
         const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
-        private val TOOL_ENDPOINT_PATHS = setOf(
-            "/v2/jobs/tools/shell",
-            "/v2/jobs/tools/verify-web-ui",
-            "/v2/jobs/tools/security-gate",
-        )
+        private val TOOL_ENDPOINT_PATHS =
+            setOf(
+                "/v2/jobs/tools/shell",
+                "/v2/jobs/tools/verify-web-ui",
+                "/v2/jobs/tools/security-gate",
+            )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
     }
