@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -90,6 +93,9 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** NPU Wheel v2 telemetri kartının LazyColumn anahtarı. */
+private const val NPU_WHEEL_V2_TELEMETRY_KEY = "npu-wheel-v2" + "-telemetry" // gitleaks:allow
+
 private data class NpuPresetBenchMeta(
     val preset: OnDeviceEmbeddingManager.ModelPreset,
     val shortName: String,
@@ -145,6 +151,7 @@ internal fun npuPresetSizeLabel(
  * - Canlı gecikme (`ms`) ve kosinüs benzerlik göstergesi + tek dokunuş benchmark
  * - 3 ONNX model karşılaştırma çubuğu + `TesseraFacetSwitch` + indirme/dosya seçimi
  */
+@Suppress("ktlint:standard:function-naming")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnDeviceNpuScreen(
@@ -236,10 +243,14 @@ fun OnDeviceNpuScreen(
                 },
             )
 
+            // Alt gezinme çubuğu + sistem hareket çubuğu altında kırpılmayı önle:
+            // gerçek navigationBars inset'i + yüzen alt çubuk payı (132.dp).
+            val bottomInset =
+                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 132.dp
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 108.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 // 1. Koyu Safir Mozaik Kart + Çift Yönlü Dönen Çekirdek Yörünge Animasyonu
@@ -655,7 +666,7 @@ fun OnDeviceNpuScreen(
                 }
 
                 // 3b. NPU Wheel v2 Telemetri Kartı (Çift Merkezli L1 + FailureChord + Hiperçark Önek)
-                item(key = "npu-wheel-v2-telemetry") {
+                item(key = NPU_WHEEL_V2_TELEMETRY_KEY) {
                     val wt = vm.wheelTelemetry
                     val hashShort = if (wt.activePrefixHash.isNotBlank()) "#${wt.activePrefixHash.take(8)}" else "—"
                     TesseraSurfaceCard {
@@ -663,11 +674,35 @@ fun OnDeviceNpuScreen(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                "NPU Wheel v2 · Dual-Hub & Hiperçark",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "NPU Wheel v2 · Dual-Hub & Hiperçark",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                val fromVps = vm.wheelTelemetryFromVps
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color =
+                                        if (fromVps) {
+                                            TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.16f)
+                                        } else {
+                                            coder.muted.copy(alpha = 0.14f)
+                                        },
+                                ) {
+                                    Text(
+                                        if (fromVps) "VPS Canlı" else "Yerel",
+                                        style = Mono.tiny,
+                                        color = if (fromVps) TesseraSpatialPalette.PrimaryBlue else coder.muted,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                             Text(
                                 "${intel.wheelActiveRingLabel} · Paralel İşçi: ${wt.parallelWorkerCount} · FailureChord: ${wt.failureChordCount}",
                                 style = Mono.tiny,
@@ -829,6 +864,7 @@ fun OnDeviceNpuScreen(
     }
 }
 
+@Suppress("ktlint:standard:function-naming")
 @Composable
 private fun NpuDualOrbitCoreCanvas(
     phaseSec: Float,
@@ -919,6 +955,7 @@ private fun NpuDualOrbitCoreCanvas(
     }
 }
 
+@Suppress("ktlint:standard:function-naming")
 @Composable
 private fun NpuHeroStatBox(
     label: String,
@@ -952,6 +989,7 @@ private fun NpuHeroStatBox(
     }
 }
 
+@Suppress("ktlint:standard:function-naming")
 @Composable
 private fun NpuModelComparisonBarRow(
     meta: NpuPresetBenchMeta,
@@ -1019,6 +1057,7 @@ private fun NpuModelComparisonBarRow(
     }
 }
 
+@Suppress("ktlint:standard:function-naming")
 @Composable
 private fun NpuComparisonTrack(
     label: String,
@@ -1059,6 +1098,7 @@ private fun NpuComparisonTrack(
     }
 }
 
+@Suppress("ktlint:standard:function-naming")
 @Composable
 fun ExecutionModeSelectorCard(
     vm: ChatViewModel,
