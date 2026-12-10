@@ -24,12 +24,13 @@ data class Usage(
     operator fun plus(o: Usage): Usage {
         val leftUsd = actualUsd?.takeIf { it.isFinite() && it > 0.0 }
         val rightUsd = o.actualUsd?.takeIf { it.isFinite() && it > 0.0 }
-        val combinedUsd = when {
-            leftUsd != null && rightUsd != null -> leftUsd + rightUsd
-            leftUsd != null -> leftUsd
-            rightUsd != null -> rightUsd
-            else -> null
-        }
+        val combinedUsd =
+            when {
+                leftUsd != null && rightUsd != null -> leftUsd + rightUsd
+                leftUsd != null -> leftUsd
+                rightUsd != null -> rightUsd
+                else -> null
+            }
         return Usage(
             input = input + o.input,
             output = output + o.output,
@@ -71,6 +72,8 @@ sealed class ChatMessage {
         val reasoning: String? = null,
         val textSignature: String? = null,
         val model: String = "",
+        /** VPS teslim raporu (yalnızca UI'da gösterilir; modele gönderilmez). */
+        val deliveryReport: Any? = null,
     ) : ChatMessage()
 
     data class ToolResult(
@@ -81,7 +84,11 @@ sealed class ChatMessage {
     ) : ChatMessage()
 
     /** Shown in the chat only; never sent to the model. [detail] is expandable. */
-    data class Notice(val text: String, val detail: String? = null, val isError: Boolean = false) : ChatMessage()
+    data class Notice(
+        val text: String,
+        val detail: String? = null,
+        val isError: Boolean = false,
+    ) : ChatMessage()
 
     /** Cost bookkeeping for one API call (or cache storage); never sent to the model. */
     data class UsageRecord(
@@ -102,7 +109,10 @@ sealed class ChatMessage {
     object CompactMark : ChatMessage()
 
     /** Extra context for one request (e.g. files picked by Decision 1); sent as part of the preceding user message. */
-    data class ContextBlock(val text: String, val label: String) : ChatMessage()
+    data class ContextBlock(
+        val text: String,
+        val label: String,
+    ) : ChatMessage()
 
     /** Smart-routing decision shown as an info bar; never sent to the model. */
     data class RouteInfo(
@@ -120,10 +130,16 @@ sealed class ChatMessage {
     ) : ChatMessage()
 
     /** Summary of every model-visible message before it. */
-    data class Summary(val text: String) : ChatMessage()
+    data class Summary(
+        val text: String,
+    ) : ChatMessage()
 }
 
-data class ToolSpec(val name: String, val description: String, val parameters: JSONObject)
+data class ToolSpec(
+    val name: String,
+    val description: String,
+    val parameters: JSONObject,
+)
 
 data class CallOptions(
     val thinkingLevel: String? = null,
@@ -175,6 +191,7 @@ data class LlmResponse(
 
 interface LlmClient {
     val model: String
+
     suspend fun complete(
         system: String,
         history: List<ChatMessage>,
@@ -183,7 +200,11 @@ interface LlmClient {
     ): LlmResponse
 
     /** Exact input token count when the provider offers it, otherwise null. */
-    suspend fun countTokens(system: String, history: List<ChatMessage>, tools: List<ToolSpec>): Long? = null
+    suspend fun countTokens(
+        system: String,
+        history: List<ChatMessage>,
+        tools: List<ToolSpec>,
+    ): Long? = null
 
     suspend fun listModels(): List<String>
 }
@@ -195,10 +216,15 @@ open class LlmException(
 ) : Exception(message)
 
 /** A cached-content reference was rejected (expired, deleted, wrong model). */
-class CacheRejectedException(message: String) : Exception(message)
+class CacheRejectedException(
+    message: String,
+) : Exception(message)
 
 /** "provider/model", e.g. gemini/gemini-2.5-pro. */
-data class ModelRef(val provider: Provider, val model: String) {
+data class ModelRef(
+    val provider: Provider,
+    val model: String,
+) {
     val key: String get() = "${provider.name.lowercase()}/$model"
     val label: String get() = "${provider.label} · $model"
 
@@ -213,73 +239,113 @@ data class ModelRef(val provider: Provider, val model: String) {
 }
 
 object MessageJson {
-    private fun usageJson(u: Usage) = JSONObject()
-        .put("i", u.input)
-        .put("o", u.output)
-        .put("c", u.cached)
-        .put("th", u.thoughts)
-        .also { j -> u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { j.put("usd", it) } }
+    private fun usageJson(u: Usage) =
+        JSONObject()
+            .put("i", u.input)
+            .put("o", u.output)
+            .put("c", u.cached)
+            .put("th", u.thoughts)
+            .also { j -> u.actualUsd?.takeIf { it.isFinite() && it > 0.0 }?.let { j.put("usd", it) } }
 
-    private fun usageFrom(o: JSONObject?) = if (o == null) Usage() else Usage(
-        input = o.optLong("i"),
-        output = o.optLong("o"),
-        cached = o.optLong("c"),
-        thoughts = o.optLong("th"),
-        actualUsd = if (o.has("usd") && !o.isNull("usd")) {
-            o.optDouble("usd", -1.0).takeIf { it.isFinite() && it > 0.0 }
+    private fun usageFrom(o: JSONObject?) =
+        if (o == null) {
+            Usage()
         } else {
-            null
-        },
-    )
+            Usage(
+                input = o.optLong("i"),
+                output = o.optLong("o"),
+                cached = o.optLong("c"),
+                thoughts = o.optLong("th"),
+                actualUsd =
+                    if (o.has("usd") && !o.isNull("usd")) {
+                        o.optDouble("usd", -1.0).takeIf { it.isFinite() && it > 0.0 }
+                    } else {
+                        null
+                    },
+            )
+        }
 
     fun toJson(list: List<ChatMessage>): String = JSONArray().also { arr -> list.forEach { arr.put(encode(it)) } }.toString()
 
     /** One message as a JSON object (also one line of an append-only chat log). */
     fun encode(m: ChatMessage): JSONObject {
-            val o = JSONObject()
-            when (m) {
-                is ChatMessage.User -> {
-                    o.put("t", "user").put("text", m.text)
-                    if (m.images.isNotEmpty()) o.put("imgs", JSONArray(m.images))
-                    if (m.isHarnessInternal) o.put("hi", true)
-                }
-                is ChatMessage.Notice -> {
-                    o.put("t", "notice").put("text", m.text).put("err", m.isError)
-                    m.detail?.let { o.put("detail", it) }
-                }
-                is ChatMessage.Summary -> o.put("t", "summary").put("text", m.text)
-                is ChatMessage.RouteInfo -> {
-                    o.put("t", "route").put("text", m.text).put("route", m.route).put("ov", m.canOverride)
-                    m.detail?.let { o.put("detail", it) }
-                    m.omniCapability?.let { o.put("omniCap", it) }
-                    m.omniConfidence?.takeIf { it.isFinite() }?.let { o.put("omniConf", it) }
-                    m.omniBotId?.let { o.put("omniBot", it) }
-                    m.omniReason?.let { o.put("omniReason", it) }
-                    if (m.omniReadOnly) o.put("omniRo", true)
-                    m.omniOverrideTag?.let { o.put("omniTag", it) }
-                    m.omniFallback?.let { o.put("omniFb", it) }
-                }
-                is ChatMessage.UsageRecord -> o.put("t", "usage").put("model", m.model).put("role", m.role)
-                    .put("u", usageJson(m.usage)).put("extra", m.extraCostUsd).put("label", m.label).put("disc", m.discount).put("at", m.at)
-                    .also { j -> m.actualUsd?.let { j.put("usd", it) } }
-                is ChatMessage.CompactMark -> o.put("t", "mark")
-                is ChatMessage.ContextBlock -> o.put("t", "ctx").put("text", m.text).put("label", m.label)
-                is ChatMessage.ToolResult -> o.put("t", "tool").put("id", m.callId).put("name", m.name)
-                    .put("content", m.content).put("err", m.isError)
-                is ChatMessage.Assistant -> {
-                    o.put("t", "assistant").put("text", m.text).put("model", m.model)
-                    m.reasoning?.let { o.put("reasoning", it) }
-                    m.textSignature?.let { o.put("tsig", it) }
-                    val calls = JSONArray()
-                    m.toolCalls.forEach { c ->
-                        val co = JSONObject().put("id", c.id).put("name", c.name).put("args", c.args)
-                        c.signature?.let { co.put("sig", it) }
-                        calls.put(co)
-                    }
-                    o.put("calls", calls)
-                }
+        val o = JSONObject()
+        when (m) {
+            is ChatMessage.User -> {
+                o.put("t", "user").put("text", m.text)
+                if (m.images.isNotEmpty()) o.put("imgs", JSONArray(m.images))
+                if (m.isHarnessInternal) o.put("hi", true)
             }
-            return o
+
+            is ChatMessage.Notice -> {
+                o.put("t", "notice").put("text", m.text).put("err", m.isError)
+                m.detail?.let { o.put("detail", it) }
+            }
+
+            is ChatMessage.Summary -> {
+                o.put("t", "summary").put("text", m.text)
+            }
+
+            is ChatMessage.RouteInfo -> {
+                o
+                    .put("t", "route")
+                    .put("text", m.text)
+                    .put("route", m.route)
+                    .put("ov", m.canOverride)
+                m.detail?.let { o.put("detail", it) }
+                m.omniCapability?.let { o.put("omniCap", it) }
+                m.omniConfidence?.takeIf { it.isFinite() }?.let { o.put("omniConf", it) }
+                m.omniBotId?.let { o.put("omniBot", it) }
+                m.omniReason?.let { o.put("omniReason", it) }
+                if (m.omniReadOnly) o.put("omniRo", true)
+                m.omniOverrideTag?.let { o.put("omniTag", it) }
+                m.omniFallback?.let { o.put("omniFb", it) }
+            }
+
+            is ChatMessage.UsageRecord -> {
+                o
+                    .put("t", "usage")
+                    .put("model", m.model)
+                    .put("role", m.role)
+                    .put("u", usageJson(m.usage))
+                    .put("extra", m.extraCostUsd)
+                    .put("label", m.label)
+                    .put("disc", m.discount)
+                    .put("at", m.at)
+                    .also { j -> m.actualUsd?.let { j.put("usd", it) } }
+            }
+
+            is ChatMessage.CompactMark -> {
+                o.put("t", "mark")
+            }
+
+            is ChatMessage.ContextBlock -> {
+                o.put("t", "ctx").put("text", m.text).put("label", m.label)
+            }
+
+            is ChatMessage.ToolResult -> {
+                o
+                    .put("t", "tool")
+                    .put("id", m.callId)
+                    .put("name", m.name)
+                    .put("content", m.content)
+                    .put("err", m.isError)
+            }
+
+            is ChatMessage.Assistant -> {
+                o.put("t", "assistant").put("text", m.text).put("model", m.model)
+                m.reasoning?.let { o.put("reasoning", it) }
+                m.textSignature?.let { o.put("tsig", it) }
+                val calls = JSONArray()
+                m.toolCalls.forEach { c ->
+                    val co = JSONObject().put("id", c.id).put("name", c.name).put("args", c.args)
+                    c.signature?.let { co.put("sig", it) }
+                    calls.put(co)
+                }
+                o.put("calls", calls)
+            }
+        }
+        return o
     }
 
     fun fromJson(s: String): List<ChatMessage> {
@@ -287,14 +353,26 @@ object MessageJson {
         return (0 until arr.length()).map { decode(arr.getJSONObject(it)) }
     }
 
-    fun decode(o: JSONObject): ChatMessage {
-            return when (o.getString("t")) {
-                "user" -> ChatMessage.User(o.getString("text"),
+    fun decode(o: JSONObject): ChatMessage =
+        when (o.getString("t")) {
+            "user" -> {
+                ChatMessage.User(
+                    o.getString("text"),
                     o.optJSONArray("imgs")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
-                    o.optBoolean("hi"))
-                "notice" -> ChatMessage.Notice(o.getString("text"), if (o.has("detail")) o.getString("detail") else null, o.optBoolean("err"))
-                "summary" -> ChatMessage.Summary(o.getString("text"))
-                "route" -> ChatMessage.RouteInfo(
+                    o.optBoolean("hi"),
+                )
+            }
+
+            "notice" -> {
+                ChatMessage.Notice(o.getString("text"), if (o.has("detail")) o.getString("detail") else null, o.optBoolean("err"))
+            }
+
+            "summary" -> {
+                ChatMessage.Summary(o.getString("text"))
+            }
+
+            "route" -> {
+                ChatMessage.RouteInfo(
                     text = o.getString("text"),
                     detail = if (o.has("detail")) o.getString("detail") else null,
                     route = o.optString("route"),
@@ -307,26 +385,51 @@ object MessageJson {
                     omniOverrideTag = o.optString("omniTag").ifBlank { null },
                     omniFallback = o.optString("omniFb").ifBlank { null },
                 )
-                "usage" -> ChatMessage.UsageRecord(o.optString("model"), o.optString("role"), usageFrom(o.optJSONObject("u")),
-                    o.optDouble("extra", 0.0), o.optString("label"), o.optDouble("disc", 1.0), o.optLong("at", 0L),
-                    if (o.has("usd")) o.optDouble("usd") else null)
-                "mark" -> ChatMessage.CompactMark
-                "ctx" -> ChatMessage.ContextBlock(o.getString("text"), o.optString("label"))
-                "tool" -> ChatMessage.ToolResult(o.getString("id"), o.getString("name"), o.getString("content"), o.optBoolean("err"))
-                else -> {
-                    val calls = o.optJSONArray("calls") ?: JSONArray()
-                    ChatMessage.Assistant(
-                        text = o.optString("text"),
-                        toolCalls = (0 until calls.length()).map {
-                            val c = calls.getJSONObject(it)
-                            ToolCall(c.getString("id"), c.getString("name"), c.optJSONObject("args") ?: JSONObject(),
-                                if (c.has("sig")) c.getString("sig") else null)
-                        },
-                        reasoning = if (o.has("reasoning")) o.getString("reasoning") else null,
-                        textSignature = if (o.has("tsig")) o.getString("tsig") else null,
-                        model = o.optString("model"),
-                    )
-                }
             }
-    }
+
+            "usage" -> {
+                ChatMessage.UsageRecord(
+                    o.optString("model"),
+                    o.optString("role"),
+                    usageFrom(o.optJSONObject("u")),
+                    o.optDouble("extra", 0.0),
+                    o.optString("label"),
+                    o.optDouble("disc", 1.0),
+                    o.optLong("at", 0L),
+                    if (o.has("usd")) o.optDouble("usd") else null,
+                )
+            }
+
+            "mark" -> {
+                ChatMessage.CompactMark
+            }
+
+            "ctx" -> {
+                ChatMessage.ContextBlock(o.getString("text"), o.optString("label"))
+            }
+
+            "tool" -> {
+                ChatMessage.ToolResult(o.getString("id"), o.getString("name"), o.getString("content"), o.optBoolean("err"))
+            }
+
+            else -> {
+                val calls = o.optJSONArray("calls") ?: JSONArray()
+                ChatMessage.Assistant(
+                    text = o.optString("text"),
+                    toolCalls =
+                        (0 until calls.length()).map {
+                            val c = calls.getJSONObject(it)
+                            ToolCall(
+                                c.getString("id"),
+                                c.getString("name"),
+                                c.optJSONObject("args") ?: JSONObject(),
+                                if (c.has("sig")) c.getString("sig") else null,
+                            )
+                        },
+                    reasoning = if (o.has("reasoning")) o.getString("reasoning") else null,
+                    textSignature = if (o.has("tsig")) o.getString("tsig") else null,
+                    model = o.optString("model"),
+                )
+            }
+        }
 }

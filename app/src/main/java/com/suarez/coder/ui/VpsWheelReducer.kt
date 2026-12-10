@@ -15,6 +15,82 @@ internal data class VpsWheelDelta(
     val parallelWorkerCount: Int? = null,
 )
 
+/** Teslim raporu kartı için tek model kullanım satırı (VPS `modelBreakdown` öğesi). */
+internal data class VpsModelUsageLine(
+    val role: String,
+    val model: String,
+    val calls: Int,
+    val inputTokens: Long,
+    val cachedTokens: Long,
+    val outputTokens: Long,
+    val cachePct: Int,
+    val estimatedUsd: Double,
+) {
+    /** Kartta gösterilecek tek satırlık Türkçe özet. */
+    fun displayLine(): String {
+        val usdStr =
+            when {
+                estimatedUsd <= 0.0 -> "0.00"
+                estimatedUsd < 0.01 -> String.format(java.util.Locale.US, "%.4f", estimatedUsd)
+                else -> String.format(java.util.Locale.US, "%.2f", estimatedUsd)
+            }
+        val roleLabel =
+            when (role.trim().lowercase(java.util.Locale.ROOT)) {
+                "planner" -> "Planlayıcı"
+                "architect" -> "Mimar"
+                "implementer", "worker", "agent" -> "Uygulayıcı"
+                "critic", "verifier" -> "Eleştirmen"
+                "swarm" -> "Sürü İşçisi"
+                else -> role.trim().ifBlank { "Ajan" }
+            }
+        return "$roleLabel · $model: $calls çağrı · " +
+            "${formatTokensShort(inputTokens)}→${formatTokensShort(outputTokens)} token (önbellek %$cachePct) · \$$usdStr"
+    }
+
+    private fun formatTokensShort(n: Long): String =
+        when {
+            n >= 1_000_000L -> String.format(java.util.Locale.US, "%.2fM", n / 1e6)
+            n >= 1_000L -> String.format(java.util.Locale.US, "%.1fk", n / 1e3)
+            else -> n.toString()
+        }
+}
+
+/**
+ * Tamamlanan VPS işinin rapor kartı modeli: gerçek `whatWasDone` özeti, model
+ * kırılımı ve doğru iş süresi. Eski payload'larda alanlar boş kalır; kart
+ * genel yer tutucu metne güvenle geri döner.
+ */
+internal data class VpsDeliveryReport(
+    val whatWasDone: String = "",
+    val modelBreakdown: List<VpsModelUsageLine> = emptyList(),
+    val elapsedMs: Long = 0L,
+) {
+    /** Kart özeti: gerçek özet varsa o, yoksa eski genel metin. */
+    val summaryText: String
+        get() = whatWasDone.trim().ifBlank { "Asistanın bu turdaki işlem ve etki özeti." }
+
+    /** Süre çipi etiketi (`36dk 38sn`); süre yoksa null. */
+    val durationLabel: String?
+        get() =
+            if (elapsedMs > 0L) {
+                val totalSec = elapsedMs / 1000L
+                val hours = totalSec / 3600L
+                val minutes = (totalSec % 3600L) / 60L
+                val seconds = totalSec % 60L
+                when {
+                    hours > 0L -> "${hours}sa ${minutes}dk"
+                    minutes > 0L -> "${minutes}dk ${seconds}sn"
+                    else -> "${seconds}sn"
+                }
+            } else {
+                null
+            }
+
+    /** Kart bulguları: model satırları (varsa) + isteğe bağlı ek notlar. */
+    fun findingLines(extra: List<String> = emptyList()): List<String> =
+        (modelBreakdown.map { it.displayLine() } + extra).filter { it.isNotBlank() }
+}
+
 internal data class VpsWheelReduceResult(
     val state: WheelTelemetrySnapshot,
     val cacheInputTokens: Long,

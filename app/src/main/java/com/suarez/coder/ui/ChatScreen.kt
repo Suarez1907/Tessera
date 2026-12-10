@@ -201,6 +201,7 @@ private data class TurnImpact(
     val kvCachePercent: Int? = null,
     val hasDiff: Boolean,
     val npuBadge: String? = null,
+    val deliveryReport: VpsDeliveryReport? = null,
 )
 
 private sealed class DItem {
@@ -402,6 +403,8 @@ private fun buildItems(
             val hasDiff =
                 toolSteps.any { diffFilesFor(it.call.name, it.call.args) != null } ||
                     steps.filterIsInstance<TraceStep.Notice>().any { !it.detail.isNullOrBlank() && it.detail.contains("@@") }
+            val deliveryReport =
+                assistantEntries.lastOrNull()?.second?.deliveryReport as? VpsDeliveryReport
             turnImpact =
                 TurnImpact(
                     stepCount = steps.size,
@@ -411,6 +414,7 @@ private fun buildItems(
                     kvCachePercent = kvCachePercent,
                     hasDiff = hasDiff,
                     npuBadge = npuBadge,
+                    deliveryReport = deliveryReport,
                 )
             val apkText =
                 toolSteps
@@ -1331,21 +1335,35 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
 
 @Composable
 private fun AutonomousImpactReportBlock(impact: TurnImpact) {
+    val report = impact.deliveryReport
     val metadata =
         buildList {
             add("${impact.stepCount} adım")
             if (impact.toolCount > 0) add("${impact.toolCount} araç")
             if (impact.hasDiff) add("Diff doğrulandı")
-            impact.durationLabel?.let { add(it) }
+            // Gerçek iş süresi (elapsedMs) varsa yerel UI süresinin yerine onu göster.
+            val duration = report?.durationLabel ?: impact.durationLabel
+            duration?.let { add(it) }
             if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
             impact.kvCachePercent?.let { add("KV %$it") }
+        }
+    val summary =
+        when {
+            report != null && report.whatWasDone.isNotBlank() -> report.whatWasDone.trim()
+            impact.hasDiff -> "Kod değişikliği ve çalışma özeti doğrulandı."
+            else -> "Asistanın bu turdaki işlem ve etki özeti."
+        }
+    val findings =
+        buildList {
+            report?.modelBreakdown?.forEach { add(it.displayLine()) }
+            impact.npuBadge?.let { add(it) }
         }
     MessengerReportCard(
         title = "Otonom Çözüm ve Etki Raporu",
         icon = Icons.Rounded.CheckCircleOutline,
         metadata = metadata,
-        summary = if (impact.hasDiff) "Kod değişikliği ve çalışma özeti doğrulandı." else "Asistanın bu turdaki işlem ve etki özeti.",
-        findings = impact.npuBadge?.let { listOf(it) }.orEmpty(),
+        summary = summary,
+        findings = findings,
     )
 }
 

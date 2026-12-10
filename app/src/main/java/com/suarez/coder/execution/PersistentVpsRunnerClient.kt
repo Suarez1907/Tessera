@@ -167,6 +167,18 @@ class PersistentVpsRunnerClient(
         val branch: String? = null,
     )
 
+    /** Tek `(role, model)` kullanım satırı; VPS `modelBreakdown` JSONArray öğesi. */
+    data class ModelUsageEntry(
+        val role: String,
+        val model: String,
+        val calls: Int = 0,
+        val inputTokens: Long = 0L,
+        val cachedTokens: Long = 0L,
+        val outputTokens: Long = 0L,
+        val cachePct: Int = 0,
+        val estimatedUsd: Double = 0.0,
+    )
+
     data class TelemetrySnapshot(
         val durationMs: Long = 0L,
         val inputTokens: Long = 0L,
@@ -176,12 +188,21 @@ class PersistentVpsRunnerClient(
         val hasEstimatedUsd: Boolean = false,
         val model: String = "",
         val footer: String = "",
+        val elapsedMs: Long = 0L,
+        val whatWasDone: String = "",
+        val modelBreakdown: List<ModelUsageEntry> = emptyList(),
     ) {
         val hasUsage: Boolean
             get() = inputTokens > 0L || outputTokens > 0L || cachedTokens > 0L || estimatedUsd > 0.0
 
         val hasAny: Boolean
-            get() = durationMs > 0L || hasUsage || footer.isNotBlank()
+            get() =
+                durationMs > 0L || elapsedMs > 0L || hasUsage || footer.isNotBlank() || whatWasDone.isNotBlank() ||
+                    modelBreakdown.isNotEmpty()
+
+        /** Gerçek iş süresi: önce `elapsedMs`, yoksa eski `durationMs`. */
+        val effectiveElapsedMs: Long
+            get() = if (elapsedMs > 0L) elapsedMs else durationMs
     }
 
     data class JobEvent(
@@ -916,6 +937,8 @@ class PersistentVpsRunnerClient(
                 }
             val model = json.optString("model").ifBlank { json.optString("outerModel") }.trim()
             val footer = json.optString("footer").trim()
+            val elapsedMs = json.optLong("elapsedMs", 0L).coerceAtLeast(0L)
+            val whatWasDone = json.optString("whatWasDone").trim()
             val snap =
                 TelemetrySnapshot(
                     durationMs = durationMs,
@@ -926,13 +949,76 @@ class PersistentVpsRunnerClient(
                     hasEstimatedUsd = hasUsd,
                     model = model,
                     footer = footer,
+                    elapsedMs = elapsedMs,
+                    whatWasDone = whatWasDone,
+                    modelBreakdown = parseModelBreakdown(json.optJSONArray("modelBreakdown")),
                 )
             return snap.takeIf { it.hasAny }
         }
 
+        /** VPS `modelBreakdown` JSONArray'sini güvenli biçimde ayrıştırır; bozuk öğeler atlanır. */
+        fun parseModelBreakdown(arr: org.json.JSONArray?): List<ModelUsageEntry> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<ModelUsageEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val role = o.optString("role").trim()
+                val model = o.optString("model").trim()
+                if (role.isBlank() && model.isBlank()) continue
+                val input = o.optLong("inputTokens", 0L).coerceAtLeast(0L)
+                val cached = o.optLong("cachedTokens", 0L).coerceAtLeast(0L)
+                val cachePct =
+                    if (o.has("cachePct")) {
+                        o.optInt("cachePct", 0).coerceIn(0, 100)
+                    } else if (input > 0L) {
+                        ((cached * 100L) / input).toInt().coerceIn(0, 100)
+                    } else {
+                        0
+                    }
+                val usd =
+                    o.optDouble("estimatedUsd", 0.0).let { if (it.isNaN() || it < 0.0) 0.0 else it }
+                out +=
+                    ModelUsageEntry(
+                        role = role,
+                        model = model,
+                        calls = o.optInt("calls", 0).coerceAtLeast(0),
+                        inputTokens = input,
+                        cachedTokens = cached,
+                        outputTokens = o.optLong("outputTokens", 0L).coerceAtLeast(0L),
+                        cachePct = cachePct,
+                        estimatedUsd = usd,
+                    )
+            }
+            return out
+        }
+
+        /** `elapsedMs` değerini Türkçe süre etiketine çevirir (`36dk 38sn`). */
+        fun formatElapsedTurkish(elapsedMs: Long): String {
+            val totalSec = elapsedMs.coerceAtLeast(0L) / 1000L
+            val hours = totalSec / 3600L
+            val minutes = (totalSec % 3600L) / 60L
+            val seconds = totalSec % 60L
+            return when {
+                hours > 0L -> "${hours}sa ${minutes}dk"
+                minutes > 0L -> "${minutes}dk ${seconds}sn"
+                else -> "${seconds}sn"
+            }
+        }
+
+        /** Rol anahtarını Türkçe etikete çevirir (VPS tarafıyla aynı sözlük). */
+        fun turkishRoleLabel(role: String): String =
+            when (role.trim().lowercase(Locale.ROOT)) {
+                "planner" -> "Planlayıcı"
+                "architect" -> "Mimar"
+                "implementer", "worker", "agent" -> "Uygulayıcı"
+                "critic", "verifier" -> "Eleştirmen"
+                "swarm" -> "Sürü İşçisi"
+                else -> role.trim().ifBlank { "Ajan" }
+            }
+
         fun formatTelemetryFooter(snap: TelemetrySnapshot): String {
             if (snap.footer.isNotBlank()) return snap.footer
-            val elapsedSec = snap.durationMs.coerceAtLeast(0L) / 1000L
+            val elapsedSec = snap.effectiveElapsedMs.coerceAtLeast(0L) / 1000L
             val dur = if (elapsedSec >= 60L) "${elapsedSec / 60L}dk ${elapsedSec % 60L}sn" else "${elapsedSec}sn"
             val tokIn = Pricing.formatTokens(snap.inputTokens.coerceAtLeast(0L))
             val tokOut = Pricing.formatTokens(snap.outputTokens.coerceAtLeast(0L))
