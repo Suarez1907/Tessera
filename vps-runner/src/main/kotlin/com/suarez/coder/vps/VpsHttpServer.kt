@@ -349,6 +349,7 @@ class VpsHttpServer(
                         ),
                     source = source,
                     maxHealAttempts = attemptsRaw,
+                    bindings = parseAutopilotBindings(obj),
                     apiKey = obj.optString("apiKey"),
                     baseUrl = obj.optString("baseUrl"),
                     model = obj.optString("model"),
@@ -423,6 +424,53 @@ class VpsHttpServer(
                         .put("activeCount", outcome.activeCount)
                         .put("maxActive", outcome.maxActive),
                 )
+            }
+        }
+    }
+
+    /**
+     * Parses optional heal `bindings` (JSONArray of role rows, or JSONObject role -> row),
+     * mirroring `VpsJobSpec.fromJson` for `modelBindings`. Absent/blank roles are dropped;
+     * apiKeys stay in memory only and are wiped with the job spec.
+     */
+    private fun parseAutopilotBindings(obj: JSONObject): List<VpsModelBinding> {
+        val raw = obj.opt("bindings") ?: obj.opt("modelBindings") ?: return emptyList()
+
+        fun row(
+            role: String,
+            b: JSONObject,
+        ): VpsModelBinding? {
+            val cleanRole = role.trim().lowercase()
+            if (cleanRole.isBlank()) return null
+            return VpsModelBinding(
+                role = cleanRole,
+                provider = b.optString("provider").trim().lowercase(),
+                model = b.optString("model").trim(),
+                baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
+                apiKey = b.optString("apiKey"),
+                locked = b.optBoolean("locked", false),
+            )
+        }
+        return when (raw) {
+            is org.json.JSONArray -> {
+                (0 until raw.length()).mapNotNull { i ->
+                    val b = raw.optJSONObject(i) ?: return@mapNotNull null
+                    row(b.optString("role"), b)
+                }
+            }
+
+            is JSONObject -> {
+                raw
+                    .keys()
+                    .asSequence()
+                    .mapNotNull { role ->
+                        val b = raw.optJSONObject(role) ?: return@mapNotNull null
+                        row(role, b)
+                    }.toList()
+            }
+
+            else -> {
+                emptyList()
             }
         }
     }

@@ -230,6 +230,153 @@ class PersistentVpsRunnerClientAutopilotTest {
             }
         }
 
+    private fun bindingJson(
+        role: String,
+        apiKey: String,
+        locked: Boolean = false,
+    ): JSONObject =
+        PersistentVpsRunnerClient
+            .ModelBindingPayload(
+                role = role,
+                provider = "deepseek",
+                model = "deepseek-chat",
+                baseUrl = "https://api.deepseek.com",
+                apiKey = apiKey,
+                locked = locked,
+            ).toJson()
+
+    @Test
+    fun healRequest_serializesCredentialsAndBindings() {
+        val request =
+            PersistentVpsRunnerClient.AutopilotHealRequest(
+                repo = "Suarez1907/Tessera",
+                baseBranch = "main",
+                log = "AssertionError",
+                commitSha = "abc123",
+                source = "STACKTRACE",
+                githubToken = "gh-secret-token",
+                apiKey = "llm-secret-key",
+                baseUrl = "https://api.deepseek.com",
+                model = "deepseek-chat",
+                bindings =
+                    listOf(
+                        bindingJson("implementer", "llm-secret-key"),
+                        bindingJson("architect", "arch-secret-key", locked = true),
+                    ),
+            )
+        val sent = request.toJson()
+        assertEquals("gh-secret-token", sent.optString("githubToken"))
+        assertEquals("llm-secret-key", sent.optString("apiKey"))
+        assertEquals("https://api.deepseek.com", sent.optString("baseUrl"))
+        assertEquals("deepseek-chat", sent.optString("model"))
+        val bindings = sent.optJSONArray("bindings")
+        assertEquals(2, bindings.length())
+        assertEquals("implementer", bindings.optJSONObject(0).optString("role"))
+        assertEquals("llm-secret-key", bindings.optJSONObject(0).optString("apiKey"))
+        assertEquals("architect", bindings.optJSONObject(1).optString("role"))
+        assertTrue(bindings.optJSONObject(1).optBoolean("locked"))
+        assertEquals("arch-secret-key", bindings.optJSONObject(1).optString("apiKey"))
+    }
+
+    @Test
+    fun healRequest_omitsBindingsWhenEmpty() {
+        val sent =
+            PersistentVpsRunnerClient
+                .AutopilotHealRequest(
+                    repo = "Suarez1907/Tessera",
+                    log = "x",
+                ).toJson()
+        assertFalse(sent.has("bindings"))
+        assertFalse(sent.has("githubToken"))
+        assertFalse(sent.has("apiKey"))
+    }
+
+    @Test
+    fun healRequest_prCheck_emptyLogWithCommitSha() {
+        val sent =
+            PersistentVpsRunnerClient
+                .AutopilotHealRequest(
+                    repo = "Suarez1907/Tessera",
+                    baseBranch = "main",
+                    log = "",
+                    commitSha = "deadbeefcafe",
+                    source = "PR_CHECK",
+                    githubToken = "gh-secret-token",
+                    apiKey = "llm-secret-key",
+                    baseUrl = "https://api.deepseek.com",
+                    model = "deepseek-chat",
+                ).toJson()
+        assertEquals("", sent.optString("log"))
+        assertEquals("deadbeefcafe", sent.optString("commitSha"))
+        assertEquals("PR_CHECK", sent.optString("source"))
+        assertEquals("gh-secret-token", sent.optString("githubToken"))
+        assertEquals("llm-secret-key", sent.optString("apiKey"))
+    }
+
+    @Test
+    fun triggerHeal_prCheck_sendsEmptyLogAndCredentials() =
+        runBlocking {
+            server.enqueue(
+                json(
+                    202,
+                    """{"ok":true,"status":"queued","jobId":"job-10","branch":"fix/autopilot-abc",""" +
+                        """"fingerprint":"0123456789abcdef","category":"TEST_FAILURE"}""",
+                ),
+            )
+            val result =
+                client.triggerAutopilotHeal(
+                    PersistentVpsRunnerClient.AutopilotHealRequest(
+                        repo = "Suarez1907/Tessera",
+                        baseBranch = "main",
+                        log = "",
+                        commitSha = "deadbeefcafe",
+                        source = "PR_CHECK",
+                        githubToken = "gh-secret-token",
+                        apiKey = "llm-secret-key",
+                        baseUrl = "https://api.deepseek.com",
+                        model = "deepseek-chat",
+                        bindings = listOf(bindingJson("implementer", "llm-secret-key")),
+                    ),
+                )
+            assertTrue(result is PersistentVpsRunnerClient.AutopilotHealUiResult.Queued)
+            val sent = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals("", sent.optString("log"))
+            assertEquals("deadbeefcafe", sent.optString("commitSha"))
+            assertEquals("PR_CHECK", sent.optString("source"))
+            assertEquals("gh-secret-token", sent.optString("githubToken"))
+            assertEquals("llm-secret-key", sent.optString("apiKey"))
+            assertEquals(1, sent.optJSONArray("bindings").length())
+        }
+
+    @Test
+    fun triggerHeal_errorBodyEchoingSecrets_isRedacted() =
+        runBlocking {
+            server.enqueue(
+                json(
+                    422,
+                    """{"ok":false,"status":"NOT_HEALABLE","category":"UNKNOWN",""" +
+                        """"error":"bad key llm-secret-key with gh-secret-token"}""",
+                ),
+            )
+            val result =
+                client.triggerAutopilotHeal(
+                    PersistentVpsRunnerClient.AutopilotHealRequest(
+                        repo = "Suarez1907/Tessera",
+                        log = "",
+                        commitSha = "deadbeefcafe",
+                        source = "PR_CHECK",
+                        githubToken = "gh-secret-token",
+                        apiKey = "llm-secret-key",
+                        bindings = listOf(bindingJson("architect", "arch-secret-key", locked = true)),
+                    ),
+                )
+            val notHealable = result as PersistentVpsRunnerClient.AutopilotHealUiResult.NotHealable
+            assertFalse(notHealable.message.contains("llm-secret-key"))
+            assertFalse(notHealable.message.contains("gh-secret-token"))
+            assertFalse(notHealable.message.contains("arch-secret-key"))
+            assertTrue(notHealable.message.contains("***"))
+        }
+
     @Test
     fun triggerHeal_networkError_returnsFailed() =
         runBlocking {
