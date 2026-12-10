@@ -1519,6 +1519,7 @@ class VpsLocalTools(
         branchPrefix: String = "",
         readOnly: Boolean = false,
         mutationSummary: String = "",
+        visualProofMarkdown: String = "",
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -1656,13 +1657,20 @@ class VpsLocalTools(
                 appendLine()
                 appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
             }
+        val prDescriptionFinal =
+            if (visualProofMarkdown.isNotBlank()) {
+                com.suarez.coder.proof.VisualProofReport
+                    .mergeIntoPrBody(prDescription, visualProofMarkdown)
+            } else {
+                prDescription
+            }
         val prBody =
             JSONObject()
                 .put("title", prTitle)
                 .put("head", newBranch)
                 .put("base", baseBranch)
                 .put("draft", true) // allowAutoMerge=false: merge asla çağrılmaz.
-                .put("body", prDescription)
+                .put("body", prDescriptionFinal)
         val req =
             Request
                 .Builder()
@@ -1674,7 +1682,7 @@ class VpsLocalTools(
         val res = Http.execute(req, httpClient)
         if (res.code == 422) {
             findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
-                updateOpenPullRequestBody(repo, existing.number, prTitle, prDescription, effectiveToken)
+                updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
                 return existing.htmlUrl
             }
         }

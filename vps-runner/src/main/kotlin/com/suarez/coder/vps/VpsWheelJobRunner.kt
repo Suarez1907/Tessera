@@ -784,6 +784,7 @@ class VpsWheelJobRunner(
                 }
             var criticRepairCycles = 0
             var mutationSummary = ""
+            var visualProofReport: com.suarez.coder.proof.VisualProofReport? = null
             val fixedCriticFindings = ArrayList<VpsAdversarialReviewer.Finding>()
             var forceWithLeasePush = false
             val ciWatch =
@@ -2145,6 +2146,31 @@ class VpsWheelJobRunner(
                             )
                         }
                     }
+                    // Killer #4 Visual Proof (opt-in): collect before PR, embed section.
+                    var visualProofMarkdown = ""
+                    if (VpsVisualProofCollector.isEnabled(spec)) {
+                        val report =
+                            VpsVisualProofCollector.collect(
+                                worktreeRoot = tools.root,
+                                voiceTranscript = spec.voiceTranscript,
+                                redact = { tools.redactSensitiveText(it, sensitiveValues) },
+                            )
+                        visualProofReport = report
+                        visualProofMarkdown = report.toPrMarkdown(redact = { tools.redactSensitiveText(it, sensitiveValues) })
+                        val diff = report.pixelDiff
+                        ctx.emit(
+                            "visual_proof",
+                            JSONObject()
+                                .put("status", if (report.passed) "OK" else "FAILED")
+                                .put("artifactCount", report.artifacts.size)
+                                .put("passed", report.passed)
+                                .put("pixelDiffPct", diff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
+                                .put("diffRatio", diff?.diffRatio ?: JSONObject.NULL)
+                                .put("changedPixels", diff?.changedPixels ?: JSONObject.NULL)
+                                .put("totalPixels", diff?.totalPixels ?: JSONObject.NULL)
+                                .put("dimensionMismatch", diff?.dimensionMismatch ?: false),
+                        )
+                    }
                     val pushedUrl =
                         tools.commitPushAndDraftPr(
                             message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
@@ -2162,6 +2188,7 @@ class VpsWheelJobRunner(
                             branchPrefix = spec.branchPrefix,
                             readOnly = spec.readOnly,
                             mutationSummary = mutationSummary,
+                            visualProofMarkdown = visualProofMarkdown,
                         )
                     if (pushedUrl != null) {
                         heldPrUrl = pushedUrl
@@ -2337,7 +2364,17 @@ class VpsWheelJobRunner(
                     .put("localTest", gradleSummary)
                     .put("securityGate", heldSecurity)
                     .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000))
-                    .put("criticRepairCycles", criticRepairCycles)
+                    .put(
+                        "visualProof",
+                        visualProofReport?.let { r ->
+                            JSONObject()
+                                .put("artifactCount", r.artifacts.size)
+                                .put("passed", r.passed)
+                                .put("pixelDiffPct", r.pixelDiff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
+                                .put("diffRatio", r.pixelDiff?.diffRatio ?: JSONObject.NULL)
+                                .put("dimensionMismatch", r.pixelDiff?.dimensionMismatch ?: false)
+                        } ?: JSONObject.NULL,
+                    ).put("criticRepairCycles", criticRepairCycles)
                     .put("ciStatus", heldCiStatus)
                     .put("failingChecks", failingArr)
                     .put("ciRepairCycles", ciRepairs)
