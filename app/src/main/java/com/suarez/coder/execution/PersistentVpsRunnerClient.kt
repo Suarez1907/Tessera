@@ -631,6 +631,215 @@ class PersistentVpsRunnerClient(
 
     suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
 
+    /** One `entries[]` row of `AutopilotLedger.snapshot()` (no secrets are ever stored there). */
+    data class AutopilotEntry(
+        val repo: String,
+        val fingerprint: String,
+        val jobId: String,
+        val startedAtMs: Long = 0L,
+        val completedAtMs: Long? = null,
+        val status: String = "active",
+    )
+
+    /**
+     * `GET /v2/autopilot/status` snapshot, field-for-field with `AutopilotLedger.snapshot()`.
+     * Note: the server's `recentEntries` is a count; the rows themselves live in `entries`.
+     */
+    data class AutopilotStatusSnapshot(
+        val paused: Boolean = false,
+        val pauseReason: String = "",
+        val cooldownMs: Long = 0L,
+        val maxActivePerRepo: Int = 0,
+        val totalEntries: Int = 0,
+        val activeEntries: Int = 0,
+        val recentEntries: Int = 0,
+        val entries: List<AutopilotEntry> = emptyList(),
+        val allowAutoMerge: Boolean = false,
+        val blockMain: Boolean = true,
+    ) {
+        val activeCount: Int
+            get() = activeEntries
+    }
+
+    /** `POST /v2/autopilot/heal` request; field names match `VpsHttpServer.autopilotHeal` 1:1. */
+    data class AutopilotHealRequest(
+        val repo: String,
+        val baseBranch: String = "main",
+        val log: String = "",
+        val commitSha: String = "",
+        val source: String = "CI_RUN",
+        val maxHealAttempts: Int? = null,
+        val githubToken: String = "",
+        val apiKey: String = "",
+        val baseUrl: String = "",
+        val model: String = "",
+    ) {
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("repo", repo.trim())
+                .put("baseBranch", baseBranch.trim().ifBlank { "main" })
+                .put("log", log)
+                .put("commitSha", commitSha.trim())
+                .put("source", source.trim().ifBlank { "CI_RUN" })
+                .apply {
+                    maxHealAttempts?.let { put("maxHealAttempts", it) }
+                    if (githubToken.isNotBlank()) put("githubToken", githubToken)
+                    if (apiKey.isNotBlank()) put("apiKey", apiKey)
+                    if (baseUrl.isNotBlank()) put("baseUrl", baseUrl)
+                    if (model.isNotBlank()) put("model", model)
+                }
+    }
+
+    /** UI-facing heal outcome: 202 queued, 409 blocked, 422 not healable, else a safe failure. */
+    sealed class AutopilotHealUiResult {
+        data class Queued(
+            val jobId: String,
+            val branch: String,
+            val fingerprint: String,
+            val category: String,
+        ) : AutopilotHealUiResult()
+
+        data class Blocked(
+            val status: String,
+            val message: String,
+            val retryAfterMs: Long = 0L,
+        ) : AutopilotHealUiResult()
+
+        data class NotHealable(
+            val status: String,
+            val category: String,
+            val message: String,
+        ) : AutopilotHealUiResult()
+
+        data class Failed(
+            val code: Int,
+            val message: String,
+        ) : AutopilotHealUiResult()
+    }
+
+    /** `GET /v2/autopilot/status` -> [AutopilotStatusSnapshot]. Errors never echo body or token. */
+    suspend fun fetchAutopilotStatus(): AutopilotStatusSnapshot {
+        val (code, body) = autopilotRequest("GET", "/v2/autopilot/status", null)
+        if (code !in 200..299) throw PersistentRunnerException(code, autopilotErrorMessage(code))
+        val obj =
+            runCatching { JSONObject(body) }.getOrNull()
+                ?: throw PersistentRunnerException(code, "Geçersiz otopilot durumu yanıtı")
+        return parseAutopilotStatus(obj)
+    }
+
+    /** `POST /v2/autopilot/pause` with `{reason}` -> updated snapshot. */
+    suspend fun pauseAutopilot(reason: String = ""): AutopilotStatusSnapshot {
+        val payload = JSONObject().put("reason", reason.trim().take(500)).toString()
+        val (code, body) = autopilotRequest("POST", "/v2/autopilot/pause", payload)
+        if (code !in 200..299) throw PersistentRunnerException(code, autopilotErrorMessage(code))
+        val obj =
+            runCatching { JSONObject(body) }.getOrNull()
+                ?: throw PersistentRunnerException(code, "Geçersiz otopilot durumu yanıtı")
+        return parseAutopilotStatus(obj)
+    }
+
+    /** `POST /v2/autopilot/resume` (body optional on the server) -> updated snapshot. */
+    suspend fun resumeAutopilot(): AutopilotStatusSnapshot {
+        val (code, body) = autopilotRequest("POST", "/v2/autopilot/resume", JSONObject().toString())
+        if (code !in 200..299) throw PersistentRunnerException(code, autopilotErrorMessage(code))
+        val obj =
+            runCatching { JSONObject(body) }.getOrNull()
+                ?: throw PersistentRunnerException(code, "Geçersiz otopilot durumu yanıtı")
+        return parseAutopilotStatus(obj)
+    }
+
+    /**
+     * `POST /v2/autopilot/heal`: 202 -> [AutopilotHealUiResult.Queued], 409 -> Blocked
+     * (PAUSED/COOLDOWN/QUOTA_EXCEEDED), 422 -> NotHealable, 401/network -> Failed.
+     * Never throws for HTTP/network failures and never leaks tokens into messages.
+     */
+    suspend fun triggerAutopilotHeal(request: AutopilotHealRequest): AutopilotHealUiResult {
+        val (code, body) =
+            try {
+                autopilotRequest("POST", "/v2/autopilot/heal", request.toJson().toString())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: IOException) {
+                return AutopilotHealUiResult.Failed(0, "VPS'e ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.")
+            }
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+        return when (code) {
+            202 -> {
+                AutopilotHealUiResult.Queued(
+                    jobId = obj?.optString("jobId").orEmpty(),
+                    branch = obj?.optString("branch").orEmpty(),
+                    fingerprint = obj?.optString("fingerprint").orEmpty(),
+                    category = obj?.optString("category").orEmpty(),
+                )
+            }
+
+            409 -> {
+                AutopilotHealUiResult.Blocked(
+                    status = obj?.optString("status").orEmpty().ifBlank { "BLOCKED" },
+                    message = blockedMessage(obj),
+                    retryAfterMs = obj?.optLong("retryAfterMs", 0L) ?: 0L,
+                )
+            }
+
+            422 -> {
+                AutopilotHealUiResult.NotHealable(
+                    status = obj?.optString("status").orEmpty().ifBlank { "NOT_HEALABLE" },
+                    category = obj?.optString("category").orEmpty(),
+                    message = obj?.optString("error").orEmpty().ifBlank { "Bu hata otomatik iyileştirilemez." },
+                )
+            }
+
+            else -> {
+                AutopilotHealUiResult.Failed(code, autopilotErrorMessage(code))
+            }
+        }
+    }
+
+    private fun blockedMessage(obj: JSONObject?): String =
+        when (obj?.optString("status").orEmpty()) {
+            "PAUSED" -> obj?.optString("error").orEmpty().ifBlank { "Otopilot duraklatıldı." }
+            "COOLDOWN" -> "Aynı hata için bekleme süresi dolmadı; biraz sonra tekrar deneyin."
+            "QUOTA_EXCEEDED" -> "Aktif iyileştirme kotası doldu."
+            else -> obj?.optString("error")?.ifBlank { "İyileştirme şu an engellendi." } ?: "İyileştirme şu an engellendi."
+        }
+
+    private fun autopilotErrorMessage(code: Int): String =
+        when (code) {
+            0 -> "VPS adresi boş."
+            401 -> "VPS kimlik doğrulaması başarısız (401)."
+            404 -> "VPS üzerinde otopilot ucu bulunamadı (404)."
+            in 500..599 -> "VPS sunucu hatası ($code)."
+            else -> "VPS isteği başarısız ($code)."
+        }
+
+    private suspend fun autopilotRequest(
+        method: String,
+        path: String,
+        payload: String?,
+    ): Pair<Int, String> {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "VPS adresi boş.")
+        val builder =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl$path")
+                .header("Accept", "application/json")
+                .withAuth()
+        if (method == "GET") {
+            builder.get()
+        } else {
+            builder.post((payload ?: "{}").toRequestBody(JSON_MEDIA))
+        }
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        val res = Http.execute(builder.build(), client)
+        return res.code to res.body
+    }
+
     private fun Request.Builder.withAuth(): Request.Builder =
         apply {
             if (token.isNotBlank()) header("Authorization", "Bearer $token")
@@ -770,6 +979,35 @@ class PersistentVpsRunnerClient(
                 }
             val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
             return "VPS toolkit: ${tools.sorted().joinToString(",")}.$hintPart"
+        }
+
+        /** Parses `AutopilotLedger.snapshot()`; `allowAutoMerge`/`blockMain` are forced safe. */
+        fun parseAutopilotStatus(obj: JSONObject): AutopilotStatusSnapshot {
+            val arr = obj.optJSONArray("entries") ?: JSONArray()
+            val entries =
+                (0 until arr.length()).mapNotNull { i ->
+                    val e = arr.optJSONObject(i) ?: return@mapNotNull null
+                    AutopilotEntry(
+                        repo = e.optString("repo"),
+                        fingerprint = e.optString("fingerprint"),
+                        jobId = e.optString("jobId"),
+                        startedAtMs = e.optLong("startedAtMs", 0L),
+                        completedAtMs = if (e.isNull("completedAtMs")) null else e.optLong("completedAtMs", 0L),
+                        status = e.optString("status", "active").ifBlank { "active" },
+                    )
+                }
+            return AutopilotStatusSnapshot(
+                paused = obj.optBoolean("paused", false),
+                pauseReason = obj.optString("pauseReason", ""),
+                cooldownMs = obj.optLong("cooldownMs", 0L),
+                maxActivePerRepo = obj.optInt("maxActivePerRepo", 0),
+                totalEntries = obj.optInt("totalEntries", entries.size),
+                activeEntries = obj.optInt("activeEntries", 0),
+                recentEntries = obj.optInt("recentEntries", 0),
+                entries = entries,
+                allowAutoMerge = false,
+                blockMain = true,
+            )
         }
 
         fun readInstalledTools(obj: JSONObject?): List<String> {

@@ -142,11 +142,19 @@ fun OpenPrCiRadarCard(
                     )
                 }
                 pulls.forEach { pr ->
+                    var healBanner by remember(pr.number, pr.headSha) { mutableStateOf("") }
                     OpenPrRadarRow(
                         pr = pr,
                         onOpen = { runCatching { uri.openUri(pr.htmlUrl) } },
                         onFix = { vm.dispatchKodcuCiFix(pr) },
+                        showAutopilotHeal = pr.ciStatus == PullRequestCiStatus.FAILURE && vm.isVpsConfiguredForAutopilot(),
+                        onAutopilotHeal = {
+                            vm.triggerAutopilotHealForPr(pr) { result -> healBanner = autopilotHealBanner(result) }
+                        },
                     )
+                    if (healBanner.isNotBlank()) {
+                        Text(healBanner, style = MaterialTheme.typography.bodySmall, color = coder.muted)
+                    }
                 }
             }
         }
@@ -158,13 +166,16 @@ private fun OpenPrRadarRow(
     pr: OpenPullRequestWithChecks,
     onOpen: () -> Unit,
     onFix: () -> Unit,
+    showAutopilotHeal: Boolean = false,
+    onAutopilotHeal: () -> Unit = {},
 ) {
-    val (pill, pillColor) = when (pr.ciStatus) {
-        PullRequestCiStatus.SUCCESS -> "Yeşil" to TesseraSpatialPalette.SuccessEmerald
-        PullRequestCiStatus.FAILURE -> "Kırmızı" to TesseraSpatialPalette.AlertCoral
-        PullRequestCiStatus.PENDING -> "Bekliyor" to TesseraSpatialPalette.WarningAmber
-        PullRequestCiStatus.UNKNOWN -> "Bilinmiyor" to coder.muted
-    }
+    val (pill, pillColor) =
+        when (pr.ciStatus) {
+            PullRequestCiStatus.SUCCESS -> "Yeşil" to TesseraSpatialPalette.SuccessEmerald
+            PullRequestCiStatus.FAILURE -> "Kırmızı" to TesseraSpatialPalette.AlertCoral
+            PullRequestCiStatus.PENDING -> "Bekliyor" to TesseraSpatialPalette.WarningAmber
+            PullRequestCiStatus.UNKNOWN -> "Bilinmiyor" to coder.muted
+        }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             "#${pr.number}  ${pr.title}",
@@ -205,12 +216,20 @@ private fun OpenPrRadarRow(
                     Text("CI Hatasını Çözdür")
                 }
             }
+            if (showAutopilotHeal) {
+                FilledTonalButton(onClick = onAutopilotHeal) {
+                    Text("Otopilot İyileştir")
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun RadarChip(label: String, color: Color) {
+private fun RadarChip(
+    label: String,
+    color: Color,
+) {
     Surface(
         shape = RoundedCornerShape(50),
         color = color.copy(alpha = 0.14f),

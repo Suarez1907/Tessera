@@ -6809,6 +6809,54 @@ class ChatViewModel(
 
     private fun repoNow() = activeSessionTarget.repo.ifBlank { settings.contextRepo.ifBlank { settings.defaultRepo } }
 
+    /** Aktif repo (Autopilot kartı / CI heal hook'u için). */
+    fun autopilotRepoNow(): String = repoNow().trim()
+
+    /** VPS yapılandırılmış mı? (sandboxUrl dolu ve ZERO_VPS_ACTIONS değil). */
+    fun isVpsConfiguredForAutopilot(): Boolean =
+        settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()
+
+    /** Autopilot istemcisi; yapılandırılmamışsa null. Token yalnızca istemci içinde kalır. */
+    fun autopilotClientOrNull(): PersistentVpsRunnerClient? =
+        if (isVpsConfiguredForAutopilot()) buildPersistentRunnerClient(settings.sandboxUrl.trim()) else null
+
+    /**
+     * Kırmızı CI'lı açık PR için tek dokunuşluk otopilot iyileştirme.
+     * `source=PR_CHECK` ile VPS'e gönderir; VPS Taslak PR açar, oto-merge asla yapılmaz.
+     */
+    fun triggerAutopilotHealForPr(
+        pr: OpenPullRequestWithChecks,
+        onResult: (PersistentVpsRunnerClient.AutopilotHealUiResult) -> Unit,
+    ) {
+        val client = autopilotClientOrNull()
+        if (client == null) {
+            onResult(
+                PersistentVpsRunnerClient.AutopilotHealUiResult.Failed(0, "VPS bağlı değil."),
+            )
+            return
+        }
+        val repo = autopilotRepoNow()
+        if (repo.isBlank()) {
+            onResult(
+                PersistentVpsRunnerClient.AutopilotHealUiResult.Failed(0, "Aktif repo seçili değil."),
+            )
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result =
+                client.triggerAutopilotHeal(
+                    PersistentVpsRunnerClient.AutopilotHealRequest(
+                        repo = repo,
+                        baseBranch = "main",
+                        log = "PR #${pr.number} ${pr.title} · başarısız kontroller: ${pr.failingChecks.joinToString(", ")}",
+                        commitSha = pr.headSha,
+                        source = "PR_CHECK",
+                    ),
+                )
+            withContext(Dispatchers.Main) { onResult(result) }
+        }
+    }
+
     /** Loads the logged keys; on first use imports the costs of the existing chats once. */
     private fun initLedger() {
         val fresh = !File(getApplication<Application>().filesDir, "ledger.jsonl").exists()

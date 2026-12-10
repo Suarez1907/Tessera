@@ -299,6 +299,8 @@ fun CockpitScreen(
                         onRunBenchmark = { vm.benchmarkEmbeddings() },
                     )
                 } else {
+                    AutopilotCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
