@@ -109,6 +109,23 @@ class VpsLocalTools(
         val committed: Boolean = pushed,
     )
 
+    /** Squash auto-merge sonucu; sır içermez, hata mesajları redakte edilir. */
+    data class MergePrResult(
+        val merged: Boolean,
+        val sha: String = "",
+        val message: String = "",
+        val httpCode: Int = 0,
+    )
+
+    /** GitHub Release yayınlama sonucu; sır içermez. */
+    data class ReleasePublishResult(
+        val published: Boolean,
+        val tagName: String = "",
+        val htmlUrl: String = "",
+        val message: String = "",
+        val httpCode: Int = 0,
+    )
+
     /** `git diff --stat` captured by the latest commit attempt. */
     var lastDiffStat: String = ""
         private set
@@ -366,6 +383,11 @@ class VpsLocalTools(
         mirrorParent.mkdirs()
         val mirror = File(mirrorParent, mirrorName(repo))
         withMirrorLock(mirror) {
+            // Swarm mirror prune düzeltmesi: mirror zaten varsa fetch --prune ÇALIŞTIRMA.
+            // Mirror, iş başında prepareJobWorktree/prepareWorktree tarafından taze fetch'lenmiştir.
+            // `fetch --prune` + `+refs/heads/*:refs/heads/*` refspec'i, GitHub'a henüz push
+            // edilmemiş aktif yerel Swarm/entegrasyon dallarını (refs/heads/feat/vps-*) siler.
+            // Bu yüzden yalnızca mirror yoksa clone yapılır; varsa dokunulmaz.
             if (!mirror.exists()) {
                 checked(
                     listOf("git", "clone", "--mirror", url, mirror.absolutePath),
@@ -374,17 +396,9 @@ class VpsLocalTools(
                     effectiveToken,
                     gitEnvironment,
                 )
-            } else {
-                pruneBlockingWorktreesBeforeFetch(mirror)
-                checked(
-                    listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS,
-                    mirror,
-                    "git fetch",
-                    effectiveToken,
-                    gitEnvironment,
-                )
             }
             // Eski yerel alt dal kalıntısı varsa temizle (yeniden koşum güvenliği).
+            // Yalnızca oluşturulan alt dal silinir; kardeş/entegrasyon ref'leri korunur.
             runCatching {
                 commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", "refs/heads/$branchName"), mirror)
             }
@@ -1544,6 +1558,7 @@ class VpsLocalTools(
         readOnly: Boolean = false,
         mutationSummary: String = "",
         visualProofMarkdown: String = "",
+        draftPr: Boolean = true,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -1679,7 +1694,11 @@ class VpsLocalTools(
                     appendLine(mutationSummary.take(6_000))
                 }
                 appendLine()
-                appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
+                if (draftPr) {
+                    appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
+                } else {
+                    appendLine("allowAutoMerge=true · blockMain=true · Ready PR (5 kapı sonrası squash auto-merge)")
+                }
             }
         val prDescriptionFinal =
             if (visualProofMarkdown.isNotBlank()) {
@@ -1693,7 +1712,7 @@ class VpsLocalTools(
                 .put("title", prTitle)
                 .put("head", newBranch)
                 .put("base", baseBranch)
-                .put("draft", true) // allowAutoMerge=false: merge asla çağrılmaz.
+                .put("draft", draftPr) // draftPr=false yalnızca opt-in auto-merge etkinse; varsayılan Draft.
                 .put("body", prDescriptionFinal)
         val req =
             Request
@@ -2007,6 +2026,161 @@ class VpsLocalTools(
             }
         }
         return null
+    }
+
+    /**
+     * GitHub squash merge: `PUT /repos/{repo}/pulls/{prNumber}/merge`.
+     * Token yalnızca Authorization başlığında gider; hata mesajları redakte edilir.
+     */
+    suspend fun squashMergePullRequest(
+        repo: String,
+        prNumber: Int,
+        commitTitle: String,
+        githubToken: String,
+    ): MergePrResult {
+        val cleanRepo = repo.trim()
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        if (!isSafeRepository(cleanRepo)) {
+            return MergePrResult(false, message = "repo geçersiz", httpCode = 422)
+        }
+        if (prNumber <= 0) return MergePrResult(false, message = "prNumber geçersiz", httpCode = 422)
+        if (effectiveToken.isBlank()) return MergePrResult(false, message = "githubToken yok", httpCode = 401)
+        val payload =
+            JSONObject()
+                .put("merge_method", "squash")
+                .put("commit_title", commitTitle.trim().take(256))
+        val req =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$cleanRepo/pulls/$prNumber/merge")
+                .header("Authorization", "Bearer $effectiveToken")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .put(payload.toString().toRequestBody(Http.JSON))
+                .build()
+        val res =
+            try {
+                Http.execute(req, httpClient)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return MergePrResult(
+                    false,
+                    message = redactShellOutput(t.message ?: t.javaClass.simpleName, listOf(effectiveToken)).take(500),
+                )
+            }
+        val bodyObj = runCatching { JSONObject(res.body) }.getOrNull()
+        val sha = bodyObj?.optString("sha").orEmpty()
+        val merged = res.code in 200..299 && bodyObj?.optBoolean("merged", false) == true
+        val message =
+            when {
+                merged -> "squash merge tamamlandı"
+                res.code in 200..299 -> bodyObj?.optString("message").orEmpty().ifBlank { "merge yanıtı merged=true değil" }
+                else -> bodyObj?.optString("message").orEmpty().ifBlank { "HTTP ${res.code}" }
+            }
+        return MergePrResult(
+            merged = merged,
+            sha = sha,
+            message = redactShellOutput(message, listOf(effectiveToken)).take(500),
+            httpCode = res.code,
+        )
+    }
+
+    /**
+     * GitHub Release yayınlama: `POST /repos/{repo}/releases`.
+     * [requestedTag] boşsa en son release etiketi okunup [computeNextPatchTag] uygulanır;
+     * okunamazsa `v0.1.0` kullanılır. `generate_release_notes=true` her zaman gönderilir.
+     */
+    suspend fun publishGitHubRelease(
+        repo: String,
+        targetBranch: String = "main",
+        requestedTag: String = "",
+        releaseName: String = "",
+        body: String = "",
+        githubToken: String,
+    ): ReleasePublishResult {
+        val cleanRepo = repo.trim()
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        if (!isSafeRepository(cleanRepo)) {
+            return ReleasePublishResult(false, message = "repo geçersiz", httpCode = 422)
+        }
+        if (effectiveToken.isBlank()) return ReleasePublishResult(false, message = "githubToken yok", httpCode = 401)
+        val branch = targetBranch.trim().ifBlank { "main" }
+        val tag =
+            requestedTag.trim().ifBlank {
+                computeNextPatchTag(fetchLatestReleaseTag(cleanRepo, effectiveToken))
+            }
+        val name = releaseName.trim().ifBlank { tag }
+        val payload =
+            JSONObject()
+                .put("tag_name", tag)
+                .put("target_commitish", branch)
+                .put("name", name)
+                .put("body", body.take(10_000))
+                .put("draft", false)
+                .put("prerelease", false)
+                .put("generate_release_notes", true)
+        val req =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$cleanRepo/releases")
+                .header("Authorization", "Bearer $effectiveToken")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .post(payload.toString().toRequestBody(Http.JSON))
+                .build()
+        val res =
+            try {
+                Http.execute(req, httpClient)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return ReleasePublishResult(
+                    false,
+                    tagName = tag,
+                    message = redactShellOutput(t.message ?: t.javaClass.simpleName, listOf(effectiveToken)).take(500),
+                )
+            }
+        val bodyObj = runCatching { JSONObject(res.body) }.getOrNull()
+        val published = res.code in 200..299
+        val message =
+            if (published) {
+                "release yayınlandı"
+            } else {
+                bodyObj?.optString("message").orEmpty().ifBlank { "HTTP ${res.code}" }
+            }
+        return ReleasePublishResult(
+            published = published,
+            tagName = bodyObj?.optString("tag_name")?.ifBlank { tag } ?: tag,
+            htmlUrl = bodyObj?.optString("html_url").orEmpty(),
+            message = redactShellOutput(message, listOf(effectiveToken)).take(500),
+            httpCode = res.code,
+        )
+    }
+
+    private suspend fun fetchLatestReleaseTag(
+        repo: String,
+        token: String,
+    ): String? {
+        val req =
+            Request
+                .Builder()
+                .url("$githubApiBase/repos/$repo/releases/latest")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .get()
+                .build()
+        val res =
+            try {
+                Http.execute(req, httpClient)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return null
+            }
+        if (res.code !in 200..299) return null
+        return runCatching { JSONObject(res.body).optString("tag_name") }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private suspend fun updateOpenPullRequestBody(
@@ -2438,6 +2612,31 @@ class VpsLocalTools(
 
         const val BLOCKED_MANUAL_PUSH_OR_PR_MESSAGE =
             "Blocked: Do not push or create PRs manually via run_shell. Finish edits and let Tessera's built-in Gradle, Security & Lint Gate, Adversarial Critic, and PR publisher finalize the branch."
+
+        /**
+         * Saf etiket hesabı: `v1.4.2` -> `v1.4.3`; null/boş/geçersiz -> `v0.1.0`.
+         * `v` öneki korunur; önek yoksa da `v` eklenir.
+         */
+        fun computeNextPatchTag(latestTag: String?): String {
+            val clean = latestTag?.trim().orEmpty()
+            if (clean.isBlank()) return "v0.1.0"
+            val match = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""").matchEntire(clean) ?: return "v0.1.0"
+            val major = match.groupValues[1].toIntOrNull() ?: return "v0.1.0"
+            val minor = match.groupValues[2].toIntOrNull() ?: return "v0.1.0"
+            val patch = match.groupValues[3].toIntOrNull() ?: return "v0.1.0"
+            return "v$major.$minor.${patch + 1}"
+        }
+
+        /** PR URL'sinden PR numarasını çıkarır (`.../pull/123`); bulunamazsa 0. */
+        fun prNumberFromUrl(prUrl: String?): Int {
+            val clean = prUrl?.trim().orEmpty()
+            if (clean.isBlank()) return 0
+            return Regex("""/pull/(\d+)""")
+                .find(clean)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull() ?: 0
+        }
 
         fun normalizeChangedPath(rawPath: String): String =
             rawPath

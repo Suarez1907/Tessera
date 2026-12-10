@@ -776,6 +776,14 @@ class VpsWheelJobRunner(
             var heldSecurity = ""
             var heldProof = ""
             var heldStopNote = ""
+            var heldMerged = false
+            var heldMergeSha = ""
+            var heldPrNumber = 0
+            var heldReleaseUrl = ""
+            var heldReleaseTag = ""
+            var heldSecurityBlocked = false
+            var heldCriticBlocked = false
+            var heldGradleExit = -1
             var criticReviewSummary =
                 if (!spec.enableCriticReview) {
                     "SKIPPED — devre dışı"
@@ -1540,6 +1548,7 @@ class VpsWheelJobRunner(
                             ),
                     )
                     if (gradle.exitCode == 0) {
+                        heldGradleExit = 0
                         // Yeşil tur: SpinBreaker adayını çözülmüş say, sayacı sıfırla.
                         evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
                         watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, finalGradleTask)
@@ -1607,6 +1616,7 @@ class VpsWheelJobRunner(
                         )
                         if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
                     } else {
+                        heldGradleExit = gradle.exitCode
                         gradleStreak++
                         // SpinBreaker: yalnızca dışsal sinyaller (imza + hata sayısı + tree hash).
                         val spinAction = evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
@@ -1934,6 +1944,7 @@ class VpsWheelJobRunner(
                                 ),
                         )
                     }
+                    heldSecurityBlocked = finalGate.blocked
                     heldSecurity = finalGate.checklist
                     if (spec.enableCriticReview && !spec.readOnly && freeRouter == null) {
                         val criticBinding = resolveCriticBinding(spec, roles)
@@ -2057,6 +2068,7 @@ class VpsWheelJobRunner(
                                 )
                             } else {
                                 val blockers = review.highOrCritical
+                                heldCriticBlocked = blockers.isNotEmpty()
                                 if (blockers.isNotEmpty()) {
                                     if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
                                         criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
@@ -2209,6 +2221,7 @@ class VpsWheelJobRunner(
                             readOnly = spec.readOnly,
                             mutationSummary = mutationSummary,
                             visualProofMarkdown = visualProofMarkdown,
+                            draftPr = !spec.effectiveAllowAutoMerge(),
                         )
                     if (pushedUrl != null) {
                         heldPrUrl = pushedUrl
@@ -2216,6 +2229,7 @@ class VpsWheelJobRunner(
                     }
                     if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
                     if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
+                    heldPrNumber = VpsLocalTools.prNumberFromUrl(heldPrUrl)
                     heldProof = proof.prSummary()
 
                     val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
@@ -2233,37 +2247,110 @@ class VpsWheelJobRunner(
                         heldFailingChecks = watched.failingChecks
                         when (watched.status) {
                             VpsGitHubCiWatcher.STATUS_GREEN -> {
-                                break@delivery
+                                // Auto-merge bloğu aşağıda çalışsın diye delivery döngüsünden çıkma;
+                                // yalnızca bu delivery turunu bitir.
                             }
 
                             VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
                                 heldStopNote = watched.detail
-                                break@delivery
                             }
 
                             else -> {
                                 if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
                                     heldStopNote = watched.detail
-                                    break@delivery
+                                    // Onarım hakkı yok: auto-merge bloğu (RED kapısı) çalışsın.
+                                } else {
+                                    ciRepairs++
+                                    verified = false
+                                    allowWipCheckpointOnStop = true
+                                    workerMessages +=
+                                        JSONObject()
+                                            .put("role", "user")
+                                            .put(
+                                                "content",
+                                                VpsGitHubCiWatcher.ciRepairFeedback(
+                                                    watched.detail,
+                                                    ciRepairs,
+                                                    spec.clampedCiRepairCycles(),
+                                                ),
+                                            )
+                                    deliveryPass = true
+                                    continue@delivery
                                 }
-                                ciRepairs++
-                                verified = false
-                                allowWipCheckpointOnStop = true
-                                workerMessages +=
-                                    JSONObject()
-                                        .put("role", "user")
-                                        .put(
-                                            "content",
-                                            VpsGitHubCiWatcher.ciRepairFeedback(
-                                                watched.detail,
-                                                ciRepairs,
-                                                spec.clampedCiRepairCycles(),
-                                            ),
-                                        )
-                                deliveryPass = true
-                                continue@delivery
                             }
                         }
+                    }
+                }
+                // ---- Opt-in Safe Auto-Merge (5 kapı) + opsiyonel post-merge Release ----
+                // Varsayılan (allowAutoMerge=false) iken bu blok hiç merge çağırmaz.
+                if (spec.effectiveAllowAutoMerge()) {
+                    val mergeToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+                    val gateReasons = ArrayList<String>()
+                    if (!spec.effectiveAllowAutoMerge()) gateReasons += "allowAutoMerge etkin değil"
+                    if (heldGradleExit != 0) gateReasons += "yerel Gradle geçmedi (exit=$heldGradleExit)"
+                    if (heldSecurityBlocked) gateReasons += "pre-PR Security & Lint Gate blocked"
+                    if (heldCriticBlocked) gateReasons += "çözülmemiş HIGH/CRITICAL Critic bulgusu var"
+                    if (heldCiStatus != VpsGitHubCiWatcher.STATUS_GREEN) {
+                        gateReasons += "GitHub CI GREEN değil (ciStatus=$heldCiStatus)"
+                    }
+                    if (heldPrNumber <= 0) gateReasons += "PR numarası bulunamadı"
+                    if (mergeToken.isBlank()) gateReasons += "githubToken yok"
+                    if (gateReasons.isEmpty()) {
+                        val mergeResult =
+                            tools.squashMergePullRequest(
+                                repo = spec.repo,
+                                prNumber = heldPrNumber,
+                                commitTitle = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                                githubToken = mergeToken,
+                            )
+                        heldMerged = mergeResult.merged
+                        heldMergeSha = mergeResult.sha
+                        ctx.emit(
+                            "auto_merge",
+                            JSONObject()
+                                .put("merged", mergeResult.merged)
+                                .put("prNumber", heldPrNumber)
+                                .put("mergeSha", mergeResult.sha)
+                                .put("httpCode", mergeResult.httpCode)
+                                .put(
+                                    "reason",
+                                    if (mergeResult.merged) "5 kapı geçti; squash merge tamamlandı" else mergeResult.message,
+                                ).put("message", "Auto-merge: ${if (mergeResult.merged) "merged" else "blocked"}"),
+                        )
+                        if (mergeResult.merged && spec.autoRelease && !spec.readOnly) {
+                            val releaseResult =
+                                tools.publishGitHubRelease(
+                                    repo = spec.repo,
+                                    targetBranch = spec.baseBranch.ifBlank { "main" },
+                                    requestedTag = spec.releaseTag,
+                                    releaseName = spec.releaseTag,
+                                    body = "Tessera VPS auto-release · PR #$heldPrNumber · merge ${mergeResult.sha}",
+                                    githubToken = mergeToken,
+                                )
+                            heldReleaseUrl = releaseResult.htmlUrl
+                            heldReleaseTag = releaseResult.tagName
+                            ctx.emit(
+                                "release_published",
+                                JSONObject()
+                                    .put("published", releaseResult.published)
+                                    .put("tagName", releaseResult.tagName)
+                                    .put("releaseTag", releaseResult.tagName)
+                                    .put("releaseUrl", releaseResult.htmlUrl)
+                                    .put("httpCode", releaseResult.httpCode)
+                                    .put("message", releaseResult.message)
+                                    .put("reason", releaseResult.message),
+                            )
+                        }
+                    } else {
+                        ctx.emit(
+                            "auto_merge",
+                            JSONObject()
+                                .put("merged", false)
+                                .put("prNumber", heldPrNumber)
+                                .put("mergeSha", "")
+                                .put("reason", gateReasons.joinToString("; "))
+                                .put("message", "Auto-merge engellendi: ${gateReasons.joinToString("; ")}"),
+                        )
                     }
                 }
                 break@delivery
@@ -2403,8 +2490,13 @@ class VpsWheelJobRunner(
                     .put("durationMs", elapsedMs)
                     .put("elapsedMs", elapsedMs)
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
-                    .put("draft", heldPrUrl != null)
-                    .put("allowAutoMerge", false)
+                    .put("draft", heldPrUrl != null && !heldMerged)
+                    .put("allowAutoMerge", spec.effectiveAllowAutoMerge())
+                    .put("merged", heldMerged)
+                    .put("mergeSha", heldMergeSha)
+                    .put("prNumber", heldPrNumber)
+                    .put("releaseUrl", heldReleaseUrl)
+                    .put("releaseTag", heldReleaseTag)
                     .put("model", roles.outer.model.ifBlank { roles.inner.model })
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)

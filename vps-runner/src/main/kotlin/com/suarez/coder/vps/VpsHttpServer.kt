@@ -42,6 +42,8 @@ class VpsHttpServer(
     private val toolWorkspacesRoot: File = File("/opt/workspaces/tool-endpoints"),
     private val toolWorktreeFactory: ((String, String, File) -> VpsLocalTools)? = null,
     private val enablePricingCatalogSync: Boolean = false,
+    private val githubApiBase: String = "https://api.github.com",
+    private val githubHttpClient: okhttp3.OkHttpClient = com.suarez.coder.llm.Http.client,
 ) {
     val registry = VpsJobRegistry()
 
@@ -80,6 +82,8 @@ class VpsHttpServer(
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/pulls") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/releases") { exchange -> handleSafely(exchange) }
         s.executor = executor
         s.start()
         server = s
@@ -132,6 +136,14 @@ class VpsHttpServer(
                 runToolSecurityGate(exchange)
             }
 
+            path == "/v2/pulls/merge" && exchange.requestMethod == "POST" -> {
+                mergePullRequest(exchange)
+            }
+
+            path == "/v2/releases/publish" && exchange.requestMethod == "POST" -> {
+                publishRelease(exchange)
+            }
+
             path == "/v2/autopilot/heal" && exchange.requestMethod == "POST" -> {
                 autopilotHeal(exchange)
             }
@@ -171,6 +183,118 @@ class VpsHttpServer(
                 }
             }
         }
+    }
+
+    private fun githubToolsForEndpoints(): VpsLocalTools =
+        VpsLocalTools(
+            root = File(toolWorkspacesRoot, "github-endpoints").apply { mkdirs() },
+            githubApiBase = githubApiBase,
+            httpClient = githubHttpClient,
+            envProvider = envProvider,
+        )
+
+    private fun mergePullRequest(exchange: HttpExchange) {
+        val obj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val repo = obj.optString("repo").trim()
+        val prNumber = obj.optInt("prNumber", 0)
+        if (!VpsLocalTools.isSafeRepository(repo)) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "repo geçersiz"))
+            return
+        }
+        if (prNumber <= 0) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "prNumber zorunlu ve > 0 olmalı"))
+            return
+        }
+        val token =
+            VpsJobSpec.resolveGithubToken(
+                obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
+                envProvider,
+            )
+        if (token.isBlank()) {
+            sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "githubToken yok"))
+            return
+        }
+        val result =
+            kotlinx.coroutines.runBlocking {
+                githubToolsForEndpoints().squashMergePullRequest(
+                    repo = repo,
+                    prNumber = prNumber,
+                    commitTitle = obj.optString("commitTitle").trim(),
+                    githubToken = token,
+                )
+            }
+        val status =
+            if (result.merged) {
+                200
+            } else if (result.httpCode in 400..499) {
+                result.httpCode
+            } else {
+                502
+            }
+        sendJson(
+            exchange,
+            status,
+            JSONObject()
+                .put("ok", result.merged)
+                .put("merged", result.merged)
+                .put("prNumber", prNumber)
+                .put("mergeSha", result.sha)
+                .put("sha", result.sha)
+                .put("httpCode", result.httpCode)
+                .put("message", result.message)
+                .put("error", if (result.merged) JSONObject.NULL else result.message),
+        )
+    }
+
+    private fun publishRelease(exchange: HttpExchange) {
+        val obj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val repo = obj.optString("repo").trim()
+        if (!VpsLocalTools.isSafeRepository(repo)) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "repo geçersiz"))
+            return
+        }
+        val token =
+            VpsJobSpec.resolveGithubToken(
+                obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
+                envProvider,
+            )
+        if (token.isBlank()) {
+            sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "githubToken yok"))
+            return
+        }
+        val result =
+            kotlinx.coroutines.runBlocking {
+                githubToolsForEndpoints().publishGitHubRelease(
+                    repo = repo,
+                    targetBranch = obj.optString("targetBranch").trim().ifBlank { "main" },
+                    requestedTag = obj.optString("tagName").trim().ifBlank { obj.optString("releaseTag").trim() },
+                    releaseName = obj.optString("name").trim(),
+                    body = obj.optString("body"),
+                    githubToken = token,
+                )
+            }
+        val status =
+            if (result.published) {
+                200
+            } else if (result.httpCode in 400..499) {
+                result.httpCode
+            } else {
+                502
+            }
+        sendJson(
+            exchange,
+            status,
+            JSONObject()
+                .put("ok", result.published)
+                .put("published", result.published)
+                .put("tagName", result.tagName)
+                .put("releaseTag", result.tagName)
+                .put("releaseUrl", result.htmlUrl)
+                .put("htmlUrl", result.htmlUrl)
+                .put("httpCode", result.httpCode)
+                .put("message", result.message)
+                .put("error", if (result.published) JSONObject.NULL else result.message),
+        )
     }
 
     private fun authorized(exchange: HttpExchange): Boolean {
