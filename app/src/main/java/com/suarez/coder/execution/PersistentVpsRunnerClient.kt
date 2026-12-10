@@ -132,6 +132,8 @@ class PersistentVpsRunnerClient(
         val mutationGateEnabled: Boolean = false,
         /** Mutant ceiling forwarded to :vps-runner, clamped to 1..12 on the wire. */
         val mutationMaxMutants: Int = 6,
+        val voiceTranscript: String = "",
+        val visualProofEnabled: Boolean = false,
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -179,6 +181,13 @@ class PersistentVpsRunnerClient(
         val estimatedUsd: Double = 0.0,
     )
 
+    data class VisualProofSummary(
+        val artifactCount: Int,
+        val passed: Boolean,
+        val pixelDiffPct: Double?,
+        val dimensionMismatch: Boolean,
+    )
+
     data class TelemetrySnapshot(
         val durationMs: Long = 0L,
         val inputTokens: Long = 0L,
@@ -191,6 +200,7 @@ class PersistentVpsRunnerClient(
         val elapsedMs: Long = 0L,
         val whatWasDone: String = "",
         val modelBreakdown: List<ModelUsageEntry> = emptyList(),
+        val visualProof: VisualProofSummary? = null,
     ) {
         val hasUsage: Boolean
             get() = inputTokens > 0L || outputTokens > 0L || cachedTokens > 0L || estimatedUsd > 0.0
@@ -198,7 +208,7 @@ class PersistentVpsRunnerClient(
         val hasAny: Boolean
             get() =
                 durationMs > 0L || elapsedMs > 0L || hasUsage || footer.isNotBlank() || whatWasDone.isNotBlank() ||
-                    modelBreakdown.isNotEmpty()
+                    modelBreakdown.isNotEmpty() || visualProof != null
 
         /** Gerçek iş süresi: önce `elapsedMs`, yoksa eski `durationMs`. */
         val effectiveElapsedMs: Long
@@ -321,6 +331,12 @@ class PersistentVpsRunnerClient(
             payload.put("mutationGateEnabled", true)
             payload.put("mutationMaxMutants", req.mutationMaxMutants.coerceIn(1, 12))
         }
+        req.voiceTranscript
+            .trim()
+            .take(600)
+            .takeIf { it.isNotBlank() }
+            ?.let { payload.put("voiceTranscript", it) }
+        if (req.visualProofEnabled) payload.put("visualProofEnabled", true)
         return payload
     }
 
@@ -952,8 +968,30 @@ class PersistentVpsRunnerClient(
                     elapsedMs = elapsedMs,
                     whatWasDone = whatWasDone,
                     modelBreakdown = parseModelBreakdown(json.optJSONArray("modelBreakdown")),
+                    visualProof = parseVisualProof(json),
                 )
             return snap.takeIf { it.hasAny }
+        }
+
+        fun parseVisualProof(json: JSONObject?): VisualProofSummary? {
+            if (json == null) return null
+            val nested = json.optJSONObject("visualProof")
+            val src =
+                nested
+                    ?: json.takeIf { it.has("artifactCount") || it.has("pixelDiffPct") || it.has("dimensionMismatch") }
+                    ?: return null
+            val pixelDiffPct =
+                if (!src.has("pixelDiffPct") || src.isNull("pixelDiffPct")) {
+                    null
+                } else {
+                    src.optDouble("pixelDiffPct", Double.NaN).takeIf { !it.isNaN() && !it.isInfinite() }
+                }
+            return VisualProofSummary(
+                artifactCount = src.optInt("artifactCount", 0).coerceAtLeast(0),
+                passed = src.optBoolean("passed", false),
+                pixelDiffPct = pixelDiffPct,
+                dimensionMismatch = src.optBoolean("dimensionMismatch", false),
+            )
         }
 
         /** VPS `modelBreakdown` JSONArray'sini güvenli biçimde ayrıştırır; bozuk öğeler atlanır. */

@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
@@ -82,6 +83,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -701,6 +703,7 @@ fun ChatScreen(
                         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                             r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { spoken ->
                                 val polished = vm.polishVoice(spoken)
+                                vm.captureVoiceTranscript(polished)
                                 input = (input.trimEnd() + " " + polished).trim()
                                 vm.onInputChanged(input)
                             }
@@ -777,6 +780,11 @@ fun ChatScreen(
                                 text = input,
                                 running = vm.running,
                                 hasAttachments = vm.attachments.isNotEmpty(),
+                                visualProofEnabled = vm.visualProofEnabled,
+                                visualProofHighlighted = vm.attachments.isNotEmpty(),
+                                onToggleVisualProof = { vm.toggleVisualProof() },
+                                pendingVoiceTranscript = vm.pendingVoiceTranscript,
+                                onClearVoiceTranscript = { vm.clearPendingVoiceTranscript() },
                                 onChange = {
                                     input = it
                                     vm.onInputChanged(it)
@@ -1346,6 +1354,7 @@ private fun AutonomousImpactReportBlock(impact: TurnImpact) {
             duration?.let { add(it) }
             if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
             impact.kvCachePercent?.let { add("KV %$it") }
+            if (report?.visualProof?.passed == true) add("Görsel Kanıt")
         }
     val summary =
         when {
@@ -1356,6 +1365,7 @@ private fun AutonomousImpactReportBlock(impact: TurnImpact) {
     val findings =
         buildList {
             report?.modelBreakdown?.forEach { add(it.displayLine()) }
+            report?.visualProof?.let { add(it.displayLine()) }
             impact.npuBadge?.let { add(it) }
         }
     MessengerReportCard(
@@ -1827,92 +1837,123 @@ private fun InputRow(
     onPick: () -> Unit,
     onMic: () -> Unit,
     onPickDocument: () -> Unit = {},
+    visualProofEnabled: Boolean = false,
+    visualProofHighlighted: Boolean = false,
+    onToggleVisualProof: () -> Unit = {},
+    pendingVoiceTranscript: String = "",
+    onClearVoiceTranscript: () -> Unit = {},
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-            Icon(Icons.Outlined.Image, "Görsel ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onPickDocument, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-            Icon(Icons.Outlined.AttachFile, "Dosya ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
-        }
-        OutlinedTextField(
-            value = text,
-            onValueChange = onChange,
-            modifier = Modifier.weight(1f).heightIn(max = 150.dp).testTag("chat_input_field"),
-            placeholder = {
+    Column(Modifier.fillMaxWidth()) {
+        if (pendingVoiceTranscript.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    "Ne yapmamı istersin?",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                    "Sesli Özet Hazır: " + pendingVoiceTranscript.trim().take(80),
+                    style = MaterialTheme.typography.bodySmall,
                     color = coder.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-            maxLines = 6,
-            colors =
-                OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    disabledBorderColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                ),
-        )
-        IconButton(onClick = onMic, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-            Icon(Icons.Outlined.Mic, "Sesle yaz", tint = coder.muted, modifier = Modifier.size(19.dp))
+                IconButton(onClick = onClearVoiceTranscript, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Outlined.Close, "Sesli özeti temizle", tint = coder.muted, modifier = Modifier.size(16.dp))
+                }
+            }
         }
-        Spacer(Modifier.width(4.dp))
-        val isDark = LocalIsDark.current
-        val actionColors =
-            IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
-                contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
-                disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
-                disabledContentColor = coder.muted,
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+                Icon(Icons.Outlined.Image, "Görsel ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onPickDocument, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+                Icon(Icons.Outlined.AttachFile, "Dosya ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
+            }
+            FilterChip(
+                selected = visualProofEnabled || visualProofHighlighted,
+                onClick = onToggleVisualProof,
+                enabled = !running,
+                label = { Text("Görsel Kanıt", style = MaterialTheme.typography.labelSmall) },
             )
-        if (running) {
-            if (text.isNotBlank()) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = onChange,
+                modifier = Modifier.weight(1f).heightIn(max = 150.dp).testTag("chat_input_field"),
+                placeholder = {
+                    Text(
+                        "Ne yapmamı istersin?",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                        color = coder.muted,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                maxLines = 6,
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                    ),
+            )
+            IconButton(onClick = onMic, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
+                Icon(Icons.Outlined.Mic, "Sesle yaz", tint = coder.muted, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(4.dp))
+            val isDark = LocalIsDark.current
+            val actionColors =
+                IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
+                    contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
+                    disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
+                    disabledContentColor = coder.muted,
+                )
+            if (running) {
+                if (text.isNotBlank()) {
+                    FilledIconButton(
+                        onClick = onSend,
+                        shape = CircleShape,
+                        colors = actionColors,
+                        modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
+                    ) {
+                        Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                FilledIconButton(
+                    onClick = onStop,
+                    shape = CircleShape,
+                    colors =
+                        IconButtonDefaults.filledIconButtonColors(
+                            containerColor = coder.warn.copy(alpha = 0.22f),
+                            contentColor = coder.warn,
+                        ),
+                    modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false).testTag("chat_stop_button"),
+                ) {
+                    Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(19.dp))
+                }
+            } else {
                 FilledIconButton(
                     onClick = onSend,
+                    enabled = text.isNotBlank() || hasAttachments,
                     shape = CircleShape,
                     colors = actionColors,
-                    modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
+                    modifier =
+                        Modifier
+                            .size(
+                                36.dp,
+                            ).pressScale(enabled = text.isNotBlank() || hasAttachments, hapticOnPress = false)
+                            .testTag("chat_send_button"),
                 ) {
-                    Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(19.dp))
                 }
-                Spacer(Modifier.width(4.dp))
-            }
-            FilledIconButton(
-                onClick = onStop,
-                shape = CircleShape,
-                colors =
-                    IconButtonDefaults.filledIconButtonColors(
-                        containerColor = coder.warn.copy(alpha = 0.22f),
-                        contentColor = coder.warn,
-                    ),
-                modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false).testTag("chat_stop_button"),
-            ) {
-                Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(19.dp))
-            }
-        } else {
-            FilledIconButton(
-                onClick = onSend,
-                enabled = text.isNotBlank() || hasAttachments,
-                shape = CircleShape,
-                colors = actionColors,
-                modifier =
-                    Modifier
-                        .size(
-                            36.dp,
-                        ).pressScale(enabled = text.isNotBlank() || hasAttachments, hapticOnPress = false)
-                        .testTag("chat_send_button"),
-            ) {
-                Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(19.dp))
             }
         }
     }
