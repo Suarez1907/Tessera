@@ -759,9 +759,18 @@ class VpsLocalTools(
     fun runGradle(
         task: String,
         extraArgs: List<String> = emptyList(),
+        tests: String? = null,
     ): GradleResult {
-        val cmd = buildGradleCommand(task, extraArgs)
-        gradleRunner?.let { return it(task) }
+        val cmd = buildGradleCommand(task, extraArgs, tests)
+        gradleRunner?.let {
+            val effectiveTask =
+                if (tests.isNullOrBlank()) {
+                    task
+                } else {
+                    "$task --tests ${tests.trim()}"
+                }
+            return it(effectiveTask)
+        }
         val result = commandRunner.run(cmd, root)
         return GradleResult(result.exitCode, result.output)
     }
@@ -3083,18 +3092,62 @@ class VpsLocalTools(
         }
 
         /**
+         * Pure affected-module resolver. Empty input keeps [defaultTask]; app/root build
+         * changes include `:app:testDebugUnitTest`; core/vps-runner-only changes avoid
+         * the expensive `:app` Robolectric suite entirely.
+         */
+        fun resolveAffectedGradleTask(
+            changedPaths: List<String>,
+            defaultTask: String = "testDebugUnitTest",
+        ): String {
+            val normalized =
+                changedPaths
+                    .map { normalizeChangedPath(it) }
+                    .filter { it.isNotBlank() }
+            if (normalized.isEmpty()) return defaultTask
+            val touchesApp =
+                normalized.any { path ->
+                    path == "app" || path.startsWith("app/") ||
+                        path == "build.gradle" || path == "build.gradle.kts" ||
+                        path.startsWith("build.gradle.") ||
+                        path == "settings.gradle" || path == "settings.gradle.kts" ||
+                        path.startsWith("settings.gradle.") ||
+                        path == "gradle" || path.startsWith("gradle/")
+                }
+            val touchesCore = normalized.any { it == "core" || it.startsWith("core/") }
+            val touchesVpsRunner =
+                normalized.any { it == "vps-runner" || it.startsWith("vps-runner/") }
+            if (touchesApp) {
+                return buildList {
+                    add(":app:testDebugUnitTest")
+                    if (touchesCore) add(":core:test")
+                    if (touchesVpsRunner) add(":vps-runner:test")
+                }.joinToString(" ")
+            }
+            if (touchesCore && touchesVpsRunner) return ":core:test :vps-runner:test"
+            if (touchesCore) return ":core:test :vps-runner:test"
+            if (touchesVpsRunner) return ":vps-runner:test"
+            return defaultTask
+        }
+
+        /**
          * Sıcak Gradle daemon için `./gradlew` komutunu kurar:
-         * `--no-daemon` argümanlarını (görev metni veya ek argümanlarda gelse dahi) filtreler,
-         * `--build-cache` ve (verilmediyse) `--parallel` bayraklarını tekil olarak ekler.
+         * `--no-daemon` argümanlarını filtreler, `--build-cache` ve `--parallel` ekler.
          */
         fun buildGradleCommand(
             task: String,
             extraArgs: List<String> = emptyList(),
+            tests: String? = null,
         ): List<String> {
             val rawTokens =
                 buildList {
                     addAll(task.trim().split(Regex("\\s+")).filter { it.isNotBlank() })
                     addAll(extraArgs.flatMap { it.trim().split(Regex("\\s+")) }.filter { it.isNotBlank() })
+                    val testFilter = tests?.trim().orEmpty()
+                    if (testFilter.isNotBlank()) {
+                        add("--tests")
+                        addAll(testFilter.split(Regex("\\s+")).filter { it.isNotBlank() })
+                    }
                 }
             val filtered = rawTokens.filterNot { it.equals("--no-daemon", ignoreCase = true) }
             require(filtered.isNotEmpty() && filtered.any { !it.startsWith("-") }) {

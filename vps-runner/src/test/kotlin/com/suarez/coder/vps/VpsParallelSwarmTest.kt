@@ -1,7 +1,11 @@
 package com.suarez.coder.vps
 
 import com.suarez.coder.swarm.SwarmDagPlan
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +15,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Paralel Swarm DAG (Killer-1): tel sözleşmesi varsayılanları, DAG doğrulama köprüsü,
@@ -587,6 +595,224 @@ class VpsParallelSwarmTest {
             val fallbackPayload = JSONObject(fallbackEvent!!.data)
             assertTrue(fallbackPayload.optString("reason").contains(errorDetail))
             assertTrue(fallbackPayload.optString("message").contains(errorDetail))
+        }
+
+    private fun dynamicSwarmFixture(
+        dirName: String,
+        jobId: String,
+    ): Triple<VpsLocalTools, VpsJobSpec, VpsJobContext> {
+        val dir = tmp.newFolder(dirName)
+        val integrationDir = File(dir, "integration").apply { mkdirs() }
+        val fakeRunner =
+            VpsLocalTools.CommandRunner { args, wd ->
+                if (args.contains("worktree") && args.contains("add")) {
+                    val target = args.getOrNull(args.indexOf("add") + 3)
+                    if (target != null) File(target).mkdirs()
+                }
+                val changedLine =
+                    when {
+                        wd.name.contains("swarm-1") -> " M core/A.kt\n"
+                        wd.name.contains("swarm-2") -> " M core/B.kt\n"
+                        wd.name.contains("swarm-3") -> " M core/C.kt\n"
+                        wd.name.contains("swarm-4") -> " M core/D.kt\n"
+                        else -> ""
+                    }
+                when {
+                    args.contains("status") -> VpsLocalTools.CommandResult(0, changedLine)
+                    args.contains("--quiet") -> VpsLocalTools.CommandResult(1, "")
+                    args.contains("rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            }
+        val tools = VpsLocalTools(root = integrationDir, commandRunner = fakeRunner, envProvider = { null })
+        val spec =
+            VpsJobSpec.fromJson(
+                specJson { put("parallelSwarmEnabled", true) },
+                jobId = jobId,
+                envProvider = { null },
+            )
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, jobId)
+        val ctx = VpsJobContext(job, registry)
+        return Triple(tools, spec, ctx)
+    }
+
+    private fun dynamicToolsFactory(dir: File): (VpsJobSpec, File) -> VpsLocalTools =
+        { _, wd ->
+            val fakeRunner =
+                VpsLocalTools.CommandRunner { args, workdir ->
+                    if (args.contains("worktree") && args.contains("add")) {
+                        val target = args.getOrNull(args.indexOf("add") + 3)
+                        if (target != null) File(target).mkdirs()
+                    }
+                    val changedLine =
+                        when {
+                            workdir.name.contains("swarm-1") -> " M core/A.kt\n"
+                            workdir.name.contains("swarm-2") -> " M core/B.kt\n"
+                            workdir.name.contains("swarm-3") -> " M core/C.kt\n"
+                            workdir.name.contains("swarm-4") -> " M core/D.kt\n"
+                            else -> ""
+                        }
+                    when {
+                        args.contains("status") -> VpsLocalTools.CommandResult(0, changedLine)
+                        args.contains("--quiet") -> VpsLocalTools.CommandResult(1, "")
+                        args.contains("rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
+                        else -> VpsLocalTools.CommandResult(0, "")
+                    }
+                }
+            VpsLocalTools(wd, commandRunner = fakeRunner, envProvider = { null })
+        }
+
+    @Test
+    fun dynamicDag_cStartsBeforeSlowBSiblingFinishes() =
+        runBlocking {
+            val (tools, spec, ctx) = dynamicSwarmFixture("swarm-dynamic-ready", "job-swarm-dynamic")
+            val dir = tools.root.parentFile
+            val bStarted = CountDownLatch(1)
+            val bRelease = CompletableDeferred<Unit>()
+            val cCompletedBeforeB = AtomicBoolean(false)
+            val bFinished = AtomicBoolean(false)
+            val order = CopyOnWriteArrayList<String>()
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = dynamicToolsFactory(dir),
+                ) { subCtx ->
+                    order += "start:${subCtx.subtask.id}"
+                    when (subCtx.subtask.id) {
+                        "b" -> {
+                            bStarted.countDown()
+                            withTimeout(10_000) { bRelease.await() }
+                            bFinished.set(true)
+                            order += "done:b"
+                        }
+
+                        "c" -> {
+                            order += "done:c"
+                            cCompletedBeforeB.set(!bFinished.get())
+                            bRelease.complete(Unit)
+                        }
+
+                        else -> {
+                            order += "done:${subCtx.subtask.id}"
+                        }
+                    }
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                }
+            val dagJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"c","title":"C","ownedPaths":["core/C.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v","dependsOn":["a"]}
+            ]}"""
+            val result = withTimeout(15_000) { runner.runSwarm(ctx, spec, dagJson, tools) }
+            assertTrue("fallback=${result.fallbackReason} order=$order", result.success)
+            assertTrue("order=$order", bStarted.await(1, TimeUnit.SECONDS) || order.contains("start:b"))
+            assertTrue("c must complete before slow b finishes; order=$order", cCompletedBeforeB.get())
+            assertTrue("order=$order", order.indexOf("done:c") < order.indexOf("done:b"))
+            assertEquals(
+                setOf(
+                    "feat/killer1-parallel-swarm-dag-part-1",
+                    "feat/killer1-parallel-swarm-dag-part-2",
+                    "feat/killer1-parallel-swarm-dag-part-3",
+                ),
+                result.rescuedBranches.toSet(),
+            )
+        }
+
+    @Test
+    fun dynamicDag_concurrentCompletionsSerializeMerges() =
+        runBlocking {
+            val (tools, spec, ctx) = dynamicSwarmFixture("swarm-dynamic-merge", "job-swarm-merge-race")
+            val dir = tools.root.parentFile
+            val bothStarted = CountDownLatch(2)
+            val release = CompletableDeferred<Unit>()
+            val inMerge = AtomicInteger(0)
+            val maxInMerge = AtomicInteger(0)
+            val mergeLog = CopyOnWriteArrayList<String>()
+            val racingTools =
+                VpsLocalTools(
+                    root = tools.root,
+                    commandRunner = { args, wd ->
+                        if (args.contains("worktree") && args.contains("add")) {
+                            val target = args.getOrNull(args.indexOf("add") + 3)
+                            if (target != null) File(target).mkdirs()
+                        }
+                        if (args.contains("merge") && args.contains("--no-ff")) {
+                            val now = inMerge.incrementAndGet()
+                            maxInMerge.updateAndGet { prev -> maxOf(prev, now) }
+                            mergeLog += args.last()
+                            inMerge.decrementAndGet()
+                        }
+                        val changedLine =
+                            when {
+                                wd.name.contains("swarm-1") -> " M core/A.kt\n"
+                                wd.name.contains("swarm-2") -> " M core/B.kt\n"
+                                else -> ""
+                            }
+                        when {
+                            args.contains("status") -> VpsLocalTools.CommandResult(0, changedLine)
+                            args.contains("--quiet") -> VpsLocalTools.CommandResult(1, "")
+                            args.contains("rev-parse") -> VpsLocalTools.CommandResult(0, "abc1234\n")
+                            else -> VpsLocalTools.CommandResult(0, "")
+                        }
+                    },
+                    envProvider = { null },
+                )
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = dynamicToolsFactory(dir),
+                ) { subCtx ->
+                    bothStarted.countDown()
+                    withTimeout(10_000) { release.await() }
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                }
+            val dagJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"}
+            ]}"""
+            val swarmDeferred = async(Dispatchers.IO) { runner.runSwarm(ctx, spec, dagJson, racingTools) }
+            assertTrue("bothStarted=$bothStarted order=${bothStarted.count}", bothStarted.await(5, TimeUnit.SECONDS))
+            release.complete(Unit)
+            val result = withTimeout(15_000) { swarmDeferred.await() }
+            assertTrue("fallback=${result.fallbackReason}", result.success)
+            assertEquals(1, maxInMerge.get())
+            assertEquals(2, mergeLog.size)
+            assertEquals(2, result.rescuedBranches.size)
+        }
+
+    @Test
+    fun dynamicDag_partialRescueSkipsDependentOfFailed() =
+        runBlocking {
+            val (tools, spec, ctx) = dynamicSwarmFixture("swarm-dynamic-rescue", "job-swarm-rescue2")
+            val dir = tools.root.parentFile
+            val started = CopyOnWriteArrayList<String>()
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = dynamicToolsFactory(dir),
+                ) { subCtx ->
+                    started += subCtx.subtask.id
+                    if (subCtx.subtask.id == "b") {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = false, error = "b patladı")
+                    } else {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                    }
+                }
+            val dagJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"d","title":"D","ownedPaths":["core/D.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v","dependsOn":["b"]}
+            ]}"""
+            val result = runner.runSwarm(ctx, spec, dagJson, tools)
+            assertTrue(result.fallbackToSingleBranch)
+            assertEquals(listOf("feat/killer1-parallel-swarm-dag-part-1"), result.rescuedBranches)
+            assertTrue("failed=${result.failedSubtasks}", result.failedSubtasks.containsAll(listOf("b", "d")))
+            assertFalse("d must be skipped, started=$started", started.contains("d"))
+            assertTrue(started.contains("a"))
         }
 
     private fun specMax(): Int = 3
