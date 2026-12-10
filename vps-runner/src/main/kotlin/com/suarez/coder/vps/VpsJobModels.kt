@@ -140,13 +140,25 @@ data class VpsJobSpec(
     val voiceTranscript: String = "",
     /** Killer #4: collect `.tessera/visual-proof/` screenshots and embed the proof section. */
     val visualProofEnabled: Boolean = false,
+    /**
+     * Opt-in Safe Auto-Merge. Varsayılan `false` → eski davranış birebir korunur
+     * (Draft PR açılır, merge asla çağrılmaz). `true` yalnızca [effectiveAllowAutoMerge]
+     * üzerinden (readOnly değilse) etkilidir; 5 kapının tamamı geçmeden merge yapılmaz.
+     */
+    val allowAutoMerge: Boolean = false,
+    /** Merge sonrası otomatik GitHub Release yayınlama (opt-in, varsayılan kapalı). */
+    val autoRelease: Boolean = false,
+    /** İstenen release etiketi; boşsa `computeNextPatchTag` ile üretilir. */
+    val releaseTag: String = "",
 ) {
-    val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
 
     fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly
 
-    fun effectiveWaitForCi(): Boolean = waitForCi && !readOnly
+    /** Auto-merge yalnızca salt-okunur olmayan işlerde etkin olabilir. */
+    fun effectiveAllowAutoMerge(): Boolean = allowAutoMerge && !readOnly
+
+    fun effectiveWaitForCi(): Boolean = (waitForCi || effectiveAllowAutoMerge()) && !readOnly
 
     fun clampedCriticReviewCycles(): Int = maxCriticReviewCycles.coerceIn(0, MAX_CRITIC_REVIEW_CYCLES)
 
@@ -300,6 +312,13 @@ data class VpsJobSpec(
                         .coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS),
                 voiceTranscript = o.optString("voiceTranscript"),
                 visualProofEnabled = o.optBoolean("visualProofEnabled", false),
+                allowAutoMerge =
+                    o.optBoolean("allowAutoMerge", false) ||
+                        redLines.optBoolean("allowAutoMerge", false),
+                autoRelease =
+                    o.optBoolean("autoRelease", false) ||
+                        redLines.optBoolean("autoRelease", false),
+                releaseTag = o.optString("releaseTag").trim(),
             )
         }
 
