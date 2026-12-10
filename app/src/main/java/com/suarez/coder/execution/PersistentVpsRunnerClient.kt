@@ -1013,6 +1013,192 @@ class PersistentVpsRunnerClient(
         }
     }
 
+    // ---- Overnight Red-Team & Repo Gardener (`/v2/gardener/*`, PR #162) ----
+
+    /** `GET /v2/gardener/status` snapshot; field names match `GardenerLedger.snapshot()` + runner extras 1:1. */
+    data class GardenerStatusSnapshot(
+        val paused: Boolean = false,
+        val pauseReason: String = "",
+        val running: Boolean = false,
+        val currentRunId: String = "",
+        val totalRuns: Int = 0,
+        val lastRunAtMs: Long = 0L,
+        val recentReportsCount: Int = 0,
+    )
+
+    /** One `findings[]` row of `GardenerLedger.reportToJson()` (`lineNumber`→[line], `evidenceSnippet`→[summary]). */
+    data class GardenerFindingItem(
+        val id: String = "",
+        val category: String = "",
+        val severity: String = "",
+        val filePath: String = "",
+        val line: Int = 0,
+        val title: String = "",
+        val summary: String = "",
+    )
+
+    /**
+     * One `GardenerLedger.reportToJson()` row. [allowAutoMerge]/[blockMain] are red lines:
+     * parsers and fallbacks always force `false`/`true` regardless of the wire values.
+     */
+    data class GardenerReportSnapshot(
+        val runId: String = "",
+        val repo: String = "",
+        val baseBranch: String = "main",
+        val mode: String = "FULL_OVERNIGHT",
+        val startedAtMs: Long = 0L,
+        val finishedAtMs: Long = 0L,
+        val scannedFiles: Int = 0,
+        val newFindingCount: Int = 0,
+        val suppressedDuplicateCount: Int = 0,
+        val summary: String = "",
+        val morningBriefMarkdown: String = "",
+        val findings: List<GardenerFindingItem> = emptyList(),
+        val allowAutoMerge: Boolean = false,
+        val blockMain: Boolean = true,
+    )
+
+    /** `POST /v2/gardener/run` outcome: 200 COMPLETED, 409 PAUSED/ALREADY_RUNNING, 422 INVALID, 502 FAILED. */
+    data class GardenerRunResult(
+        val status: String = "FAILED",
+        val running: Boolean = false,
+        val currentRunId: String = "",
+        val report: GardenerReportSnapshot? = null,
+        val error: String? = null,
+    )
+
+    /** `GET /v2/gardener/status` -> snapshot, or null on any HTTP/transport/JSON failure (never throws). */
+    suspend fun getGardenerStatus(): GardenerStatusSnapshot? {
+        val (code, body) =
+            try {
+                gardenerRequest("GET", "/v2/gardener/status", null, CONTROL_TIMEOUT_MS)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return null
+            }
+        if (code !in 200..299) return null
+        val obj = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        return parseGardenerStatus(obj, gardenerSecrets())
+    }
+
+    /** `GET /v2/gardener/reports?limit=...` -> reports normalized newest-first; empty on any failure. */
+    suspend fun getGardenerReports(limit: Int = 5): List<GardenerReportSnapshot> {
+        val safeLimit = limit.coerceIn(1, 20)
+        val (code, body) =
+            try {
+                gardenerRequest("GET", "/v2/gardener/reports?limit=$safeLimit", null, CONTROL_TIMEOUT_MS)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return emptyList()
+            }
+        if (code !in 200..299) return emptyList()
+        return parseGardenerReports(body, gardenerSecrets())
+    }
+
+    /**
+     * `POST /v2/gardener/run`. Never throws for HTTP/transport/JSON failures: 200 -> COMPLETED,
+     * 409 -> PAUSED/ALREADY_RUNNING, 422 -> INVALID, anything else -> FAILED. [githubToken] is
+     * sent only in the request body (when configured) and is redacted from every returned text.
+     */
+    suspend fun runGardener(
+        repo: String,
+        baseBranch: String = "main",
+        mode: String = "FULL_OVERNIGHT",
+        maxFindingsPerCategory: Int = 20,
+        maxDraftPrs: Int = 3,
+        maxCostUsd: Double = 0.50,
+        githubToken: String? = null,
+        force: Boolean = true,
+    ): GardenerRunResult {
+        val secrets = gardenerSecrets(githubToken)
+        val normalizedMode = mode.trim().uppercase(Locale.ROOT)
+        if (normalizedMode !in GARDENER_MODES) {
+            return GardenerRunResult(status = "INVALID", error = "Geçersiz gardener modu: $normalizedMode")
+        }
+        if (repo.isBlank()) {
+            return GardenerRunResult(status = "INVALID", error = "repo boş olamaz")
+        }
+        val payload =
+            buildGardenerRunPayload(
+                repo = repo,
+                baseBranch = baseBranch,
+                mode = normalizedMode,
+                maxFindingsPerCategory = maxFindingsPerCategory,
+                maxDraftPrs = maxDraftPrs,
+                maxCostUsd = maxCostUsd,
+                githubToken = githubToken,
+                force = force,
+            )
+        val (code, body) =
+            try {
+                gardenerRequest("POST", "/v2/gardener/run", payload.toString(), GARDENER_RUN_TIMEOUT_MS)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return GardenerRunResult(status = "FAILED", error = "VPS'e ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.")
+            }
+        return parseGardenerRunResult(code, body, secrets)
+    }
+
+    /** `POST /v2/gardener/pause` with `{reason}` -> true only on HTTP 200 (never throws). */
+    suspend fun pauseGardener(reason: String): Boolean {
+        val payload = JSONObject().put("reason", reason.trim().take(500)).toString()
+        return gardenerPauseResume("/v2/gardener/pause", payload)
+    }
+
+    /** `POST /v2/gardener/resume` -> true only on HTTP 200 (never throws). */
+    suspend fun resumeGardener(): Boolean = gardenerPauseResume("/v2/gardener/resume", JSONObject().toString())
+
+    private suspend fun gardenerPauseResume(
+        path: String,
+        payload: String,
+    ): Boolean =
+        try {
+            val (code, _) = gardenerRequest("POST", path, payload, CONTROL_TIMEOUT_MS)
+            code in 200..299
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun gardenerSecrets(vararg extra: String?): List<String> =
+        buildList {
+            extra.forEach { it?.trim()?.takeIf { s -> s.isNotBlank() }?.let { s -> add(s) } }
+            token.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+
+    private suspend fun gardenerRequest(
+        method: String,
+        path: String,
+        payload: String?,
+        timeoutMs: Long,
+    ): Pair<Int, String> {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "VPS adresi boş.")
+        val builder =
+            Request
+                .Builder()
+                .url("$cleanBaseUrl$path")
+                .header("Accept", "application/json")
+                .withAuth()
+        if (method == "GET") {
+            builder.get()
+        } else {
+            builder.post((payload ?: "{}").toRequestBody(JSON_MEDIA))
+        }
+        val client =
+            http
+                .newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        val res = Http.execute(builder.build(), client)
+        return res.code to res.body
+    }
+
     /** Replaces any occurrence of [secrets] in [text] with `***` (UI banners never leak credentials). */
     internal fun redactSecrets(
         text: String,
@@ -1321,6 +1507,199 @@ class PersistentVpsRunnerClient(
                 }
             val hintPart = if (hints.isEmpty()) "" else " hints=${hints.joinToString(",")}"
             return "VPS toolkit: ${tools.sorted().joinToString(",")}.$hintPart"
+        }
+
+        // ---- Gardener pure helpers (deterministic unit tests; no I/O, no secrets logged) ----
+
+        val GARDENER_MODES: Set<String> = setOf("FULL_OVERNIGHT", "RED_TEAM_ONLY", "REPO_HYGIENE_ONLY")
+        const val GARDENER_RUN_TIMEOUT_MS = 10 * 60_000L
+
+        private val GITHUB_TOKEN_SHAPES =
+            listOf(
+                Regex("""gh[pousr]_[A-Za-z0-9_]{20,}"""),
+                Regex("""github_pat_[A-Za-z0-9_]{20,}"""),
+                Regex("""(?i)bearer\s+[A-Za-z0-9._\-]+"""),
+                Regex("""(?i)(githubToken|ghToken|access_token|token)\s*[:=]\s*["']?[A-Za-z0-9._\-]{8,}"""),
+            )
+
+        /** Central gardener redaction: literal secrets + bearer/GitHub-token shapes -> `***`. */
+        fun redactGardenerSecrets(
+            text: String,
+            secrets: List<String> = emptyList(),
+        ): String {
+            var out = text
+            secrets.filter { it.isNotBlank() }.forEach { out = out.replace(it, "***") }
+            GITHUB_TOKEN_SHAPES.forEach { out = out.replace(it, "***") }
+            return out
+        }
+
+        /** `POST /v2/gardener/run` body; token only when configured, red lines always safe. */
+        fun buildGardenerRunPayload(
+            repo: String,
+            baseBranch: String = "main",
+            mode: String = "FULL_OVERNIGHT",
+            maxFindingsPerCategory: Int = 20,
+            maxDraftPrs: Int = 3,
+            maxCostUsd: Double = 0.50,
+            githubToken: String? = null,
+            force: Boolean = true,
+        ): JSONObject =
+            JSONObject()
+                .put("repo", repo.trim())
+                .put("baseBranch", baseBranch.trim().ifBlank { "main" })
+                .put("mode", mode.trim().uppercase(Locale.ROOT).ifBlank { "FULL_OVERNIGHT" })
+                .put("maxFindingsPerCategory", maxFindingsPerCategory.coerceIn(1, 50))
+                .put("maxDraftPrs", maxDraftPrs.coerceIn(0, 3))
+                .put("maxCostUsd", if (maxCostUsd.isNaN() || maxCostUsd < 0.0) 0.50 else maxCostUsd)
+                .put("force", force)
+                .put("allowAutoMerge", false)
+                .put("blockMain", true)
+                .apply {
+                    githubToken?.trim()?.takeIf { it.isNotBlank() }?.let { put("githubToken", it) }
+                }
+
+        /** Parses `GardenerLedger.snapshot()` + runner `running`/`currentRunId`; `recentReportsCount` ← `storedReports`. */
+        fun parseGardenerStatus(
+            obj: JSONObject,
+            secrets: List<String> = emptyList(),
+        ): GardenerStatusSnapshot =
+            GardenerStatusSnapshot(
+                paused = obj.optBoolean("paused", false),
+                pauseReason = redactGardenerSecrets(obj.optString("pauseReason", ""), secrets),
+                running = obj.optBoolean("running", false),
+                currentRunId = obj.optString("currentRunId", ""),
+                totalRuns = obj.optInt("totalRuns", 0).coerceAtLeast(0),
+                lastRunAtMs = obj.optLong("lastRunAtMs", 0L).coerceAtLeast(0L),
+                recentReportsCount =
+                    obj.optInt("recentReportsCount", obj.optInt("storedReports", 0)).coerceAtLeast(0),
+            )
+
+        /** Parses one `reportToJson()` row; red lines forced safe even if the wire disagrees. */
+        fun parseGardenerReport(
+            obj: JSONObject,
+            secrets: List<String> = emptyList(),
+        ): GardenerReportSnapshot {
+            val arr = obj.optJSONArray("findings") ?: JSONArray()
+            val findings =
+                (0 until arr.length()).mapNotNull { i ->
+                    val f = arr.optJSONObject(i) ?: return@mapNotNull null
+                    GardenerFindingItem(
+                        id = f.optString("id", ""),
+                        category = f.optString("category", ""),
+                        severity = f.optString("severity", ""),
+                        filePath = f.optString("filePath", ""),
+                        line = f.optInt("lineNumber", f.optInt("line", 0)).coerceAtLeast(0),
+                        title = redactGardenerSecrets(f.optString("title", ""), secrets),
+                        summary =
+                            redactGardenerSecrets(
+                                f.optString("summary", "").ifBlank { f.optString("evidenceSnippet", "") },
+                                secrets,
+                            ),
+                    )
+                }
+            return GardenerReportSnapshot(
+                runId = obj.optString("runId", ""),
+                repo = obj.optString("repo", ""),
+                baseBranch = obj.optString("baseBranch", "main").ifBlank { "main" },
+                mode = obj.optString("mode", "FULL_OVERNIGHT").ifBlank { "FULL_OVERNIGHT" },
+                startedAtMs = obj.optLong("startedAtMs", 0L).coerceAtLeast(0L),
+                finishedAtMs = obj.optLong("finishedAtMs", 0L).coerceAtLeast(0L),
+                scannedFiles = obj.optInt("scannedFiles", 0).coerceAtLeast(0),
+                newFindingCount = obj.optInt("newFindingCount", findings.size).coerceAtLeast(0),
+                suppressedDuplicateCount = obj.optInt("suppressedDuplicateCount", 0).coerceAtLeast(0),
+                summary = redactGardenerSecrets(obj.optString("summary", ""), secrets),
+                morningBriefMarkdown = redactGardenerSecrets(obj.optString("morningBriefMarkdown", ""), secrets),
+                findings = findings,
+                allowAutoMerge = false,
+                blockMain = true,
+            )
+        }
+
+        /** Parses `GET /v2/gardener/reports` body (`reports[]`); normalized newest-first, blank runIds dropped. */
+        fun parseGardenerReports(
+            body: String,
+            secrets: List<String> = emptyList(),
+        ): List<GardenerReportSnapshot> {
+            val obj = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+            val arr = obj.optJSONArray("reports") ?: return emptyList()
+            val parsed =
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { parseGardenerReport(it, secrets) }
+                }
+            return parsed
+                .filter { it.runId.isNotBlank() }
+                .sortedByDescending { it.finishedAtMs }
+        }
+
+        /**
+         * Maps a `/v2/gardener/run` response to [GardenerRunResult]: 200 COMPLETED (report parsed),
+         * 409 PAUSED/ALREADY_RUNNING (from body `status`), 422 INVALID, 502/other FAILED.
+         * Broken JSON degrades to a controlled FAILED; every text field is secret-redacted.
+         */
+        fun parseGardenerRunResult(
+            code: Int,
+            body: String,
+            secrets: List<String> = emptyList(),
+        ): GardenerRunResult {
+            val obj = runCatching { JSONObject(body) }.getOrNull()
+            val wireStatus = obj?.optString("status", "").orEmpty().uppercase(Locale.ROOT)
+            val error =
+                redactGardenerSecrets(
+                    obj?.optString("error", "").orEmpty().ifBlank { obj?.optString("message", "").orEmpty() },
+                    secrets,
+                ).takeIf { it.isNotBlank() }
+            return when (code) {
+                200 -> {
+                    val report = obj?.let { parseGardenerReport(it, secrets) }
+                    GardenerRunResult(
+                        status = "COMPLETED",
+                        running = obj?.optBoolean("running", false) ?: false,
+                        currentRunId = obj?.optString("currentRunId", "").orEmpty(),
+                        report = report?.takeIf { it.runId.isNotBlank() },
+                        error = error,
+                    )
+                }
+
+                409 ->
+                    GardenerRunResult(
+                        status =
+                            when (wireStatus) {
+                                "PAUSED" -> "PAUSED"
+                                "ALREADY_RUNNING" -> "ALREADY_RUNNING"
+                                else -> "PAUSED"
+                            },
+                        running = obj?.optBoolean("running", wireStatus == "ALREADY_RUNNING") ?: false,
+                        currentRunId = obj?.optString("currentRunId", "").orEmpty(),
+                        report = null,
+                        error = error ?: "Gardener şu an çalıştırılamıyor (409).",
+                    )
+
+                422 ->
+                    GardenerRunResult(
+                        status = "INVALID",
+                        running = false,
+                        currentRunId = obj?.optString("currentRunId", "").orEmpty(),
+                        report = null,
+                        error = error ?: "Gardener isteği geçersiz (422).",
+                    )
+
+                else ->
+                    GardenerRunResult(
+                        status = "FAILED",
+                        running = obj?.optBoolean("running", false) ?: false,
+                        currentRunId = obj?.optString("currentRunId", "").orEmpty(),
+                        report = null,
+                        error =
+                            error
+                                ?: if (code == 502) {
+                                    "Gardener taraması başarısız (502)."
+                                } else if (code == 0) {
+                                    "VPS'e ulaşılamadı."
+                                } else {
+                                    "Gardener isteği başarısız ($code)."
+                                },
+                    )
+            }
         }
 
         /** Parses `AutopilotLedger.snapshot()`; `allowAutoMerge`/`blockMain` are forced safe. */
