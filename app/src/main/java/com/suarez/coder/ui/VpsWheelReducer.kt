@@ -60,10 +60,28 @@ internal data class VpsModelUsageLine(
  * kırılımı ve doğru iş süresi. Eski payload'larda alanlar boş kalır; kart
  * genel yer tutucu metne güvenle geri döner.
  */
+internal data class VpsVisualProofSummary(
+    val artifactCount: Int,
+    val passed: Boolean,
+    val pixelDiffPct: Double?,
+    val dimensionMismatch: Boolean,
+) {
+    fun displayLine(): String {
+        val status = if (passed) "Doğrulandı" else "Doğrulanamadı"
+        if (artifactCount <= 0) return "Görsel Kanıt: $status (sesli özet eklendi)"
+        val parts = mutableListOf("Görsel Kanıt: $artifactCount ekran görüntüsü")
+        pixelDiffPct?.let { parts += "Piksel farkı %" + String.format(java.util.Locale.US, "%.2f", it) }
+        if (dimensionMismatch) parts += "Boyut uyuşmazlığı"
+        parts += status
+        return parts.joinToString(" · ")
+    }
+}
+
 internal data class VpsDeliveryReport(
     val whatWasDone: String = "",
     val modelBreakdown: List<VpsModelUsageLine> = emptyList(),
     val elapsedMs: Long = 0L,
+    val visualProof: VpsVisualProofSummary? = null,
 ) {
     /** Kart özeti: gerçek özet varsa o, yoksa eski genel metin. */
     val summaryText: String

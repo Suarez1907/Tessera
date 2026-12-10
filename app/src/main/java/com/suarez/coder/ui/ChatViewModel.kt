@@ -497,6 +497,27 @@ class ChatViewModel(
     /** Prepared (resized JPEG) images waiting to be sent with the next message. */
     val attachments = mutableStateListOf<String>()
 
+    var visualProofEnabled by mutableStateOf(false)
+        private set
+    var pendingVoiceTranscript by mutableStateOf("")
+        private set
+    private var lastVisualProof: PersistentVpsRunnerClient.VisualProofSummary? = null
+
+    fun toggleVisualProof() {
+        visualProofEnabled = !visualProofEnabled
+    }
+
+    fun captureVoiceTranscript(text: String) {
+        pendingVoiceTranscript = text.trim().take(600)
+    }
+
+    fun clearPendingVoiceTranscript() {
+        pendingVoiceTranscript = ""
+    }
+
+    internal fun effectiveVisualProofEnabled(hasImageAttachment: Boolean = attachments.isNotEmpty()): Boolean =
+        visualProofEnabled || hasImageAttachment
+
     /** Set when images would go to a model that cannot see them; the UI asks before sending. */
     var visionWarning by mutableStateOf<String?>(null)
         private set
@@ -2040,6 +2061,8 @@ class ChatViewModel(
                     !a.forcedReadOnly &&
                     a.botProfile?.sanitized()?.readOnly != true,
             mutationMaxMutants = settings.mutationMaxMutants,
+            voiceTranscript = pendingVoiceTranscript.trim().take(600),
+            visualProofEnabled = effectiveVisualProofEnabled(),
         )
     }
 
@@ -2193,6 +2216,7 @@ class ChatViewModel(
                 return
             }
 
+        clearPendingVoiceTranscript()
         work += ChatMessage.Notice("VPS Persistent görev başlatıldı (${created.jobId})")
         agentUi.update()
         streamCreatedVpsJob(sid, a, target, work, agentUi, repo, client, created)
@@ -2265,6 +2289,7 @@ class ChatViewModel(
                     withCompactionLock(sid) { a.run(work, agentUi, override) }
                     return
                 }
+            clearPendingVoiceTranscript()
             val hintCount = hints?.topFiles?.size ?: 0
             work +=
                 ChatMessage.Notice(
@@ -2634,6 +2659,7 @@ class ChatViewModel(
         onObservedTool: ((String) -> Unit)? = null,
     ): PersistentVpsRunnerClient.JobEvent? {
         val streamBuf = StringBuilder()
+        lastVisualProof = null
         var currentStatus = ""
         var activeUsageIndex = -1
         var observedStepCount =
@@ -2782,6 +2808,11 @@ class ChatViewModel(
                         }
                     }
 
+                    "visual_proof" -> {
+                        PersistentVpsRunnerClient.parseVisualProof(evt.json)?.let { lastVisualProof = it }
+                        agentUi.meaningfulProgress(now)
+                    }
+
                     "mutation_kill_score" -> {
                         // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
                         evt.json?.let { applyMutationEvent(kind, it) }
@@ -2853,7 +2884,10 @@ class ChatViewModel(
         usageMark: Int = 0,
     ) {
         if (terminal == null) return
-        val snap = terminal.telemetry
+        val snap =
+            terminal.telemetry?.let { base ->
+                if (base.visualProof == null && lastVisualProof != null) base.copy(visualProof = lastVisualProof) else base
+            } ?: lastVisualProof?.let { PersistentVpsRunnerClient.TelemetrySnapshot(visualProof = it) }
         if (snap != null && snap.hasUsage) {
             val existingIdx =
                 synchronized(work) {
@@ -2907,7 +2941,11 @@ class ChatViewModel(
 
     /** VPS telemetri anlık görüntüsünden kart raporunu kurar; alan yoksa null döner. */
     internal fun deliveryReportFromSnapshot(snap: PersistentVpsRunnerClient.TelemetrySnapshot): VpsDeliveryReport? {
-        if (snap.whatWasDone.isBlank() && snap.modelBreakdown.isEmpty() && snap.effectiveElapsedMs <= 0L) return null
+        if (snap.whatWasDone.isBlank() && snap.modelBreakdown.isEmpty() && snap.effectiveElapsedMs <= 0L &&
+            snap.visualProof == null
+        ) {
+            return null
+        }
         return VpsDeliveryReport(
             whatWasDone = snap.whatWasDone,
             modelBreakdown =
@@ -2924,6 +2962,15 @@ class ChatViewModel(
                     )
                 },
             elapsedMs = snap.effectiveElapsedMs,
+            visualProof =
+                snap.visualProof?.let {
+                    VpsVisualProofSummary(
+                        artifactCount = it.artifactCount,
+                        passed = it.passed,
+                        pixelDiffPct = it.pixelDiffPct,
+                        dimensionMismatch = it.dimensionMismatch,
+                    )
+                },
         )
     }
 

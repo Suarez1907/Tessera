@@ -39,8 +39,11 @@ import com.suarez.coder.ui.CoderTheme
 import com.suarez.coder.ui.shader.AgslQualityMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -61,30 +64,30 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class OmniBotIntegrationTest {
-
     @get:Rule
     val tempFolder = TemporaryFolder()
 
     @get:Rule
     val compose = createComposeRule()
 
-    private fun testSettings(ctx: Application): Settings = Settings(ctx).apply {
-        themeMode = "spatial"
-        agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
-        executionMode = ExecutionMode.ZERO_VPS_ACTIONS
-        sandboxUrl = ""
-        provider = Provider.OPENROUTER
-        openrouterKey = "test-or-key"
-        openrouterModel = "google/gemma-3-27b-it:free"
-        freeOnlyMode = true
-        defaultRepo = "Suarez1907/Tessera"
-        defaultBranch = "main"
-        architectMode = false
-        smartRouting = false
-        tier0Classify = false
-        specApproval = false
-        omniRouterEnabled = false
-    }
+    private fun testSettings(ctx: Application): Settings =
+        Settings(ctx).apply {
+            themeMode = "spatial"
+            agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
+            executionMode = ExecutionMode.ZERO_VPS_ACTIONS
+            sandboxUrl = ""
+            provider = Provider.OPENROUTER
+            openrouterKey = "test-or-key"
+            openrouterModel = "google/gemma-3-27b-it:free"
+            freeOnlyMode = true
+            defaultRepo = "Suarez1907/Tessera"
+            defaultBranch = "main"
+            architectMode = false
+            smartRouting = false
+            tier0Classify = false
+            specApproval = false
+            omniRouterEnabled = false
+        }
 
     @Test
     fun omniBotIsRegisteredAlongsideExistingBotsAndMentionRouterResolvesHandles() {
@@ -116,12 +119,13 @@ class OmniBotIntegrationTest {
         val settings = testSettings(ctx)
         val bots = BotProfileStore(File(tempFolder.root, "bots.json")).all()
 
-        val dispatch = OmniBotDispatcher.route(
-            prompt = "@tessera Son 30 günün AGSL literatürünü araştır, kod değiştirme",
-            settings = settings,
-            bots = bots,
-            repo = "Suarez1907/Tessera",
-        )
+        val dispatch =
+            OmniBotDispatcher.route(
+                prompt = "@tessera Son 30 günün AGSL literatürünü araştır, kod değiştirme",
+                settings = settings,
+                bots = bots,
+                repo = "Suarez1907/Tessera",
+            )
         assertEquals(OmniCapability.RESEARCH_READ_ONLY, dispatch.decision.primaryCapability)
         assertTrue(dispatch.effectiveReadOnly)
         assertFalse(dispatch.useVpsAllowed)
@@ -134,90 +138,112 @@ class OmniBotIntegrationTest {
         assertFalse(roBot.preferVpsPersistent)
         assertFalse(roBot.allowAutoMerge)
 
-        val mission = BotMission(
-            botId = roBot.id,
-            userIdea = dispatch.cleanPrompt,
-            repo = "Suarez1907/Tessera",
-            branchName = "research/test",
+        val mission =
+            BotMission(
+                botId = roBot.id,
+                userIdea = dispatch.cleanPrompt,
+                repo = "Suarez1907/Tessera",
+                branchName = "research/test",
+            )
+        assertFalse(
+            BotPolicyGateway
+                .evaluate(
+                    roBot,
+                    mission,
+                    BotPolicyGateway.BotAction.InvokeTool("run_shell", isShellWrite = true),
+                ).allowed,
         )
         assertFalse(
-            BotPolicyGateway.evaluate(
-                roBot,
-                mission,
-                BotPolicyGateway.BotAction.InvokeTool("run_shell", isShellWrite = true),
-            ).allowed,
+            BotPolicyGateway
+                .evaluate(
+                    roBot,
+                    mission,
+                    BotPolicyGateway.BotAction.InvokeTool("github_write_files"),
+                ).allowed,
         )
         assertFalse(
-            BotPolicyGateway.evaluate(
-                roBot,
-                mission,
-                BotPolicyGateway.BotAction.InvokeTool("github_write_files"),
-            ).allowed,
-        )
-        assertFalse(
-            BotPolicyGateway.evaluate(
-                roBot,
-                mission,
-                BotPolicyGateway.BotAction.OpenPullRequest("research/test"),
-            ).allowed,
+            BotPolicyGateway
+                .evaluate(
+                    roBot,
+                    mission,
+                    BotPolicyGateway.BotAction.OpenPullRequest("research/test"),
+                ).allowed,
         )
         assertTrue(
-            BotPolicyGateway.evaluate(
-                roBot,
-                mission,
-                BotPolicyGateway.BotAction.InvokeTool("web_search"),
-            ).allowed,
+            BotPolicyGateway
+                .evaluate(
+                    roBot,
+                    mission,
+                    BotPolicyGateway.BotAction.InvokeTool("web_search"),
+                ).allowed,
         )
 
-        val vpsPlan = BotVpsJobPlanner.plan(
-            profile = roBot,
-            mission = mission,
-            vpsUrl = "https://vps.example.com",
-            baseBranch = "main",
-            worker = PersistentVpsRunnerClient.ModelBindingPayload("implementer", "OPENROUTER", "m", "", "", locked = false),
-            architect = PersistentVpsRunnerClient.ModelBindingPayload("architect", "ANTHROPIC", "claude-opus-4-6", "", "", locked = true),
-        )
+        val vpsPlan =
+            BotVpsJobPlanner.plan(
+                profile = roBot,
+                mission = mission,
+                vpsUrl = "https://vps.example.com",
+                baseBranch = "main",
+                worker = PersistentVpsRunnerClient.ModelBindingPayload("implementer", "OPENROUTER", "m", "", "", locked = false),
+                architect =
+                    PersistentVpsRunnerClient.ModelBindingPayload(
+                        "architect",
+                        "ANTHROPIC",
+                        "claude-opus-4-6",
+                        "",
+                        "",
+                        locked = true,
+                    ),
+            )
         assertFalse(vpsPlan.useVps)
         assertNull(vpsPlan.request)
 
         val agent = Agent(settings, tempFolder.root)
         OmniBotDispatcher.enforceReadOnlyOnAgent(agent, roBot)
         assertTrue(agent.forcedReadOnly)
-        assertNotNull(agent.tools.github.writeGuard?.invoke("Suarez1907/Tessera", "feat/x"))
+        assertNotNull(
+            agent.tools.github.writeGuard
+                ?.invoke("Suarez1907/Tessera", "feat/x"),
+        )
     }
 
     @Test
     fun lockedRoleBindingsAndBotLocksAreNeverOverwrittenAcrossAllCapabilities() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val settings = testSettings(ctx).apply {
-            freeOnlyMode = false
-            anthropicKey = "ant-key"
-            qwenKey = "qwen-key"
-            setRoleBinding(
-                AgentRole.ARCHITECT,
-                RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-4-6", locked = true),
-            )
-            setRoleBinding(
-                AgentRole.IMPLEMENTER,
-                RoleEndpointBinding(Provider.QWEN, "qwen3-coder-plus", locked = true),
-            )
-        }
-        val bots = BotProfileStore(File(tempFolder.root, "bots_locked.json")).all().map { bot ->
-            if (bot.handle == "@kodcu") {
-                bot.copy(
-                    endpointBinding = RoleEndpointBinding(Provider.ANTHROPIC, "claude-sonnet-4-6", locked = true),
+        val settings =
+            testSettings(ctx).apply {
+                freeOnlyMode = false
+                anthropicKey = "ant-key"
+                qwenKey = "qwen-key"
+                setRoleBinding(
+                    AgentRole.ARCHITECT,
+                    RoleEndpointBinding(Provider.ANTHROPIC, "claude-opus-4-6", locked = true),
                 )
-            } else bot
-        }
+                setRoleBinding(
+                    AgentRole.IMPLEMENTER,
+                    RoleEndpointBinding(Provider.QWEN, "qwen3-coder-plus", locked = true),
+                )
+            }
+        val bots =
+            BotProfileStore(File(tempFolder.root, "bots_locked.json")).all().map { bot ->
+                if (bot.handle == "@kodcu") {
+                    bot.copy(
+                        endpointBinding = RoleEndpointBinding(Provider.ANTHROPIC, "claude-sonnet-4-6", locked = true),
+                    )
+                } else {
+                    bot
+                }
+            }
 
-        val prompts = listOf(
-            "ChatScreen.kt içinde düzeltme yap ve PR aç",
-            "Son 30 günün Android gelişmelerini araştır",
-            "Playwright ile web UI test et",
-            "Bu diff'i eleştirel incele",
-            "Konsey bu konuyu tartışsın",
-            "Merhaba",
-        )
+        val prompts =
+            listOf(
+                "ChatScreen.kt içinde düzeltme yap ve PR aç",
+                "Son 30 günün Android gelişmelerini araştır",
+                "Playwright ile web UI test et",
+                "Bu diff'i eleştirel incele",
+                "Konsey bu konuyu tartışsın",
+                "Merhaba",
+            )
         prompts.forEach { p ->
             val dispatch = OmniBotDispatcher.route(p, settings, bots, repo = "Suarez1907/Tessera")
             assertFalse(dispatch.allowAutoMerge)
@@ -242,14 +268,15 @@ class OmniBotIntegrationTest {
         val sessions = SessionStore(File(dir, "chats"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val pool = BotRunnerPool(
-                scope = scope,
-                queueStore = queue,
-                profileStore = profiles,
-                sessionStore = sessions,
-                settings = settings,
-                worker = { _, _, _ -> },
-            )
+            val pool =
+                BotRunnerPool(
+                    scope = scope,
+                    queueStore = queue,
+                    profileStore = profiles,
+                    sessionStore = sessions,
+                    settings = settings,
+                    worker = { _, _, _ -> },
+                )
             val result = pool.dispatchMention("@tessera Son 30 günün Kotlin yeniliklerini araştır, salt-okunur")
             assertNotNull(result)
             val (match, mission) = result!!
@@ -258,6 +285,17 @@ class OmniBotIntegrationTest {
             assertFalse(match.bot.allowAutoMerge)
             assertEquals(ResearcherBotProfile.BOT_ID, mission.botId)
 
+            // dispatchMention kicks an async drain on Dispatchers.IO; wait for the
+            // mission worker to finish before cancelling the scope, otherwise a
+            // late IO failure surfaces as UncaughtExceptionsBeforeTest on CI.
+            runBlocking {
+                withTimeoutOrNull(10_000) {
+                    while (pool.activeCount() > 0) {
+                        Thread.sleep(20)
+                    }
+                }
+            }
+
             val loaded = sessions.load(mission.linkedChatId)
             val routeMsg = loaded.filterIsInstance<ChatMessage.RouteInfo>().firstOrNull()
             assertNotNull(routeMsg)
@@ -265,6 +303,7 @@ class OmniBotIntegrationTest {
             assertTrue(routeMsg.omniReadOnly)
         } finally {
             scope.cancel()
+            runBlocking { scope.coroutineContext[Job]?.join() }
         }
     }
 
@@ -276,26 +315,30 @@ class OmniBotIntegrationTest {
         val sysTurn1 = agent.agentSystem()
         val qTurn1 = agent.questionSystem()
 
-        val client = OpenAiCompatClient(
-            name = "OpenRouter",
-            baseUrl = "https://openrouter.ai/api/v1",
-            apiKey = "test",
-            model = "anthropic/claude-sonnet-4.5",
-            openRouter = true,
-            cacheControl = true,
-        )
-        val baseHistory = listOf(
-            ChatMessage.User("İlk görev"),
-            ChatMessage.Assistant("İlk yanıt"),
-        )
+        val client =
+            OpenAiCompatClient(
+                name = "OpenRouter",
+                baseUrl = "https://openrouter.ai/api/v1",
+                apiKey = "test",
+                model = "anthropic/claude-sonnet-4.5",
+                openRouter = true,
+                cacheControl = true,
+            )
+        val baseHistory =
+            listOf(
+                ChatMessage.User("İlk görev"),
+                ChatMessage.Assistant("İlk yanıt"),
+            )
         val beforeMessages = client.messagesForTest(sysTurn1, baseHistory).toString()
 
         val bots = BotProfileStore(File(tempFolder.root, "bots_prefix.json")).all()
         val dispatch = OmniBotDispatcher.route("@kodcu ChatScreen.kt düzelt", settings, bots)
-        val extendedHistory = baseHistory + listOf(
-            ChatMessage.User("ChatScreen.kt düzelt"),
-            dispatch.routeInfo,
-        )
+        val extendedHistory =
+            baseHistory +
+                listOf(
+                    ChatMessage.User("ChatScreen.kt düzelt"),
+                    dispatch.routeInfo,
+                )
         val afterJson = client.messagesForTest(agent.agentSystem(), extendedHistory)
 
         // System prompt and prior prefix messages stay byte-identical; RouteInfo never leaks into model payload.
@@ -311,19 +354,20 @@ class OmniBotIntegrationTest {
     @Test
     fun chatScreenRendersCompactOmniRoutingChipOnRoutedTurnAndBotsScreenShowsTessera() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val vm = ChatViewModel(ctx).apply {
-            settings.themeMode = "spatial"
-            settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
-            settings.executionMode = ExecutionMode.ZERO_VPS_ACTIONS
-            settings.sandboxUrl = ""
-            settings.provider = Provider.OPENROUTER
-            settings.openrouterKey = "test-or"
-            settings.openrouterModel = "google/gemma-3-27b-it:free"
-            settings.freeOnlyMode = true
-            settings.defaultRepo = "Suarez1907/Tessera"
-            refreshSettings()
-            messages.clear()
-        }
+        val vm =
+            ChatViewModel(ctx).apply {
+                settings.themeMode = "spatial"
+                settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
+                settings.executionMode = ExecutionMode.ZERO_VPS_ACTIONS
+                settings.sandboxUrl = ""
+                settings.provider = Provider.OPENROUTER
+                settings.openrouterKey = "test-or"
+                settings.openrouterModel = "google/gemma-3-27b-it:free"
+                settings.freeOnlyMode = true
+                settings.defaultRepo = "Suarez1907/Tessera"
+                refreshSettings()
+                messages.clear()
+            }
 
         val bots = vm.botProfileStore.all()
         val dispatch = OmniBotDispatcher.route("@kodcu ChatScreen.kt padding hatasını düzelt ve PR aç", vm.settings, bots)
@@ -352,13 +396,14 @@ class OmniBotIntegrationTest {
     @Test
     fun chatScreenOmitsOmniRoutingChipOnNonRoutedTurns() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val vm = ChatViewModel(ctx).apply {
-            settings.themeMode = "spatial"
-            settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
-            settings.omniRouterEnabled = false
-            refreshSettings()
-            messages.clear()
-        }
+        val vm =
+            ChatViewModel(ctx).apply {
+                settings.themeMode = "spatial"
+                settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
+                settings.omniRouterEnabled = false
+                refreshSettings()
+                messages.clear()
+            }
         vm.messages.add(ChatMessage.User("Sadece normal sohbet"))
         vm.messages.add(ChatMessage.Assistant("Merhaba, yardımcı olayım."))
 
@@ -376,11 +421,12 @@ class OmniBotIntegrationTest {
     @Test
     fun botsScreenListsUnifiedTesseraOmniBotAlongsideExistingBots() {
         val ctx = ApplicationProvider.getApplicationContext<Application>()
-        val vm = ChatViewModel(ctx).apply {
-            settings.themeMode = "spatial"
-            settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
-            refreshSettings()
-        }
+        val vm =
+            ChatViewModel(ctx).apply {
+                settings.themeMode = "spatial"
+                settings.agslQualityMode = AgslQualityMode.POWER_SAVE_0FPS
+                refreshSettings()
+            }
         assertTrue(vm.botProfileStore.all().any { it.id == OmniBotProfile.BOT_ID })
 
         compose.setContent {
@@ -393,8 +439,10 @@ class OmniBotIntegrationTest {
             Thread.sleep(25)
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(25))
             compose.waitForIdle()
-            if (compose.onAllNodesWithText("Bot Profilleri (", substring = true)
-                    .fetchSemanticsNodes().isNotEmpty()
+            if (compose
+                    .onAllNodesWithText("Bot Profilleri (", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
             ) {
                 break
             }
