@@ -3,6 +3,10 @@ package com.suarez.coder.vps
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -969,159 +973,154 @@ class VpsLocalTools(
         autoFormatKtlint: Boolean = true,
         allowKtlintWarnOnly: Boolean = false,
     ): SecurityLintGateResult {
-        val feedback = ArrayList<String>()
-        var blocked = false
-        var ktlintAutoFormatted = false
-        var ktlintWarnOnly = false
-        var ktlintDetail = ""
-        val findings = ArrayList<GateFinding>()
         val (committedPaths, committedDiff) = committedChangesAgainst(baselineBranch)
         val paths =
             (changedPaths() + committedPaths)
                 .filter { isSafeChangedPath(it) && !isExcludedToolOrCachePath(it) }
                 .distinct()
                 .sorted()
-
-        val gitleaksStatus =
-            if (!toolLookup("gitleaks")) {
-                "skipped (not on PATH)"
-            } else {
-                val scan = scanWithGitleaks(paths, committedDiff)
-                when (scan.kind) {
-                    ScanKind.PASS -> {
-                        "pass"
-                    }
-
-                    ScanKind.SKIPPED -> {
-                        "skipped (not on PATH)"
-                    }
-
-                    ScanKind.INCONCLUSIVE -> {
-                        blocked = true
-                        feedback += "Gitleaks inconclusive; scanner output could not be verified (exit=${scan.exitCode})."
-                        "fail (inconclusive, exit=${scan.exitCode})"
-                    }
-
-                    ScanKind.BLOCKED -> {
-                        blocked = true
-                        feedback += scan.detail
-                        "fail"
-                    }
-                }
-            }
-        findings +=
-            GateFinding(
-                "gitleaks",
-                findingStatus(gitleaksStatus),
-                if (gitleaksStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "",
-            )
-
         val workflows = paths.filter { isWorkflowPath(it) }
-        val actionlintStatus =
-            when {
-                workflows.isEmpty() -> {
-                    "skipped (no workflow changes)"
-                }
-
-                !toolLookup("actionlint") -> {
-                    "skipped (not on PATH)"
-                }
-
-                else -> {
-                    val lint = tryCommand(listOf("actionlint") + workflows.map(::toolPathArgument))
-                    when {
-                        lint == null || lint.exitCode == 127 -> {
-                            "skipped (not on PATH)"
-                        }
-
-                        lint.exitCode != 0 -> {
-                            blocked = true
-                            val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
-                            feedback += "Actionlint BLOCKED exit=${lint.exitCode}\n$safe"
-                            "fail (exit=${lint.exitCode})"
-                        }
-
-                        else -> {
-                            "pass"
-                        }
-                    }
-                }
-            }
-        findings +=
-            GateFinding(
-                "actionlint",
-                findingStatus(actionlintStatus),
-                if (actionlintStatus.startsWith("fail")) redactShellOutput(feedback.lastOrNull().orEmpty(), configuredSecrets()) else "",
-            )
-
         val kotlinFiles =
             paths.filter {
-                it.endsWith(".kt", ignoreCase = true) && isSafeChangedPath(it) && !isExcludedToolOrCachePath(it)
+                (it.endsWith(".kt", ignoreCase = true) || it.endsWith(".kts", ignoreCase = true)) &&
+                    isSafeChangedPath(it) && !isExcludedToolOrCachePath(it)
             }
-        val ktlintStatus =
-            when {
-                kotlinFiles.isEmpty() -> {
-                    "skipped (no Kotlin changes)"
+
+        data class KtlintOutcome(
+            val status: String,
+            val detail: String = "",
+            val autoFormatted: Boolean = false,
+            val warnCandidate: Boolean = false,
+            val failCandidate: Boolean = false,
+            val exitCode: Int = 0,
+        )
+
+        fun runGitleaks(): Pair<String, String?> {
+            if (!toolLookup("gitleaks")) return "skipped (not on PATH)" to null
+            val scan = scanWithGitleaks(paths, committedDiff)
+            return when (scan.kind) {
+                ScanKind.PASS -> {
+                    "pass" to null
                 }
 
-                !toolLookup("ktlint") -> {
-                    "skipped (not on PATH)"
+                ScanKind.SKIPPED -> {
+                    "skipped (not on PATH)" to null
                 }
 
-                else -> {
-                    val ktArgs = kotlinFiles.take(200).map(::toolPathArgument)
-                    val lint = tryCommand(listOf("ktlint") + ktArgs)
-                    when {
-                        lint == null || lint.exitCode == 127 -> {
-                            "skipped (not on PATH)"
-                        }
+                ScanKind.INCONCLUSIVE -> {
+                    "fail (inconclusive, exit=${scan.exitCode})" to
+                        "Gitleaks inconclusive; scanner output could not be verified (exit=${scan.exitCode})."
+                }
 
-                        lint.exitCode != 0 -> {
-                            if (autoFormatKtlint) {
-                                tryCommand(listOf("ktlint", "--format") + ktArgs)
-                                val recheck = tryCommand(listOf("ktlint") + ktArgs)
-                                refreshStagedAfterFormat(kotlinFiles.take(200))
-                                if (recheck != null && recheck.exitCode == 0) {
-                                    ktlintAutoFormatted = true
-                                    "pass (auto-formatted)"
-                                } else {
-                                    val finalLint = recheck ?: lint
-                                    val safe = redactShellOutput(finalLint.output, configuredSecrets()).take(2_000)
-                                    ktlintDetail = safe
-                                    if (allowKtlintWarnOnly && !blocked) {
-                                        ktlintWarnOnly = true
-                                        "warn (exit=${finalLint.exitCode})"
-                                    } else {
-                                        blocked = true
-                                        feedback += "KtLint BLOCKED exit=${finalLint.exitCode}\n$safe"
-                                        "fail (exit=${finalLint.exitCode})"
-                                    }
-                                }
-                            } else {
-                                val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
-                                ktlintDetail = safe
-                                if (allowKtlintWarnOnly && !blocked) {
-                                    ktlintWarnOnly = true
-                                    "warn (exit=${lint.exitCode})"
-                                } else {
-                                    blocked = true
-                                    feedback += "KtLint BLOCKED exit=${lint.exitCode}\n$safe"
-                                    "fail (exit=${lint.exitCode})"
-                                }
-                            }
-                        }
-
-                        else -> {
-                            "pass"
-                        }
-                    }
+                ScanKind.BLOCKED -> {
+                    "fail" to scan.detail
                 }
             }
-        findings +=
-            GateFinding(
-                "ktlint",
-                findingStatus(ktlintStatus),
-                if (ktlintStatus.startsWith("fail") || ktlintStatus.startsWith("warn")) ktlintDetail else "",
+        }
+
+        fun runActionlint(): Pair<String, String?> {
+            if (workflows.isEmpty()) return "skipped (no workflow changes)" to null
+            if (!toolLookup("actionlint")) return "skipped (not on PATH)" to null
+            val lint = tryCommand(listOf("actionlint") + workflows.map(::toolPathArgument))
+            if (lint == null || lint.exitCode == 127) return "skipped (not on PATH)" to null
+            if (lint.exitCode != 0) {
+                val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
+                return "fail (exit=${lint.exitCode})" to "Actionlint BLOCKED exit=${lint.exitCode}\n$safe"
+            }
+            return "pass" to null
+        }
+
+        fun runKtlint(): KtlintOutcome {
+            if (kotlinFiles.isEmpty()) return KtlintOutcome("skipped (no Kotlin changes)")
+            if (!toolLookup("ktlint")) return KtlintOutcome("skipped (not on PATH)")
+            val ktArgs = kotlinFiles.take(200).map(::toolPathArgument)
+            val lint = tryCommand(listOf("ktlint") + ktArgs)
+            if (lint == null || lint.exitCode == 127) return KtlintOutcome("skipped (not on PATH)")
+            if (lint.exitCode == 0) return KtlintOutcome("pass")
+            if (autoFormatKtlint) {
+                tryCommand(listOf("ktlint", "--format") + ktArgs)
+                val recheck = tryCommand(listOf("ktlint") + ktArgs)
+                refreshStagedAfterFormat(kotlinFiles.take(200))
+                if (recheck != null && recheck.exitCode == 0) {
+                    return KtlintOutcome("pass (auto-formatted)", autoFormatted = true)
+                }
+                val finalLint = recheck ?: lint
+                val safe = redactShellOutput(finalLint.output, configuredSecrets()).take(2_000)
+                return if (allowKtlintWarnOnly) {
+                    KtlintOutcome("warn (exit=${finalLint.exitCode})", safe, warnCandidate = true, exitCode = finalLint.exitCode)
+                } else {
+                    KtlintOutcome("fail (exit=${finalLint.exitCode})", safe, failCandidate = true, exitCode = finalLint.exitCode)
+                }
+            }
+            val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
+            return if (allowKtlintWarnOnly) {
+                KtlintOutcome("warn (exit=${lint.exitCode})", safe, warnCandidate = true, exitCode = lint.exitCode)
+            } else {
+                KtlintOutcome("fail (exit=${lint.exitCode})", safe, failCandidate = true, exitCode = lint.exitCode)
+            }
+        }
+
+        // Gitleaks and ktlint run concurrently (structured concurrency); actionlint
+        // runs on this thread while both IO jobs are in flight. Merge below
+        // preserves the original blocking priority and feedback order.
+        val (gitleaksResult, actionlintResult, ktlintOutcome) =
+            runBlocking {
+                coroutineScope {
+                    val gitleaksDeferred = async(Dispatchers.IO) { runGitleaks() }
+                    val ktlintDeferred = async(Dispatchers.IO) { runKtlint() }
+                    val actionlint = runActionlint()
+                    Triple(gitleaksDeferred.await(), actionlint, ktlintDeferred.await())
+                }
+            }
+        val (gitleaksStatus, gitleaksFeedback) = gitleaksResult
+        val (actionlintStatus, actionlintFeedback) = actionlintResult
+
+        val feedback = ArrayList<String>()
+        var blocked = false
+        if (gitleaksFeedback != null) {
+            blocked = true
+            feedback += gitleaksFeedback
+        }
+        if (actionlintFeedback != null) {
+            blocked = true
+            feedback += actionlintFeedback
+        }
+        var ktlintStatus = ktlintOutcome.status
+        var ktlintWarnOnly = false
+        if (ktlintOutcome.warnCandidate) {
+            if (!blocked) {
+                ktlintWarnOnly = true
+            } else {
+                blocked = true
+                ktlintStatus = "fail (exit=${ktlintOutcome.exitCode})"
+                feedback += "KtLint BLOCKED exit=${ktlintOutcome.exitCode}\n${ktlintOutcome.detail}"
+            }
+        } else if (ktlintOutcome.failCandidate) {
+            blocked = true
+            feedback += "KtLint BLOCKED exit=${ktlintOutcome.exitCode}\n${ktlintOutcome.detail}"
+        }
+
+        val findings =
+            listOf(
+                GateFinding(
+                    "gitleaks",
+                    findingStatus(gitleaksStatus),
+                    if (gitleaksStatus.startsWith("fail")) redactShellOutput(gitleaksFeedback.orEmpty(), configuredSecrets()) else "",
+                ),
+                GateFinding(
+                    "actionlint",
+                    findingStatus(actionlintStatus),
+                    if (actionlintStatus.startsWith("fail")) {
+                        redactShellOutput(actionlintFeedback.orEmpty(), configuredSecrets())
+                    } else {
+                        ""
+                    },
+                ),
+                GateFinding(
+                    "ktlint",
+                    findingStatus(ktlintStatus),
+                    if (ktlintStatus.startsWith("fail") || ktlintStatus.startsWith("warn")) ktlintOutcome.detail else "",
+                ),
             )
 
         val checklist =
@@ -1142,7 +1141,7 @@ class VpsLocalTools(
             feedback = if (blocked) safeFeedback else "",
             checklist = redactShellOutput(checklist, configuredSecrets()),
             findings = findings,
-            ktlintAutoFormatted = ktlintAutoFormatted,
+            ktlintAutoFormatted = ktlintOutcome.autoFormatted,
             ktlintWarnOnly = ktlintWarnOnly,
         )
     }
@@ -2126,9 +2125,15 @@ class VpsLocalTools(
     ) {
         val unstaged = gitCapture(listOf("git", "diff", "--"))
         val stagedDiff = gitCapture(listOf("git", "diff", "--cached", "--"))
-        if (committedDiff.isNotBlank()) File(scanRoot, "committed.diff").writeText(committedDiff.take(MAX_SCAN_CHARS))
-        if (unstaged.isNotBlank()) File(scanRoot, "unstaged.diff").writeText(unstaged.take(MAX_SCAN_CHARS))
-        if (stagedDiff.isNotBlank()) File(scanRoot, "staged.diff").writeText(stagedDiff.take(MAX_SCAN_CHARS))
+        if (committedDiff.isNotBlank()) {
+            File(scanRoot, "committed.diff").writeText(filterDiffAddedLinesOnly(committedDiff).take(MAX_SCAN_CHARS))
+        }
+        if (unstaged.isNotBlank()) {
+            File(scanRoot, "unstaged.diff").writeText(filterDiffAddedLinesOnly(unstaged).take(MAX_SCAN_CHARS))
+        }
+        if (stagedDiff.isNotBlank()) {
+            File(scanRoot, "staged.diff").writeText(filterDiffAddedLinesOnly(stagedDiff).take(MAX_SCAN_CHARS))
+        }
         var copied = 0
         for (raw in paths) {
             if (copied >= 500) break
@@ -3028,9 +3033,36 @@ class VpsLocalTools(
         }
 
         /**
+         * Keeps only diff headers and added (`+`) lines for the Gitleaks scan.
+         * Removed (`-`) lines are dropped so deleting/splitting a pre-existing
+         * secret literal cannot deadlock the gate; touched files under
+         * `paths/$rel` are still scanned in full.
+         */
+        fun filterDiffAddedLinesOnly(diff: String): String {
+            if (diff.isEmpty()) return diff
+            val out = StringBuilder(diff.length)
+            for (line in diff.lineSequence()) {
+                when {
+                    line.startsWith("diff --git") || line.startsWith("+++") || line.startsWith("@@") -> {
+                        out.append(line).append('\n')
+                    }
+
+                    line.startsWith("+") -> {
+                        out.append(line).append('\n')
+                    }
+
+                    else -> {
+                        Unit
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        /**
          * Sıcak Gradle daemon için `./gradlew` komutunu kurar:
          * `--no-daemon` argümanlarını (görev metni veya ek argümanlarda gelse dahi) filtreler,
-         * `--build-cache` bayrağını tekil olarak ekler.
+         * `--build-cache` ve (verilmediyse) `--parallel` bayraklarını tekil olarak ekler.
          */
         fun buildGradleCommand(
             task: String,
@@ -3053,6 +3085,9 @@ class VpsLocalTools(
                 addAll(filtered)
                 if (filtered.none { it == "--build-cache" }) {
                     add("--build-cache")
+                }
+                if (filtered.none { it == "--parallel" } && filtered.none { it == "--no-parallel" }) {
+                    add("--parallel")
                 }
             }
         }
