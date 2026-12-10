@@ -484,7 +484,22 @@ class VpsLocalTools(
             val b = branch.trim()
             if (b.isBlank()) continue
             require(isSafeBranch(b)) { "alt dal adı geçersiz: $b" }
-            val merge = commandRunner.run(listOf("git", "merge", "--no-ff", "-m", "merge(swarm): $b", b), integrationDir)
+            val merge =
+                commandRunner.run(
+                    listOf(
+                        "git",
+                        "-c",
+                        "user.name=Tessera VPS",
+                        "-c",
+                        "user.email=vps@tessera.local",
+                        "merge",
+                        "--no-ff",
+                        "-m",
+                        "merge(swarm): $b",
+                        b,
+                    ),
+                    integrationDir,
+                )
             if (merge.exitCode != 0) {
                 val unmerged =
                     runCatching { commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), integrationDir) }

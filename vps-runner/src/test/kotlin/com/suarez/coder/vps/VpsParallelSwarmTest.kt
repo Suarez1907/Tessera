@@ -161,6 +161,41 @@ class VpsParallelSwarmTest {
     }
 
     @Test
+    fun mergeSubBranchesPassesGitAuthorFlags() {
+        val dir = tmp.newFolder("integration-author")
+        val log = CopyOnWriteArrayList<List<String>>()
+        val tools =
+            VpsLocalTools(
+                root = dir,
+                commandRunner = { args, _ ->
+                    log += args
+                    VpsLocalTools.CommandResult(0, "")
+                },
+                envProvider = { null },
+            )
+        val result = tools.mergeSubBranchesIntoIntegration(dir, listOf("feat/x-part-1"))
+        assertTrue(result.success)
+        assertTrue(
+            "log=$log",
+            log.any {
+                it ==
+                    listOf(
+                        "git",
+                        "-c",
+                        "user.name=Tessera VPS",
+                        "-c",
+                        "user.email=vps@tessera.local",
+                        "merge",
+                        "--no-ff",
+                        "-m",
+                        "merge(swarm): feat/x-part-1",
+                        "feat/x-part-1",
+                    )
+            },
+        )
+    }
+
+    @Test
     fun mergeSubBranchesSucceedsInOrder() {
         val dir = tmp.newFolder("integration-ok")
         val tools =
@@ -467,6 +502,92 @@ class VpsParallelSwarmTest {
             )
         assertTrue(plan.validate(specMax()).ok)
     }
+
+    @Test
+    fun nonConflictMergeFailureSurfacesErrorOutputInFallback() =
+        runBlocking {
+            val dir = tmp.newFolder("swarm-merge-error-detail")
+            val integrationDir = File(dir, "integration").apply { mkdirs() }
+            val errorDetail = "Author identity unknown"
+            val fakeRunner =
+                VpsLocalTools.CommandRunner { args, wd ->
+                    if (args.contains("worktree") && args.contains("add")) {
+                        val target = args.getOrNull(args.indexOf("add") + 3)
+                        if (target != null) File(target).mkdirs()
+                    }
+                    val changedLine =
+                        when {
+                            wd.name.contains("swarm-1") -> " M core/A.kt\n"
+                            wd.name.contains("swarm-2") -> " M core/B.kt\n"
+                            else -> ""
+                        }
+                    when {
+                        args.contains("merge") && args.contains("--no-ff") -> {
+                            VpsLocalTools.CommandResult(1, "  $errorDetail  \n")
+                        }
+
+                        args.contains("--diff-filter=U") -> {
+                            VpsLocalTools.CommandResult(0, "")
+                        }
+
+                        args.contains("status") -> {
+                            VpsLocalTools.CommandResult(0, changedLine)
+                        }
+
+                        args.contains("--quiet") -> {
+                            VpsLocalTools.CommandResult(1, "")
+                        }
+
+                        args.contains("rev-parse") -> {
+                            VpsLocalTools.CommandResult(0, "abc1234\n")
+                        }
+
+                        else -> {
+                            VpsLocalTools.CommandResult(0, "")
+                        }
+                    }
+                }
+            val tools = VpsLocalTools(root = integrationDir, commandRunner = fakeRunner, envProvider = { null })
+            val spec =
+                VpsJobSpec.fromJson(
+                    specJson { put("parallelSwarmEnabled", true) },
+                    jobId = "job-swarm-merge-error",
+                    envProvider = { null },
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-swarm-merge-error")
+            val ctx = VpsJobContext(job, registry)
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = dir,
+                    toolsFactory = { _, wd -> VpsLocalTools(wd, commandRunner = fakeRunner, envProvider = { null }) },
+                ) {
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                }
+            val dagJson =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"}
+            ]}"""
+            val result = runner.runSwarm(ctx, spec, dagJson, tools)
+            assertTrue(result.fallbackToSingleBranch)
+            assertFalse(result.mergeResult!!.success)
+            assertTrue(result.mergeResult!!.conflictFiles.isEmpty())
+            assertTrue(result.mergeResult!!.errorOutput.contains(errorDetail))
+            val fallbackReason = result.fallbackReason.orEmpty()
+            assertTrue("fallbackReason=$fallbackReason", fallbackReason.contains(errorDetail))
+            assertFalse("fallbackReason=$fallbackReason", fallbackReason.contains("(çatışan: )"))
+            val mergeEvent = job.events.firstOrNull { it.type == "swarm_merge" }
+            assertTrue(mergeEvent != null)
+            val mergeMessage = JSONObject(mergeEvent!!.data).optString("message")
+            assertTrue("mergeMessage=$mergeMessage", mergeMessage.contains(errorDetail))
+            assertFalse("mergeMessage=$mergeMessage", mergeMessage.contains("(çatışan: )"))
+            val fallbackEvent = job.events.firstOrNull { it.type == "swarm_fallback" }
+            assertTrue(fallbackEvent != null)
+            val fallbackPayload = JSONObject(fallbackEvent!!.data)
+            assertTrue(fallbackPayload.optString("reason").contains(errorDetail))
+            assertTrue(fallbackPayload.optString("message").contains(errorDetail))
+        }
 
     private fun specMax(): Int = 3
 }

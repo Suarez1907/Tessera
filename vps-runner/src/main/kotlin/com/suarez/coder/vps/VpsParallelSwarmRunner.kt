@@ -214,6 +214,12 @@ class VpsParallelSwarmRunner(
                     }
                 lastMergeResult = mergeResult
                 rescuedBranches += mergeResult.mergedBranches
+                val mergeErrorDetail =
+                    if (!mergeResult.success && mergeResult.conflictFiles.isEmpty()) {
+                        mergeResult.errorOutput.trim().take(240)
+                    } else {
+                        ""
+                    }
                 ctx.emit(
                     "swarm_merge",
                     JSONObject()
@@ -227,10 +233,14 @@ class VpsParallelSwarmRunner(
                             "message",
                             if (mergeResult.success) {
                                 "Swarm dalga $waveIndex merge temiz · ${mergeResult.mergedBranches.size} dal entegrasyon dalına birleştirildi"
-                            } else {
+                            } else if (mergeResult.conflictFiles.isNotEmpty()) {
                                 "Swarm dalga $waveIndex merge çatışması · ${mergeResult.conflictFiles.joinToString(
                                     ", ",
                                 )} (merge --abort uygulandı)"
+                            } else if (mergeErrorDetail.isNotBlank()) {
+                                "Swarm dalga $waveIndex merge başarısız · $mergeErrorDetail (merge --abort uygulandı)"
+                            } else {
+                                "Swarm dalga $waveIndex merge başarısız (merge --abort uygulandı)"
                             },
                         ),
                 )
@@ -238,8 +248,16 @@ class VpsParallelSwarmRunner(
                     val notMerged = rescuable.map { it.subBranch }.filter { it !in mergeResult.mergedBranches }
                     failedIds += waveResults.filter { it.subBranch in notMerged }.map { it.subtask.id }
                     failureReason =
-                        "Dalga $waveIndex merge'i başarısız (çatışan: ${mergeResult.conflictFiles.joinToString(", ")}); " +
-                        "kısmi kurtarma (${rescuedBranches.size} dal) entegrasyon dalında, tek-dal akışına geri dönülüyor."
+                        if (mergeResult.conflictFiles.isNotEmpty()) {
+                            "Dalga $waveIndex merge'i başarısız (çatışan: ${mergeResult.conflictFiles.joinToString(", ")}); " +
+                                "kısmi kurtarma (${rescuedBranches.size} dal) entegrasyon dalında, tek-dal akışına geri dönülüyor."
+                        } else if (mergeErrorDetail.isNotBlank()) {
+                            "Dalga $waveIndex merge'i başarısız ($mergeErrorDetail); " +
+                                "kısmi kurtarma (${rescuedBranches.size} dal) entegrasyon dalında, tek-dal akışına geri dönülüyor."
+                        } else {
+                            "Dalga $waveIndex merge'i başarısız; " +
+                                "kısmi kurtarma (${rescuedBranches.size} dal) entegrasyon dalında, tek-dal akışına geri dönülüyor."
+                        }
                 }
             }
             if (waveFailed.isNotEmpty() && failureReason == null) {
