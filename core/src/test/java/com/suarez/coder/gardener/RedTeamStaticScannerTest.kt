@@ -148,16 +148,20 @@ class RedTeamStaticScannerTest {
             assertTrue(
                 findings.none {
                     it.category == GardenerCategory.SECRET_LEAK &&
-                        (it.filePath.contains("src/test") || it.filePath.contains("src/androidTest") ||
-                            it.filePath.endsWith("RedTeamStaticScanner.kt") ||
-                            it.filePath.endsWith("StoreComplianceAuditor.kt"))
+                        (
+                            it.filePath.contains("src/test") || it.filePath.contains("src/androidTest") ||
+                                it.filePath.endsWith("RedTeamStaticScanner.kt") ||
+                                it.filePath.endsWith("StoreComplianceAuditor.kt")
+                        )
                 },
             )
             assertTrue(
                 findings.none {
                     it.category == GardenerCategory.INSECURE_TLS &&
-                        (it.filePath.contains("src/test") || it.filePath.endsWith("RedTeamStaticScanner.kt") ||
-                            it.filePath.endsWith("StoreComplianceAuditor.kt"))
+                        (
+                            it.filePath.contains("src/test") || it.filePath.endsWith("RedTeamStaticScanner.kt") ||
+                                it.filePath.endsWith("StoreComplianceAuditor.kt")
+                        )
                 },
             )
             // Other checks preserved in test fixtures (command injection still reported).

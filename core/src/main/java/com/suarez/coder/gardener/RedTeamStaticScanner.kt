@@ -37,8 +37,10 @@ class RedTeamStaticScanner {
             val suppressSecretAndTls = isTestFixture(rel, file.name) || isRuleDefinitionFile(file.name)
             findings +=
                 scanText(rel, text, config.mode).filter { f ->
-                    !(suppressSecretAndTls &&
-                        (f.category == GardenerCategory.SECRET_LEAK || f.category == GardenerCategory.INSECURE_TLS))
+                    !(
+                        suppressSecretAndTls &&
+                            (f.category == GardenerCategory.SECRET_LEAK || f.category == GardenerCategory.INSECURE_TLS)
+                    )
                 }
         }
         return applyLimitsAndSort(findings, config)
@@ -59,20 +61,22 @@ class RedTeamStaticScanner {
             val commentOnly = isCommentOnlyLine(line)
 
             // SECRET_LEAK (CRITICAL) — checked first; evidence is redacted.
-            if (!commentOnly) secretMatch(line)?.let { (redacted, _) ->
-                out +=
-                    finding(
-                        GardenerCategory.SECRET_LEAK,
-                        GardenerSeverity.CRITICAL,
-                        filePath,
-                        lineNo,
-                        "Hardcoded secret / credential",
-                        redacted,
-                        "Sırrı kaynaktan kaldır, secret manager/env kullan ve sızan değeri rotate et.",
-                        false,
-                        redacted,
-                    )
-                return@forEachIndexed
+            if (!commentOnly) {
+                secretMatch(line)?.let { (redacted, _) ->
+                    out +=
+                        finding(
+                            GardenerCategory.SECRET_LEAK,
+                            GardenerSeverity.CRITICAL,
+                            filePath,
+                            lineNo,
+                            "Hardcoded secret / credential",
+                            redacted,
+                            "Sırrı kaynaktan kaldır, secret manager/env kullan ve sızan değeri rotate et.",
+                            false,
+                            redacted,
+                        )
+                    return@forEachIndexed
+                }
             }
             if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly) {
                 when {
@@ -205,8 +209,7 @@ class RedTeamStaticScanner {
         return out
     }
 
-    private fun isCommentOnlyLine(line: String): Boolean =
-        line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")
+    private fun isCommentOnlyLine(line: String): Boolean = line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")
 
     private fun isTestFixture(
         relPath: String,

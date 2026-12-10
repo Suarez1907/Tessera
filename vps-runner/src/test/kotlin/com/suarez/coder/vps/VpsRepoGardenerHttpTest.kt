@@ -139,4 +139,59 @@ class VpsRepoGardenerHttpTest {
         assertEquals("hold", (outcome as VpsRepoGardenerRunner.Outcome.Paused).reason)
         dir.deleteRecursively()
     }
+
+    @Test fun runOnceSucceedsWhenWorkspacesRootDoesNotExistYet() {
+        val parent = Files.createTempDirectory("gardener-runner-missing-root-").toFile()
+        val missingRoot = File(parent, "not-yet-created/gardener-worktrees")
+        assertFalse(missingRoot.exists())
+        val ledger = GardenerLedger(clock = { 0L })
+        val workdirs = mutableListOf<Pair<File, Boolean>>()
+        val runner =
+            VpsRepoGardenerRunner(
+                ledger = ledger,
+                workspacesRoot = missingRoot,
+                toolsFactory = { root ->
+                    VpsLocalTools(
+                        root = root,
+                        commandRunner =
+                            VpsLocalTools.CommandRunner { args, workdir ->
+                                workdirs += workdir to workdir.exists()
+                                // Mirror the real ProcessBuilder failure mode: git cannot
+                                // start when its working directory does not exist.
+                                check(workdir.exists()) {
+                                    "Cannot run program \"git\": No such file or directory"
+                                }
+                                when {
+                                    args.contains("clone") -> {
+                                        File(args.last()).mkdirs()
+                                    }
+
+                                    args.contains("worktree") && args.contains("add") -> {
+                                        root.mkdirs()
+                                        File(root, "Main.kt").writeText("object Main\n")
+                                    }
+                                }
+                                VpsLocalTools.CommandResult(0, "")
+                            },
+                        envProvider = { null },
+                    )
+                },
+            )
+        val outcome =
+            runner.runOnce(
+                com.suarez.coder.gardener
+                    .GardenerRunConfig(repo = "Suarez1907/Tessera"),
+            )
+        assertTrue(
+            "runOnce must succeed on a fresh deployment, got: $outcome",
+            outcome is VpsRepoGardenerRunner.Outcome.Completed,
+        )
+        assertTrue(missingRoot.exists())
+        assertTrue(workdirs.isNotEmpty())
+        assertTrue(
+            "every git working directory must exist when invoked: $workdirs",
+            workdirs.all { it.second },
+        )
+        parent.deleteRecursively()
+    }
 }
