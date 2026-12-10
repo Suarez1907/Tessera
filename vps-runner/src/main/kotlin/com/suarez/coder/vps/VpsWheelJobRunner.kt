@@ -237,7 +237,37 @@ class VpsWheelJobRunner(
         }
     }
 
-    private class JobTelemetry(
+    /** Tek `(role, model)` çağrı grubunun kümülatif kullanımı (teslim raporu kırılımı). */
+    data class ModelUsageEntry(
+        val role: String,
+        val model: String,
+        var calls: Int = 0,
+        var inputTokens: Long = 0L,
+        var cachedTokens: Long = 0L,
+        var outputTokens: Long = 0L,
+        var estimatedUsd: Double = 0.0,
+    ) {
+        val cachePct: Int
+            get() =
+                if (inputTokens > 0L) {
+                    ((cachedTokens.coerceAtLeast(0L) * 100L) / inputTokens).toInt().coerceIn(0, 100)
+                } else {
+                    0
+                }
+
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("role", role)
+                .put("model", model)
+                .put("calls", calls)
+                .put("inputTokens", inputTokens)
+                .put("cachedTokens", cachedTokens)
+                .put("outputTokens", outputTokens)
+                .put("cachePct", cachePct)
+                .put("estimatedUsd", estimatedUsd)
+    }
+
+    internal class JobTelemetry(
         val startedAtMs: Long = System.currentTimeMillis(),
     ) {
         var innerTurns: Int = 0
@@ -263,6 +293,23 @@ class VpsWheelJobRunner(
 
         /** Paralel salt-okunur araç çağrıları telemetri sayaçlarını eşzamanlı günceller; tek kilit. */
         private val counterLock = Any()
+
+        /** `(role, model)` anahtarlı kümülatif kullanım; [counterLock] altında güncellenir. */
+        private val modelUsageByKey = LinkedHashMap<Pair<String, String>, ModelUsageEntry>()
+
+        /** Deterministik sıralı (rol, model) model kırılımı kopyası. */
+        fun modelBreakdownSnapshot(): List<ModelUsageEntry> =
+            synchronized(counterLock) {
+                modelUsageByKey.values
+                    .map { it.copy() }
+                    .sortedWith(compareBy<ModelUsageEntry> { it.role.lowercase(Locale.ROOT) }.thenBy { it.model.lowercase(Locale.ROOT) })
+            }
+
+        fun modelBreakdownJson(): JSONArray {
+            val arr = JSONArray()
+            modelBreakdownSnapshot().forEach { arr.put(it.toJson()) }
+            return arr
+        }
 
         /** İlk yeşil Gradle/test turu; hiç yeşil görülmediyse null. */
         var firstGreenTestTurn: Int? = null
@@ -311,20 +358,49 @@ class VpsWheelJobRunner(
             binding: VpsModelBinding,
             usage: Usage,
         ) {
+            record(ring, binding, usage, roleOverride = null)
+        }
+
+        fun record(
+            ring: WheelRing,
+            binding: VpsModelBinding,
+            usage: Usage,
+            roleOverride: String?,
+        ) {
             if (ring == WheelRing.INNER_STRATEGY) innerTurns++ else outerTurns++
-            inputTokens += usage.input.coerceAtLeast(0L)
-            outputTokens += usage.output.coerceAtLeast(0L)
-            cachedTokens += usage.cached.coerceAtLeast(0L)
+            val inTok = usage.input.coerceAtLeast(0L)
+            val outTok = usage.output.coerceAtLeast(0L)
+            val cachedTok = usage.cached.coerceAtLeast(0L)
+            inputTokens += inTok
+            outputTokens += outTok
+            cachedTokens += cachedTok
+            var callUsd = 0.0
             if (!isZeroMarginalCostEndpoint(binding.baseUrl, binding.model, binding.provider)) {
                 val price = Pricing.defaultFor(binding.model)
                 val reported = usage.actualUsd?.takeIf { it.isFinite() && it > 0.0 }
-                estimatedUsd += reported ?: Pricing.cost(usage, price)
+                callUsd = reported ?: Pricing.cost(usage, price)
+                estimatedUsd += callUsd
                 // Taban çizgisi: cached=0 ve sağlayıcının bildirdiği maliyet yok sayılır.
                 uncachedUsd +=
                     Pricing.cost(
                         Usage(input = usage.input, output = usage.output, cached = 0L, thoughts = usage.thoughts),
                         price,
                     )
+            }
+            val roleKey =
+                roleOverride?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                    ?: binding.role
+                        .trim()
+                        .lowercase(Locale.ROOT)
+                        .ifBlank { "agent" }
+            val modelKey = binding.model.trim().ifBlank { "bilinmeyen-model" }
+            synchronized(counterLock) {
+                val entry = modelUsageByKey.getOrPut(roleKey to modelKey) { ModelUsageEntry(roleKey, modelKey) }
+                entry.calls++
+                entry.inputTokens += inTok
+                entry.cachedTokens += cachedTok
+                entry.outputTokens += outTok
+                entry.estimatedUsd += callUsd
             }
         }
     }
@@ -571,7 +647,7 @@ class VpsWheelJobRunner(
                             planDecision,
                             sse = { type, payload -> ctx.emit(type, payload) },
                         )
-                    telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage)
+                    telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage, roleOverride = "planner")
                     resp.text
                 }
             if (planResult.bypassed) {
@@ -2171,6 +2247,33 @@ class VpsWheelJobRunner(
                 )
             val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
             val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
+            val touchedForReport =
+                (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct().sorted()
+            val newFilesForReport =
+                runCatching {
+                    val r = tools.runCommand(listOf("git", "status", "--porcelain"))
+                    if (r.exitCode != 0) {
+                        emptyList()
+                    } else {
+                        r.output
+                            .lineSequence()
+                            .mapNotNull { line ->
+                                if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
+                            }.toList()
+                    }
+                }.getOrDefault(emptyList())
+            val workerFinalSummary =
+                (listOf(selfReview) + workerSummaries.reversed()).firstOrNull { it.isNotBlank() }.orEmpty()
+            val whatWasDone =
+                buildWhatWasDone(
+                    workerSummary = tools.redactSensitiveText(workerFinalSummary, sensitiveValues),
+                    touchedFiles = touchedForReport,
+                    newFiles = newFilesForReport,
+                    gradleSummary = gradleSummary,
+                    prUrl = heldPrUrl,
+                    readOnly = spec.readOnly,
+                )
+            val modelBreakdownText = formatModelUsageBreakdown(telemetry.modelBreakdownSnapshot())
             val summaryText =
                 VpsGitHubCiWatcher.renderDeliverySummary(
                     prUrl = heldPrUrl,
@@ -2184,7 +2287,11 @@ class VpsWheelJobRunner(
                     telemetry = telemetryLine,
                     failingChecks = heldFailingChecks,
                     stopNote = heldStopNote,
-                ) + "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
+                ) + "\n\n" +
+                    whatWasDone +
+                    "\n\n## Model Kullanımı\n" +
+                    modelBreakdownText +
+                    "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
             val failingArr = JSONArray()
             heldFailingChecks.forEach { failingArr.put(it) }
             ctx.emit(
@@ -2219,6 +2326,9 @@ class VpsWheelJobRunner(
                 "completed",
                 JSONObject()
                     .put("summary", summaryText)
+                    .put("whatWasDone", whatWasDone)
+                    .put("modelBreakdown", telemetry.modelBreakdownJson())
+                    .put("modelUsageText", modelBreakdownText)
                     .put("telemetry", telemetryLine)
                     .put("footer", completionFooter)
                     .put("branch", spec.newBranch)
@@ -2359,6 +2469,7 @@ class VpsWheelJobRunner(
                     .put("message", stopMsg)
                     .put("durationMs", elapsedMs)
                     .put("elapsedMs", elapsedMs)
+                    .put("modelBreakdown", telemetry.modelBreakdownJson())
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
                     .put("cachedTokens", telemetry.cachedTokens)
@@ -2513,7 +2624,7 @@ class VpsWheelJobRunner(
                 decision = decision,
                 sse = sse,
             )
-        telemetry.record(WheelRing.INNER_STRATEGY, binding, response.usage)
+        telemetry.record(WheelRing.INNER_STRATEGY, binding, response.usage, roleOverride = "critic")
         return reviewer.parseResponse(tools.redactSensitiveText(response.text, sensitiveValues))
     }
 
@@ -2546,7 +2657,7 @@ class VpsWheelJobRunner(
                 sse = sse,
                 freeTier = freeTier,
             ).also {
-                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage)
+                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage, roleOverride = "implementer")
             } to roles.outer
         } catch (ce: CancellationException) {
             throw ce
@@ -2573,7 +2684,7 @@ class VpsWheelJobRunner(
                 sse = sse,
                 freeTier = freeTier,
             ).also {
-                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage)
+                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage, roleOverride = "planner")
             } to roles.inner
         }
 
@@ -2618,7 +2729,7 @@ class VpsWheelJobRunner(
                     decision,
                     sse,
                 )
-            telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage)
+            telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage, roleOverride = "architect")
             resp.text.take(4_000)
         } catch (ce: CancellationException) {
             throw ce
@@ -2686,7 +2797,7 @@ class VpsWheelJobRunner(
                         decision,
                         sse = { type, payload -> ctx.emit(type, payload) },
                     )
-                telemetry.record(WheelRing.INNER_STRATEGY, architect, resp.usage)
+                telemetry.record(WheelRing.INNER_STRATEGY, architect, resp.usage, roleOverride = "architect")
                 resp.text
             } catch (ce: CancellationException) {
                 throw ce
@@ -2843,7 +2954,7 @@ class VpsWheelJobRunner(
                     }
                     throw t
                 }
-            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, binding, resp.usage)
+            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, binding, resp.usage, roleOverride = "swarm")
             val assistantMsg = JSONObject(resp.rawMessage.toString())
             if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
             messages += assistantMsg
@@ -3817,6 +3928,7 @@ class VpsWheelJobRunner(
         return JSONObject()
             .put("durationMs", safeElapsed)
             .put("elapsedMs", safeElapsed)
+            .put("modelBreakdown", telemetry.modelBreakdownJson())
             .put("inputTokens", telemetry.inputTokens)
             .put("outputTokens", telemetry.outputTokens)
             .put("cachedTokens", telemetry.cachedTokens)
@@ -4523,6 +4635,115 @@ class VpsWheelJobRunner(
                     else -> String.format(Locale.US, "%.2f", estimatedUsd)
                 }
             return "($dur · $tokenPart · \$$usdStr)"
+        }
+
+        /** Rol anahtarını Türkçe etikete çevirir; bilinmeyen roller olduğu gibi gösterilir. */
+        fun turkishRoleLabel(role: String): String =
+            when (role.trim().lowercase(Locale.ROOT)) {
+                "planner" -> "Planlayıcı"
+                "architect" -> "Mimar"
+                "implementer", "worker", "agent" -> "Uygulayıcı"
+                "critic", "verifier" -> "Eleştirmen"
+                "swarm" -> "Sürü İşçisi"
+                else -> role.trim().ifBlank { "Ajan" }
+            }
+
+        /**
+         * Deterministik Türkçe model kullanım kırılımı satırları.
+         * Örnek: `- Mimar · Kimi-K3.1-Pro: 3 çağrı · 42.1k→3.4k token (önbellek %65) · $0.12`
+         */
+        fun formatModelUsageBreakdown(entries: List<ModelUsageEntry>): String {
+            if (entries.isEmpty()) return "- (bu koşuda model kullanımı kaydedilmedi)"
+            val sorted =
+                entries.sortedWith(
+                    compareBy<ModelUsageEntry> { it.role.lowercase(Locale.ROOT) }.thenBy { it.model.lowercase(Locale.ROOT) },
+                )
+            return sorted.joinToString("\n") { e ->
+                val usdStr =
+                    when {
+                        e.estimatedUsd <= 0.0 -> "0.00"
+                        e.estimatedUsd < 0.01 -> String.format(Locale.US, "%.4f", e.estimatedUsd)
+                        else -> String.format(Locale.US, "%.2f", e.estimatedUsd)
+                    }
+                "- ${turkishRoleLabel(e.role)} · ${e.model}: ${e.calls} çağrı · " +
+                    "${Pricing.formatTokens(
+                        e.inputTokens.coerceAtLeast(0L),
+                    )}→${Pricing.formatTokens(e.outputTokens.coerceAtLeast(0L))} token " +
+                    "(önbellek %${e.cachePct}) · \$$usdStr"
+            }
+        }
+
+        /** `elapsedMs` değerini Türkçe süre etiketine çevirir (`36dk 38sn`, `45sn`, `1sa 5dk`). */
+        fun formatElapsedTurkish(elapsedMs: Long): String {
+            val totalSec = elapsedMs.coerceAtLeast(0L) / 1000L
+            val hours = totalSec / 3600L
+            val minutes = (totalSec % 3600L) / 60L
+            val seconds = totalSec % 60L
+            return when {
+                hours > 0L -> "${hours}sa ${minutes}dk"
+                minutes > 0L -> "${minutes}dk ${seconds}sn"
+                else -> "${seconds}sn"
+            }
+        }
+
+        /**
+         * Sade Türkçe "Ne Yapıldı?" özeti: işçinin nihai sözleri + dokunulan dosya
+         * kategorileri + Gradle sonucu + PR bağlantısı. Ham diff yalnızca yardımcı ayrıntıdır.
+         */
+        fun buildWhatWasDone(
+            workerSummary: String,
+            touchedFiles: List<String>,
+            newFiles: List<String> = emptyList(),
+            gradleSummary: String,
+            prUrl: String?,
+            readOnly: Boolean = false,
+        ): String {
+            val cleanSummary =
+                workerSummary
+                    .trim()
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n")
+                    .take(2_000)
+            val testFiles = touchedFiles.filter { it.contains("/test/", ignoreCase = true) || it.contains("Test.kt") }
+            val sourceFiles = touchedFiles - testFiles.toSet()
+            val newSet = newFiles.toSet()
+            val newSource = sourceFiles.filter { it in newSet }
+            val updatedSource = sourceFiles.filter { it !in newSet }
+            val newTests = testFiles.filter { it in newSet }
+            val updatedTests = testFiles.filter { it !in newSet }
+
+            fun fileLine(
+                label: String,
+                files: List<String>,
+            ): String? =
+                if (files.isEmpty()) {
+                    null
+                } else {
+                    val preview = files.take(8).joinToString(", ")
+                    val more = if (files.size > 8) " (+${files.size - 8} dosya daha)" else ""
+                    "- $label (${files.size} dosya): $preview$more"
+                }
+            val lines = ArrayList<String>()
+            lines += "## Ne Yapıldı"
+            if (cleanSummary.isNotBlank()) {
+                lines += cleanSummary
+            } else if (readOnly) {
+                lines += "Kod değiştirilmedi; salt-okunur inceleme yapıldı ve bulgular rapora yazıldı."
+            } else if (touchedFiles.isNotEmpty()) {
+                lines += "Kodda değişiklik yapıldı ve doğrulama adımları tamamlandı."
+            } else {
+                lines += "Bu koşuda dosyaya dokunulmadı; görev mevcut durum incelenerek tamamlandı."
+            }
+            fileLine("Yeni eklenen kaynak dosyaları", newSource)?.let { lines += it }
+            fileLine("Güncellenen kaynak dosyaları", updatedSource)?.let { lines += it }
+            fileLine("Yeni eklenen test dosyaları", newTests)?.let { lines += it }
+            fileLine("Güncellenen test dosyaları", updatedTests)?.let { lines += it }
+            if (gradleSummary.isNotBlank()) lines += "- Doğrulama: ${gradleSummary.trim().take(300)}"
+            if (!prUrl.isNullOrBlank()) lines += "- Açılan PR: $prUrl"
+            return lines.joinToString("\n")
         }
 
         /** Görev tamamlandığında `completed` özetine eklenen tek satırlık Wheel v4 telemetrisi. */

@@ -2887,13 +2887,44 @@ class ChatViewModel(
             else -> {
                 val answer = msgText.ifBlank { "VPS Persistent görevi tamamlandı." }
                 val alreadyAdded = (work.lastOrNull() as? ChatMessage.Assistant)?.text == answer
-                if (!alreadyAdded) work += ChatMessage.Assistant(answer)
+                if (!alreadyAdded) {
+                    val report = snap?.let { deliveryReportFromSnapshot(it) }
+                    val model = snap?.model?.ifBlank { null }
+                    work +=
+                        ChatMessage.Assistant(
+                            text = answer,
+                            model = model.orEmpty(),
+                            deliveryReport = report,
+                        )
+                }
                 // completed/done terminal akışı: bayat runError'u temizle; gerçek hata akışı bozulmaz.
                 viewModelScope.launch(Dispatchers.Main.immediate) {
                     if (sid == currentSessionId) runError = null
                 }
             }
         }
+    }
+
+    /** VPS telemetri anlık görüntüsünden kart raporunu kurar; alan yoksa null döner. */
+    internal fun deliveryReportFromSnapshot(snap: PersistentVpsRunnerClient.TelemetrySnapshot): VpsDeliveryReport? {
+        if (snap.whatWasDone.isBlank() && snap.modelBreakdown.isEmpty() && snap.effectiveElapsedMs <= 0L) return null
+        return VpsDeliveryReport(
+            whatWasDone = snap.whatWasDone,
+            modelBreakdown =
+                snap.modelBreakdown.map { e ->
+                    VpsModelUsageLine(
+                        role = e.role,
+                        model = e.model,
+                        calls = e.calls,
+                        inputTokens = e.inputTokens,
+                        cachedTokens = e.cachedTokens,
+                        outputTokens = e.outputTokens,
+                        cachePct = e.cachePct,
+                        estimatedUsd = e.estimatedUsd,
+                    )
+                },
+            elapsedMs = snap.effectiveElapsedMs,
+        )
     }
 
     private fun notifyVpsOutcome(

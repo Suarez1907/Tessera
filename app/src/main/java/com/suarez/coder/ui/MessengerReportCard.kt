@@ -66,9 +66,10 @@ internal fun MessengerReportCard(
         shape = shape,
         color = cardColor,
         border = BorderStroke(0.7.dp, borderColor),
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onCardClick != null) Modifier.clickable(onClick = onCardClick) else Modifier),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .then(if (onCardClick != null) Modifier.clickable(onClick = onCardClick) else Modifier),
     ) {
         Column(
             Modifier.padding(16.dp),
@@ -121,7 +122,7 @@ internal fun MessengerReportCard(
                 lineHeight = 20.sp,
             )
 
-            findings.take(3).filter { it.isNotBlank() }.forEach { finding ->
+            findings.take(12).filter { it.isNotBlank() }.forEach { finding ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.Top,
@@ -182,16 +183,18 @@ internal fun MessengerReportCard(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     actions.forEach { action ->
-                        val actionBg = if (action.primary) {
-                            MaterialTheme.colorScheme.inverseSurface
-                        } else {
-                            if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF0F1F3)
-                        }
-                        val actionInk = if (action.primary) {
-                            MaterialTheme.colorScheme.inverseOnSurface
-                        } else {
-                            ink
-                        }
+                        val actionBg =
+                            if (action.primary) {
+                                MaterialTheme.colorScheme.inverseSurface
+                            } else {
+                                if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF0F1F3)
+                            }
+                        val actionInk =
+                            if (action.primary) {
+                                MaterialTheme.colorScheme.inverseOnSurface
+                            } else {
+                                ink
+                            }
                         Surface(
                             onClick = action.onClick,
                             shape = RoundedCornerShape(50),
