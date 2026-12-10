@@ -4061,7 +4061,7 @@ class VpsWheelJobRunner(
         val PARALLEL_READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect")
 
         /** Salt-okunur blok başına eşzamanlılık tavanı (sınırlı paralellik). */
-        const val MAX_PARALLEL_READ_TOOLS = 8
+        const val MAX_PARALLEL_READ_TOOLS = 4
 
         /**
          * Tur içi araç çağrılarını ardışık (contiguous) bloklara böler:

@@ -1455,7 +1455,14 @@ class VpsWheelJobRunnerTest {
             assertTrue(payload.getString("summary").contains("GitHub CI: FAILED"))
             assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
             assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 4"))
-            assertFalse(gitLog.any { args -> args.any { it.startsWith("--force-with-lease") && args.any { a -> a.contains("refs/heads/main") } } })
+            assertFalse(
+                gitLog.any { args ->
+                    args.any {
+                        it.startsWith("--force-with-lease") &&
+                            args.any { a -> a.contains("refs/heads/main") }
+                    }
+                },
+            )
         }
 
     @Test
@@ -1581,6 +1588,34 @@ class VpsWheelJobRunnerTest {
             val later = job.events.count { it.type == "progress" && JSONObject(it.data).optBoolean("keepalive") }
             assertEquals("iş bitince heartbeat kesilmeli", count, later)
         }
+
+    @Test
+    fun rocket_readonly_batch_concurrent_order_and_mutating_barrier() {
+        // (a) Contiguous read-only tools form one concurrent batch; results keep input order.
+        assertEquals(4, VpsWheelJobRunner.MAX_PARALLEL_READ_TOOLS)
+        assertEquals(
+            listOf(listOf(0, 1, 2, 3)),
+            VpsWheelJobRunner.partitionToolCallBatches(
+                listOf("read_file", "rg_search", "list_files", "git_inspect"),
+            ),
+        )
+        // (b) A mutating action between two read-only batches is a strict barrier:
+        // batches never merge across it, so it runs sequentially between them.
+        assertEquals(
+            listOf(listOf(0, 1), listOf(2), listOf(3, 4)),
+            VpsWheelJobRunner.partitionToolCallBatches(
+                listOf("read_file", "rg_search", "write_file", "list_files", "git_inspect"),
+            ),
+        )
+        assertEquals(
+            listOf(listOf(0), listOf(1), listOf(2)),
+            VpsWheelJobRunner.partitionToolCallBatches(listOf("read_file", "patch_file", "read_file")),
+        )
+        assertEquals(
+            listOf(listOf(0, 1), listOf(2), listOf(3)),
+            VpsWheelJobRunner.partitionToolCallBatches(listOf("read_file", "list_files", "run_shell", "read_file")),
+        )
+    }
 
     private fun locateRunnerSource(): String {
         val name = "VpsWheelJobRunner.kt"
