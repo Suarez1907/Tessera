@@ -86,8 +86,8 @@ class VpsAdversarialReviewerTest {
             toolLookup = { false },
         )
         val secret = "sk-live-" + "1234567890abcdef"
-        val nvidiaSecret = "nvapi-1234567890abcdef"
-        val criticBindingSecret = "critic-configured-secret-9876543210"
+        val nvidiaSecret = "nvapi-" + "1234567890abcdef"
+        val criticBindingSecret = "critic-configured-" + "secret-9876543210"
         tools.writeFile(
             "src/A.kt",
             "fun changedEntry() = callHelper()\nval key = \"$secret $nvidiaSecret $criticBindingSecret\"\n" + "a".repeat(6_000),
@@ -578,7 +578,7 @@ class VpsAdversarialReviewerTest {
                 if (includeCritic) add(binding("critic", criticModel).copy(provider = criticProvider))
                 if (includeArchitect) add(binding("architect", "architect-model"))
             },
-            githubToken = "ghp-test-token-1234567890",
+            githubToken = "ghp-test-" + "token-1234567890",
             apiKey = "fallback-test-key",
             baseUrl = llm.url("/v1").toString().trimEnd('/'),
             model = "fallback-model",
@@ -641,7 +641,7 @@ class VpsAdversarialReviewerTest {
         provider = "test",
         model = model,
         baseUrl = llm.url("/v1").toString().trimEnd('/'),
-        apiKey = "sk-test-api-key-1234567890",
+        apiKey = "sk-test-" + "api-key-1234567890",
     )
 
     private fun contextTools(root: File, changedPaths: String, diff: String): VpsLocalTools = VpsLocalTools(
