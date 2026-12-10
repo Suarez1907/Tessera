@@ -103,6 +103,80 @@ class RedTeamStaticScannerTest {
         }
     }
 
+    @Test fun commentOnlyLinesDoNotEmitRedTeamFindings() {
+        val secret = "ghp_" + "A".repeat(24)
+        val src =
+            "// val apiKey = \"supersecretvalue123\" $secret\n" +
+                "/* Runtime.getRuntime().exec(cmd) ALLOW_ALL_HOSTNAME_VERIFIER */\n" +
+                " * val token = \"$secret\" ObjectInputStream(input)\n" +
+                " * checkServerTrusted(c, a) {}"
+        val findings = scanner.scanText("A.kt", src)
+        assertTrue(findings.none { it.category == GardenerCategory.SECRET_LEAK && it.severity == GardenerSeverity.CRITICAL })
+        assertTrue(findings.none { it.category == GardenerCategory.COMMAND_INJECTION })
+        assertTrue(findings.none { it.category == GardenerCategory.UNSAFE_DESERIALIZATION })
+        assertTrue(findings.none { it.category == GardenerCategory.INSECURE_TLS })
+        // Production code on same file still flagged.
+        val prod = scanner.scanText("A.kt", "val apiKey = \"supersecretvalue123\" // trailing comment")
+        assertEquals(GardenerCategory.SECRET_LEAK, prod.single().category)
+    }
+
+    @Test fun scanExcludesTestFixturesAndRuleFilesFromSecretAndTlsButKeepsProduction() {
+        val root = Files.createTempDirectory("gardener-fixture").toFile()
+        try {
+            val secret = "ghp_" + "B".repeat(24)
+            val testDir = File(root, "app/src/test/java/com/example").apply { mkdirs() }
+            File(testDir, "FakeTokenTest.kt").writeText(
+                "val apiKey = \"supersecretvalue123\"\nval t = \"$secret\"\nval v = ALLOW_ALL_HOSTNAME_VERIFIER\nRuntime.getRuntime().exec(cmd)",
+            )
+            val androidTestDir = File(root, "app/src/androidTest/java/com/example").apply { mkdirs() }
+            File(androidTestDir, "FakeTokenTest.kt").writeText("val apiKey = \"supersecretvalue123\"")
+            val ruleDir = File(root, "core/src/main/java/com/suarez/coder/gardener").apply { mkdirs() }
+            File(ruleDir, "RedTeamStaticScanner.kt").writeText(
+                "val apiKey = \"supersecretvalue123\"\nval v = ALLOW_ALL_HOSTNAME_VERIFIER",
+            )
+            File(ruleDir, "StoreComplianceAuditor.kt").writeText(
+                "val apiKey = \"supersecretvalue123\"\nval v = ALLOW_ALL_HOSTNAME_VERIFIER",
+            )
+            val mainDir = File(root, "app/src/main/java/com/example").apply { mkdirs() }
+            File(mainDir, "RealClient.kt").writeText(
+                "// val apiKey = \"commentsecret123\"\n" +
+                    "val apiKey = \"supersecretvalue123\"\n" +
+                    "val v = ALLOW_ALL_HOSTNAME_VERIFIER",
+            )
+            val findings = scanner.scan(root, GardenerRunConfig(repo = "o/r"))
+            // No CRITICAL SECRET_LEAK from test fixtures / rule-definition files.
+            assertTrue(
+                findings.none {
+                    it.category == GardenerCategory.SECRET_LEAK &&
+                        (it.filePath.contains("src/test") || it.filePath.contains("src/androidTest") ||
+                            it.filePath.endsWith("RedTeamStaticScanner.kt") ||
+                            it.filePath.endsWith("StoreComplianceAuditor.kt"))
+                },
+            )
+            assertTrue(
+                findings.none {
+                    it.category == GardenerCategory.INSECURE_TLS &&
+                        (it.filePath.contains("src/test") || it.filePath.endsWith("RedTeamStaticScanner.kt") ||
+                            it.filePath.endsWith("StoreComplianceAuditor.kt"))
+                },
+            )
+            // Other checks preserved in test fixtures (command injection still reported).
+            assertTrue(findings.any { it.category == GardenerCategory.COMMAND_INJECTION && it.filePath.contains("FakeTokenTest.kt") })
+            // Real production file still triggers CRITICAL SECRET_LEAK and WEAK_TLS (INSECURE_TLS).
+            val prod = findings.filter { it.filePath.endsWith("RealClient.kt") }
+            assertTrue(prod.any { it.category == GardenerCategory.SECRET_LEAK && it.severity == GardenerSeverity.CRITICAL })
+            assertTrue(prod.any { it.category == GardenerCategory.INSECURE_TLS && it.severity == GardenerSeverity.CRITICAL })
+            assertEquals(1, prod.count { it.category == GardenerCategory.SECRET_LEAK })
+            // Direct scanText behavior intact for unit tests.
+            assertEquals(
+                GardenerCategory.SECRET_LEAK,
+                scanner.scanText("Foo.kt", "val apiKey = \"supersecretvalue123\"").single().category,
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun morningBriefGroupsBySeverity() {
         val findings = scanner.scanText("A.kt", "val apiKey = \"supersecretvalue123\"\n// TODO x")
         val report =

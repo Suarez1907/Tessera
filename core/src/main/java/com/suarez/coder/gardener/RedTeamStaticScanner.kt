@@ -34,7 +34,12 @@ class RedTeamStaticScanner {
                     continue
                 }
             if (text.contains('\u0000')) continue // binary guard
-            findings += scanText(rel, text, config.mode)
+            val suppressSecretAndTls = isTestFixture(rel, file.name) || isRuleDefinitionFile(file.name)
+            findings +=
+                scanText(rel, text, config.mode).filter { f ->
+                    !(suppressSecretAndTls &&
+                        (f.category == GardenerCategory.SECRET_LEAK || f.category == GardenerCategory.INSECURE_TLS))
+                }
         }
         return applyLimitsAndSort(findings, config)
     }
@@ -51,9 +56,10 @@ class RedTeamStaticScanner {
             val lineNo = idx + 1
             val line = rawLine.trim()
             if (line.isEmpty()) return@forEachIndexed
+            val commentOnly = isCommentOnlyLine(line)
 
             // SECRET_LEAK (CRITICAL) — checked first; evidence is redacted.
-            secretMatch(line)?.let { (redacted, _) ->
+            if (!commentOnly) secretMatch(line)?.let { (redacted, _) ->
                 out +=
                     finding(
                         GardenerCategory.SECRET_LEAK,
@@ -68,7 +74,7 @@ class RedTeamStaticScanner {
                     )
                 return@forEachIndexed
             }
-            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY) {
+            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly) {
                 when {
                     line.contains("Runtime.getRuntime().exec(") -> {
                         out +=
@@ -198,6 +204,23 @@ class RedTeamStaticScanner {
         }
         return out
     }
+
+    private fun isCommentOnlyLine(line: String): Boolean =
+        line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")
+
+    private fun isTestFixture(
+        relPath: String,
+        fileName: String,
+    ): Boolean {
+        val normalized = "/" + relPath.replace('\\', '/')
+        return normalized.contains("/src/test/") ||
+            normalized.contains("/src/androidTest/") ||
+            fileName.endsWith("Test.kt") ||
+            fileName.endsWith("Test.java")
+    }
+
+    private fun isRuleDefinitionFile(fileName: String): Boolean =
+        fileName == "RedTeamStaticScanner.kt" || fileName == "StoreComplianceAuditor.kt"
 
     private fun applyLimitsAndSort(
         findings: List<GardenerFinding>,
