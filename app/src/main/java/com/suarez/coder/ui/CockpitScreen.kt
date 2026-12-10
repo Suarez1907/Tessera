@@ -201,6 +201,7 @@ fun CockpitScreen(
                             vm.loadHarnessTelemetry()
                             vm.loadEvolutionVelocity()
                             vm.loadBenchmarkRuns()
+                            vm.refreshGardener()
                         },
                         modifier = Modifier.pressScale(hapticOnPress = false),
                     ) {
@@ -287,6 +288,8 @@ fun CockpitScreen(
                     MutationGateCard(vm = vm)
 
                     AutoMergeReleaseCard(vm = vm)
+
+                    RepoGardenerCard(vm = vm)
 
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,

@@ -996,6 +996,17 @@ class ChatViewModel(
     var wheelTelemetryFromVps by mutableStateOf(false)
         private set
 
+    // ---- Overnight Red-Team & Repo Gardener (Killer #5 Part 2) ----
+    var gardenerStatus by mutableStateOf<PersistentVpsRunnerClient.GardenerStatusSnapshot?>(null)
+        private set
+    var gardenerReports by mutableStateOf<List<PersistentVpsRunnerClient.GardenerReportSnapshot>>(emptyList())
+        private set
+    var gardenerBusy by mutableStateOf(false)
+        private set
+    var gardenerNotice by mutableStateOf("")
+        private set
+    var gardenerMode by mutableStateOf("FULL_OVERNIGHT")
+
     /** Bu VPS işine ait kümülatif KV-cache sayaçları; yeni VPS işi başlarken sıfırlanır. */
     internal var vpsCacheInputTokens: Long = 0L
         private set
@@ -7289,6 +7300,106 @@ class ChatViewModel(
                 )
             val result = client.triggerAutopilotHeal(request)
             withContext(Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    /** Gardener istemcisi; VPS yapılandırılmamışsa null. Token yalnızca istemci içinde kalır. */
+    fun gardenerClientOrNull(): PersistentVpsRunnerClient? = autopilotClientOrNull()
+
+    private fun gardenerSecrets(): List<String> = listOf(settings.githubToken, settings.sandboxToken).filter { it.isNotBlank() }
+
+    private fun gardenerBaseBranch(): String = VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, null)
+
+    /** Arka planda durum + son raporları yeniler; VPS yoksa sessizce döner, başlatmayı bloklamaz. */
+    fun refreshGardener() {
+        val client = gardenerClientOrNull() ?: return
+        if (gardenerBusy) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = runCatching { client.getGardenerStatus() }.getOrNull()
+            val reports = runCatching { client.getGardenerReports(5) }.getOrDefault(emptyList())
+            withContext(Dispatchers.Main) {
+                if (status != null) gardenerStatus = status
+                if (reports.isNotEmpty()) gardenerReports = reports
+            }
+        }
+    }
+
+    /** Seçili modla tarama başlatır; 409/422/502 sonuçları kısa Türkçe bildirime çevrilir. */
+    fun runGardenerNow() {
+        val client = gardenerClientOrNull()
+        if (client == null) {
+            gardenerNotice = "VPS bağlı değil."
+            return
+        }
+        val repo = repoNow().trim()
+        if (repo.isBlank()) {
+            gardenerNotice = "Aktif repo seçili değil."
+            return
+        }
+        if (gardenerBusy) return
+        gardenerBusy = true
+        gardenerNotice = ""
+        viewModelScope.launch(Dispatchers.IO) {
+            val result =
+                runCatching {
+                    client.runGardener(
+                        repo = repo,
+                        baseBranch = gardenerBaseBranch(),
+                        mode = gardenerMode,
+                        githubToken = settings.githubToken.trim().takeIf { it.isNotBlank() },
+                        force = true,
+                    )
+                }.getOrElse {
+                    PersistentVpsRunnerClient.GardenerRunResult(
+                        status = "FAILED",
+                        error = "VPS'e ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.",
+                    )
+                }
+            val notice = gardenerRunNotice(result, gardenerSecrets())
+            withContext(Dispatchers.Main) {
+                gardenerBusy = false
+                gardenerNotice = notice
+                result.report?.let { report ->
+                    gardenerReports = listOf(report) + gardenerReports.filter { it.runId != report.runId }
+                }
+            }
+            refreshGardener()
+        }
+    }
+
+    fun pauseGardenerNow(reason: String = "Kokpit kill-switch") {
+        val client = gardenerClientOrNull()
+        if (client == null) {
+            gardenerNotice = "VPS bağlı değil."
+            return
+        }
+        if (gardenerBusy) return
+        gardenerBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching { client.pauseGardener(reason) }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                gardenerBusy = false
+                gardenerNotice = if (ok) "Gardener duraklatıldı." else "Gardener duraklatılamadı."
+            }
+            refreshGardener()
+        }
+    }
+
+    fun resumeGardenerNow() {
+        val client = gardenerClientOrNull()
+        if (client == null) {
+            gardenerNotice = "VPS bağlı değil."
+            return
+        }
+        if (gardenerBusy) return
+        gardenerBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching { client.resumeGardener() }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                gardenerBusy = false
+                gardenerNotice = if (ok) "Gardener devam ediyor." else "Gardener devam ettirilemedi."
+            }
+            refreshGardener()
         }
     }
 
