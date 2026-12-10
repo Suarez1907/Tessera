@@ -1,0 +1,4 @@
+# KtLint: Jetpack Compose @Composable functions use PascalCase by convention,
+# which the standard function-naming rule flags. Disable only that rule.
+[*.{kt,kts}]
+ktlint_standard_function-naming = disabled

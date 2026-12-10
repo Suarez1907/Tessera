@@ -1467,6 +1467,14 @@ private fun RoleRoutingPage(
     }
 }
 
+private fun roleDisplayLabel(role: AgentRole): String =
+    when (role) {
+        AgentRole.IMPLEMENTER -> "${role.label} (Swarm 1)"
+        AgentRole.AGENT -> "${role.label} (Swarm 2)"
+        AgentRole.PLANNER -> "${role.label} (Swarm 3)"
+        else -> role.label
+    }
+
 @Composable
 private fun RoleBindingAccordionCard(
     role: AgentRole,
@@ -1549,7 +1557,7 @@ private fun RoleBindingAccordionCard(
                         tint = if (locked) tone.fg else coder.muted,
                         modifier = Modifier.size(15.dp),
                     )
-                    Text(role.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(roleDisplayLabel(role), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = (if (locked) tone.fg else coder.muted).copy(alpha = 0.14f),

@@ -3013,8 +3013,23 @@ class VpsWheelJobRunner(
             if (distinctWorkers.size > 1) {
                 distinctWorkers[idx % distinctWorkers.size]
             } else {
-                roles?.outer ?: distinctWorkers.firstOrNull()
-                    ?: VpsModelBinding("worker", model = spec.model, baseUrl = spec.baseUrl, apiKey = spec.apiKey)
+                fun findRole(vararg names: String): VpsModelBinding? =
+                    names.firstNotNullOfOrNull { name ->
+                        spec.bindings.firstOrNull {
+                            it.role.trim().equals(name, ignoreCase = true) && it.model.isNotBlank() && it.baseUrl.isNotBlank()
+                        }
+                    }
+                val roleSlots =
+                    listOfNotNull(
+                        findRole("implementer", "worker") ?: roles?.outer ?: distinctWorkers.firstOrNull(),
+                        findRole("agent", "single", "chat"),
+                        findRole("planner"),
+                    )
+                if (roleSlots.isNotEmpty()) {
+                    roleSlots[idx % roleSlots.size]
+                } else {
+                    VpsModelBinding("worker", model = spec.model, baseUrl = spec.baseUrl, apiKey = spec.apiKey)
+                }
             }
         return SwarmBranchBinding(
             binding = chosen,

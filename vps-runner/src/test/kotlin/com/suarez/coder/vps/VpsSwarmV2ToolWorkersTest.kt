@@ -397,6 +397,40 @@ class VpsSwarmV2ToolWorkersTest {
     }
 
     @Test
+    fun resolveSwarmBranchBindingNormalModeSpreadsAcrossImplementerAgentPlanner() {
+        fun binding(
+            role: String,
+            provider: String,
+            model: String,
+            baseUrl: String,
+        ) = JSONObject()
+            .put("role", role)
+            .put("provider", provider)
+            .put("model", model)
+            .put("baseUrl", baseUrl)
+            .put("apiKey", "k-$model")
+        val spec =
+            VpsJobSpec.fromJson(
+                specJson {
+                    put(
+                        "modelBindings",
+                        org.json
+                            .JSONArray()
+                            .put(binding("implementer", "p1", "impl-model", "https://a.invalid/v1"))
+                            .put(binding("agent", "p2", "agent-model", "https://b.invalid/v1"))
+                            .put(binding("planner", "p3", "plan-model", "https://c.invalid/v1")),
+                    )
+                },
+                jobId = "job-bind-role-spread",
+                envProvider = { null },
+            )
+        val wheel = VpsWheelJobRunner()
+        val roles = wheel.resolveRoles(spec)
+        val resolvedRoles = (0..3).map { wheel.resolveSwarmBranchBinding(it, spec, null, roles).binding.role }
+        assertEquals(listOf("implementer", "agent", "planner", "implementer"), resolvedRoles)
+    }
+
+    @Test
     fun freeRouterWithNoAvailableEndpointNeverFallsBackToPaid() {
         val router =
             FreeTierPoolRouter(
