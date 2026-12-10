@@ -675,6 +675,7 @@ class VpsWheelJobRunner(
             // ---- Paralel Swarm DAG (Killer-1, opt-in): yalnızca parallelSwarmEnabled == true ----
             // Varsayılan (false) iken bu blok hiç çalışmaz → tek-dal akışı %100 değişmez.
             // Architect DAG üretemezse veya doğrulama düşerse `swarm_fallback` yayınıp akış aynen sürer.
+            var swarmTouchedFiles: List<String> = emptyList()
             if (spec.effectiveParallelSwarmEnabled()) {
                 val swarmResult =
                     runParallelSwarmIfEnabled(
@@ -689,7 +690,12 @@ class VpsWheelJobRunner(
                         secretMasker = secretMasker,
                         freeRouter = freeRouter,
                     )
+                if (swarmResult != null) {
+                    swarmTouchedFiles =
+                        swarmResult.subtaskResults.flatMap { it.changedFiles }
+                }
                 if (swarmResult != null && swarmResult.success) {
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "post_swarm_ok")
                     // Entegrasyon dalı hazır: aşağıdaki tek-dal işçi döngüsü, birleştirilmiş
                     // değişiklikler üzerinde doğrulama + teslimat kapılarından aynen geçer.
                     ctx.emit(
@@ -699,6 +705,8 @@ class VpsWheelJobRunner(
                             .put("mergedBranches", JSONArray(swarmResult.mergeResult?.mergedBranches.orEmpty()))
                             .put("message", "Swarm alt dalları entegrasyon dalına birleştirildi; doğrulama tek-dal akışıyla sürüyor"),
                     )
+                } else if (swarmResult != null) {
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "post_swarm_fallback")
                 }
             }
 
@@ -757,6 +765,9 @@ class VpsWheelJobRunner(
             val checklistGate = RequirementChecklistGate.fromPrompt(spec.prompt)
             val workerSummaries = ArrayList<String>()
             val allTouchedFiles = LinkedHashSet<String>()
+            // Swarm committed files + adversarial paths (integration worktree already merged).
+            allTouchedFiles.addAll(swarmTouchedFiles)
+            runCatching { tools.adversarialChangedPaths(spec.baseBranch) }.getOrDefault(emptyList()).forEach { allTouchedFiles += it }
             var verified = false
             var turn = 0
             var toolStep = 0
@@ -1420,7 +1431,11 @@ class VpsWheelJobRunner(
 
                     val isJsonObj = looksLikeJsonObject(llmResp.text)
                     val effectiveDone =
-                        reply.done || (!isJsonObj && reply.actions.isEmpty() && (usedNativeToolCalls || tools.changedPaths().isNotEmpty()))
+                        reply.done ||
+                            (
+                                !isJsonObj && reply.actions.isEmpty() &&
+                                    (usedNativeToolCalls || tools.changedPaths().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch))
+                            )
 
                     if (reply.actions.isEmpty() && !effectiveDone) {
                         val msg =
@@ -1558,6 +1573,7 @@ class VpsWheelJobRunner(
                         val gate =
                             tools.runSecurityLintGate(
                                 gradleSummary = passedSummary,
+                                baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
                                 allowKtlintWarnOnly = allowKtlintWarn,
                             )
                         if (gate.blocked) {
@@ -1840,6 +1856,7 @@ class VpsWheelJobRunner(
                                     val gate =
                                         tools.runSecurityLintGate(
                                             gradleSummary = gradleSummary,
+                                            baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
                                             allowKtlintWarnOnly = allowKtlintWarn,
                                         )
                                     if (gate.blocked) {
@@ -1910,6 +1927,7 @@ class VpsWheelJobRunner(
                     val finalGate =
                         tools.runSecurityLintGate(
                             gradleSummary = gradleSummary,
+                            baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
                             allowKtlintWarnOnly = true,
                         )
                     if (finalGate.blocked) {
@@ -3067,7 +3085,7 @@ class VpsWheelJobRunner(
         for (turn in 1..turnCap) {
             watchdog.recordProgress(
                 ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
-                "swarm_subtask_${subCtx.subtask.id}",
+                "swarm_${subCtx.subtask.id}_t$turn",
             )
             val decision =
                 gearCtl.resolveTurnEffort(
@@ -3195,7 +3213,7 @@ class VpsWheelJobRunner(
         val norm = toolName.trim()
         watchdog?.recordProgress(
             ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
-            "swarm_subtask_${subCtx.subtask.id}",
+            "swarm_${subCtx.subtask.id}_t${System.nanoTime()}",
         )
         if (norm in FILE_EDIT_TOOLS) {
             val targetPath = args.optString("path").trim()
@@ -3212,7 +3230,15 @@ class VpsWheelJobRunner(
             }
         }
         return try {
-            executeTool(subCtx.tools, norm, args) to (norm in FILE_EDIT_TOOLS)
+            val out = executeTool(subCtx.tools, norm, args)
+            val didEdit = norm in FILE_EDIT_TOOLS && toolMayHaveModifiedFiles(norm, out)
+            if (didEdit) {
+                val targetPath = args.optString("path").trim()
+                if (targetPath.isNotBlank()) {
+                    watchdog?.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, targetPath)
+                }
+            }
+            out to (norm in FILE_EDIT_TOOLS)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -3723,6 +3749,15 @@ class VpsWheelJobRunner(
                     return
                 }
                 watchdog.recordExplorationProgress(normName, normalizeToolArgs(normName, args), displayArg)
+            }
+
+            else -> {
+                if (normName in FILE_EDIT_TOOLS && toolMayHaveModifiedFiles(normName, safeOut)) {
+                    val target = args.optString("path").trim()
+                    if (target.isNotBlank()) {
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, target)
+                    }
+                }
             }
         }
     }

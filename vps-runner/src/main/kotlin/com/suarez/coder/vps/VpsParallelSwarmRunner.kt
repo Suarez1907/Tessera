@@ -75,6 +75,10 @@ class VpsParallelSwarmRunner(
                     "Kırmızı çizgiler: app/coder.keystore, .github/workflows/*, docs/screenshots/* yasak. " +
                         "allowAutoMerge=false; alt dalını remote'a push etme.",
                 )
+                appendLine(
+                    "Git yasağı: git commit, git checkout ve git push KULLANMA. " +
+                        "Commit ve merge sorumluluğu yalnızca runner'dadır; değişiklikleri çalışma ağacında bırak.",
+                )
             }
     }
 
@@ -309,9 +313,13 @@ class VpsParallelSwarmRunner(
                         val subtask = byId.getValue(nextId)
                         pending.remove(nextId)
                         val index = indexById[nextId] ?: 0
+                        val startRef =
+                            runCatching { integrationTools.resolveHeadSha(integrationTools.root) }
+                                .getOrDefault("")
+                                .takeIf { it.isNotBlank() } ?: spec.newBranch
                         val deferred =
                             async(Dispatchers.IO) {
-                                runSubtask(ctx, spec, plan, subtask, index, integrationTools)
+                                runSubtask(ctx, spec, plan, subtask, index, integrationTools, startRef)
                             }
                         running[nextId] = deferred
                     }
@@ -333,9 +341,9 @@ class VpsParallelSwarmRunner(
                             SwarmDagPlan.ownedPathViolations(result.changedFiles, result.subtask).isEmpty()
                     if (clean) {
                         mergeCleanResult(result)
-                        runCatching { cleanupAll(spec, listOf(result)) }
+                        runCatching { cleanupAll(spec, listOf(result), integrationTools) }
                     } else {
-                        runCatching { cleanupAll(spec, listOf(result)) }
+                        runCatching { cleanupAll(spec, listOf(result), integrationTools) }
                         val detail =
                             when {
                                 !result.success -> {
@@ -423,6 +431,7 @@ class VpsParallelSwarmRunner(
         subtask: SwarmSubtask,
         index: Int,
         integrationTools: VpsLocalTools,
+        startRef: String = "",
     ): SubtaskRunResult {
         val subBranch = "${spec.newBranch}-part-${index + 1}"
         val worktreeDir = File(workspacesRoot, "${ctx.jobId}-swarm-${index + 1}")
@@ -444,9 +453,13 @@ class VpsParallelSwarmRunner(
                     githubToken = spec.githubToken,
                     branchName = subBranch,
                     worktreeDir = worktreeDir,
-                    startRef = spec.newBranch,
+                    startRef = startRef.ifBlank { spec.newBranch },
                 )
             }
+            val baseCommitSha =
+                withContext(Dispatchers.IO) {
+                    runCatching { integrationTools.resolveHeadSha(worktreeDir) }.getOrDefault("")
+                }
             val outcome =
                 subWorker(
                     SubWorkerContext(
@@ -474,7 +487,7 @@ class VpsParallelSwarmRunner(
                 )
             }
             // Sahiplik guard'ı: commit öncesi değişen dosyalar ownedPaths içinde olmalı.
-            val changed = changedPathsOf(tools, worktreeDir)
+            val changed = changedPathsOf(tools, worktreeDir, baseCommitSha)
             val violations = SwarmDagPlan.ownedPathViolations(changed, subtask)
             if (violations.isNotEmpty()) {
                 return SubtaskRunResult(
@@ -492,6 +505,7 @@ class VpsParallelSwarmRunner(
                     integrationTools.commitSubWorktreeChanges(
                         worktreeDir,
                         "swarm(${subtask.id}): ${subtask.title.take(80)}",
+                        baseCommitSha = baseCommitSha,
                     )
                 }
             val donePayload =
@@ -534,31 +548,57 @@ class VpsParallelSwarmRunner(
     private fun changedPathsOf(
         tools: VpsLocalTools,
         worktreeDir: File,
+        baseCommitSha: String = "",
     ): List<String> {
-        // Alt worktree araçları kendi root'una bağlıdır; changedPaths() o kökte çalışır.
-        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
-        if (fromTools.isNotEmpty()) return fromTools
-        return runCatching { tools.runCommand(listOf("git", "status", "--porcelain")) }
-            .getOrNull()
-            ?.takeIf { it.exitCode == 0 }
-            ?.output
-            ?.lineSequence()
-            ?.mapNotNull { line -> if (line.length < 4) null else VpsLocalTools.normalizeChangedPath(line.substring(3)) }
-            ?.filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
-            ?.distinct()
-            ?.sorted()
-            ?.toList()
-            .orEmpty()
+        // Working-tree changes via git status --porcelain -uall (tools root = sub worktree).
+        val workingTree =
+            runCatching { tools.runCommand(listOf("git", "status", "--porcelain", "-uall")) }
+                .getOrNull()
+                ?.takeIf { it.exitCode == 0 }
+                ?.output
+                ?.lineSequence()
+                ?.mapNotNull { line -> if (line.length < 4) null else VpsLocalTools.normalizeChangedPath(line.substring(3)) }
+                ?.filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
+                ?.toList()
+                .orEmpty()
+        // Fall back to tools.changedPaths() only when status produced nothing (mock runners
+        // may stub changedPaths but not status -uall); union keeps real-git correctness.
+        val fromTools =
+            if (workingTree.isEmpty()) {
+                runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+        val committed =
+            if (baseCommitSha.isNotBlank()) {
+                runCatching { tools.runCommand(listOf("git", "diff", "--name-only", "$baseCommitSha..HEAD")) }
+                    .getOrNull()
+                    ?.takeIf { it.exitCode == 0 }
+                    ?.output
+                    ?.lineSequence()
+                    ?.map { VpsLocalTools.normalizeChangedPath(it) }
+                    ?.filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
+                    ?.toList()
+                    .orEmpty()
+            } else {
+                emptyList()
+            }
+        return (workingTree + fromTools + committed)
+            .filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
+            .distinct()
+            .sorted()
     }
 
     private fun cleanupAll(
         spec: VpsJobSpec,
         results: List<SubtaskRunResult>,
+        integrationTools: VpsLocalTools? = null,
     ) {
         for (r in results) {
             runCatching {
-                // Mirror kilidi prepareSubWorktree ile aynı mirror üzerinden alınır.
-                val probe = VpsLocalTools(r.worktreeDir)
+                // Mirror kilidi prepareSubWorktree ile aynı mirror üzerinden alınır;
+                // integrationTools üzerinden temizlik root mirror'ını doğru çözer.
+                val probe = integrationTools ?: VpsLocalTools(r.worktreeDir)
                 probe.cleanupSubWorktree(spec.repo, r.worktreeDir, r.subBranch)
             }
         }

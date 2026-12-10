@@ -413,7 +413,7 @@ class VpsLocalTools(
         require(!branchName.equals("master", ignoreCase = true)) { "KIRMIZI ÇİZGİ: master alt dalı açılamaz" }
         require(baseBranch.isNotBlank()) { "baseBranch boş olamaz" }
         require(startRef.isNotBlank()) { "startRef boş olamaz" }
-        require(isSafeBranch(startRef) || startRef == baseBranch) { "startRef geçersiz" }
+        require(isSafeBranch(startRef) || startRef == baseBranch || Regex("^[0-9a-fA-F]{40}$").matches(startRef)) { "startRef geçersiz" }
         require(worktreeDir.absolutePath != root.absolutePath) { "alt worktree ana worktree olamaz" }
         val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
         val gitEnvironment = authenticatedGitEnvironment(effectiveToken)
@@ -442,6 +442,19 @@ class VpsLocalTools(
             runCatching {
                 commandRunner.run(listOf("git", "-C", mirror.absolutePath, "update-ref", "-d", "refs/heads/$branchName"), mirror)
             }
+            // Stale worktree cleanup: remove any pre-existing dir registered in mirror.
+            runCatching {
+                commandRunner.run(
+                    listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", worktreeDir.absolutePath),
+                    mirror,
+                )
+            }
+            if (worktreeDir.exists()) {
+                runCatching { worktreeDir.deleteRecursively() }
+            }
+            runCatching {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror)
+            }
             worktreeDir.parentFile?.mkdirs()
             val effectiveStartRef = resolveSubWorktreeStartRef(mirror, startRef, baseBranch)
             checked(
@@ -463,6 +476,17 @@ class VpsLocalTools(
         baseBranch: String,
     ): String {
         if (startRef.isBlank() || startRef == baseBranch) return baseBranch
+        if (Regex("^[0-9a-fA-F]{40}$").matches(startRef)) {
+            val shaCheck =
+                runCatching {
+                    commandRunner.run(
+                        listOf("git", "-C", mirror.absolutePath, "rev-parse", "--verify", "--quiet", "$startRef^{commit}"),
+                        mirror,
+                    )
+                }.getOrNull()
+            if (shaCheck != null && shaCheck.exitCode == 0) return startRef
+            return baseBranch
+        }
         val local =
             runCatching {
                 commandRunner.run(
@@ -486,14 +510,43 @@ class VpsLocalTools(
      * `git add -A` + ölümcül olmayan `git reset -q -- .local .gradle build .idea` +
      * `git diff --cached --quiet` guard'ı (boş commit asla hata vermez).
      */
+    fun resolveHeadSha(dir: File): String {
+        val r =
+            runCatching {
+                commandRunner.run(listOf("git", "-C", dir.absolutePath, "rev-parse", "--verify", "HEAD"), dir)
+            }.getOrNull() ?: return ""
+        if (r.exitCode != 0) return ""
+        return normalizeHeadSha(r.output)
+    }
+
+    private fun committedFilesSince(
+        worktreeDir: File,
+        baseCommitSha: String,
+    ): List<String> {
+        if (baseCommitSha.isBlank()) return emptyList()
+        return runCatching {
+            commandRunner.run(listOf("git", "diff", "--name-only", "$baseCommitSha..HEAD"), worktreeDir)
+        }.getOrNull()
+            ?.takeIf { it.exitCode == 0 }
+            ?.output
+            ?.lineSequence()
+            ?.map { normalizeChangedPath(it) }
+            ?.filter { it.isNotBlank() && !isExcludedToolOrCachePath(it) }
+            ?.distinct()
+            ?.sorted()
+            ?.toList()
+            .orEmpty()
+    }
+
     fun commitSubWorktreeChanges(
         worktreeDir: File,
         commitMessage: String,
+        baseCommitSha: String = "",
     ): SwarmCommitResult {
         require(worktreeDir.isDirectory) { "alt worktree dizini yok: ${worktreeDir.name}" }
         val changed =
             runCatching {
-                commandRunner.run(listOf("git", "status", "--porcelain"), worktreeDir)
+                commandRunner.run(listOf("git", "status", "--porcelain", "-uall"), worktreeDir)
             }.getOrNull()
                 ?.takeIf { it.exitCode == 0 }
                 ?.output
@@ -509,6 +562,18 @@ class VpsLocalTools(
         runCatching { commandRunner.run(GIT_UNSTAGE_EXCLUDED_ARGS, worktreeDir) }
         val quiet = commandRunner.run(listOf("git", "diff", "--cached", "--quiet"), worktreeDir)
         if (quiet.exitCode == 0) {
+            if (baseCommitSha.isNotBlank()) {
+                val countResult =
+                    runCatching {
+                        commandRunner.run(listOf("git", "rev-list", "--count", "$baseCommitSha..HEAD"), worktreeDir)
+                    }.getOrNull()
+                val count = if (countResult != null && countResult.exitCode == 0) parseAheadCount(countResult.output) else 0
+                if (count > 0) {
+                    val committedFiles = committedFilesSince(worktreeDir, baseCommitSha)
+                    val headSha = resolveHeadSha(worktreeDir)
+                    return SwarmCommitResult(committed = true, commitSha = headSha, changedFiles = committedFiles)
+                }
+            }
             return SwarmCommitResult(committed = false, skippedReason = "değişiklik yok (boş commit atlandı)", changedFiles = changed)
         }
         checked(
@@ -520,7 +585,12 @@ class VpsLocalTools(
             normalizeHeadSha(
                 runCatching { commandRunner.run(listOf("git", "rev-parse", "HEAD"), worktreeDir).output }.getOrDefault(""),
             )
-        return SwarmCommitResult(committed = true, commitSha = sha, changedFiles = changed)
+        val union =
+            (changed + committedFilesSince(worktreeDir, baseCommitSha))
+                .filter { it.isNotBlank() && !isExcludedToolOrCachePath(it) }
+                .distinct()
+                .sorted()
+        return SwarmCommitResult(committed = true, commitSha = sha, changedFiles = union)
     }
 
     /**
@@ -2004,7 +2074,7 @@ class VpsLocalTools(
         val htmlUrl: String,
     )
 
-    private fun hasCommitsAheadOf(baseBranch: String): Boolean {
+    fun hasCommitsAheadOf(baseBranch: String): Boolean {
         val base = baseBranch.trim()
         if (base.isBlank() || !isSafeBranch(base)) return false
         for (range in listOf("$base..HEAD", "origin/$base..HEAD")) {
