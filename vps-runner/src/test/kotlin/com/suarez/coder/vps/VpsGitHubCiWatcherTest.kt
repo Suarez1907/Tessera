@@ -123,7 +123,7 @@ class VpsGitHubCiWatcherTest {
             server.start()
             try {
                 var now = 0L
-                val secret = "***REDACTED***alue123456"
+                val secret = "ghp_" + "1234567890abcdef1234"
                 val watcher =
                     VpsGitHubCiWatcher(
                         githubApiBase = server.url("/").toString().trimEnd('/'),
