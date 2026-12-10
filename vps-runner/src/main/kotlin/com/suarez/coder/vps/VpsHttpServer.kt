@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.autopilot.AutopilotFailureSource
 import com.suarez.coder.cost.PricingCatalogSync
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -44,6 +45,18 @@ class VpsHttpServer(
 ) {
     val registry = VpsJobRegistry()
 
+    val autopilotLedger: AutopilotLedger =
+        AutopilotLedger(
+            persistenceFile = File(toolWorkspacesRoot, "autopilot-ledger.json"),
+        )
+
+    private val autopilotHealer: VpsAutopilotHealer =
+        VpsAutopilotHealer(
+            registry = registry,
+            ledger = autopilotLedger,
+            jobStarter = { job -> launchAutopilotJob(job) },
+        )
+
     private val jobCreationLock = Any()
     private var server: HttpServer? = null
     private val executor =
@@ -66,6 +79,7 @@ class VpsHttpServer(
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
         s.executor = executor
         s.start()
         server = s
@@ -116,6 +130,27 @@ class VpsHttpServer(
 
             path == "/v2/jobs/tools/security-gate" && exchange.requestMethod == "POST" -> {
                 runToolSecurityGate(exchange)
+            }
+
+            path == "/v2/autopilot/heal" && exchange.requestMethod == "POST" -> {
+                autopilotHeal(exchange)
+            }
+
+            path == "/v2/autopilot/status" && exchange.requestMethod == "GET" -> {
+                sendJson(exchange, 200, autopilotLedger.snapshot())
+            }
+
+            path == "/v2/autopilot/pause" && exchange.requestMethod == "POST" -> {
+                val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+                autopilotLedger.pause(body.optString("reason"))
+                sendJson(exchange, 200, autopilotLedger.snapshot())
+            }
+
+            path == "/v2/autopilot/resume" && exchange.requestMethod == "POST" -> {
+                // Body optional; drain if present without requiring valid JSON.
+                runCatching { exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) } }
+                autopilotLedger.resume()
+                sendJson(exchange, 200, autopilotLedger.snapshot())
             }
 
             else -> {
@@ -266,6 +301,130 @@ class VpsHttpServer(
                 }
             }
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
+    }
+
+    private fun launchAutopilotJob(job: VpsJobRegistry.Job) {
+        val spec = job.spec
+        job.coroutine =
+            scope.launch {
+                job.status = "running"
+                val ctx = VpsJobContext(job, registry)
+                try {
+                    engine.run(ctx)
+                    registry.finish(job, "completed", JSONObject().put("summary", "Autopilot işi tamamlandı."))
+                } catch (ce: CancellationException) {
+                    registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
+                } catch (t: Throwable) {
+                    registry.finish(job, "error", JSONObject().put("message", t.message ?: t.javaClass.simpleName))
+                } finally {
+                    autopilotLedger.completeByJobId(job.id, if (job.terminal) job.status else "completed")
+                    spec.wipeSecrets()
+                }
+            }
+    }
+
+    private fun autopilotHeal(exchange: HttpExchange) {
+        val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
+        val repo = obj.optString("repo").trim()
+        if (repo.isBlank()) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "repo alanı zorunlu").put("status", "INVALID"))
+            return
+        }
+        val source =
+            runCatching {
+                AutopilotFailureSource.valueOf(obj.optString("source", "CI_RUN").trim().uppercase())
+            }.getOrDefault(AutopilotFailureSource.CI_RUN)
+        val attemptsRaw = obj.optInt("maxHealAttempts", VpsAutopilotHealer.DEFAULT_MAX_HEAL_ATTEMPTS)
+        val outcome =
+            kotlinx.coroutines.runBlocking {
+                autopilotHealer.heal(
+                    repo = repo,
+                    baseBranch = obj.optString("baseBranch").trim().ifBlank { "main" },
+                    log = obj.optString("log"),
+                    commitSha = obj.optString("commitSha"),
+                    githubToken =
+                        VpsJobSpec.resolveGithubToken(
+                            obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
+                            envProvider,
+                        ),
+                    source = source,
+                    maxHealAttempts = attemptsRaw,
+                    apiKey = obj.optString("apiKey"),
+                    baseUrl = obj.optString("baseUrl"),
+                    model = obj.optString("model"),
+                )
+            }
+        when (outcome) {
+            is VpsAutopilotHealer.HealOutcome.Started -> {
+                sendJson(
+                    exchange,
+                    202,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("status", "queued")
+                        .put("jobId", outcome.jobId)
+                        .put("branch", outcome.branch)
+                        .put("fingerprint", outcome.diagnosis.fingerprint)
+                        .put("category", outcome.diagnosis.category.name)
+                        .put("allowAutoMerge", false)
+                        .put("blockMain", true)
+                        .put("draftPr", true),
+                )
+            }
+
+            is VpsAutopilotHealer.HealOutcome.NotHealable -> {
+                sendJson(
+                    exchange,
+                    422,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "NOT_HEALABLE")
+                        .put("category", outcome.diagnosis.category.name)
+                        .put("fingerprint", outcome.diagnosis.fingerprint)
+                        .put("error", outcome.diagnosis.summary),
+                )
+            }
+
+            is VpsAutopilotHealer.HealOutcome.Invalid -> {
+                sendJson(
+                    exchange,
+                    422,
+                    JSONObject().put("ok", false).put("status", "INVALID").put("error", outcome.message),
+                )
+            }
+
+            is VpsAutopilotHealer.HealOutcome.Paused -> {
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject().put("ok", false).put("status", "PAUSED").put("error", outcome.reason),
+                )
+            }
+
+            is VpsAutopilotHealer.HealOutcome.Cooldown -> {
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "COOLDOWN")
+                        .put("fingerprint", outcome.fingerprint)
+                        .put("retryAfterMs", outcome.retryAfterMs),
+                )
+            }
+
+            is VpsAutopilotHealer.HealOutcome.QuotaExceeded -> {
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "QUOTA_EXCEEDED")
+                        .put("activeCount", outcome.activeCount)
+                        .put("maxActive", outcome.maxActive),
+                )
+            }
+        }
     }
 
     private fun runToolShell(exchange: HttpExchange) {
