@@ -6821,8 +6821,49 @@ class ChatViewModel(
         if (isVpsConfiguredForAutopilot()) buildPersistentRunnerClient(settings.sandboxUrl.trim()) else null
 
     /**
+     * Builds an autopilot heal request carrying the user's live credentials, mirroring how
+     * [buildVpsCreateJobRequest] populates `/v2/jobs` payloads: `githubToken` from settings,
+     * the active single-model endpoint (or the implementer binding) as `apiKey`/`baseUrl`/`model`,
+     * and every resolved role binding (locked flags preserved) as `bindings`.
+     * Secrets live only in the returned in-memory request; they are never logged or shown in UI.
+     */
+    fun buildAutopilotHealRequest(
+        repo: String,
+        baseBranch: String = "main",
+        log: String = "",
+        commitSha: String = "",
+        source: String = "CI_RUN",
+    ): PersistentVpsRunnerClient.AutopilotHealRequest {
+        val singleOverride = activeSingleModelOverride()
+        val bindings =
+            PersistentVpsRunnerClient.collectModelBindings(
+                settings = settings,
+                singleModelOverride = singleOverride,
+            )
+        val primary =
+            bindings.firstOrNull { it.role == com.suarez.coder.data.AgentRole.IMPLEMENTER.id }
+                ?: bindings.firstOrNull { it.role == com.suarez.coder.data.AgentRole.AGENT.id }
+                ?: bindings.firstOrNull()
+        return PersistentVpsRunnerClient.AutopilotHealRequest(
+            repo = repo.trim(),
+            baseBranch = baseBranch.trim().ifBlank { "main" },
+            log = log,
+            commitSha = commitSha.trim(),
+            source = source.trim().ifBlank { "CI_RUN" },
+            githubToken = settings.githubToken.trim(),
+            apiKey = primary?.apiKey.orEmpty(),
+            baseUrl = primary?.baseUrl.orEmpty(),
+            model = primary?.model.orEmpty(),
+            bindings = bindings.map { it.toJson() },
+        )
+    }
+
+    /**
      * Kırmızı CI'lı açık PR için tek dokunuşluk otopilot iyileştirme.
-     * `source=PR_CHECK` ile VPS'e gönderir; VPS Taslak PR açar, oto-merge asla yapılmaz.
+     * `log = ""` (boş) + `commitSha = pr.headSha` + `source = PR_CHECK` gönderir; böylece
+     * `VpsAutopilotHealer`, `VpsGitHubCiWatcher` ile gerçek başarısız check-run loglarını çeker
+     * (sentetik tek satırlık başlık `UNKNOWN` olarak sınıflandırılmaz). VPS Taslak PR açar,
+     * oto-merge asla yapılmaz.
      */
     fun triggerAutopilotHealForPr(
         pr: OpenPullRequestWithChecks,
@@ -6843,16 +6884,15 @@ class ChatViewModel(
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val result =
-                client.triggerAutopilotHeal(
-                    PersistentVpsRunnerClient.AutopilotHealRequest(
-                        repo = repo,
-                        baseBranch = "main",
-                        log = "PR #${pr.number} ${pr.title} · başarısız kontroller: ${pr.failingChecks.joinToString(", ")}",
-                        commitSha = pr.headSha,
-                        source = "PR_CHECK",
-                    ),
+            val request =
+                buildAutopilotHealRequest(
+                    repo = repo,
+                    baseBranch = "main",
+                    log = "",
+                    commitSha = pr.headSha,
+                    source = "PR_CHECK",
                 )
+            val result = client.triggerAutopilotHeal(request)
             withContext(Dispatchers.Main) { onResult(result) }
         }
     }

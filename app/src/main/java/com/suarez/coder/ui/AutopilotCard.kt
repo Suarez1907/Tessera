@@ -262,7 +262,7 @@ fun AutopilotCard(
                                 val result =
                                     withContext(Dispatchers.IO) {
                                         client.triggerAutopilotHeal(
-                                            PersistentVpsRunnerClient.AutopilotHealRequest(
+                                            vm.buildAutopilotHealRequest(
                                                 repo = repo,
                                                 baseBranch = "main",
                                                 log = logText,
@@ -320,30 +320,38 @@ fun AutopilotCard(
     }
 }
 
-/** 202/409/422 sonuçlarını kullanıcıya Türkçe, sırsız bir banner metnine çevirir. */
-fun autopilotHealBanner(result: PersistentVpsRunnerClient.AutopilotHealUiResult): String =
-    when (result) {
+/**
+ * 202/409/422 sonuçlarını kullanıcıya Türkçe, sırsız bir banner metnine çevirir.
+ * [secrets] verilirse sunucu metnindeki kimlik bilgisi sızıntıları da maskelenir.
+ */
+fun autopilotHealBanner(
+    result: PersistentVpsRunnerClient.AutopilotHealUiResult,
+    secrets: List<String> = emptyList(),
+): String {
+    fun safe(text: String): String = secrets.filter { it.isNotBlank() }.fold(text) { acc, secret -> acc.replace(secret, "***") }
+    return when (result) {
         is PersistentVpsRunnerClient.AutopilotHealUiResult.Queued -> {
             "İyileştirme kuyruğa alındı: ${result.branch} (job ${result.jobId})"
         }
 
         is PersistentVpsRunnerClient.AutopilotHealUiResult.Blocked -> {
             when (result.status) {
-                "PAUSED" -> "Otopilot duraklatıldı: ${result.message}"
+                "PAUSED" -> "Otopilot duraklatıldı: ${safe(result.message)}"
                 "COOLDOWN" -> "Bekleme süresi dolmadı; ${result.retryAfterMs / 1000} sn sonra tekrar deneyin."
                 "QUOTA_EXCEEDED" -> "Aktif iyileştirme kotası doldu."
-                else -> result.message
+                else -> safe(result.message)
             }
         }
 
         is PersistentVpsRunnerClient.AutopilotHealUiResult.NotHealable -> {
-            "Bu hata otomatik iyileştirilemez (${result.category}): ${result.message}"
+            "Bu hata otomatik iyileştirilemez (${result.category}): ${safe(result.message)}"
         }
 
         is PersistentVpsRunnerClient.AutopilotHealUiResult.Failed -> {
-            result.message
+            safe(result.message)
         }
     }
+}
 
 @Composable
 private fun AutopilotPill(

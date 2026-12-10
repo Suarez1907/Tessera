@@ -673,6 +673,12 @@ class PersistentVpsRunnerClient(
         val apiKey: String = "",
         val baseUrl: String = "",
         val model: String = "",
+        /**
+         * Optional locked role bindings (`ModelBindingPayload.toJson()` rows), matching
+         * `VpsHttpServer.autopilotHeal` / `VpsAutopilotHealer.heal(bindings=...)`.
+         * Serialized only when non-empty so older runners stay byte-compatible.
+         */
+        val bindings: List<JSONObject> = emptyList(),
     ) {
         fun toJson(): JSONObject =
             JSONObject()
@@ -687,7 +693,20 @@ class PersistentVpsRunnerClient(
                     if (apiKey.isNotBlank()) put("apiKey", apiKey)
                     if (baseUrl.isNotBlank()) put("baseUrl", baseUrl)
                     if (model.isNotBlank()) put("model", model)
+                    if (bindings.isNotEmpty()) {
+                        put("bindings", JSONArray().apply { bindings.forEach { put(it) } })
+                    }
                 }
+
+        /** Every secret carried by this request; used only to redact UI-facing messages. */
+        fun secrets(): List<String> =
+            buildList {
+                if (githubToken.isNotBlank()) add(githubToken)
+                if (apiKey.isNotBlank()) add(apiKey)
+                bindings.forEach { b ->
+                    b.optString("apiKey").takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
     }
 
     /** UI-facing heal outcome: 202 queued, 409 blocked, 422 not healable, else a safe failure. */
@@ -762,7 +781,9 @@ class PersistentVpsRunnerClient(
             } catch (_: IOException) {
                 return AutopilotHealUiResult.Failed(0, "VPS'e ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.")
             }
-        val obj = runCatching { JSONObject(body) }.getOrNull()
+        // Server error text must never echo credentials back into a UI banner.
+        val safeBody = redactSecrets(body, request.secrets())
+        val obj = runCatching { JSONObject(safeBody) }.getOrNull()
         return when (code) {
             202 -> {
                 AutopilotHealUiResult.Queued(
@@ -794,6 +815,15 @@ class PersistentVpsRunnerClient(
             }
         }
     }
+
+    /** Replaces any occurrence of [secrets] in [text] with `***` (UI banners never leak credentials). */
+    internal fun redactSecrets(
+        text: String,
+        secrets: List<String>,
+    ): String =
+        secrets
+            .filter { it.isNotBlank() }
+            .fold(text) { acc, secret -> acc.replace(secret, "***") }
 
     private fun blockedMessage(obj: JSONObject?): String =
         when (obj?.optString("status").orEmpty()) {
