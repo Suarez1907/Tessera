@@ -1660,7 +1660,7 @@ class PersistentVpsRunnerClient(
                     )
                 }
 
-                409 ->
+                409 -> {
                     GardenerRunResult(
                         status =
                             when (wireStatus) {
@@ -1673,8 +1673,9 @@ class PersistentVpsRunnerClient(
                         report = null,
                         error = error ?: "Gardener şu an çalıştırılamıyor (409).",
                     )
+                }
 
-                422 ->
+                422 -> {
                     GardenerRunResult(
                         status = "INVALID",
                         running = false,
@@ -1682,8 +1683,9 @@ class PersistentVpsRunnerClient(
                         report = null,
                         error = error ?: "Gardener isteği geçersiz (422).",
                     )
+                }
 
-                else ->
+                else -> {
                     GardenerRunResult(
                         status = "FAILED",
                         running = obj?.optBoolean("running", false) ?: false,
@@ -1699,6 +1701,7 @@ class PersistentVpsRunnerClient(
                                     "Gardener isteği başarısız ($code)."
                                 },
                     )
+                }
             }
         }
 
