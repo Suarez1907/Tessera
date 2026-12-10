@@ -286,6 +286,8 @@ fun CockpitScreen(
 
                     MutationGateCard(vm = vm)
 
+                    AutoMergeReleaseCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )
@@ -566,6 +568,95 @@ fun ParallelSwarmCard(vm: ChatViewModel) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Safe Auto-Merge + kuyruk sonu Release kartı: iki opt-in anahtar (varsayılan kapalı).
+ * `blockMain=true` her zaman korunur; merge yalnızca 5 kapı (CI yeşil) sonrası açıkça yapılır.
+ */
+@Composable
+fun AutoMergeReleaseCard(vm: ChatViewModel) {
+    @Suppress("UNUSED_VARIABLE")
+    val version = vm.settingsVersion
+    val autoMerge = vm.settings.autoMergeOnGreenCi
+    val autoRelease = vm.settings.autoReleaseOnQueueEnd
+    TesseraSurfaceCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Hub,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Otomatik Merge (CI Yeşilse)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "5 kapı CI yeşilse PR merge edilir; blockMain=true korunur, main'e doğrudan yazılmaz.",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TesseraFacetSwitch(
+                    checked = autoMerge,
+                    onCheckedChange = { vm.setAutoMergeOnGreenCi(it) },
+                    activeColor = TesseraSpatialPalette.PrimaryBlue,
+                    contentDescription = "Otomatik Merge (CI Yeşilse)",
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TesseraDuotoneIcon(
+                    icon = Icons.Outlined.Hub,
+                    tone = TesseraTone.COCKPIT,
+                    boxSize = 32.dp,
+                    iconSize = 17.dp,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Kuyruk Sonu Release Yayınla",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Sıralı kuyruğun son promptu başarıyla merge edilince bir kez Release yayınlanır.",
+                        style = Mono.tiny,
+                        color = coder.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TesseraFacetSwitch(
+                    checked = autoRelease,
+                    onCheckedChange = { vm.setAutoReleaseOnQueueEnd(it) },
+                    activeColor = TesseraSpatialPalette.PrimaryBlue,
+                    contentDescription = "Kuyruk Sonu Release Yayınla",
+                )
+            }
+            if (vm.lastMergeReleaseNotice.isNotBlank()) {
+                Text(
+                    vm.lastMergeReleaseNotice,
+                    style = Mono.tiny,
+                    color = coder.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

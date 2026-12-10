@@ -475,6 +475,18 @@ class Settings(
         get() = prefs.getInt("mutation_max_mutants", 6).coerceIn(1, 12)
         set(v) = prefs.edit().putInt("mutation_max_mutants", v.coerceIn(1, 12)).apply()
 
+    // ---- Safe Auto-Merge + kuyruk sonu Release (opt-in; ikisi de default false) ----
+
+    /** CI yeşilse (5 kapı) PR otomatik merge edilsin mi. Default false; `blockMain=true` her zaman korunur. */
+    var autoMergeOnGreenCi: Boolean
+        get() = bool("auto_merge_on_green_ci", false)
+        set(v) = putBool("auto_merge_on_green_ci", v)
+
+    /** Sıralı prompt kuyruğunun son öğesi başarıyla merge edildikten sonra Release yayınlansın mı. Default false. */
+    var autoReleaseOnQueueEnd: Boolean
+        get() = bool("auto_release_on_queue_end", false)
+        set(v) = putBool("auto_release_on_queue_end", v)
+
     /** Bildirilen son webhook olayı özeti (aynı olay için tekrar bildirim atmamak için). */
     var lastWebhookEvent: String
         get() = str("last_webhook_event")

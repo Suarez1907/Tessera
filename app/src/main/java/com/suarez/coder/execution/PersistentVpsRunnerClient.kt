@@ -134,6 +134,16 @@ class PersistentVpsRunnerClient(
         val mutationMaxMutants: Int = 6,
         val voiceTranscript: String = "",
         val visualProofEnabled: Boolean = false,
+        /**
+         * Locked red line: production callers must keep this `false` (see [enforceRedLines]).
+         * The field exists for 1:1 wire parity with `VpsJobSpec`; it is never serialized as
+         * `true` by this client — merging happens explicitly via [mergePullRequest] after
+         * the 5-gate CI check, never implicitly at job creation.
+         */
+        val allowAutoMerge: Boolean = false,
+        /** When true (and [releaseTag] non-blank) the runner may publish a Release after a verified merge. */
+        val autoRelease: Boolean = false,
+        val releaseTag: String = "",
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -201,6 +211,12 @@ class PersistentVpsRunnerClient(
         val whatWasDone: String = "",
         val modelBreakdown: List<ModelUsageEntry> = emptyList(),
         val visualProof: VisualProofSummary? = null,
+        // Safe auto-merge / release outcome (server `completed` + `auto_merge`/`release_published` SSE).
+        val merged: Boolean = false,
+        val mergeSha: String = "",
+        val prNumber: Int = 0,
+        val releaseUrl: String = "",
+        val releaseTag: String = "",
     ) {
         val hasUsage: Boolean
             get() = inputTokens > 0L || outputTokens > 0L || cachedTokens > 0L || estimatedUsd > 0.0
@@ -208,7 +224,8 @@ class PersistentVpsRunnerClient(
         val hasAny: Boolean
             get() =
                 durationMs > 0L || elapsedMs > 0L || hasUsage || footer.isNotBlank() || whatWasDone.isNotBlank() ||
-                    modelBreakdown.isNotEmpty() || visualProof != null
+                    modelBreakdown.isNotEmpty() || visualProof != null || merged || prNumber > 0 ||
+                    releaseUrl.isNotBlank() || releaseTag.isNotBlank()
 
         /** Gerçek iş süresi: önce `elapsedMs`, yoksa eski `durationMs`. */
         val effectiveElapsedMs: Long
@@ -236,7 +253,11 @@ class PersistentVpsRunnerClient(
                     ?: data
 
         val isTelemetry: Boolean
-            get() = effectiveType in TELEMETRY_EVENT_TYPES
+            get() = effectiveType in TELEMETRY_EVENT_TYPES || effectiveType in MERGE_RELEASE_EVENT_TYPES
+
+        /** `auto_merge` / `release_published` outcome carried by this event, if any. */
+        val mergeRelease: TelemetrySnapshot?
+            get() = if (effectiveType in MERGE_RELEASE_EVENT_TYPES) parseTelemetry(json) else null
 
         val telemetry: TelemetrySnapshot?
             get() = parseTelemetry(json)
@@ -269,6 +290,26 @@ class PersistentVpsRunnerClient(
         val tool: String,
         val code: Int,
         val body: String,
+    )
+
+    /** `POST /v2/pulls/merge` sonucu; hata metinleri token içermez (bkz. [redactSecret]). */
+    data class MergePullRequestResult(
+        val ok: Boolean,
+        val merged: Boolean,
+        val prNumber: Int = 0,
+        val mergeSha: String = "",
+        val code: Int = 0,
+        val message: String = "",
+    )
+
+    /** `POST /v2/releases/publish` sonucu; hata metinleri token içermez. */
+    data class PublishReleaseResult(
+        val ok: Boolean,
+        val published: Boolean,
+        val releaseTag: String = "",
+        val releaseUrl: String = "",
+        val code: Int = 0,
+        val message: String = "",
     )
 
     class PersistentRunnerException(
@@ -337,6 +378,15 @@ class PersistentVpsRunnerClient(
             .takeIf { it.isNotBlank() }
             ?.let { payload.put("voiceTranscript", it) }
         if (req.visualProofEnabled) payload.put("visualProofEnabled", true)
+        // Locked: allowAutoMerge is never sent as true from production callers; the runner
+        // also forces it false server-side. Only forward autoRelease/releaseTag when opted in.
+        if (req.autoRelease) {
+            payload.put("autoRelease", true)
+            req.releaseTag
+                .trim()
+                .takeIf { it.isNotBlank() }
+                ?.let { payload.put("releaseTag", it) }
+        }
         return payload
     }
 
@@ -668,6 +718,116 @@ class PersistentVpsRunnerClient(
 
     suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
 
+    /**
+     * `POST /v2/pulls/merge` — explicit squash merge after the 5-gate CI check.
+     * Field names match `VpsHttpServer.mergePullRequest` 1:1 (`repo`, `prNumber`,
+     * `commitTitle`, `githubToken`). The token is sent only in the request body and is
+     * redacted from every returned message.
+     */
+    suspend fun mergePullRequest(
+        repo: String,
+        prNumber: Int,
+        commitTitle: String = "",
+        githubToken: String = "",
+    ): MergePullRequestResult {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        require(prNumber > 0) { "prNumber > 0 olmalı" }
+        val payload =
+            JSONObject()
+                .put("repo", repo.trim())
+                .put("prNumber", prNumber)
+                .put("commitTitle", commitTitle.trim())
+                .put("githubToken", githubToken.trim())
+        val (code, body) = postJson("/v2/pulls/merge", payload)
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+        val merged = obj?.optBoolean("merged", false) == true
+        val message =
+            redactSecret(
+                obj
+                    ?.optString("message")
+                    .orEmpty()
+                    .ifBlank { obj?.optString("error").orEmpty() }
+                    .ifBlank { if (merged) "squash merge tamamlandı" else body.take(240) },
+                githubToken,
+            )
+        return MergePullRequestResult(
+            ok = code in 200..299 && merged,
+            merged = merged,
+            prNumber = obj?.optInt("prNumber", prNumber) ?: prNumber,
+            mergeSha = obj?.optString("mergeSha").orEmpty().ifBlank { obj?.optString("sha").orEmpty() },
+            code = code,
+            message = message,
+        )
+    }
+
+    /**
+     * `POST /v2/releases/publish` — publish a GitHub Release.
+     * Field names match `VpsHttpServer.publishRelease` 1:1 (`repo`, `targetBranch`,
+     * `tagName`, `name`, `body`, `githubToken`). Token never appears in returned messages.
+     */
+    suspend fun publishRelease(
+        repo: String,
+        targetBranch: String = "main",
+        tagName: String = "",
+        name: String = "",
+        body: String = "",
+        githubToken: String = "",
+    ): PublishReleaseResult {
+        if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        val payload =
+            JSONObject()
+                .put("repo", repo.trim())
+                .put("targetBranch", targetBranch.trim().ifBlank { "main" })
+                .put("tagName", tagName.trim())
+                .put("name", name.trim())
+                .put("body", body)
+                .put("githubToken", githubToken.trim())
+        val (code, respBody) = postJson("/v2/releases/publish", payload)
+        val obj = runCatching { JSONObject(respBody) }.getOrNull()
+        val published = obj?.optBoolean("published", false) == true
+        val message =
+            redactSecret(
+                obj
+                    ?.optString("message")
+                    .orEmpty()
+                    .ifBlank { obj?.optString("error").orEmpty() }
+                    .ifBlank { if (published) "release yayınlandı" else respBody.take(240) },
+                githubToken,
+            )
+        return PublishReleaseResult(
+            ok = code in 200..299 && published,
+            published = published,
+            releaseTag = obj?.optString("releaseTag").orEmpty().ifBlank { obj?.optString("tagName").orEmpty() },
+            releaseUrl = obj?.optString("releaseUrl").orEmpty().ifBlank { obj?.optString("htmlUrl").orEmpty() },
+            code = code,
+            message = message,
+        )
+    }
+
+    private suspend fun postJson(
+        path: String,
+        payload: JSONObject,
+    ): Pair<Int, String> =
+        withContext(Dispatchers.IO) {
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl$path")
+                    .header("Accept", "application/json")
+                    .withAuth()
+                    .post(payload.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            val res = Http.execute(req, client)
+            res.code to res.body
+        }
+
     /** One `entries[]` row of `AutopilotLedger.snapshot()` (no secrets are ever stored there). */
     data class AutopilotEntry(
         val repo: String,
@@ -938,6 +1098,29 @@ class PersistentVpsRunnerClient(
         }
 
         private val TELEMETRY_EVENT_TYPES = setOf("telemetry", "usage")
+        private val MERGE_RELEASE_EVENT_TYPES = setOf("auto_merge", "release_published")
+
+        /** Extracts a PR number from a GitHub PR URL, or 0 when absent/invalid. */
+        fun prNumberFromUrl(prUrl: String?): Int {
+            val url = prUrl?.trim().orEmpty()
+            if (url.isBlank()) return 0
+            return Regex("""/pull/(\d+)""")
+                .find(url)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull() ?: 0
+        }
+
+        /** Strips [secret] (and bearer-shaped tokens) from any user-visible message. */
+        fun redactSecret(
+            text: String,
+            secret: String = "",
+        ): String {
+            var out = text
+            if (secret.isNotBlank()) out = out.replace(secret, "***")
+            return out.replace(Regex("(?i)bearer\\s+[A-Za-z0-9._\\-]+"), "Bearer ***")
+        }
+
         private val STALLED_EVENT_TYPES = setOf("stalled", "watchdog_stagnation", "watchdog")
 
         fun parseTelemetry(json: JSONObject?): TelemetrySnapshot? {
@@ -969,6 +1152,11 @@ class PersistentVpsRunnerClient(
                     whatWasDone = whatWasDone,
                     modelBreakdown = parseModelBreakdown(json.optJSONArray("modelBreakdown")),
                     visualProof = parseVisualProof(json),
+                    merged = json.optBoolean("merged", false),
+                    mergeSha = json.optString("mergeSha").trim(),
+                    prNumber = json.optInt("prNumber", 0).coerceAtLeast(0),
+                    releaseUrl = json.optString("releaseUrl").trim(),
+                    releaseTag = json.optString("releaseTag").trim().ifBlank { json.optString("tagName").trim() },
                 )
             return snap.takeIf { it.hasAny }
         }
