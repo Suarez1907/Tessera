@@ -325,6 +325,45 @@ class VpsLocalTools(
         runCatching { root.deleteRecursively() }
     }
 
+    /**
+     * Resolves the exact bare mirror backing [root] (the integration worktree).
+     * `prepareWorktree` clones `<repoName>-mirror.git` while sub-worktrees historically
+     * used `<owner>-<repo>-mirror.git`; two mirrors made merge fail with
+     * "not something we can merge". Prefer `git rev-parse --git-common-dir` from [root],
+     * falling back to [resolveExistingJobMirror] / [mirrorName].
+     */
+    internal fun resolveRootMirror(
+        mirrorParent: File,
+        repo: String,
+    ): File {
+        if (root.isDirectory && File(root, ".git").exists()) {
+            val commonDir =
+                runCatching {
+                    commandRunner.run(
+                        listOf("git", "-C", root.absolutePath, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                        root,
+                    )
+                }.getOrNull()
+            if (commonDir != null && commonDir.exitCode == 0) {
+                val path =
+                    commonDir.output
+                        .lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotBlank() }
+                if (!path.isNullOrBlank()) {
+                    val resolved = runCatching { File(path).canonicalFile }.getOrElse { File(path) }
+                    if (resolved.isDirectory) return resolved
+                }
+            }
+        }
+        resolveExistingJobMirror(mirrorParent, repo)?.let { return it }
+        val rootParent = root.parentFile
+        if (rootParent != null && rootParent.absolutePath != mirrorParent.absolutePath) {
+            resolveExistingJobMirror(rootParent, repo)?.let { return it }
+        }
+        return File(mirrorParent, mirrorName(repo))
+    }
+
     private fun resolveExistingJobMirror(
         parent: File,
         repo: String,
@@ -381,7 +420,8 @@ class VpsLocalTools(
         val url = "https://github.com/$repo.git"
         val mirrorParent = worktreeDir.parentFile ?: root.parentFile ?: root
         mirrorParent.mkdirs()
-        val mirror = File(mirrorParent, mirrorName(repo))
+        // Exact mirror backing the integration worktree (root) — never a second bare mirror.
+        val mirror = resolveRootMirror(mirrorParent, repo)
         withMirrorLock(mirror) {
             // Swarm mirror prune düzeltmesi: mirror zaten varsa fetch --prune ÇALIŞTIRMA.
             // Mirror, iş başında prepareJobWorktree/prepareWorktree tarafından taze fetch'lenmiştir.
@@ -545,9 +585,7 @@ class VpsLocalTools(
         branchName: String,
     ) {
         val mirrorParent = worktreeDir.parentFile ?: root.parentFile ?: root
-        val mirror =
-            resolveExistingJobMirror(mirrorParent, repo)
-                ?: File(mirrorParent, mirrorName(repo))
+        val mirror = resolveRootMirror(mirrorParent, repo)
         withMirrorLock(mirror) {
             runCatching {
                 commandRunner.run(

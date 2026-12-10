@@ -82,6 +82,46 @@ class ChatPromptQueueAndAutoMergeTest {
     }
 
     @Test
+    fun payloadNeverSendsAllowAutoMergeTrueEvenWhenRequested() {
+        // Locked red line: allowAutoMerge=false is fixed in this runner; the client
+        // must omit/false it even if a caller sets it, and blockMain stays true.
+        val payload =
+            client().buildCreateJobPayload(
+                PersistentVpsRunnerClient.CreateJobRequest(
+                    repo = "o/r",
+                    baseBranch = "main",
+                    prompt = "x",
+                    allowAutoMerge = true,
+                    redLines = PersistentVpsRunnerClient.RedLines(allowAutoMerge = true, blockMain = false),
+                ),
+            )
+        assertFalse(payload.has("allowAutoMerge"))
+        assertFalse(payload.optJSONObject("redLines").optBoolean("allowAutoMerge"))
+        assertTrue(payload.optJSONObject("redLines").optBoolean("blockMain"))
+    }
+
+    @Test
+    fun viewModelForwardsAutoReleaseOnlyWhenQueueEmptyAndKeepsRedLinesLocked() {
+        val vm = freshVm()
+        vm.settings.autoReleaseOnQueueEnd = true
+        vm.settings.autoMergeOnGreenCi = true
+        vm.enqueueChatPrompt("kalan prompt")
+        val queued =
+            vm.buildVpsCreateJobRequest(a = vm.agent, repo = "o/r", baseBranch = "main", prompt = "x")
+        assertFalse("autoRelease must stay off while queue is non-empty", queued.autoRelease)
+        assertFalse(queued.allowAutoMerge)
+        assertFalse(queued.redLines.allowAutoMerge)
+        assertTrue(queued.redLines.blockMain)
+
+        vm.clearChatQueue()
+        val drained =
+            vm.buildVpsCreateJobRequest(a = vm.agent, repo = "o/r", baseBranch = "main", prompt = "x")
+        assertTrue(drained.autoRelease)
+        assertFalse(drained.allowAutoMerge)
+        assertTrue(drained.redLines.blockMain)
+    }
+
+    @Test
     fun parseTelemetryCarriesCompletedMergeReleaseFields() {
         val json =
             JSONObject()
