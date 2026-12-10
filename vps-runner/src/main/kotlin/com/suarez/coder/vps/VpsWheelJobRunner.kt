@@ -1499,19 +1499,26 @@ class VpsWheelJobRunner(
                     }
 
                     // ---- Kör Denetçi: Gradle doğrulaması ----
+                    // Default task ise final kapsam etkilenen modüllerden çözülür; özel
+                    // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
+                    val finalGradleTask =
+                        resolveFinalGradleTask(
+                            gradleTask,
+                            currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                        )
                     ctx.emit(
                         "verify",
                         JSONObject()
-                            .put("task", gradleTask)
+                            .put("task", finalGradleTask)
                             .put("round", turn)
-                            .put("message", "Doğrulama · $gradleTask (tur $turn)"),
+                            .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
                     )
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
-                    val rawGradle = tools.runGradle(gradleTask)
+                    val rawGradle = tools.runGradle(finalGradleTask)
                     val compressedGradle =
                         RtkOutputCompressor.compress(
                             raw = rawGradle.output,
-                            command = "gradlew $gradleTask",
+                            command = "gradlew $finalGradleTask",
                             exitCode = rawGradle.exitCode,
                             config = RtkOutputCompressor.Config(onEmpty = ""),
                         )
@@ -1525,15 +1532,19 @@ class VpsWheelJobRunner(
                             .put("output", gradle.output.take(1_200))
                             .put(
                                 "message",
-                                if (gradle.exitCode == 0) "Gradle geçti · $gradleTask" else "Gradle başarısız (exit=${gradle.exitCode})",
+                                if (gradle.exitCode == 0) {
+                                    "Gradle geçti · $finalGradleTask"
+                                } else {
+                                    "Gradle başarısız (exit=${gradle.exitCode})"
+                                },
                             ),
                     )
                     if (gradle.exitCode == 0) {
                         // Yeşil tur: SpinBreaker adayını çözülmüş say, sayacı sıfırla.
                         evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
-                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, gradleTask)
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, finalGradleTask)
                         telemetry.recordGreenTest(turn)
-                        val passedSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                        val passedSummary = "Gradle doğrulaması geçti · $finalGradleTask · exit=0"
                         val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
                         val gate =
                             tools.runSecurityLintGate(
@@ -1585,7 +1596,7 @@ class VpsWheelJobRunner(
                         gateBlockFeedback = null
                         verified = true
                         gradleSummary = passedSummary
-                        handoffLedger.recordVerifiedFact("Gradle geçti · $gradleTask · exit=0")
+                        handoffLedger.recordVerifiedFact("Gradle geçti · $finalGradleTask · exit=0")
                         handoffLedger.clearOpenFailures("gradle")
                         bus.markVerifierPassed()
                         bus.publishToHub(
@@ -1661,12 +1672,12 @@ class VpsWheelJobRunner(
                                 Unit
                             }
                         }
-                        watchdog.recordGradleCompletion(gradleTask, gradle.exitCode, gradle.output)
+                        watchdog.recordGradleCompletion(finalGradleTask, gradle.exitCode, gradle.output)
                         firstErrorLines(gradle.output).forEach { handoffLedger.recordOpenFailure("gradle", it) }
                         val resolution =
                             bus.routeVerifierFailure(
                                 findings = firstErrorLines(gradle.output),
-                                affectedFiles = tools.changedPaths().ifEmpty { listOf(gradleTask) },
+                                affectedFiles = tools.changedPaths().ifEmpty { listOf(finalGradleTask) },
                                 fullErrorOrStacktrace = gradle.output.take(6_000),
                                 consecutiveLocalFailures = gradleStreak,
                                 round = turn,
@@ -1780,15 +1791,24 @@ class VpsWheelJobRunner(
                                 }
                                 forceWithLeasePush = true
                                 if (rebase.codeFilesChanged) {
+                                    val rebaseGradleTask =
+                                        resolveFinalGradleTask(
+                                            gradleTask,
+                                            currentChangedPathsForFinalVerify(
+                                                tools,
+                                                spec.baseBranch,
+                                                allTouchedFiles,
+                                            ),
+                                        )
                                     ctx.emit(
                                         "verify",
                                         JSONObject()
-                                            .put("task", gradleTask)
-                                            .put("message", "Rebase sonrası doğrulama · $gradleTask"),
+                                            .put("task", rebaseGradleTask)
+                                            .put("message", "Rebase sonrası doğrulama · $rebaseGradleTask"),
                                     )
-                                    val gradle = tools.runGradle(gradleTask)
+                                    val gradle = tools.runGradle(rebaseGradleTask)
                                     mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
-                                    watchdog.recordGradleCompletion(gradleTask, gradle.exitCode, gradle.output)
+                                    watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
                                     if (gradle.exitCode != 0) {
                                         verified = false
                                         gradleGuard.onFilesChanged()
@@ -1797,7 +1817,7 @@ class VpsWheelJobRunner(
                                                 .put("role", "user")
                                                 .put(
                                                     "content",
-                                                    "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($gradleTask). " +
+                                                    "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($rebaseGradleTask). " +
                                                         "Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n" +
                                                         gradle.output.take(4_000),
                                                 )
@@ -1805,7 +1825,7 @@ class VpsWheelJobRunner(
                                         deliveryPass = true
                                         continue@delivery
                                     }
-                                    gradleSummary = "Gradle doğrulaması geçti · $gradleTask · exit=0"
+                                    gradleSummary = "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
                                     val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
                                     val gate =
                                         tools.runSecurityLintGate(
@@ -3671,11 +3691,23 @@ class VpsWheelJobRunner(
             }
             return try {
                 val taskName = args.optString("task").ifBlank { gradleTask }
-                val g = tools.runGradle(taskName)
+                val testsFilter =
+                    args.optString("tests").ifBlank { args.optString("testFilter") }.trim()
+                val g =
+                    if (testsFilter.isBlank()) {
+                        tools.runGradle(taskName)
+                    } else {
+                        tools.runGradle(taskName, tests = testsFilter)
+                    }
                 val compressed =
                     RtkOutputCompressor.compress(
                         raw = g.output,
-                        command = "gradlew $taskName",
+                        command =
+                            if (testsFilter.isBlank()) {
+                                "gradlew $taskName"
+                            } else {
+                                "gradlew $taskName --tests $testsFilter"
+                            },
                         exitCode = g.exitCode,
                         config = RtkOutputCompressor.Config(onEmpty = ""),
                     )
@@ -4119,6 +4151,35 @@ class VpsWheelJobRunner(
     private fun stickyRouteKey(binding: VpsModelBinding): String =
         "${binding.provider.ifBlank { "default" }}|${binding.baseUrl}|${binding.model}"
 
+    /**
+     * Final pre-PR Gradle kapsamı: yalnızca varsayılan görev dinamik çözülür; özel
+     * görevler aynen korunur. Boş değişen listesi varsayılan göreve düşer.
+     */
+    internal fun resolveFinalGradleTask(
+        configuredTask: String,
+        changedPaths: List<String>,
+    ): String =
+        if (configuredTask.trim() == DEFAULT_GRADLE_TASK) {
+            VpsLocalTools.resolveAffectedGradleTask(changedPaths, DEFAULT_GRADLE_TASK)
+        } else {
+            configuredTask
+        }
+
+    private fun currentChangedPathsForFinalVerify(
+        tools: VpsLocalTools,
+        baseBranch: String,
+        touchedFiles: Collection<String>,
+    ): List<String> {
+        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+        val fromAdversarial =
+            runCatching { tools.adversarialChangedPaths(baseBranch) }.getOrDefault(emptyList())
+        return (fromTools + fromAdversarial + touchedFiles)
+            .map { VpsLocalTools.normalizeChangedPath(it) }
+            .filter { it.isNotBlank() && !VpsLocalTools.isExcludedToolOrCachePath(it) }
+            .distinct()
+            .sorted()
+    }
+
     private fun parseGitLsFilesHashes(raw: String): Map<String, String> {
         if (raw.isBlank()) return emptyMap()
         val map = HashMap<String, String>()
@@ -4201,6 +4262,8 @@ class VpsWheelJobRunner(
                 apiKey = apiKey,
                 locked = true,
             )
+
+        const val DEFAULT_GRADLE_TASK = "testDebugUnitTest"
 
         const val MAX_WORKER_TURNS = 140
         const val MAX_SWARM_SUB_WORKER_TURNS = 28
@@ -4973,8 +5036,12 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "run_gradle",
-                        "Gradle doğrulama/test görevini çalıştırır.",
-                        JSONObject().put("task", JSONObject().put("type", "string")),
+                        "Gradle doğrulama/test görevini çalıştırır. Ara turlarda hızlı geri bildirim için " +
+                            "opsiyonel tests filtresi (örn. com.suarez.coder.vps.VpsLocalToolsTest) verilebilir; " +
+                            "final pre-PR kapısı tam etkilenen-modül görevini koşar.",
+                        JSONObject()
+                            .put("task", JSONObject().put("type", "string"))
+                            .put("tests", JSONObject().put("type", "string")),
                         emptyList(),
                     ),
                 ).put(
