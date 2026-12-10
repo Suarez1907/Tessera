@@ -136,6 +136,10 @@ data class VpsJobSpec(
     val spinBreakerThreshold: Int = DEFAULT_SPIN_BREAKER_THRESHOLD,
     /** Enforce modunda izin verilen architect handoff sayısı; `0..5` aralığına clamp'lenir. */
     val spinBreakerMaxHandoffs: Int = DEFAULT_SPIN_BREAKER_MAX_HANDOFFS,
+    /** Killer #4: redacted voice-brief transcript attached to the Draft PR visual-proof section. */
+    val voiceTranscript: String = "",
+    /** Killer #4: collect `.tessera/visual-proof/` screenshots and embed the proof section. */
+    val visualProofEnabled: Boolean = false,
 ) {
     val allowAutoMerge: Boolean get() = false
     val blockMain: Boolean get() = true
@@ -294,6 +298,8 @@ data class VpsJobSpec(
                     o
                         .optInt("spinBreakerMaxHandoffs", DEFAULT_SPIN_BREAKER_MAX_HANDOFFS)
                         .coerceIn(0, MAX_SPIN_BREAKER_MAX_HANDOFFS),
+                voiceTranscript = o.optString("voiceTranscript"),
+                visualProofEnabled = o.optBoolean("visualProofEnabled", false),
             )
         }
 
