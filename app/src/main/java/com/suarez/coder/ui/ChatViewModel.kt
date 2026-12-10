@@ -2232,6 +2232,10 @@ class ChatViewModel(
             mutationMaxMutants = settings.mutationMaxMutants,
             voiceTranscript = pendingVoiceTranscript.trim().take(600),
             visualProofEnabled = effectiveVisualProofEnabled(),
+            // Locked red line: allowAutoMerge stays false (never forwarded as true);
+            // autoRelease only fires when the prompt queue is drained.
+            allowAutoMerge = false,
+            autoRelease = settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty(),
         )
     }
 

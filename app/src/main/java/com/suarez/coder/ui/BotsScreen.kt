@@ -355,19 +355,17 @@ fun BotsScreen(
                                     Text(note, style = Mono.micro, color = dim)
                                 }
                             }
-                            if (vm.evoActiveProposals.isNotEmpty()) {
-                                OutlinedButton(
-                                    onClick = { vm.runEvolutionTriageJudgeNow(forceRejudge = true) },
-                                    enabled = !vm.evoJudgeBusy,
-                                    border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        if (vm.evoJudgeBusy) "Hakem Değerlendiriyor..." else "Hakemi Çalıştır",
-                                        style = Mono.micro,
-                                        color = TesseraSpatialPalette.PrimaryBlue,
-                                    )
-                                }
+                            OutlinedButton(
+                                onClick = { vm.runEvolutionTriageJudgeNow(forceRejudge = true) },
+                                enabled = !vm.evoJudgeBusy,
+                                border = BorderStroke(0.7.dp, TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.45f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    if (vm.evoJudgeBusy) "Hakem Değerlendiriyor..." else "Adayları Hakeme İncelet",
+                                    style = Mono.micro,
+                                    color = TesseraSpatialPalette.PrimaryBlue,
+                                )
                             }
                         }
                     }
