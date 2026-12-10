@@ -2,6 +2,8 @@ package com.suarez.coder.vps
 
 import com.suarez.coder.autopilot.AutopilotFailureSource
 import com.suarez.coder.cost.PricingCatalogSync
+import com.suarez.coder.gardener.GardenerRunConfig
+import com.suarez.coder.gardener.GardenerRunMode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
@@ -52,6 +54,17 @@ class VpsHttpServer(
             persistenceFile = File(toolWorkspacesRoot, "autopilot-ledger.json"),
         )
 
+    val gardenerLedger: GardenerLedger =
+        GardenerLedger(
+            persistenceFile = File(toolWorkspacesRoot, "gardener-ledger.json"),
+        )
+
+    val gardenerRunner: VpsRepoGardenerRunner =
+        VpsRepoGardenerRunner(
+            ledger = gardenerLedger,
+            workspacesRoot = File(toolWorkspacesRoot, "gardener-worktrees"),
+        )
+
     private val autopilotHealer: VpsAutopilotHealer =
         VpsAutopilotHealer(
             registry = registry,
@@ -82,6 +95,7 @@ class VpsHttpServer(
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/gardener") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/pulls") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/releases") { exchange -> handleSafely(exchange) }
         s.executor = executor
@@ -158,6 +172,30 @@ class VpsHttpServer(
                 sendJson(exchange, 200, autopilotLedger.snapshot())
             }
 
+            path == "/v2/gardener/run" && exchange.requestMethod == "POST" -> {
+                gardenerRun(exchange)
+            }
+
+            path == "/v2/gardener/status" && exchange.requestMethod == "GET" -> {
+                sendJson(exchange, 200, gardenerStatusJson())
+            }
+
+            path == "/v2/gardener/reports" && exchange.requestMethod == "GET" -> {
+                gardenerReports(exchange)
+            }
+
+            path == "/v2/gardener/pause" && exchange.requestMethod == "POST" -> {
+                val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+                gardenerLedger.pause(body.optString("reason"))
+                sendJson(exchange, 200, gardenerStatusJson())
+            }
+
+            path == "/v2/gardener/resume" && exchange.requestMethod == "POST" -> {
+                runCatching { exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) } }
+                gardenerLedger.resume()
+                sendJson(exchange, 200, gardenerStatusJson())
+            }
+
             path == "/v2/autopilot/resume" && exchange.requestMethod == "POST" -> {
                 // Body optional; drain if present without requiring valid JSON.
                 runCatching { exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) } }
@@ -184,6 +222,141 @@ class VpsHttpServer(
             }
         }
     }
+
+    private fun gardenerStatusJson(): JSONObject =
+        gardenerLedger
+            .snapshot()
+            .put("running", gardenerRunner.isRunning())
+            .put("currentRunId", gardenerRunner.currentRunId)
+
+    private fun gardenerRun(exchange: HttpExchange) {
+        val obj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val repo = obj.optString("repo").trim()
+        if (!VpsLocalTools.isSafeRepository(repo)) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("status", "INVALID").put("error", "repo geçersiz"))
+            return
+        }
+        val baseBranch = obj.optString("baseBranch").trim().ifBlank { "main" }
+        if (!VpsLocalTools.isSafeBranch(baseBranch)) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("status", "INVALID").put("error", "baseBranch geçersiz"))
+            return
+        }
+        val mode =
+            runCatching {
+                GardenerRunMode.valueOf(obj.optString("mode", "FULL_OVERNIGHT").trim().uppercase())
+            }.getOrNull()
+        if (mode == null) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("status", "INVALID").put("error", "mode geçersiz"))
+            return
+        }
+        val config =
+            GardenerRunConfig(
+                repo = repo,
+                baseBranch = baseBranch,
+                mode = mode,
+                maxFindingsPerCategory = obj.optInt("maxFindingsPerCategory", 20),
+                maxDraftPrs = obj.optInt("maxDraftPrs", 3),
+                maxCostUsd = obj.optDouble("maxCostUsd", 0.50),
+            )
+        val githubToken =
+            VpsJobSpec.resolveGithubToken(
+                obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
+                envProvider,
+            )
+        val force = obj.optBoolean("force", false)
+        when (val outcome = gardenerRunner.runOnce(config, githubToken = githubToken, force = force)) {
+            is VpsRepoGardenerRunner.Outcome.Completed -> {
+                val json =
+                    gardenerLedger
+                        .reportToJson(outcome.report)
+                        .put("status", "COMPLETED")
+                        .put("running", false)
+                sendJson(exchange, 200, redactGardenerJson(json, githubToken))
+            }
+
+            is VpsRepoGardenerRunner.Outcome.Paused -> {
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "PAUSED")
+                        .put("error", outcome.reason)
+                        .put("allowAutoMerge", false)
+                        .put("blockMain", true),
+                )
+            }
+
+            is VpsRepoGardenerRunner.Outcome.AlreadyRunning -> {
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "ALREADY_RUNNING")
+                        .put("running", true)
+                        .put("currentRunId", outcome.runningRunId)
+                        .put("error", "Gardener zaten çalışıyor"),
+                )
+            }
+
+            is VpsRepoGardenerRunner.Outcome.Failed -> {
+                sendJson(
+                    exchange,
+                    502,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("status", "FAILED")
+                        .put("error", redactGardenerText(outcome.message, githubToken)),
+                )
+            }
+        }
+    }
+
+    private fun gardenerReports(exchange: HttpExchange) {
+        val query = exchange.requestURI.rawQuery ?: ""
+        val params =
+            query.split('&').filter { it.isNotBlank() }.associate {
+                val kv = it.split('=', limit = 2)
+                decode(kv[0]) to if (kv.size > 1) decode(kv[1]) else ""
+            }
+        val limit = params["limit"]?.toIntOrNull()?.coerceIn(1, GardenerLedger.MAX_REPORTS) ?: 10
+        val arr = JSONArray()
+        gardenerLedger.recentReports(limit).forEach { arr.put(gardenerLedger.reportToJson(it)) }
+        sendJson(
+            exchange,
+            200,
+            JSONObject()
+                .put("ok", true)
+                .put("limit", limit)
+                .put("reports", arr)
+                .put("allowAutoMerge", false)
+                .put("blockMain", true),
+        )
+    }
+
+    /** Defense-in-depth: strip the bearer/GitHub token from any gardener payload before it leaves the server. */
+    private fun redactGardenerJson(
+        json: JSONObject,
+        githubToken: String,
+    ): JSONObject {
+        val secrets =
+            listOfNotNull(
+                githubToken.takeIf { it.isNotBlank() },
+                token.takeIf { it.isNotBlank() },
+            )
+        return JSONObject(redactGardenerText(json.toString(), secrets))
+    }
+
+    private fun redactGardenerText(
+        text: String,
+        githubToken: String,
+    ): String = redactGardenerText(text, listOfNotNull(githubToken.takeIf { it.isNotBlank() }))
+
+    private fun redactGardenerText(
+        text: String,
+        secrets: List<String>,
+    ): String = VpsLocalTools.redactShellOutput(text, secrets).take(200_000)
 
     private fun githubToolsForEndpoints(): VpsLocalTools =
         VpsLocalTools(
