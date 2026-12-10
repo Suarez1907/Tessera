@@ -783,6 +783,12 @@ fun ChatScreen(
                                 visualProofEnabled = vm.visualProofEnabled,
                                 visualProofHighlighted = vm.attachments.isNotEmpty(),
                                 onToggleVisualProof = { vm.toggleVisualProof() },
+                                queuedPrompts = vm.pendingChatPrompts.toList(),
+                                chatQueuePaused = vm.chatQueuePaused,
+                                chatQueuePauseReason = vm.chatQueuePauseReason,
+                                onRemoveQueued = { vm.removeQueuedChatPrompt(it) },
+                                onResumeQueue = { vm.resumeChatQueue() },
+                                onClearQueue = { vm.clearChatQueue() },
                                 pendingVoiceTranscript = vm.pendingVoiceTranscript,
                                 onClearVoiceTranscript = { vm.clearPendingVoiceTranscript() },
                                 onChange = {
@@ -1842,8 +1848,63 @@ private fun InputRow(
     onToggleVisualProof: () -> Unit = {},
     pendingVoiceTranscript: String = "",
     onClearVoiceTranscript: () -> Unit = {},
+    queuedPrompts: List<String> = emptyList(),
+    chatQueuePaused: Boolean = false,
+    chatQueuePauseReason: String = "",
+    onRemoveQueued: (Int) -> Unit = {},
+    onResumeQueue: () -> Unit = {},
+    onClearQueue: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth()) {
+        // Top composer toolbar: Görsel Kanıt lives here, out of the text field row.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FilterChip(
+                selected = visualProofEnabled || visualProofHighlighted,
+                onClick = onToggleVisualProof,
+                enabled = !running,
+                label = { Text("Görsel Kanıt", style = MaterialTheme.typography.labelSmall) },
+            )
+        }
+        if (queuedPrompts.isNotEmpty() || chatQueuePaused) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                queuedPrompts.forEachIndexed { index, prompt ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "#${index + 1} $prompt",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { onRemoveQueued(index) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Outlined.Close, "Sıradaki promptu kaldır", tint = coder.muted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (chatQueuePaused) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            chatQueuePauseReason.ifBlank { "Kuyruk duraklatıldı" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = coder.warn,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onResumeQueue) { Text("Devam Et") }
+                        TextButton(onClick = onClearQueue) { Text("Temizle") }
+                    }
+                }
+            }
+        }
         if (pendingVoiceTranscript.isNotBlank()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
@@ -1874,12 +1935,6 @@ private fun InputRow(
             IconButton(onClick = onPickDocument, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
                 Icon(Icons.Outlined.AttachFile, "Dosya ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
             }
-            FilterChip(
-                selected = visualProofEnabled || visualProofHighlighted,
-                onClick = onToggleVisualProof,
-                enabled = !running,
-                label = { Text("Görsel Kanıt", style = MaterialTheme.typography.labelSmall) },
-            )
             OutlinedTextField(
                 value = text,
                 onValueChange = onChange,

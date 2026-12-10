@@ -630,6 +630,151 @@ class ChatViewModel(
         refreshSettings()
     }
 
+    // ---- Sequential chat prompt queue + safe auto-merge / queue-end release ----
+
+    /** Thread-safe observable queue of prompts waiting for the active job to finish cleanly. */
+    val pendingChatPrompts = mutableStateListOf<String>()
+    var chatQueuePaused by mutableStateOf(false)
+        private set
+    var chatQueuePauseReason by mutableStateOf("")
+        private set
+    var lastKnownPrNumber by mutableStateOf(0)
+        private set
+    var lastKnownPrUrl by mutableStateOf("")
+        private set
+    var lastMergeReleaseNotice by mutableStateOf("")
+        private set
+
+    fun setAutoMergeOnGreenCi(enabled: Boolean) {
+        settings.autoMergeOnGreenCi = enabled
+        refreshSettings()
+    }
+
+    fun setAutoReleaseOnQueueEnd(enabled: Boolean) {
+        settings.autoReleaseOnQueueEnd = enabled
+        refreshSettings()
+    }
+
+    /** Appends [prompt] to the queue; returns its 1-based position. */
+    fun enqueueChatPrompt(prompt: String): Int {
+        val clean = prompt.trim()
+        if (clean.isBlank()) return pendingChatPrompts.size
+        pendingChatPrompts.add(clean)
+        return pendingChatPrompts.size
+    }
+
+    fun removeQueuedChatPrompt(index: Int) {
+        if (index in pendingChatPrompts.indices) pendingChatPrompts.removeAt(index)
+    }
+
+    fun clearChatQueue() {
+        pendingChatPrompts.clear()
+        chatQueuePaused = false
+        chatQueuePauseReason = ""
+    }
+
+    fun pauseChatQueue(reason: String) {
+        chatQueuePaused = true
+        chatQueuePauseReason = reason.trim()
+    }
+
+    /** Clears the pause and, when idle, launches the next queued prompt from fresh `main`. */
+    fun resumeChatQueue() {
+        chatQueuePaused = false
+        chatQueuePauseReason = ""
+        if (!running && pendingChatPrompts.isNotEmpty()) {
+            val next = pendingChatPrompts.removeAt(0)
+            doSend(next)
+        }
+    }
+
+    internal fun notePrFromEvent(json: org.json.JSONObject?) {
+        if (json == null) return
+        val n = json.optInt("prNumber", 0)
+        if (n > 0) lastKnownPrNumber = n
+        val url = json.optString("prUrl").trim()
+        if (url.isNotBlank()) {
+            lastKnownPrUrl = url
+            val fromUrl = PersistentVpsRunnerClient.prNumberFromUrl(url)
+            if (fromUrl > 0) lastKnownPrNumber = fromUrl
+        }
+    }
+
+    /**
+     * Queue state machine after a VPS job reaches a terminal event.
+     * Order is strict: prompt runs -> PR explicitly merged -> merge verified ->
+     * next prompt starts from fresh `main`. On error/cancel, or when auto-merge is
+     * on but the job did not merge, the queue pauses and nothing else launches.
+     * Release fires only once, after the last queued item merged successfully.
+     * Returns the next prompt to launch, or null. Pure w.r.t. launching (testable).
+     */
+    internal fun advanceChatQueueAfterTerminal(
+        terminal: PersistentVpsRunnerClient.JobEvent?,
+        mergedVerified: Boolean,
+    ): String? {
+        if (pendingChatPrompts.isEmpty() && !chatQueuePaused) return null
+        val failed = terminal == null || terminal.isFailed || terminal.isCancelled
+        if (failed) {
+            pauseChatQueue(
+                if (terminal?.isCancelled == true) {
+                    "İş iptal edildi; kuyruk duraklatıldı."
+                } else {
+                    "İş hata ile bitti; kuyruk duraklatıldı."
+                },
+            )
+            return null
+        }
+        if (settings.autoMergeOnGreenCi && !mergedVerified) {
+            pauseChatQueue("Otomatik merge doğrulanmadı (CI kırmızı veya merge başarısız); kuyruk duraklatıldı.")
+            return null
+        }
+        if (chatQueuePaused || pendingChatPrompts.isEmpty()) return null
+        return pendingChatPrompts.removeAt(0)
+    }
+
+    /** True when the queue is drained and the last job merged — the only release trigger point. */
+    internal fun shouldPublishReleaseOnQueueEnd(mergedVerified: Boolean): Boolean =
+        settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty() && !chatQueuePaused && mergedVerified
+
+    // Direct chat commands: "PR #159'u merge et", "#159 merge et", "merge et", "release yayınla".
+    internal sealed interface ChatDirectCommand {
+        data class Merge(
+            val prNumber: Int,
+        ) : ChatDirectCommand
+
+        data class Release(
+            val tag: String,
+        ) : ChatDirectCommand
+    }
+
+    internal fun parseDirectChatCommand(text: String): ChatDirectCommand? {
+        val clean = text.trim()
+        if (clean.isBlank() || clean.contains('\n') || clean.length > 60) return null
+        val lower = clean.lowercase()
+        // Narrow anchored patterns only: a coding prompt that merely mentions
+        // "merge et" mid-sentence must never be hijacked as a direct command.
+        val mergeMatch =
+            Regex("""^(?:pr\s*)?#?(\d+)(?:'?(?:u|ü|i|ı|a|e))?\s+(?:merge\s+et|mergele|merge)$""")
+                .matchEntire(lower)
+        if (mergeMatch != null) {
+            val n = mergeMatch.groupValues[1].toIntOrNull() ?: 0
+            return ChatDirectCommand.Merge(if (n > 0) n else lastKnownPrNumber)
+        }
+        if (lower == "merge et" || lower == "mergele" || lower == "merge") {
+            return ChatDirectCommand.Merge(lastKnownPrNumber)
+        }
+        val releaseMatch =
+            Regex("""^release\s+(?:yayınla|yayinla|publish)(?:\s+(\S+))?$""").matchEntire(lower)
+        if (releaseMatch != null) {
+            val rawTag = releaseMatch.groupValues[1]
+            val tag =
+                Regex("""v?\d+\.\d+\.\d+(?:[-+][0-9a-z.\-]+)?""").find(rawTag)?.value.orEmpty()
+            return ChatDirectCommand.Release(tag)
+        }
+        if (lower == "release") return ChatDirectCommand.Release("")
+        return null
+    }
+
     /** Kokpit mutant seçici: 1..12 clamp'li değeri yazar ve canlı duruma yansıtır. */
     fun setMutationMaxMutants(count: Int) {
         val clamped = count.coerceIn(1, 12)
@@ -1602,11 +1747,35 @@ class ChatViewModel(
         }
 
     fun send(text: String) {
+        // Direct merge/release commands are intercepted before any coding job starts.
+        when (val cmd = parseDirectChatCommand(text)) {
+            is ChatDirectCommand.Merge -> {
+                messages += ChatMessage.User(text.trim())
+                save()
+                mergePrNow(cmd.prNumber)
+                return
+            }
+
+            is ChatDirectCommand.Release -> {
+                messages += ChatMessage.User(text.trim())
+                save()
+                publishReleaseNow(cmd.tag)
+                return
+            }
+
+            null -> {
+                Unit
+            }
+        }
         if (running) {
             val hasLiveRun = runs[currentSessionId]?.job?.isActive == true
             val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
             if (hasLiveRun || hasLiveVps) {
-                if (text.isNotBlank()) steerRun(text)
+                if (text.isNotBlank()) {
+                    val pos = enqueueChatPrompt(text)
+                    messages += ChatMessage.Notice("Sıraya eklendi (#$pos)", text.trim().take(120))
+                    save(now = true)
+                }
                 return
             }
             // Aktif job kalmadıysa takılı kalan running kilidini temizle ve yeni mesajı normal gönder.
@@ -2407,6 +2576,7 @@ class ChatViewModel(
                     onObservedTool = { name -> a.npuImpact.noteToolCall(name) },
                 )
             applyVpsTerminalOutcome(sid, terminal, work, usageMark)
+            onVpsTerminalForQueue(sid, terminal, repo)
             agentUi.update()
             if (terminal != null) {
                 withContext(Dispatchers.IO) {
@@ -2540,6 +2710,7 @@ class ChatViewModel(
                             onObservedTool = { name -> agent.npuImpact.noteToolCall(name) },
                         )
                     applyVpsTerminalOutcome(sid, terminal, work, usageMark)
+                    onVpsTerminalForQueue(sid, terminal, repo)
                     if (terminal != null) {
                         val finalSnap = synchronized(work) { work.toList() }
                         saveSession(sid, finalSnap, now = true, target = target)
@@ -2823,6 +2994,23 @@ class ChatViewModel(
                         }
                     }
 
+                    "auto_merge", "release_published" -> {
+                        notePrFromEvent(evt.json)
+                        evt.mergeRelease?.let { snap ->
+                            val parts =
+                                buildList {
+                                    if (snap.merged) add("merge edildi · PR #${snap.prNumber} · ${snap.mergeSha.take(12)}")
+                                    if (snap.releaseUrl.isNotBlank()) add("release · ${snap.releaseTag} · ${snap.releaseUrl}")
+                                }
+                            if (parts.isNotEmpty()) {
+                                lastMergeReleaseNotice = parts.joinToString(" · ")
+                                work += ChatMessage.Notice("Otomatik merge/release: $lastMergeReleaseNotice")
+                                agentUi.update()
+                            }
+                        }
+                        agentUi.meaningfulProgress(now)
+                    }
+
                     "telemetry", "usage" -> {
                         val snap = evt.telemetry ?: return@streamEvents
                         if (snap.hasUsage) {
@@ -2875,6 +3063,131 @@ class ChatViewModel(
                 agentUi.meaningfulProgress(clockMs())
             },
         )
+    }
+
+    /** Explicit merge via VPS `/v2/pulls/merge`; token never surfaces in messages. */
+    fun mergePrNow(prNumber: Int) {
+        val repo = activeSessionTarget.repo.trim()
+        val n = if (prNumber > 0) prNumber else lastKnownPrNumber
+        if (repo.isBlank() || n <= 0 || settings.githubToken.isBlank()) {
+            val err = "Merge için repo, PR numarası ve GitHub token gerekli."
+            lastMergeReleaseNotice = err
+            messages += ChatMessage.Notice(err, isError = true)
+            save(now = true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result =
+                runCatching {
+                    buildPersistentRunnerClient(settings.sandboxUrl).mergePullRequest(
+                        repo = repo,
+                        prNumber = n,
+                        commitTitle = "",
+                        githubToken = settings.githubToken,
+                    )
+                }.getOrElse { e ->
+                    PersistentVpsRunnerClient.MergePullRequestResult(
+                        ok = false,
+                        merged = false,
+                        prNumber = n,
+                        code = 0,
+                        message = PersistentVpsRunnerClient.redactSecret(e.message.orEmpty(), settings.githubToken),
+                    )
+                }
+            val text =
+                if (result.merged) {
+                    "PR #$n merge edildi · ${result.mergeSha.take(12)}"
+                } else {
+                    "PR #$n merge edilemedi: ${result.message}"
+                }
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                lastMergeReleaseNotice = text
+                if (result.merged) lastKnownPrNumber = n
+                messages += ChatMessage.Notice(text, isError = !result.merged)
+                save(now = true)
+            }
+        }
+    }
+
+    /** Explicit release via VPS `/v2/releases/publish`; only after a verified merge. */
+    fun publishReleaseNow(tag: String = "") {
+        val repo = activeSessionTarget.repo.trim()
+        val cleanTag = tag.trim()
+        if (repo.isBlank() || settings.githubToken.isBlank()) {
+            val err = "Release için repo ve GitHub token gerekli."
+            lastMergeReleaseNotice = err
+            messages += ChatMessage.Notice(err, isError = true)
+            save(now = true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result =
+                runCatching {
+                    buildPersistentRunnerClient(settings.sandboxUrl).publishRelease(
+                        repo = repo,
+                        targetBranch = "main",
+                        tagName = cleanTag,
+                        name = cleanTag,
+                        body = "",
+                        githubToken = settings.githubToken,
+                    )
+                }.getOrElse { e ->
+                    PersistentVpsRunnerClient.PublishReleaseResult(
+                        ok = false,
+                        published = false,
+                        code = 0,
+                        message = PersistentVpsRunnerClient.redactSecret(e.message.orEmpty(), settings.githubToken),
+                    )
+                }
+            val text =
+                if (result.published) {
+                    "Release yayınlandı · ${result.releaseTag} · ${result.releaseUrl}"
+                } else {
+                    "Release yayınlanamadı: ${result.message}"
+                }
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                lastMergeReleaseNotice = text
+                messages += ChatMessage.Notice(text, isError = !result.published)
+                save(now = true)
+            }
+        }
+    }
+
+    /**
+     * After a terminal VPS event: verify merge (explicit merge when auto-merge is on and
+     * the runner did not already merge), then advance the queue or publish the queue-end
+     * release exactly once. Runs on IO; launching the next prompt hops back to Main.
+     */
+    internal fun onVpsTerminalForQueue(
+        sid: String,
+        terminal: PersistentVpsRunnerClient.JobEvent?,
+        repo: String,
+    ) {
+        if (sid != currentSessionId) return
+        notePrFromEvent(terminal?.json)
+        val snap = terminal?.telemetry
+        val alreadyMerged = snap?.merged == true || terminal?.json?.optBoolean("merged", false) == true
+        val failed = terminal == null || terminal.isFailed || terminal.isCancelled || terminal.isStalled
+        viewModelScope.launch(Dispatchers.IO) {
+            var mergedVerified = alreadyMerged
+            if (!failed && settings.autoMergeOnGreenCi && !mergedVerified) {
+                val n = snap?.prNumber?.takeIf { it > 0 } ?: lastKnownPrNumber
+                if (n > 0 && repo.isNotBlank() && settings.githubToken.isNotBlank()) {
+                    mergedVerified =
+                        runCatching {
+                            buildPersistentRunnerClient(settings.sandboxUrl)
+                                .mergePullRequest(repo, n, "", settings.githubToken)
+                                .merged
+                        }.getOrDefault(false)
+                }
+            }
+            val next = advanceChatQueueAfterTerminal(terminal, mergedVerified)
+            val releaseDue = !failed && shouldPublishReleaseOnQueueEnd(mergedVerified)
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (releaseDue) publishReleaseNow(snap?.releaseTag.orEmpty())
+                if (next != null) doSend(next)
+            }
+        }
     }
 
     private fun applyVpsTerminalOutcome(
