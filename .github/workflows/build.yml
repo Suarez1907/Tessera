@@ -228,7 +228,17 @@ jobs:
           TESSERA_KEYSTORE_PASSWORD: ${{ secrets.TESSERA_KEYSTORE_PASSWORD }}
           TESSERA_KEY_ALIAS: ${{ secrets.TESSERA_KEY_ALIAS }}
           TESSERA_KEY_PASSWORD: ${{ secrets.TESSERA_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease :app:bundlePlay --build-cache --parallel --no-daemon
+        run: ./gradlew assembleRelease bundleRelease --build-cache --parallel --no-daemon
+
+      # Separate invocation: compiling the play and release variants in parallel ran the Kotlin compiler out of
+      # memory. The Play bundle is optional; its failure must never block the APK release.
+      - name: Build Play bundle
+        continue-on-error: true
+        env:
+          TESSERA_KEYSTORE_PASSWORD: ${{ secrets.TESSERA_KEYSTORE_PASSWORD }}
+          TESSERA_KEY_ALIAS: ${{ secrets.TESSERA_KEY_ALIAS }}
+          TESSERA_KEY_PASSWORD: ${{ secrets.TESSERA_KEY_PASSWORD }}
+        run: ./gradlew :app:bundlePlay --build-cache --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk Tessera-${{ github.run_number }}.apk
