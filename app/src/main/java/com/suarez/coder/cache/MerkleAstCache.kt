@@ -3,7 +3,6 @@ package com.suarez.coder.cache
 import com.suarez.coder.harness.PreFlightValidator
 import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
-import java.security.MessageDigest
 
 /**
  * Faz 8B — Merkle-AST Semantik Akıl Yürütme Önbelleği (`MerkleAstCache`).
@@ -222,5 +221,5 @@ class MerkleAstCache(private val maxEntries: Int = MAX_ENTRIES) {
     }
 
     private fun sha256(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+        com.suarez.coder.util.Sha256.hex(s)
 }

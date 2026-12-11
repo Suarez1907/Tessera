@@ -9,7 +9,7 @@ import org.junit.Test
 class SessionReadDeduplicatorTest {
     @Test
     fun delivered_repeat_counts_hit_without_byte_savings() {
-        val dedup = SessionReadDeduplicator()
+        val dedup = ReadDedupLedger()
         dedup.noteRepeat(2_000L)
         dedup.noteRepeat(2_000L)
         val snap = dedup.snapshot()
@@ -21,7 +21,7 @@ class SessionReadDeduplicatorTest {
 
     @Test
     fun blocked_repeat_counts_hit_and_real_avoided_bytes() {
-        val dedup = SessionReadDeduplicator()
+        val dedup = ReadDedupLedger()
         dedup.noteBlocked(5_000L)
         val snap = dedup.snapshot()
         assertEquals(1, snap.hits)
@@ -31,13 +31,13 @@ class SessionReadDeduplicatorTest {
 
     @Test
     fun negative_bytes_are_clamped_and_reset_clears_everything() {
-        val dedup = SessionReadDeduplicator()
+        val dedup = ReadDedupLedger()
         dedup.noteBlocked(-10L)
         dedup.noteRepeat(-5L)
         assertEquals(0L, dedup.bytesAvoided)
         assertEquals(0L, dedup.repeatBytesSeen)
         assertEquals(2, dedup.hits)
         dedup.reset()
-        assertEquals(SessionReadDeduplicator.Snapshot(0, 0, 0L, 0L), dedup.snapshot())
+        assertEquals(ReadDedupLedger.Snapshot(0, 0, 0L, 0L), dedup.snapshot())
     }
 }

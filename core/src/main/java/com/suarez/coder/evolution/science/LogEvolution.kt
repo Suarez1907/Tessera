@@ -313,6 +313,9 @@ class EvolutionRound(
     private val executor: ScenarioExecutor,
     private val random: Random = Random.Default,
     private val choicesFor: (EvolvableConfig.Param) -> List<String> = { it.choices },
+    /** Compounding mode: learned axis choice, crossover between champions, capability ledger (see Compounding.kt). */
+    private val compounding: Boolean = false,
+    private val ledger: CapabilityLedger? = null,
 ) {
     data class Outcome(val ran: Boolean, val accepted: Boolean, val point: CurvePoint?, val candidate: EvolvableConfig?, val reason: String, val spentUsd: Double)
 
@@ -326,10 +329,17 @@ class EvolutionRound(
         }
         val champion = archive.champion()?.config ?: EvolvableConfig.DEFAULT
         val scheduler = AxisScheduler(curve.points())
-        val axis = scheduler.nextAxis()
+        val history = curve.points()
+        val open = scheduler.openAxes()
+        val axis = if (compounding) AxisBandit.pick(history, open, open.filter { scheduler.saturated(it) }.toSet(), random) else scheduler.nextAxis()
         val parent = archive.pickParent(random, champion.double("meta.noveltyWeight")) ?: champion
         val round = curve.nextRound()
-        val candidate = parent.mutate(axis, random, champion.double("meta.mutationScale"), choicesFor).withId("r$round-a$axis-${random.nextInt(1 shl 20).toString(16)}")
+        // Every third round in compounding mode, try adding another axis's winning changes to the parent first.
+        val crossed = if (compounding && round % CROSSOVER_EVERY == 0) {
+            Crossover.partner(archive.entries(), axis)?.let { Crossover.combine(parent, it.config) }
+        } else null
+        val candidate = (crossed ?: parent.mutate(axis, random, champion.double("meta.mutationScale"), choicesFor))
+            .withId("r$round-a$axis${if (crossed != null) "x" else ""}-${random.nextInt(1 shl 20).toString(16)}")
         if (candidate.diff(parent).isEmpty()) return Outcome(false, false, null, null, "Eksen $axis için değişecek parametre yok.", 0.0)
 
         var spent = 0.0
@@ -375,11 +385,22 @@ class EvolutionRound(
             if (accepted) candScore else champScore, accepted, if (accepted) candScore - champScore else 0.0,
             "eksen $axis: " + candidate.diff(parent).keys.joinToString() + " · " + reason)
         curve.append(point)
+        ledger?.let { lg ->
+            val byId = all.associateBy { it.id }
+            val winner = if (accepted) candSel + candHeld else champSel + champHeld
+            val passed = winner.filterValues { runs -> runs.any { it.passed } }.keys.mapNotNull { id ->
+                byId[id]?.let { sc -> id to lg.weight(sc.difficulty, if (sc.outcomes.isEmpty()) 0.5 else sc.outcomes.count { it }.toDouble() / sc.outcomes.size) }
+            }.toMap()
+            lg.record(round, passed, all.size, now)
+        }
         if (accepted) {
             archive.accept(ChampionArchive.Entry(candidate, axis, mCandHeld.passRate, candScore, mCandHeld.avgCostUsd), recentRealSuccess)
         }
         return Outcome(true, accepted, point, candidate, reason, spent)
     }
 
-    companion object { const val REPEATS = 2 }
+    companion object {
+        const val REPEATS = 2
+        const val CROSSOVER_EVERY = 3
+    }
 }

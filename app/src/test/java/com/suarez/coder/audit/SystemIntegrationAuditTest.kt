@@ -111,7 +111,7 @@ class SystemIntegrationAuditTest {
         val dagKt = File(src, "orchestrator/ContractDagOrchestrator.kt").readText()
         val botsScreenKt = File(src, "ui/BotsScreen.kt").readText()
         val settingsScreenKt = File(src, "ui/SettingsScreen.kt").readText()
-        val chatVmKt = File(src, "ui/ChatViewModel.kt").readText()
+        val chatVmKt = (java.io.File(File(src, "ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val vpsPy = File(root, "runner/hot_sandbox_server.py").readText()
 
         // Small-model guards & ReadBeforeWriteGate in live loops
@@ -427,7 +427,7 @@ class SystemIntegrationAuditTest {
         val vpsPy = File(repoRoot(), "runner/hot_sandbox_server.py").readText()
         val botsScreenKt = File(root, "ui/BotsScreen.kt").readText()
         val botsDataTabsKt = File(root, "ui/BotsDataTabs.kt").readText()
-        val chatVmKt = File(root, "ui/ChatViewModel.kt").readText()
+        val chatVmKt = (java.io.File(File(root, "ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val settingsScreenKt = File(root, "ui/SettingsScreen.kt").readText()
 
         assertTrue(chatVmKt.contains("BotWalletGuard") && botPoolKt.contains("walletGuard") && botsScreenKt.contains("increaseBotWalletLimit"))

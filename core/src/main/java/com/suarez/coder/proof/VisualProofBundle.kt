@@ -2,7 +2,6 @@ package com.suarez.coder.proof
 
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 import java.util.Locale
 import javax.imageio.ImageIO
 
@@ -119,10 +118,7 @@ data class VisualProofReport(
 }
 
 fun sha256Hex(bytes: ByteArray): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-    val sb = StringBuilder(digest.size * 2)
-    for (b in digest) sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xff))
-    return sb.toString()
+    return com.suarez.coder.util.Sha256.hex(bytes)
 }
 
 fun computePngPixelDiff(

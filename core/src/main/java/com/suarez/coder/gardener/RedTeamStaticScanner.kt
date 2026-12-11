@@ -1,5 +1,6 @@
 package com.suarez.coder.gardener
 
+import com.suarez.coder.security.SecretDetector
 import java.io.File
 import java.security.MessageDigest
 
@@ -292,6 +293,7 @@ class RedTeamStaticScanner {
             val m = p.find(line) ?: continue
             return line.replace(m.value, "***REDACTED***").take(200) to "token"
         }
+        SecretDetector.find(line).firstOrNull()?.let { return SecretDetector.mask(line).take(200) to "token" }
         // Assignment: apiKey/token/secret/password = "long-value"
         val assign =
             Regex(

@@ -101,6 +101,11 @@ class Settings(
         get() = str("log_evo_budget", "0").toDoubleOrNull()?.coerceIn(0.0, 50.0) ?: 0.0
         set(v) = put("log_evo_budget", v.coerceIn(0.0, 50.0).toString())
 
+    /** Compounding evolution: learned axis choice, crossover, capability ledger and ROI-scaled rounds per day. */
+    var logEvoCompounding: Boolean
+        get() = prefs.getBoolean("log_evo_compounding", true)
+        set(v) = prefs.edit().putBoolean("log_evo_compounding", v).apply()
+
     var deepseekKey: String
         get() = str("deepseek_key")
         set(v) = put("deepseek_key", v.trim())

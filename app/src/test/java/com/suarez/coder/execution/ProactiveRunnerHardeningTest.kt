@@ -131,7 +131,7 @@ class ProactiveRunnerHardeningTest {
         val root = repoRoot()
         val agentKt = File(root, "app/src/main/java/com/suarez/coder/agent/Agent.kt").readText()
         val dagKt = File(root, "app/src/main/java/com/suarez/coder/orchestrator/ContractDagRunner.kt").readText()
-        val chatVmKt = File(root, "app/src/main/java/com/suarez/coder/ui/ChatViewModel.kt").readText()
+        val chatVmKt = (java.io.File(File(root, "app/src/main/java/com/suarez/coder/ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val busKt = File(root, "core/src/main/java/com/suarez/coder/wheel/SemanticWheelBus.kt").readText()
         val mmuKt = File(root, "core/src/main/java/com/suarez/coder/wheel/NpuVirtualMemoryMmu.kt").readText()
         val editorKt = File(root, "app/src/main/java/com/suarez/coder/agent/ArchitectEditor.kt").readText()

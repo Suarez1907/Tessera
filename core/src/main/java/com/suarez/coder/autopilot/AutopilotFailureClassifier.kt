@@ -1,6 +1,5 @@
 package com.suarez.coder.autopilot
 
-import java.security.MessageDigest
 
 enum class AutopilotFailureCategory { COMPILE_ERROR, TEST_FAILURE, LINT_FAILURE, CRASH_STACKTRACE, FLAKY_INFRA, UNKNOWN }
 
@@ -254,8 +253,7 @@ object AutopilotFailureClassifier {
         val material =
             listOf(category.name, primaryFile.orEmpty(), failingSymbol.orEmpty(), normalize(signature))
                 .joinToString("|")
-        val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(FINGERPRINT_HEX_CHARS)
+        return com.suarez.coder.util.Sha256.hex(material).take(FINGERPRINT_HEX_CHARS)
     }
 
     fun normalize(raw: String): String {

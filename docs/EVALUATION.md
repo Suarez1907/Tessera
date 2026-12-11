@@ -1,0 +1,17 @@
+# Değerlendirme katmanları
+
+Tessera'da "eval" adını taşıyan dokuz sınıf var. Kopya değiller; her biri bir soruya cevap veriyor.
+
+| Sınıf | Soru | Girdi | Kim kullanır |
+|---|---|---|---|
+| `EvalSuite` / `EvalStore` (+ `Stats`) | Bu sürüm sabit görev setinde ne kadar iyi? Güven aralığıyla. | Donmuş görev seti, koşu geçmişi | Ayarlar > Değerlendirme, haftalık döngü |
+| `GoldenEvalSuite` | Hangi gerçek görevler ölçüm çubuğu olmalı? | Hata almış, regresyon vermiş veya pahalı izler (anonim) | Evrim motoru, Pareto kapısı, MAP-Elites |
+| `RegularizedHeldOutEvaluator` | Aday, görmediği vakalarda da iyi mi? | `GoldenEvalSuite`'in %30 kör bölmesi, karmaşıklık cezası | Evrim motoru, meta-evrim |
+| `AdversarialEvalGenerator` | Set kolaylaştı mı? | `passAt1` %90'ı aşınca daha zor vakalar üretir | Evrim motoru, meta-evrim |
+| `GoldenEvalHarness` | Taban ile aday iz grubu arasındaki fark ne? | `SessionTrace` grupları; geçme, ilk turda başarı, yeşile maliyet | Maliyet ekranı karnesi |
+| `GoldenEvalRunner` | Altın fikstürler hâlâ geçiyor mu? | Repo içi fikstürler, ağsız | `EvalGate` |
+| `EvalGate` | Kendi PR'ını açmadan önce eski bir hata geri geldi mi? | Hata kümesi yeni altın vaka olur | Öz-PR akışı |
+| `EvolutionBenchmarkGate` | Antikor kuralı, refleks veya istem mutasyonu yanlış pozitif üretiyor mu? | Geçmiş izler ve temiz örnekler | REM rüya, haftalık döngü |
+| `FailureReplayBench` | Kurallar geçmiş hataları önlerdi mi, ne kadar tasarruf ederdi? | Geçmiş izler, derlenmiş koruma kuralları | Evrim deposu |
+
+Kural: yeni bir ölçüm gerekiyorsa önce bu tabloda bir satırın sorusuna uyup uymadığına bak. Uyuyorsa o sınıfı genişlet.

@@ -1,5 +1,6 @@
 package com.suarez.coder.prompt
 
+import com.suarez.coder.security.SecretDetector
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -66,6 +67,11 @@ class InMemorySecretMasker(
                     val value = match.value
                     if (isAlreadyMasked(value)) value else placeholderForLocked(value)
                 }
+            // 6. Anything else on the shared credential list (AWS, Stripe, JWT, URL credentials, ...).
+            for (hit in SecretDetector.find(current).asReversed()) {
+                if (isAlreadyMasked(hit.value) || PLACEHOLDER_FINDER_REGEX.containsMatchIn(hit.value)) continue
+                current = current.replaceRange(hit.range, placeholderForLocked(hit.value))
+            }
             return current
         }
     }
@@ -112,7 +118,8 @@ class InMemorySecretMasker(
         }
         return PEM_PRIVATE_KEY_REGEX.containsMatchIn(text) ||
             PROVIDER_SECRET_REGEX.containsMatchIn(text) ||
-            BEARER_TOKEN_REGEX.containsMatchIn(text)
+            BEARER_TOKEN_REGEX.containsMatchIn(text) ||
+            SecretDetector.find(text).any { !PLACEHOLDER_FINDER_REGEX.containsMatchIn(it.value) }
     }
 
     fun maskedSecretCount(): Int = synchronized(lock) { secretToPlaceholder.size }

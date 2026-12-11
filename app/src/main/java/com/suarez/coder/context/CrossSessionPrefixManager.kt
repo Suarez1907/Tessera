@@ -1,7 +1,6 @@
 package com.suarez.coder.context
 
 import com.suarez.coder.cost.CacheTtlTracker
-import java.security.MessageDigest
 
 /**
  * Faz 9 — Oturumlar-Arası Paylaşımlı Önbellek Öneki (`CrossSessionPrefixManager`).
@@ -76,5 +75,5 @@ object CrossSessionPrefixManager {
     fun tombstone(path: String, sha: String): String = "[Önceki okuma sıkıştırıldı: $path @ ${sha.take(7)}]"
 
     private fun sha256(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+        com.suarez.coder.util.Sha256.hex(s)
 }

@@ -1,5 +1,8 @@
 package com.suarez.coder.evolution
 
+import com.suarez.coder.ui.approveEvolutionCandidate
+import com.suarez.coder.ui.refreshEvolution
+import com.suarez.coder.ui.rejectEvolutionCandidate
 import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState

@@ -1,6 +1,5 @@
 package com.suarez.coder.agent
 
-import java.security.MessageDigest
 import java.util.Locale
 
 /** Konsey onaylı SpinBreaker aksiyonları. Duplicate-read asla bu aksiyonları üretmez. */
@@ -273,8 +272,7 @@ class SpinBreakerDetector(
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         fun sha256Hex16(material: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }.take(16)
+            return com.suarez.coder.util.Sha256.hex(material).take(16)
         }
     }
 }

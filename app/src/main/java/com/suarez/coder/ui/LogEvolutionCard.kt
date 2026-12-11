@@ -42,6 +42,10 @@ private data class LogEvoView(
     val cumulative: List<Pair<Int, Double>>,
     val fit: EvolutionCurve.Fit,
     val openAxes: List<Int>,
+    val capability: List<com.suarez.coder.evolution.science.CapabilityLedger.Point> = emptyList(),
+    val expFit: com.suarez.coder.evolution.science.ExponentialFit.Fit? = null,
+    val plan: com.suarez.coder.evolution.science.CompoundingBudget.Plan? = null,
+    val arms: List<com.suarez.coder.evolution.science.AxisBandit.Arm> = emptyList(),
     val championDiff: Map<String, Pair<Any?, Any?>>,
     val csv: String,
     val minRoundCost: Double,
@@ -67,6 +71,8 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                     cumulative = svc.curve.cumulative(), fit = svc.curve.fit(), openAxes = AxisScheduler(pts).openAxes(),
                     championDiff = svc.currentConfig().diff(EvolvableConfig.DEFAULT), csv = svc.curve.csv(),
                     minRoundCost = svc.minRoundCostUsd(), spentToday = svc.spentToday(),
+                    capability = svc.ledger.points(), expFit = svc.compoundingFit(), plan = svc.compoundingPlan(),
+                    arms = com.suarez.coder.evolution.science.AxisBandit.arms(pts, AxisScheduler(pts).openAxes()),
                 )
             }.getOrNull()
         }
@@ -92,6 +98,23 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
             } else {
                 Text("İlk eğri, havuzda tekrar koşturulabilir senaryolar birikince çıkar (tur için en az 8 seçim + 4 taze senaryo).",
                     style = MaterialTheme.typography.bodySmall, color = dim)
+            }
+            if (vm.settings.logEvoCompounding) {
+                Text("Bileşik büyüme", style = MaterialTheme.typography.labelMedium, color = dim)
+                val last = v.capability.lastOrNull()
+                val fit = v.expFit
+                Text(
+                    if (last == null) "Yetenek defteri ilk turla başlar: çözülen her senaryo zorluğu ve nadirliğiyle ağırlıklandırılıp toplanır."
+                    else String.format(Locale.US, "Yetenek: %.1f (%d / %d senaryo çözüldü)", last.capability, last.solved, last.poolSize) +
+                        if (fit != null && fit.compounding) String.format(Locale.US, " · tur başına %%%.1f büyüme, %.1f turda ikiye katlanıyor (R² %.2f)", fit.b * 100, fit.doublingRounds, fit.r2)
+                        else " · üstel eğri henüz oturmadı (en az 5 tur, büyüme > 0, R² ≥ 0,7)",
+                    style = MaterialTheme.typography.bodySmall, color = ink,
+                )
+                v.plan?.let { Text(it.reason, style = MaterialTheme.typography.bodySmall, color = dim) }
+                if (v.arms.any { it.accepts + it.rejects > 0 }) {
+                    Text("Eksen başarısı: " + v.arms.joinToString(" · ") { "${it.axis}: ${it.accepts}/${it.accepts + it.rejects}" },
+                        style = MaterialTheme.typography.bodySmall, color = dim)
+                }
             }
             if (v.championDiff.isNotEmpty()) {
                 Text("Şampiyonun değiştirdikleri:", style = MaterialTheme.typography.labelMedium, color = dim)

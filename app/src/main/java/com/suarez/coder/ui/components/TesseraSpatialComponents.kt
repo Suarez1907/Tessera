@@ -1,5 +1,10 @@
 package com.suarez.coder.ui.components
 
+import com.suarez.coder.ui.controlActiveVpsJob
+import com.suarez.coder.ui.cancelPlan
+import com.suarez.coder.ui.pausePlan
+import com.suarez.coder.ui.startPlan
+import com.suarez.coder.ui.stop
 import android.annotation.SuppressLint
 import android.graphics.RenderEffect
 import android.graphics.Shader

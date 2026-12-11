@@ -117,7 +117,8 @@ class LogEvolutionWorker(context: Context, params: WorkerParameters) : Coroutine
         val svc = LogEvolutionService(java.io.File(applicationContext.filesDir, "evolution"), settings)
         if (!svc.vpsReady()) return Result.success()
         runCatching { setForeground(WeeklyWorker.foreground(applicationContext, "Tessera ölçülen evrim turu çalıştırıyor")) }
-        repeat(MAX_ROUNDS) {
+        val rounds = if (settings.logEvoCompounding) svc.compoundingPlan().rounds else MAX_ROUNDS
+        repeat(rounds) {
             val before = svc.curve.points().size
             val text = runCatching { svc.runRound() }.getOrElse { return Result.retry() }
             com.suarez.coder.agent.Agent.applyEvolvedConfig(applicationContext.filesDir)

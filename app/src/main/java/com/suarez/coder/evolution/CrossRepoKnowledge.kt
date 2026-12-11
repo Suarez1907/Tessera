@@ -176,7 +176,8 @@ object PrivacyFilter {
     )
 
     fun apply(text: String, repoNames: List<String> = emptyList()): Result {
-        var t = text.replace(TOKEN, "<token>").replace(URL, "<url>")
+        var t = com.suarez.coder.security.SecretDetector.mask(text).replace("***REDACTED PRIVATE KEY***", "<token>").replace("***REDACTED***", "<token>")
+            .replace(TOKEN, "<token>").replace(URL, "<url>")
         for (name in repoNames.map { it.trim() }.filter { it.isNotBlank() }.sortedByDescending { it.length }) {
             t = t.replace(name, "<repo>", ignoreCase = true)
         }

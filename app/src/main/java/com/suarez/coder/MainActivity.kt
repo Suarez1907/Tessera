@@ -1,5 +1,9 @@
 package com.suarez.coder
 
+import com.suarez.coder.ui.fetchApk
+import com.suarez.coder.ui.newChat
+import com.suarez.coder.ui.openBotChat
+import com.suarez.coder.ui.openSession
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast

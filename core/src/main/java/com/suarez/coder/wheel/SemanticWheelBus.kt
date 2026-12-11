@@ -8,7 +8,6 @@ import com.suarez.coder.mesh.FailureRootCauseExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1003,8 +1002,6 @@ class SemanticWheelBus(
         )
 
         fun sha256Hex(text: String): String =
-            MessageDigest.getInstance("SHA-256")
-                .digest(text.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
+            com.suarez.coder.util.Sha256.hex(text)
     }
 }

@@ -4,7 +4,6 @@ import com.suarez.coder.llm.Http
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 
 /** Versions read from the active repo's build files. Lookup is local and free. */
 data class DependencyVersionIndex(val versions: Map<String, String>) {
@@ -139,8 +138,7 @@ class LiveDocsProvider(
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
 
     private fun digest(s: String): String {
-        val d = MessageDigest.getInstance("SHA-256").digest(s.lowercase().toByteArray())
-        return d.joinToString("") { "%02x".format(it) }.take(32)
+        return com.suarez.coder.util.Sha256.hex(s.lowercase()).take(32)
     }
 
     companion object {

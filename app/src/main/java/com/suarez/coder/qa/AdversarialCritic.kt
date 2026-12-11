@@ -108,8 +108,8 @@ object AdversarialCritic {
         val hits = ArrayList<Finding>()
         diff.lines().forEachIndexed { i, line ->
             if (!line.startsWith("+") || line.startsWith("+++")) return@forEachIndexed
-            val token = TOKEN.find(line) ?: return@forEachIndexed
-            if (isPlaceholder(token.value)) return@forEachIndexed
+            val token = TOKEN.find(line)?.value ?: com.suarez.coder.security.SecretDetector.find(line).firstOrNull()?.value ?: return@forEachIndexed
+            if (isPlaceholder(token)) return@forEachIndexed
             hits += Finding(file = "diff", line = i + 1, category = CATEGORIES[0], detail = "Eklenen satırda gizli anahtar kalıbı.")
         }
         return if (hits.isEmpty()) Verdict(APPROVE, emptyList()) else Verdict(BLOCK_CRITICAL, hits)

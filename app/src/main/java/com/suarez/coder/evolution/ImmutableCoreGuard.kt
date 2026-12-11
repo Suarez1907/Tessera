@@ -1,7 +1,6 @@
 package com.suarez.coder.evolution
 
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * V3 Bileşen 1: Kriptografik Değişmez Çekirdek (`ImmutableCoreGuard`).
@@ -224,9 +223,7 @@ object ImmutableCoreGuard {
 
     /** Kriptografik SHA-256 özeti (çekirdek dosya bütünlük mührü için). */
     fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+        com.suarez.coder.util.Sha256.hex(bytes)
 
     fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(Charsets.UTF_8))
 

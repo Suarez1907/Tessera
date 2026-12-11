@@ -82,7 +82,7 @@ class ChatAttachmentAndTranscriptTest {
         val konsey = File(root, "KonseyScreen.kt").readText()
         val bots = File(root, "BotsScreen.kt").readText()
         val attachments = File(root, "ChatAttachments.kt").readText()
-        val vm = File(root, "ChatViewModel.kt").readText()
+        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
 
         // Ortak bileşen: 10 fotoğraf + OpenMultipleDocuments + FileProvider paylaşımı.
         assertTrue(attachments.contains("ChatAttachmentBar"))
@@ -97,9 +97,9 @@ class ChatAttachmentAndTranscriptTest {
         assertTrue(bots.contains("ChatAttachmentBar("))
 
         // Transcript paylaşımı üç yüzeyde de VM üzerinden.
-        assertTrue(vm.contains("fun shareChatTranscript()"))
-        assertTrue(vm.contains("fun shareKonseyTranscript()"))
-        assertTrue(vm.contains("fun shareBotRoomTranscript("))
+        assertTrue(vm.contains("fun shareChatTranscript()") || vm.contains("fun ChatViewModel.shareChatTranscript()"))
+        assertTrue(vm.contains("fun shareKonseyTranscript()") || vm.contains("fun ChatViewModel.shareKonseyTranscript()"))
+        assertTrue(vm.contains("fun shareBotRoomTranscript(") || vm.contains("fun ChatViewModel.shareBotRoomTranscript("))
         assertTrue(chat.contains("vm.shareChatTranscript()"))
         assertTrue(konsey.contains("vm.shareKonseyTranscript()"))
         assertTrue(bots.contains("vm.shareBotRoomTranscript("))
@@ -121,7 +121,7 @@ class ChatAttachmentAndTranscriptTest {
         )
 
         val root = File(repoRoot(), "app/src/main/java/com/suarez/coder/ui")
-        val vm = File(root, "ChatViewModel.kt").readText()
+        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         assertTrue(vm.contains("val freeTierPoolStatus: StateFlow<FreeTierPoolStatus>"))
         assertTrue(vm.contains("\"free_tier\", \"free_tier_rotate\""))
         assertTrue(vm.contains("fun applyFreeTierEvent("))
