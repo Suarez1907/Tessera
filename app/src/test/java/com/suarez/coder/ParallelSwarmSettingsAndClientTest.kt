@@ -1,5 +1,6 @@
 package com.suarez.coder
 
+import com.suarez.coder.ui.buildVpsCreateJobRequest
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.data.Settings

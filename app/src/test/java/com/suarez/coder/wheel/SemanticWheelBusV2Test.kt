@@ -1,5 +1,6 @@
 package com.suarez.coder.wheel
 
+import com.suarez.coder.ui.onDeviceIntelligenceTelemetry
 import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
