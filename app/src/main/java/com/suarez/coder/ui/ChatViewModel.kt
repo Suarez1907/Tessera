@@ -285,6 +285,15 @@ class ChatViewModel(
     /** Agent of the chat on screen. A chat that keeps running in the background keeps its own agent. */
     var agent = Agent(settings, app.filesDir)
         private set
+
+    // Declared early: init code below may reach these before their own sections in this file.
+    val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
+    val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
+    val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }
+    val catalog by lazy {
+        CatalogController(getApplication(), viewModelScope, settings, { agent }, { refreshSettings() }, { checkPrices() })
+    }
+    val gardener by lazy { GardenerController(viewModelScope, settings, { gardenerClientOrNull() }, { repoNow() }) }
     private val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
 
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
@@ -1079,15 +1088,13 @@ class ChatViewModel(
         private set
 
     // ---- Overnight Red-Team & Repo Gardener (Killer #5 Part 2) ----
-    var gardenerStatus by mutableStateOf<PersistentVpsRunnerClient.GardenerStatusSnapshot?>(null)
-        private set
-    var gardenerReports by mutableStateOf<List<PersistentVpsRunnerClient.GardenerReportSnapshot>>(emptyList())
-        private set
-    var gardenerBusy by mutableStateOf(false)
-        private set
-    var gardenerNotice by mutableStateOf("")
-        private set
-    var gardenerMode by mutableStateOf("FULL_OVERNIGHT")
+    val gardenerStatus: PersistentVpsRunnerClient.GardenerStatusSnapshot? get() = gardener.status
+    val gardenerReports: List<PersistentVpsRunnerClient.GardenerReportSnapshot> get() = gardener.reports
+    val gardenerBusy: Boolean get() = gardener.busy
+    val gardenerNotice: String get() = gardener.notice
+    var gardenerMode: String
+        get() = gardener.mode
+        set(value) { gardener.mode = value }
 
     /** Bu VPS işine ait kümülatif KV-cache sayaçları; yeni VPS işi başlarken sıfırlanır. */
     internal var vpsCacheInputTokens: Long = 0L
@@ -4081,13 +4088,11 @@ class ChatViewModel(
     }
 
     /** MCP tool discovery (McpController). */
-    val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
     val mcpDiscoveryStatus: String? get() = mcp.status
 
     fun discoverMcpTools() = mcp.discover()
 
     /** Tier-0 local model import (EdgeModelController). */
-    val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
     val tier0ImportNotice: String? get() = edgeModels.notice
 
     fun importTier0Model(uri: android.net.Uri) = edgeModels.importTier0(uri)
@@ -5057,7 +5062,6 @@ class ChatViewModel(
 
     // ---- Release evaluation (EvalController) ----
 
-    val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }
     val evalRuns: List<com.suarez.coder.evolution.EvalRun> get() = evals.runs
     val evalSuiteSize: Int get() = evals.suiteSize
 
@@ -7446,102 +7450,10 @@ class ChatViewModel(
     /** Gardener istemcisi; VPS yapılandırılmamışsa null. Token yalnızca istemci içinde kalır. */
     fun gardenerClientOrNull(): PersistentVpsRunnerClient? = autopilotClientOrNull()
 
-    private fun gardenerSecrets(): List<String> = listOf(settings.githubToken, settings.sandboxToken).filter { it.isNotBlank() }
-
-    private fun gardenerBaseBranch(): String = VpsBaseBranchResolver.resolve(settings.contextRef, settings.defaultBranch, null)
-
-    /** Arka planda durum + son raporları yeniler; VPS yoksa sessizce döner, başlatmayı bloklamaz. */
-    fun refreshGardener() {
-        val client = gardenerClientOrNull() ?: return
-        if (gardenerBusy) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val status = runCatching { client.getGardenerStatus() }.getOrNull()
-            val reports = runCatching { client.getGardenerReports(5) }.getOrDefault(emptyList())
-            withContext(Dispatchers.Main) {
-                if (status != null) gardenerStatus = status
-                if (reports.isNotEmpty()) gardenerReports = reports
-            }
-        }
-    }
-
-    /** Seçili modla tarama başlatır; 409/422/502 sonuçları kısa Türkçe bildirime çevrilir. */
-    fun runGardenerNow() {
-        val client = gardenerClientOrNull()
-        if (client == null) {
-            gardenerNotice = "VPS bağlı değil."
-            return
-        }
-        val repo = repoNow().trim()
-        if (repo.isBlank()) {
-            gardenerNotice = "Aktif repo seçili değil."
-            return
-        }
-        if (gardenerBusy) return
-        gardenerBusy = true
-        gardenerNotice = ""
-        viewModelScope.launch(Dispatchers.IO) {
-            val result =
-                runCatching {
-                    client.runGardener(
-                        repo = repo,
-                        baseBranch = gardenerBaseBranch(),
-                        mode = gardenerMode,
-                        githubToken = settings.githubToken.trim().takeIf { it.isNotBlank() },
-                        force = true,
-                    )
-                }.getOrElse {
-                    PersistentVpsRunnerClient.GardenerRunResult(
-                        status = "FAILED",
-                        error = "VPS'e ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.",
-                    )
-                }
-            val notice = gardenerRunNotice(result, gardenerSecrets())
-            withContext(Dispatchers.Main) {
-                gardenerBusy = false
-                gardenerNotice = notice
-                result.report?.let { report ->
-                    gardenerReports = listOf(report) + gardenerReports.filter { it.runId != report.runId }
-                }
-            }
-            refreshGardener()
-        }
-    }
-
-    fun pauseGardenerNow(reason: String = "Kokpit kill-switch") {
-        val client = gardenerClientOrNull()
-        if (client == null) {
-            gardenerNotice = "VPS bağlı değil."
-            return
-        }
-        if (gardenerBusy) return
-        gardenerBusy = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = runCatching { client.pauseGardener(reason) }.getOrDefault(false)
-            withContext(Dispatchers.Main) {
-                gardenerBusy = false
-                gardenerNotice = if (ok) "Gardener duraklatıldı." else "Gardener duraklatılamadı."
-            }
-            refreshGardener()
-        }
-    }
-
-    fun resumeGardenerNow() {
-        val client = gardenerClientOrNull()
-        if (client == null) {
-            gardenerNotice = "VPS bağlı değil."
-            return
-        }
-        if (gardenerBusy) return
-        gardenerBusy = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = runCatching { client.resumeGardener() }.getOrDefault(false)
-            withContext(Dispatchers.Main) {
-                gardenerBusy = false
-                gardenerNotice = if (ok) "Gardener devam ediyor." else "Gardener devam ettirilemedi."
-            }
-            refreshGardener()
-        }
-    }
+    fun refreshGardener() = gardener.refresh()
+    fun runGardenerNow() = gardener.runNow()
+    fun pauseGardenerNow(reason: String = "Kokpit kill-switch") = gardener.pause(reason)
+    fun resumeGardenerNow() = gardener.resume()
 
     /** Loads the logged keys; on first use imports the costs of the existing chats once. */
     private fun initLedger() {
@@ -7659,155 +7571,14 @@ class ChatViewModel(
             }
     }
 
-    suspend fun fetchModels(provider: Provider): List<String> {
-        if (provider == Provider.NVIDIA_NIM) {
-            return com.suarez.coder.llm.NvidiaNimProvider
-                .fetchModels(settings, forceRefresh = true)
-        }
-        if (provider == Provider.AWS_BEDROCK) {
-            val baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }
-            val mantleClient =
-                OpenAiCompatClient(
-                    name = "AWS Bedrock",
-                    baseUrl = baseUrl,
-                    apiKey =
-                        com.suarez.coder.llm.CredentialPoolManager
-                            .pickKey(Provider.AWS_BEDROCK, settings.awsBedrockKey),
-                    model = settings.awsBedrockModel,
-                    provider = Provider.AWS_BEDROCK,
-                    keyPoolRaw = settings.awsBedrockKey,
-                )
-            val mantle =
-                runCatching { mantleClient.listModels() }.getOrElse {
-                    runCatching { agent.client(agent.singleRef(Provider.AWS_BEDROCK)).listModels() }.getOrDefault(emptyList())
-                }
-            val region =
-                com.suarez.coder.llm.BedrockModelCatalog
-                    .resolveRegion(settings.awsBedrockBaseUrl)
-            val discovered =
-                runCatching {
-                    com.suarez.coder.llm.BedrockModelCatalog.fetch(
-                        region = region,
-                        apiKey = settings.awsBedrockKey,
-                    )
-                }.getOrElse { e ->
-                    if (e is CancellationException) throw e
-                    com.suarez.coder.llm.BedrockModelCatalog
-                        .Discovery(emptyList(), emptyList())
-                }
-            return com.suarez.coder.llm.BedrockModelCatalog.merge(
-                mantle,
-                discovered.foundationModelIds,
-                discovered.inferenceProfileIds,
-                com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS,
-            )
-        }
-        val client = agent.client(agent.singleRef(provider))
-        if (provider != Provider.OPENROUTER || client !is OpenAiCompatClient) return client.listModels()
-        // OpenRouter lists hundreds of models with prices: keep those that can call tools and remember their prices.
-        val allModels = withContext(Dispatchers.IO) { OpenRouterCatalog.parse(client.modelsBody()) }
-        if (allModels.isNotEmpty()) {
-            Pricing.registerDynamicPrices(allModels.associate { it.id to it.price })
-        }
-        val models = allModels.filter { it.tools }
-        settings.openrouterMeta = OpenRouterCatalog.toMeta(models)
-        return models.map { it.id }.sorted()
-    }
-
-    /** Stores fetched models; picks architect/editor defaults by price when the current ones are not available. */
-    fun mergeCatalog(
-        p: Provider,
-        models: List<String>,
-    ) {
-        val prefix = p.name.lowercase() + "/"
-        settings.modelCatalog = settings.modelCatalog.filter { !it.startsWith(prefix) } + models.map { prefix + it }
-        settings.catalogAt = System.currentTimeMillis()
-        when (p) {
-            Provider.AWS_BEDROCK -> settings.awsBedrockCatalog = models
-            Provider.AZURE_AI -> settings.azureAiCatalog = models
-            else -> Unit
-        }
-        // The user's choices are never replaced by a list refresh; only empty roles get a sensible default.
-        if (p == Provider.GEMINI && models.isNotEmpty()) {
-            if (settings.architectModel.isBlank()) {
-                (models.firstOrNull { it == "gemini-4-neon" } ?: models.firstOrNull { it.contains("pro") })?.let {
-                    settings.architectModel =
-                        prefix + it
-                }
-            }
-            if (settings.editorModel.isBlank()) {
-                models
-                    .filter { it.contains("flash") && !it.contains("tts") && !it.contains("image") && !it.contains("live") }
-                    .minByOrNull { Pricing.blended(agent.price(it)) }
-                    ?.let { settings.editorModel = prefix + it }
-            }
-        }
-        refreshSettings()
-    }
-
-    var catalogStatus by mutableStateOf<String?>(null)
-        private set
-
+    // ---- Model catalog and connection tests (CatalogController) ----
+    val catalogStatus: String? get() = catalog.status
     private fun isRobolectricRuntime(): Boolean = "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
-
-    /** Fetches model lists from every provider that has a key, so both dropdowns can mix providers. */
-    fun refreshCatalog(quiet: Boolean = false) {
-        viewModelScope.launch {
-            if (!isRobolectricRuntime()) {
-                PricingCatalogSync.launchBackgroundSync(
-                    scope = viewModelScope,
-                    cacheFile = File(getApplication<Application>().filesDir, "pricing_catalog_cache.json"),
-                    forceRefresh = !quiet,
-                )
-            }
-            if (quiet && Provider.entries.none { settings.keyFor(it).isNotBlank() }) return@launch
-            val parts = ArrayList<String>()
-            for (p in Provider.entries) {
-                val hasKey = settings.keyFor(p).isNotBlank()
-                if (!hasKey) continue
-                parts +=
-                    runCatching { fetchModels(p).also { mergeCatalog(p, it) }.size.let { "${p.label}: $it" } }
-                        .getOrElse { "${p.label}: hata" }
-            }
-            if (!quiet) catalogStatus = if (parts.isEmpty()) "Önce API anahtarı girin" else parts.joinToString(", ")
-            checkPrices()
-        }
-    }
-
-    /** Pings a single configured provider using its current default model. */
-    suspend fun testProviderConnection(provider: Provider): String {
-        if (provider == Provider.NVIDIA_NIM) {
-            return com.suarez.coder.llm.NvidiaNimProvider
-                .testConnection(settings)
-        }
-        return agent.ping(agent.singleRef(provider))
-    }
-
-    /** Pings the single, architect, editor and any configured role/NVIDIA NIM models. */
-    suspend fun testConnections(): String {
-        val roleRefs =
-            com.suarez.coder.data.AgentRole.entries.mapNotNull { role ->
-                val r =
-                    com.suarez.coder.llm.RoleBindingResolver
-                        .resolve(settings, role)
-                        .ref
-                if (settings.keyFor(r.provider).isNotBlank()) r else null
-            }
-        val nimRef = if (settings.nvidiaNimKey.isNotBlank()) listOf(agent.singleRef(Provider.NVIDIA_NIM)) else emptyList()
-        val bedrockRef = if (settings.awsBedrockKey.isNotBlank()) listOf(agent.singleRef(Provider.AWS_BEDROCK)) else emptyList()
-        val azureRef = if (settings.azureAiKey.isNotBlank()) listOf(agent.singleRef(Provider.AZURE_AI)) else emptyList()
-        val refs =
-            (
-                listOf(
-                    agent.singleRef(),
-                    agent.architectRef(),
-                    agent.editorRef(),
-                ) + roleRefs + nimRef + bedrockRef + azureRef
-            ).distinctBy {
-                it.key
-            }
-        return refs.map { agent.ping(it) }.joinToString("\n")
-    }
+    suspend fun fetchModels(provider: Provider): List<String> = catalog.fetchModels(provider)
+    fun mergeCatalog(p: Provider, models: List<String>) = catalog.merge(p, models)
+    fun refreshCatalog(quiet: Boolean = false) = catalog.refresh(quiet)
+    suspend fun testProviderConnection(provider: Provider): String = catalog.testProvider(provider)
+    suspend fun testConnections(): String = catalog.testAll()
 
     suspend fun loadTree(
         repo: String,
