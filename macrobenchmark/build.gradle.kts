@@ -5,11 +5,11 @@ plugins {
 
 android {
     namespace = "com.suarez.coder.macrobenchmark"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // CI runs on an emulator: results are for comparing versions, not absolute numbers.
         testInstrumentationRunnerArguments["androidx.benchmark.suppressErrors"] = "EMULATOR,LOW-BATTERY,UNLOCKED"

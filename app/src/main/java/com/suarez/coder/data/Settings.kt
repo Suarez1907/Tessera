@@ -81,6 +81,14 @@ class Settings(
         value: String,
     ) = prefs.edit().putString(key, value).apply()
 
+    /**
+     * The user agreed that prompts, repository code and tokens go to the AI providers and the VPS they configured
+     * (see PRIVACY.md). Asked once before the first message leaves the device; can be withdrawn in Settings.
+     */
+    var dataConsentAccepted: Boolean
+        get() = prefs.getBoolean("data_consent_v1", false)
+        set(v) = prefs.edit().putBoolean("data_consent_v1", v).apply()
+
     var geminiKey: String
         get() = str("gemini_key")
         set(v) = put("gemini_key", v.trim())

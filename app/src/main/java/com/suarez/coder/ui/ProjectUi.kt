@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -158,8 +159,13 @@ fun HistoryDrawer(
         results = vm.searchSessions(query)
     }
     val list = results ?: vm.sessions
-    val profiles = remember(vm.botsVersion) { vm.botProfileStore.all() }
-    val missions = remember(vm.botsVersion) { vm.botQueueStore.all().sortedByDescending { it.updatedAt } }
+    // Store reads run on IO; the drawer opens at once and fills in a frame later.
+    val profiles by produceState(initialValue = emptyList<com.suarez.coder.bots.BotProfile>(), vm.botsVersion) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.botProfileStore.all() }
+    }
+    val missions by produceState(initialValue = emptyList<com.suarez.coder.bots.BotMission>(), vm.botsVersion) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.botQueueStore.all().sortedByDescending { it.updatedAt } }
+    }
     val fmt = remember { SimpleDateFormat("d MMM HH:mm", Locale("tr")) }
 
     val isDark = LocalIsDark.current

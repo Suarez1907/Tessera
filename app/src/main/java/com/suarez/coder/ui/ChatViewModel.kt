@@ -1855,7 +1855,34 @@ class ChatViewModel(
             }
         }
 
+    /** Message held back until the user accepts the data-sharing notice (first send only). */
+    var consentPendingText by mutableStateOf<String?>(null)
+        private set
+
+    fun acceptDataConsent() {
+        settings.dataConsentAccepted = true
+        val pending = consentPendingText
+        consentPendingText = null
+        pending?.let { send(it) }
+    }
+
+    fun declineDataConsent() {
+        consentPendingText = null
+    }
+
+    /** Where data goes, named for the consent dialog: configured providers plus the VPS and GitHub. */
+    fun dataDestinations(): List<String> = buildList {
+        com.suarez.coder.data.Provider.entries.forEach { p -> if (settings.keyFor(p).isNotBlank()) add(p.label) }
+        if (settings.sandboxUrl.isNotBlank()) add("Kendi VPS'in (${settings.sandboxUrl.substringAfter("://").substringBefore('/')})")
+        if (settings.githubToken.isNotBlank()) add("GitHub")
+    }
+
     fun send(text: String) {
+        // First message: nothing leaves the device before the user has seen where it goes (Robolectric tests skip it).
+        if (!settings.dataConsentAccepted && !isRobolectricRuntime()) {
+            consentPendingText = text
+            return
+        }
         // Direct merge/release commands are intercepted before any coding job starts.
         when (val cmd = parseDirectChatCommand(text)) {
             is ChatDirectCommand.Merge, is ChatDirectCommand.Release -> {

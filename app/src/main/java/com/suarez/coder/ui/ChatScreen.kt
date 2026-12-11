@@ -109,6 +109,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -458,6 +459,13 @@ fun ChatScreen(
     onOpenBotSettings: () -> Unit = {},
 ) {
     var input by rememberSaveable { mutableStateOf("") }
+    vm.consentPendingText?.let {
+        DataConsentDialog(
+            destinations = vm.dataDestinations(),
+            onAccept = { vm.acceptDataConsent() },
+            onDecline = { vm.declineDataConsent() },
+        )
+    }
     var showContext by remember { mutableStateOf(false) }
     var showSheet by remember { mutableStateOf(false) }
     var showProfiles by remember { mutableStateOf(false) }
@@ -2055,13 +2063,15 @@ private fun Thumb(
     size: Int,
     modifier: Modifier = Modifier,
 ) {
-    val bmp =
-        remember(path) {
+    val bmpState = produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
                 BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
             }.getOrNull()
         }
+    }
+    val bmp = bmpState.value
     if (bmp != null) {
         Image(
             bmp,
@@ -2903,4 +2913,27 @@ fun CodeBox(text: String) {
             )
         }
     }
+}
+
+
+/** Shown once before the first message leaves the device. */
+@Composable
+private fun DataConsentDialog(
+    destinations: List<String>,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDecline,
+        title = { Text("Verilerin nereye gidiyor") },
+        text = {
+            Text(
+                "Mesajların, ilgili depo kodu ve gereken erişim anahtarları yalnızca senin ayarladığın servislere gönderilir:\n" +
+                    destinations.ifEmpty { listOf("(henüz servis ayarlanmadı)") }.joinToString("\n") { "- $it" } +
+                    "\n\nTessera kendi sunucusuna veri göndermez. Ayrıntılar PRIVACY.md'de. Bu onayı Ayarlar'dan geri alabilirsin.",
+            )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text("Kabul et ve gönder") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDecline) { Text("Vazgeç") } },
+    )
 }

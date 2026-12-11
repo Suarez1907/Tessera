@@ -196,6 +196,17 @@ internal object BotJson {
  */
 class SharedTaskBoard(private val file: File) {
 
+    /** SQLite table next to the legacy file; transactional writes. JSON file stays the fallback without SQLite. */
+    private val table: com.suarez.coder.data.SqliteDocTable? by lazy {
+        com.suarez.coder.data.SqliteDocTable.open(File(file.parentFile, file.nameWithoutExtension + ".db"))?.also { t ->
+            if (t.count() == 0L && file.isFile && file.length() > 0L) {
+                val legacy = readFile()
+                if (legacy.isNotEmpty()) t.replaceAll(legacy.map { it.id to BotJson.encode(toMap(it)) })
+                file.renameTo(File(file.parentFile, file.name + ".migrated"))
+            }
+        }
+    }
+
     private val _stream = MutableStateFlow(read())
     val stream: StateFlow<List<BoardTask>> = _stream.asStateFlow()
 
@@ -274,6 +285,11 @@ class SharedTaskBoard(private val file: File) {
     }
 
     private fun read(): List<BoardTask> {
+        table?.let { t -> return t.readAll().mapNotNull { runCatching { toTask(BotJson.decode(it) as? Map<*, *>) }.getOrNull() } }
+        return readFile()
+    }
+
+    private fun readFile(): List<BoardTask> {
         if (!file.exists()) return emptyList()
         val text = runCatching { file.readText() }.getOrDefault("")
         if (text.isBlank()) return emptyList()
@@ -304,19 +320,25 @@ class SharedTaskBoard(private val file: File) {
         )
     }
 
+    private fun toMap(task: BoardTask): Map<String, Any?> =
+        mapOf(
+            "id" to task.id,
+            "title" to task.title,
+            "status" to task.status.name,
+            "ownerBotId" to task.ownerBotId,
+            "targetFiles" to task.targetFiles.sorted(),
+            "missionId" to task.missionId,
+            "createdAt" to task.createdAt,
+            "updatedAt" to task.updatedAt,
+        )
+
     private fun write(tasks: List<BoardTask>) {
-        val payload = tasks.map { task ->
-            mapOf(
-                "id" to task.id,
-                "title" to task.title,
-                "status" to task.status.name,
-                "ownerBotId" to task.ownerBotId,
-                "targetFiles" to task.targetFiles.sorted(),
-                "missionId" to task.missionId,
-                "createdAt" to task.createdAt,
-                "updatedAt" to task.updatedAt,
-            )
+        table?.let { t ->
+            runCatching { t.replaceAll(tasks.map { it.id to BotJson.encode(toMap(it)) }) }
+            _stream.value = tasks
+            return
         }
+        val payload = tasks.map { toMap(it) }
         runCatching {
             file.parentFile?.mkdirs()
             file.writeText(BotJson.encode(payload))

@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -403,14 +404,20 @@ private fun CloudResultCard(vm: ChatViewModel, out: CloudToolRunner.Companion.Ou
     val assets = remember(out.dir) { out.assets }
     var full by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val bitmap = remember(preview) {
-        preview?.let { f ->
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.path, o)
-            val sample = generateSequence(1) { it * 2 }.first { o.outWidth / it <= 1200 && o.outHeight / it <= 1200 }
-            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+    // Decoded off the main thread (large renders used to stall the first frame).
+    val bitmapState = produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, preview) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            preview?.let { f ->
+                runCatching {
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.path, o)
+                    val sample = generateSequence(1) { it * 2 }.first { o.outWidth / it <= 1200 && o.outHeight / it <= 1200 }
+                    BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                }.getOrNull()
+            }
         }
     }
+    val bitmap = bitmapState.value
     MonoCard {
         Text("Bulut çıktısı · ${out.tool}", style = MaterialTheme.typography.titleSmall, color = strong)
         if (!out.dir.isDirectory) {

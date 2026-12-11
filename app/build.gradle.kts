@@ -4,16 +4,20 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// CI: the Actions run number. Locally: the commit count, so a local build never goes back to versionCode 1.
+val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    ?: runCatching {
+        providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
+    }.getOrDefault(1)
 
 android {
     namespace = "com.suarez.coder"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.suarez.coder"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
     }
@@ -42,13 +46,23 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("boolean", "SELF_UPDATE", "true")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("coder")
         }
         debug {
+            buildConfigField("boolean", "SELF_UPDATE", "true")
             signingConfig = signingConfigs.getByName("coder")
+        }
+        // Google Play build: same code as release, but without REQUEST_INSTALL_PACKAGES (a restricted permission)
+        // and without in-app APK installs; Play delivers updates. `./gradlew :app:bundlePlay`.
+        create("play") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("coder")
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
         // Release code, measurable: what the macrobenchmark installs (profileable, signed like release).
         create("benchmark") {
@@ -68,6 +82,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     lint {
         disable += "NullSafeMutableLiveData"

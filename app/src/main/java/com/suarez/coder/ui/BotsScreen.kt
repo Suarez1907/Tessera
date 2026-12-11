@@ -75,6 +75,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -588,10 +589,12 @@ fun BotsScreen(
                                     }
                                 }
                                 if (selectedBotId == OmniBotProfile.BOT_ID && ideaText.isNotBlank()) {
-                                    val omniPreview =
-                                        remember(ideaText, bots, vm.activeSessionTarget) {
-                                            vm.previewOmniRoute(ideaText)
-                                        }
+                                    // Routing reads the bot store from disk: computed on IO while typing, not per keystroke on main.
+                                    val omniPreviewState by produceState<com.suarez.coder.omni.OmniRoutingDecision?>(null, ideaText, bots, vm.activeSessionTarget) {
+                                        kotlinx.coroutines.delay(150)
+                                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { vm.previewOmniRoute(ideaText) }.getOrNull() }
+                                    }
+                                    val omniPreview = omniPreviewState
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = TesseraSpatialPalette.PrimaryBlue.copy(alpha = 0.12f),
@@ -599,7 +602,7 @@ fun BotsScreen(
                                         modifier = Modifier.fillMaxWidth().testTag("omni_launch_preview"),
                                     ) {
                                         Text(
-                                            "✦ ${omniPreview.chipSummary()}",
+                                            "✦ ${omniPreview?.chipSummary() ?: "..."}",
                                             style = Mono.micro,
                                             color = TesseraSpatialPalette.PrimaryBlue,
                                             maxLines = 2,

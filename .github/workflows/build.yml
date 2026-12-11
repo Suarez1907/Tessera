@@ -228,7 +228,7 @@ jobs:
           TESSERA_KEYSTORE_PASSWORD: ${{ secrets.TESSERA_KEYSTORE_PASSWORD }}
           TESSERA_KEY_ALIAS: ${{ secrets.TESSERA_KEY_ALIAS }}
           TESSERA_KEY_PASSWORD: ${{ secrets.TESSERA_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease bundleRelease --build-cache --parallel --no-daemon
+        run: ./gradlew assembleRelease bundleRelease :app:bundlePlay --build-cache --parallel --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk Tessera-${{ github.run_number }}.apk
@@ -242,6 +242,13 @@ jobs:
         with:
           name: Tessera-${{ github.run_number }}-aab
           path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: warn
+
+      # Google Play bundle (no REQUEST_INSTALL_PACKAGES, no in-app updates).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tessera-${{ github.run_number }}-play-aab
+          path: app/build/outputs/bundle/play/*.aab
           if-no-files-found: warn
 
   # evo/ (self-PR proposals) and coder-exam/ (exam runs) are never published as the latest release.
