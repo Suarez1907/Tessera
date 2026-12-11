@@ -554,7 +554,10 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
     var editing by remember { mutableStateOf<ProjectProfile?>(null) }
     var tab by remember { mutableStateOf(0) }
     var filter by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("Suarez1907") }
+    // Search starts at the owner of the user's default repository (their own account or organization).
+    var query by remember {
+        mutableStateOf(vm.settings.defaultRepo.ifBlank { vm.settings.contextRepo }.substringBefore('/', "").trim())
+    }
     var mine by remember { mutableStateOf<List<RepoPick>?>(null) }
     var mineLoading by remember { mutableStateOf(false) }
     var mineError by remember { mutableStateOf<String?>(null) }
