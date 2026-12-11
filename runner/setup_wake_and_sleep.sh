@@ -7,12 +7,15 @@ P="project-a1c3482b-eeb5-408c-a6c"
 ZONE="europe-west4-a"
 REGION="europe-west4"
 VM="coder-sandbox"
-REPO_RAW="https://raw.githubusercontent.com/Suarez1907/coder/ccr-cb1cf617-73w6ci"
+# Source of the runner files: the app's own repository at main, overridable with TESSERA_REPO / TESSERA_REF.
+TESSERA_REPO="${TESSERA_REPO:-Suarez1907/Tessera}"
+TESSERA_REF="${TESSERA_REF:-main}"
+REPO_RAW="https://raw.githubusercontent.com/${TESSERA_REPO}/${TESSERA_REF}"
 
 vm_setup_cmds() {
-  cat <<'VMEOF'
+  cat <<'VMEOF' | sed "s|__REPO_RAW__|${REPO_RAW}|"
 set -euo pipefail
-REPO_RAW="https://raw.githubusercontent.com/Suarez1907/coder/ccr-cb1cf617-73w6ci"
+REPO_RAW="__REPO_RAW__"
 # Each file is downloaded to a temp file, its SHA-256 printed, and (when EXPECT_<NAME>_SHA256 is set) verified
 # before it replaces the running copy.
 fetch() {
@@ -83,7 +86,7 @@ gcloud secrets add-iam-policy-binding coder-sandbox-token --project="$P" \
 
 echo "[4/4] coder-wake Cloud Run servisi deploy ediliyor..."
 rm -rf /tmp/coder-wake
-git clone --depth 1 -b ccr-cb1cf617-73w6ci https://github.com/Suarez1907/coder.git /tmp/coder-wake
+git clone --depth 1 -b "$TESSERA_REF" "https://github.com/${TESSERA_REPO}.git" /tmp/coder-wake
 echo "Kaynak commit: $(git -C /tmp/coder-wake rev-parse HEAD)"
 gcloud run deploy coder-wake \
   --source=/tmp/coder-wake/runner/wake \

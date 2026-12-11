@@ -157,7 +157,7 @@ class ErrorClusterEngine(private val file: File) {
          * those traces contribute an anonymized error line only.
          */
         fun sample(t: SessionTrace, kind: String): String {
-            val ownCode = t.repo.trim().equals(EvolutionGuard.SELF_REPO, ignoreCase = true)
+            val ownCode = EvolutionGuard.isSelfRepo(t.repo)
             val window = if (ownCode) t.failureWindows.firstOrNull { EvalGate.caseFromSnippet(it)?.optString("kind") == kind } else null
             if (window != null) return window.take(4_000)
             val raw = (t.diffErrorSamples + t.ciSignatures + t.escalations).firstOrNull { it.isNotBlank() } ?: t.request

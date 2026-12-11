@@ -77,7 +77,7 @@ object EvolutionPrPublisher {
     fun resolveTargetBaseBranch(repo: String, configuredBase: String?): String {
         val clean = configuredBase?.trim().orEmpty()
         if (clean.isBlank()) return DEFAULT_TARGET_BRANCH
-        if (repo.equals(EvolutionGuard.SELF_REPO, ignoreCase = true) &&
+        if (EvolutionGuard.isSelfRepo(repo) &&
             (clean.equals("main", ignoreCase = true) || clean.equals("master", ignoreCase = true))
         ) {
             return DEFAULT_TARGET_BRANCH

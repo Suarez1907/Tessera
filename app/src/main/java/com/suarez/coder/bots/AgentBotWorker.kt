@@ -381,7 +381,19 @@ class AgentBotWorker(
             )
             return false
         }
-        val baseBranch = "main"
+        val baseBranch =
+            com.suarez.coder.ui.VpsBaseBranchResolver.configured("", settings.defaultBranch)
+                ?: com.suarez.coder.ui.VpsBaseBranchResolver.resolve(
+                    "",
+                    "",
+                    try {
+                        withContext(Dispatchers.IO) { probe.tools.github.defaultBranch(repo) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    },
+                )
         val freeCands = probe.freeCandidates()
         val workerResolved =
             com.suarez.coder.llm.RoleBindingResolver

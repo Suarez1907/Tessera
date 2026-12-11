@@ -325,6 +325,22 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     /**
+     * The branch a plan's draft PR targets: the repository's real GitHub default branch (`master`, `trunk`, ...),
+     * `main` only when that lookup fails. [OrchestratorPlan.base] is the ref the work started from, not the target.
+     */
+    protected suspend fun baseBranchFor(plan: OrchestratorPlan): String {
+        val remote =
+            try {
+                agent.tools.github.defaultBranch(plan.repo)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        return com.suarez.coder.ui.VpsBaseBranchResolver.resolve("", "", remote)
+    }
+
+    /**
      * Opens a draft pull request for [plan.branch] when none is already open.
      * Skips `main` and [OrchestratorPlan.baseBranch]. `allowAutoMerge` stays false: the merge API is never called.
      * Returns the PR URL, or null when a PR must not be opened or the API call failed.
@@ -336,8 +352,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
             (requestedBase.isNotBlank() && head.equals(requestedBase, true))) return null
         if (ALLOW_AUTO_MERGE) return null
         return try {
+            val base = baseBranchFor(plan)
+            if (head.equals(base, true)) return null
             val existing = agent.tools.github.openPullRequests(plan.repo).firstOrNull {
-                it.head == head && it.baseBranch.equals("main", ignoreCase = true)
+                it.head == head && it.baseBranch.equals(base, ignoreCase = true)
             }
             if (existing != null) {
                 if (!existing.draft) return null
@@ -349,7 +367,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                 repo = plan.repo,
                 title = title,
                 head = head,
-                base = "main",
+                base = base,
                 body = body,
                 draft = true,
             )
@@ -518,7 +536,7 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
                     ToolCall("hybrid_security_gate", "vps_security_gate", JSONObject()
                         .put("repo", plan.repo)
                         .put("branch", plan.branch)
-                        .put("baseBranch", "main")),
+                        .put("baseBranch", baseBranchFor(plan))),
                     readOnly = false,
                     allowOps = true,
                 )
@@ -768,9 +786,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
         var dispatchNote = ""
         var pullNumber: Int? = null
         try {
+            val prBase = baseBranchFor(plan)
             val pr = runCatching {
                 agent.tools.github.openPullRequests(plan.repo).firstOrNull {
-                    it.head == plan.branch && it.baseBranch.equals("main", ignoreCase = true) && it.draft
+                    it.head == plan.branch && it.baseBranch.equals(prBase, ignoreCase = true) && it.draft
                 }
             }.getOrNull()
             pullNumber = pr?.number

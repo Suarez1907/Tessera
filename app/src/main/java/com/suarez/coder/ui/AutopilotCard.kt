@@ -264,7 +264,7 @@ fun AutopilotCard(
                                         client.triggerAutopilotHeal(
                                             vm.buildAutopilotHealRequest(
                                                 repo = repo,
-                                                baseBranch = "main",
+                                                baseBranch = vm.autopilotBaseBranch(repo),
                                                 log = logText,
                                                 source = "STACKTRACE",
                                             ),
