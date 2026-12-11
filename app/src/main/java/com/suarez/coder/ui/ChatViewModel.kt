@@ -4080,94 +4080,17 @@ class ChatViewModel(
         }
     }
 
-    var mcpDiscoveryStatus by mutableStateOf<String?>(null)
-        private set
+    /** MCP tool discovery (McpController). */
+    val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
+    val mcpDiscoveryStatus: String? get() = mcp.status
 
-    /**
-     * MCP araç keşfi: etkin her sunucuya initialize + tools/list gönderir ve sonucu ayarlara yazar.
-     * Eskiden hiçbir üretim kodu araç listesini doldurmuyordu; sunucu eklense de ajan hiçbir araç görmüyordu.
-     * Model çağrısı yapmaz; yalnızca sunuculara ağ isteği gider.
-     */
-    fun discoverMcpTools() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val registry = agent.tools.mcpRegistry()
-            val servers = registry.enabled()
-            if (servers.isEmpty()) {
-                withContext(Dispatchers.Main) { mcpDiscoveryStatus = "Etkin MCP sunucusu yok." }
-                return@launch
-            }
-            withContext(Dispatchers.Main) { mcpDiscoveryStatus = "Araçlar keşfediliyor (${servers.size} sunucu)..." }
-            val client = agent.tools.mcpClient()
-            val found = ArrayList<com.suarez.coder.mcp.McpToolInfo>()
-            val lines = ArrayList<String>()
-            for (server in servers) {
-                val r = runCatchingCancellable { client.discoverTools(server) }
-                r.onSuccess { list ->
-                    found += list
-                    val writes = list.count { it.write }
-                    val usable = if (server.readOnly) list.size - writes else list.size
-                    lines += "${server.name}: ${list.size} araç ($usable kullanılabilir)"
-                }.onFailure { e ->
-                    // Erişilemeyen sunucunun önceki araçları korunur.
-                    found += com.suarez.coder.mcp.McpRegistry.toolsFromJson(settings.mcpTools)
-                        .filter { it.server.equals(server.name, true) }
-                    lines += "${server.name}: erişilemedi (${e.message?.take(80)})"
-                }
-            }
-            settings.mcpTools = com.suarez.coder.mcp.McpRegistry.toolsToJson(found)
-            withContext(Dispatchers.Main) {
-                mcpDiscoveryStatus = lines.joinToString("\n")
-                refreshSettings()
-            }
-        }
-    }
+    fun discoverMcpTools() = mcp.discover()
 
-    var tier0ImportNotice by mutableStateOf<String?>(null)
-        private set
+    /** Tier-0 local model import (EdgeModelController). */
+    val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
+    val tier0ImportNotice: String? get() = edgeModels.notice
 
-    /**
-     * Tier-0 yerel model seçimi: belge seçicinin verdiği content:// adresi dosya yolu değildir. Dosya
-     * uygulamanın kendi klasörüne kopyalanır ve LiteRT bu gerçek yolu açar.
-     */
-    fun importTier0Model(uri: android.net.Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val app = getApplication<Application>()
-            val name =
-                runCatchingCancellable {
-                    app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    }
-                }.getOrNull()?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_").orEmpty()
-            val ext = name.substringAfterLast('.', "").lowercase()
-            val msg =
-                if (ext !in setOf("litertlm", "task")) {
-                    "Desteklenmeyen model dosyası: '$name'. .litertlm veya .task seçin."
-                } else {
-                    val dir = File(app.filesDir, "edge").apply { mkdirs() }
-                    val target = File(dir, name)
-                    val tmp = File(dir, "$name.part")
-                    val copied =
-                        runCatchingCancellable {
-                            app.contentResolver.openInputStream(uri)?.use { input ->
-                                tmp.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
-                            } ?: error("dosya açılamadı")
-                            if (target.exists()) target.delete()
-                            check(tmp.renameTo(target)) { "dosya taşınamadı" }
-                        }
-                    if (copied.isSuccess) {
-                        settings.tier0ModelPath = target.absolutePath
-                        "Tier-0 modeli yüklendi: $name (${target.length() / (1024 * 1024)} MB)"
-                    } else {
-                        tmp.delete()
-                        "Tier-0 modeli kopyalanamadı: ${copied.exceptionOrNull()?.message?.take(120)}"
-                    }
-                }
-            withContext(Dispatchers.Main) {
-                tier0ImportNotice = msg
-                refreshSettings()
-            }
-        }
-    }
+    fun importTier0Model(uri: android.net.Uri) = edgeModels.importTier0(uri)
 
     fun importUnifiedEmbeddingModel(uri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -5132,42 +5055,17 @@ class ChatViewModel(
         checkPrices()
     }
 
-    // ---- Release evaluation (fixed task set, statistics) ----
+    // ---- Release evaluation (EvalController) ----
 
-    var evalRuns by mutableStateOf<List<com.suarez.coder.evolution.EvalRun>>(emptyList())
-        private set
-    var evalSuiteSize by mutableStateOf(0)
-        private set
+    val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }
+    val evalRuns: List<com.suarez.coder.evolution.EvalRun> get() = evals.runs
+    val evalSuiteSize: Int get() = evals.suiteSize
 
-    fun refreshEval() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val s =
-                com.suarez.coder.evolution
-                    .EvalSuite(getApplication(), settings, evoStore)
-            val runs = s.evals.runs()
-            val size = s.evals.suite().size
-            withContext(Dispatchers.Main) {
-                evalRuns = runs
-                evalSuiteSize = size
-            }
-        }
-    }
+    fun refreshEval() = evals.refresh()
 
-    fun runEvalNow() {
-        com.suarez.coder.evolution.EvalWorker
-            .start(getApplication())
-        evoStatus =
-            "Değerlendirme arka planda başladı; bitince bildirim gelir."
-    }
+    fun runEvalNow() = evals.runNow()
 
-    fun rebuildEvalSuite() {
-        viewModelScope.launch(Dispatchers.IO) {
-            com.suarez.coder.evolution
-                .EvalSuite(getApplication(), settings, evoStore)
-                .ensureSuite(refresh = true)
-            refreshEval()
-        }
-    }
+    fun rebuildEvalSuite() = evals.rebuildSuite()
 
     /** Off-policy comparison of model-choice rules on the logged decisions (empty until there are enough). */
     var policyRows by mutableStateOf<List<String>>(emptyList())
