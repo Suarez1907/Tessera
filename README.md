@@ -1,31 +1,26 @@
 # Tessera
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Build APK](https://github.com/Suarez1907/Tessera/actions/workflows/build.yml/badge.svg)](https://github.com/Suarez1907/Tessera/actions/workflows/build.yml)
+[![Platform: Android / JVM](https://img.shields.io/badge/Platform-Android%20%7C%20Kotlin%20JVM-3DDC84.svg)](https://tesseracode.dev)
+[![Website](https://img.shields.io/badge/Website-tesseracode.dev-6D28D9.svg)](https://tesseracode.dev)
 
-**Kotlin/Android** · **NPU-First** · **VPS Persistent**
+**Mobile-first autonomous AI coding agent for Android.** Bring your own API keys across 9 LLM providers, index repositories offline on-device with EmbeddingGemma 2, and offload multi-file builds, tests, and GitHub pull requests to your own persistent VPS runner.
 
-[tesseracode.dev](https://tesseracode.dev)
+[Website](https://tesseracode.dev) · [Production Benchmarks](docs/BENCHMARKS.md) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-Tessera is a mobile-first autonomous software-engineering agent. The Android app plans and edits repositories on-device, and can hand the same wheel to a persistent JDK 17 runner that keeps working when the phone locks or changes networks. Changes land as GitHub **draft** pull requests. `allowAutoMerge = false` is fixed.
+## Why Tessera?
 
-## Architecture
-
-```mermaid
-flowchart LR
-    phone["Android on-device NPU<br/>EmbeddingGemma 2<br/>Live savings telemetry<br/>Multimodal screenshot to code<br/>Episodic fix memory"]
-    vps["Persistent VPS runner<br/>:vps-runner Wheel v3<br/>Isolated git worktrees<br/>run_shell + 34-tool PATH auto-discovery<br/>verify_web_ui Playwright<br/>Gitleaks / Actionlint gate<br/>Auto-rebase + GitHub CI watchdog"]
-    router["Multi-provider LLM router<br/>Gemini · AWS Bedrock · Azure AI Foundry<br/>Qwen · NVIDIA NIM<br/>Claude · DeepSeek · OpenRouter"]
-    pr["GitHub draft PRs<br/>allowAutoMerge = false"]
-    phone --> vps --> router --> pr
-```
-
-The phone NPU (`EmbeddingGemma 2`, ONNX) keeps a local embedding index, live savings telemetry (`NpuImpactTelemetry`), screenshot-to-code matching (`NpuVisualCodeMatcher`), and episodic fix memory (CI `FixMemory` plus failure-chord recall on the wheel). The VPS runner (`:vps-runner`) executes Wheel v3 inside an isolated git worktree. Its worker tools include `run_shell` and `verify_web_ui` (headless Playwright, loopback targets only). Before push, the security gate runs Gitleaks when it is on `PATH`, and Actionlint when workflow files changed. Host binaries are discovered once from `PATH` (`VpsToolkitProbe`, 34 names) and injected as a deterministic toolkit note. After a green local check the runner can rebase onto the base branch and watch GitHub Actions; it never merges.
-
-`:core` routes a turn to the provider bound for that role. Implemented providers are Gemini, AWS Bedrock, Azure AI Foundry, Qwen, NVIDIA NIM, Claude, DeepSeek, and OpenRouter.
+- **Built for the phone, survives screen lock:** Start a coding task by text, voice, or screenshot from Android and hand execution to your own persistent Kotlin/JVM VPS runner over HTTPS SSE.
+- **Bring Your Own Keys (no subscription lock-in):** Route architect, coding, and review roles independently across **Gemini, Claude, AWS Bedrock, Azure AI Foundry, Qwen, NVIDIA NIM, DeepSeek, and OpenRouter**.
+- **On-device offline semantic search:** Local `EmbeddingGemma 2` (ONNX) embedding index runs on Android without sending indexing traffic to external APIs.
+- **Isolated worktrees & parallel swarm:** Executes inside isolated git worktrees with warm Gradle caches. Multi-module tasks can be split across non-overlapping file scopes in parallel worktrees and merged cleanly before opening a PR.
+- **KV-cache-first economics:** An immutable job-start system prefix keeps provider KV-cache hit rates high (81.94% mean across 30 real self-development jobs).
+- **Guardrailed GitHub delivery:** `blockMain = true` prevents direct pushes to `main`. Changes open as GitHub pull requests (Draft by default); opt-in CI-gated auto-merge is disabled by default and permanently forbidden (`allowAutoMerge = false`) for `Gardener` and `ResearcherBot`.
 
 ## Screenshots
 
-Clean Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on the JVM via Roborazzi + Robolectric:
+Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on the JVM via Roborazzi + Robolectric:
 
 <table>
   <tr>
@@ -42,41 +37,82 @@ Clean Tessera Spatial UI captures (390×844dp, anonymous demo data), rendered on
   </tr>
 </table>
 
+## Real Production Benchmarks
+
+Measured across **30 consecutive live `FULL_STACK_DAG_NPU` self-development jobs** on `Suarez1907/Tessera` (Dec 9–10, 2026), including all 6 failed runs in totals. Full raw 30-job ledger and metric definitions are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+| Metric | All 30 Jobs | `PR_OPENED` Only (24 Jobs) |
+| --- | --- | --- |
+| **PR Opened Rate** | `24 / 30` (`80.0%`) | — |
+| **Mean KV-Cache Hit Rate** | `81.94%` (peak `94.70%`) | `80.55%` (median `80.23%`) |
+| **Mean KV-Cache Cost Savings** | `71.54%` (peak `85.90%`) | — |
+| **Estimated Uncached Savings** | `$321.17` saved (`~4.5×` lower vs `~$413.58`) | — |
+| **Cost per Job (Median / Mean)** | `$2.95` / `$3.08` (total `$92.48`) | `$2.95` / `$2.91` (total `$69.74`) |
+| **Duration (Median / Fastest)** | `33.0 min` / `9.5 min` | — |
+| **Steps (Median)** | `56.5` | `55.5` (vs `131.5` on failed runs) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    phone["Android Client (:app)<br/>Jetpack Compose · Voice · Screenshots<br/>On-device EmbeddingGemma 2 (ONNX)<br/>Cockpit FinOps & Gardener Reports"]
+    proxy["HTTPS Reverse Proxy<br/>Caddy TLS (/v2/*)<br/>Bearer Auth"]
+    vps["Persistent VPS Runner (:vps-runner on :core)<br/>Isolated Git Worktrees · Parallel Swarm<br/>Warm Gradle · 34-tool PATH discovery<br/>Overnight Repo Gardener & Red-Team<br/>CI Autopilot & Self-Healing"]
+    router["Multi-Provider LLM Router<br/>Gemini · Claude · AWS Bedrock<br/>Azure AI Foundry · Qwen · NVIDIA NIM<br/>DeepSeek · OpenRouter"]
+    pr["GitHub Pull Requests<br/>blockMain = true<br/>Draft PRs by default"]
+
+    phone <-->|HTTPS SSE| proxy --> vps
+    vps <--> router
+    vps --> pr
+```
+
+### Core Capabilities
+
+- **Parallel Multi-Worktree Swarm:** Decomposes multi-module requests into disjoint file scopes across isolated git worktrees, validates each scope, and merges them into a single PR branch.
+- **Overnight Repo Gardener & Red-Team Scanner (`/v2/gardener/*`):** Runs scheduled or on-demand static security & hygiene audits in isolated worktrees and surfaces a Morning Brief in the Cockpit (`allowAutoMerge = false`, Draft PRs only).
+- **CI Autopilot & Self-Healing:** Watches GitHub Actions runs, auto-rebases stale branches, and diagnoses CI failures against isolated worktrees.
+- **Multimodal & Voice Input:** Dictate prompts hands-free or attach UI screenshots (`NpuVisualCodeMatcher`) to map visual issues directly to source files.
+- **Web UI Verification:** Headless Playwright verification (`verify_web_ui`) restricted to loopback targets.
+
 ## Modules
 
 | Module | Role |
 | --- | --- |
-| `:core` | Shared Kotlin/JVM wheel, watchdog, secret scanner, proof gate, Gemini protocol. |
-| `:app` | Android Jetpack Compose client. Zero-VPS, Hybrid, or VPS Persistent. |
-| `:vps-runner` | JDK 17 SSE server (`/v2/jobs`) on `:core`. Isolated worktrees, warm Gradle, draft PRs. |
+| `:core` | Shared Kotlin/JVM wheel engine, watchdog, secret scanner, proof gates, multi-provider LLM clients, and benchmark ledger. |
+| `:app` | Android Jetpack Compose client supporting Zero-VPS, Hybrid, and VPS Persistent modes, on-device NPU indexing, Cockpit, and Bots UI. |
+| `:vps-runner` | Persistent JDK 17 HTTP/SSE server (`/v2/*`) built on `:core` with isolated git worktrees, warm Gradle builds, Swarm execution, and Repo Gardener. |
 
-## Quick start
+## Quick Start
 
-Requires JDK 17. The Android app also needs the Android SDK.
+Requires **JDK 17**. Building `:app` also requires the **Android SDK**.
 
 ```bash
-# Unit tests for the shared core, the VPS runner, and the Android app
+# Run unit tests for core, VPS runner, and Android app
 ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest
 
-# Release APK
+# Build Release APK (output: app/build/outputs/apk/release/)
 ./gradlew :app:assembleRelease
 ```
 
-The release APK is written under `app/build/outputs/apk/release/`.
-
-Optional persistent runner (no Android SDK):
+### Self-Hosted VPS Runner (JDK 17, no Android SDK required)
 
 ```bash
 ./gradlew :vps-runner:installDist
-VPS_RUNNER_PORT=8788 SANDBOX_TOKEN='<set-a-token>' \
+
+VPS_RUNNER_HOST=127.0.0.1 \
+VPS_RUNNER_PORT=8788 \
+SANDBOX_TOKEN='<strong-random-token>' \
   ./vps-runner/build/install/vps-runner/bin/vps-runner
 ```
 
-`VPS_RUNNER_HOST` defaults to `127.0.0.1`; put it behind the Caddy TLS proxy (`runner/boot_caddy_sync.sh` routes `/v2/*` to 8788) instead of exposing the port. `SANDBOX_TOKEN` is required: the runner refuses to start without a token of at least 32 characters (generate one with `openssl rand -hex 32`). The phone's VPS Persistent mode points at the `https://` proxy address. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
+`VPS_RUNNER_HOST` defaults to `127.0.0.1`. Front `:vps-runner` behind an HTTPS reverse proxy (such as Caddy with TLS routing `/v2/*` to `127.0.0.1:8788`, see `runner/boot_caddy_sync.sh`) and never expose the port over plain HTTP. `SANDBOX_TOKEN` is required: the runner refuses to start without a token of at least 32 characters (generate one with `openssl rand -hex 32`). The phone's VPS Persistent mode points at the `https://` proxy address. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
 
-## Security
+## Security & Status
 
-`allowAutoMerge = false`. `main` is not a job target. Outbound text is redacted by `SecretScanner` (`***REDACTED***`). See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- `blockMain = true` prevents direct pushes to `main`.
+- `Gardener` and `ResearcherBot` strictly enforce `allowAutoMerge = false` and Draft PRs only.
+- Tokens are wiped from job memory when execution completes, and outbound logs pass through `SecretScanner`.
+- Tessera is under active pre-Play-Store security hardening; see [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before deploying in production or exposing a runner to untrusted repositories.
 
 ## License
 
