@@ -22,11 +22,12 @@ jobs:
           git config user.name "coder-bot"
           git config user.email "coder-bot@users.noreply.github.com"
           git fetch origin main
-          git merge --no-edit -X theirs origin/main || true
-          CONFLICTS=$(git diff --name-only --diff-filter=U)
-          if [ -n "$CONFLICTS" ]; then
-            echo "$CONFLICTS" | xargs -r git checkout --theirs --
-            git add -A
-            git commit -m "Merge main into branch (conflicts resolved: main)"
+          # A conflict is never resolved silently (it used to take main's side and push): the merge is aborted,
+          # the conflicting files are listed and the job fails, so a person decides.
+          if ! git merge --no-edit origin/main; then
+            echo "## Birleştirme çakışması" >> "$GITHUB_STEP_SUMMARY"
+            git diff --name-only --diff-filter=U | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort
+            exit 1
           fi
           git push origin HEAD:ccr-cb1cf617-73w6ci

@@ -13,12 +13,12 @@ class BootCaddySyncScriptTest {
         val text = script.readText()
         val heredoc = text.substringAfter("cat >\"\$TMP\" <<EOF").substringBefore("\nEOF")
 
-        assertTrue(heredoc.contains("handle /v2/jobs*"))
+        assertTrue(heredoc.contains("handle /v2/*")) // every Kotlin-runner route (merge, release, autopilot) behind TLS
         assertTrue(heredoc.contains("reverse_proxy 127.0.0.1:8788"))
         assertTrue(heredoc.contains("flush_interval -1"))
         assertTrue(heredoc.contains("reverse_proxy 127.0.0.1:8787"))
 
-        val jobsRoute = heredoc.indexOf("/v2/jobs*")
+        val jobsRoute = heredoc.indexOf("handle /v2/*")
         val persistentProxy = heredoc.indexOf("127.0.0.1:8788")
         val fallbackProxy = heredoc.indexOf("127.0.0.1:8787")
         assertTrue(jobsRoute >= 0 && persistentProxy > jobsRoute)

@@ -326,6 +326,10 @@ private fun HomePage(
             "GitHub" to s.githubToken.isNotBlank(),
         )
 
+    s.storageWarning?.let { warning ->
+        androidx.compose.material3.Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+    }
+
     TesseraSurfaceCard {
         Column(
             Modifier.padding(16.dp),

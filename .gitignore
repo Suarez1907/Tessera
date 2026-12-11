@@ -9,3 +9,9 @@ captures/
 
 # Local wheel/harness scratch state (never committed)
 .local/
+
+# Signing keys never go into the repository (the legacy app/coder.keystore is public and being retired).
+*.jks
+*.keystore
+!app/coder.keystore
+__pycache__/

@@ -321,11 +321,30 @@ class CompiledGuardEngine(private val file: File? = null) {
         private fun repoMatches(scope: String, repo: String): Boolean =
             scope.isBlank() || scope == "*" || scope.equals(repo, ignoreCase = true)
 
-        private fun globMatches(glob: String, path: String): Boolean {
+        /**
+         * `*` matches within one path segment, `**` across segments, `?` one character. (Regex.escape wraps the whole
+         * glob in \Q...\E, so replacing "\\*" in its output never matched anything and every scoped guard was dead.)
+         */
+        internal fun globToRegex(glob: String): Regex {
+            val sb = StringBuilder("^")
+            var i = 0
+            while (i < glob.length) {
+                val c = glob[i]
+                when {
+                    c == '*' && i + 1 < glob.length && glob[i + 1] == '*' -> { sb.append(".*"); i++ }
+                    c == '*' -> sb.append("[^/]*")
+                    c == '?' -> sb.append("[^/]")
+                    else -> sb.append(Regex.escape(c.toString()))
+                }
+                i++
+            }
+            return Regex(sb.append('$').toString(), RegexOption.IGNORE_CASE)
+        }
+
+        internal fun globMatches(glob: String, path: String): Boolean {
             if (glob.isBlank() || glob == "*") return true
-            val regex = "^" + Regex.escape(glob).replace("\\*", ".*") + "$"
-            return Regex(regex, RegexOption.IGNORE_CASE).containsMatchIn(path) ||
-                Regex(regex, RegexOption.IGNORE_CASE).containsMatchIn(path.substringAfterLast('/'))
+            val r = globToRegex(glob)
+            return r.matches(path) || r.matches(path.substringAfterLast('/'))
         }
 
         private fun addedLines(before: String?, after: String): String {

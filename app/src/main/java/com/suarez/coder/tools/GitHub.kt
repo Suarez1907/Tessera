@@ -2,6 +2,7 @@ package com.suarez.coder.tools
 
 import android.util.Base64
 import com.suarez.coder.llm.Http
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -91,11 +92,28 @@ class GitHub(private val token: () -> String) {
     /** [base64]: content is base64-encoded binary (documents); it goes through a blob instead of inline text. */
     data class FileChange(val path: String, val content: String?, val delete: Boolean, val base64: Boolean = false)
 
+    /**
+     * The token only ever goes to the configured API host: an absolute URL (pagination, artifact links) must be on the
+     * same scheme+host+port as [API]; anything else — a URL a model wrote after reading a web page or an issue — is
+     * refused instead of receiving `Authorization: Bearer <token>`.
+     */
+    internal fun resolveUrl(path: String): String {
+        if (!path.startsWith("http://", true) && !path.startsWith("https://", true)) {
+            return api + (if (path.startsWith("/")) path else "/$path")
+        }
+        val want = api.toHttpUrlOrNull() ?: throw ToolException("GitHub API adresi geçersiz")
+        val got = path.toHttpUrlOrNull() ?: throw ToolException("Geçersiz URL")
+        if (got.scheme != want.scheme || !got.host.equals(want.host, true) || got.port != want.port) {
+            throw ToolException("GitHub token yalnızca ${want.host} adresine gönderilir; ${got.host} reddedildi.")
+        }
+        return got.toString()
+    }
+
     /** Builds an authenticated request (for streaming downloads). */
     fun request(method: String, path: String, accept: String = "application/vnd.github+json"): Request {
         val t = token()
         if (t.isBlank()) throw ToolException("GitHub token girilmemiş.")
-        val url = if (path.startsWith("http")) path else api + (if (path.startsWith("/")) path else "/$path")
+        val url = resolveUrl(path)
         return Request.Builder().url(url)
             .header("Authorization", "Bearer $t").header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "Coder-Android")
@@ -152,7 +170,7 @@ class GitHub(private val token: () -> String) {
     private suspend fun call(method: String, path: String, body: Any? = null, accept: String = "application/vnd.github+json"): Http.Result {
         val t = token()
         if (t.isBlank()) throw ToolException("GitHub token girilmemiş. Kullanıcıdan Ayarlar'a GitHub token eklemesini iste.")
-        val url = if (path.startsWith("http")) path else api + (if (path.startsWith("/")) path else "/$path")
+        val url = resolveUrl(path)
         val reqBody = when {
             body != null -> body.toString().toRequestBody(Http.JSON)
             method in setOf("POST", "PUT", "PATCH") -> "{}".toRequestBody(Http.JSON)
@@ -450,6 +468,16 @@ class GitHub(private val token: () -> String) {
      */
     var writeGuard: ((repo: String, branch: String?) -> String?)? = null
 
+    /**
+     * The single gate every commit passes, whatever path made it (tool calls, architect/orchestrator/DAG runners,
+     * zero-cost cache patches, codemods, merges): the agent wires it to "known repository + confirmation for the
+     * default branch". It may suspend for a user answer or throw [ToolException] to refuse.
+     */
+    @Volatile var commitGate: (suspend (repo: String, branch: String) -> Unit)? = null
+
+    /** Merges ask the same gate with the base branch they land on. */
+    @Volatile var mergeGate: (suspend (repo: String, number: Int) -> Unit)? = null
+
     private fun checkWrite(repo: String, branch: String?) {
         writeGuard?.invoke(repo, branch)?.let { throw ToolException(it) }
         ReadCache.invalidate(repo)
@@ -457,6 +485,7 @@ class GitHub(private val token: () -> String) {
 
     suspend fun commitFiles(repo: String, branch: String, message: String, files: List<FileChange>, baseBranch: String?): String {
         checkWrite(repo, branch)
+        commitGate?.invoke(repo, branch)
         if (files.isEmpty()) throw ToolException("Değiştirilecek dosya yok.")
         var refRes = call("GET", "/repos/$repo/git/ref/heads/${enc(branch)}")
         if (refRes.code == 409) return commitToEmptyRepo(repo, branch, message, files)
@@ -540,6 +569,7 @@ class GitHub(private val token: () -> String) {
 
     suspend fun mergePullRequest(repo: String, number: Int, method: String, title: String?): String {
         checkWrite(repo, null)
+        mergeGate?.invoke(repo, number)
         val body = JSONObject().put("merge_method", method)
         title?.let { body.put("commit_title", it) }
         val o = json("PUT", "/repos/$repo/pulls/$number/merge", body)
@@ -823,6 +853,8 @@ class GitHub(private val token: () -> String) {
     }
 
     suspend fun raw(method: String, path: String, body: String?): String {
+        // The model-facing github_api tool takes API paths only ("/repos/..."); full URLs are not accepted here at all.
+        if (!path.trim().startsWith("/")) throw ToolException("github_api yalnızca \"/\" ile başlayan API yollarını kabul eder: $path")
         if (method.uppercase() != "GET") checkWrite("", null)
         val parsedBody: Any? = body?.takeIf { it.isNotBlank() }?.let {
             runCatching { JSONObject(it) }.getOrElse { _ -> runCatching { JSONArray(it) }.getOrElse { _ -> throw ToolException("body geçerli JSON değil") } }

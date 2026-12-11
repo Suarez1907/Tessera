@@ -273,6 +273,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.proofGate(repo, branch, changes)
             changes.forEach { (p, _, a) -> if (a != null) runCompletedFiles += p }
         }
+        tools.github.commitGate = { repo, branch -> commitGateCheck(repo, branch) }
+        tools.github.mergeGate = { repo, number -> mergeGateCheck(repo, number) }
         tools.beforeWrite = { repo, branch ->
             guards.checkpoint(repo, branch)
             speculativeStack?.let { st ->
@@ -526,10 +528,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             CustomMode.Access.NO_OPS -> tools.specs.filter { it.name !in setOf("github_create_pull_request", "github_merge_pull_request", "github_run_workflow") }
             CustomMode.Access.FULL -> tools.specs
         }
+        // The mode's limit holds even when lazy tool schemas or discover_tools load more tools later.
+        modeDeniedTools = (tools.specs.map { it.name }.toSet() - specs.map { it.name }.toSet())
         val system = (if (readOnly) questionSystem() else agentSystem()) + "\nACTIVE MODE \"${mode.name}\" (follow it): ${mode.instructions}"
         agentLoop(history, ui, ref, "agent", system, "agent", specs, readOnly = readOnly, stopTool = null,
             maxOut = settings.maxOutAgent, thinking = settings.thinkingLevel, writeIntent = writeIntent, writeSpecs = tools.specs)
     }
+
+    /** Tools the active custom mode forbids; enforced at execution time, not only in the offered schemas. */
+    @Volatile internal var modeDeniedTools: Set<String> = emptySet()
 
     private val cache = GeminiCacheManager(settings)
     private var budgetApprovedUpTo = 0.0
@@ -1587,6 +1594,53 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Entry point ----
 
+    /** repo@branch pairs the user allowed for this run (default-branch writes, unknown repositories). */
+    private val approvedWrites = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun knownRepos(): Set<String> = listOf(context.repo, settings.defaultRepo, settings.contextRepo)
+        .map { tools.normalizeRepo(it).lowercase() }.filter { it.isNotBlank() }.toSet()
+
+    /**
+     * Every commit, from every path: a repository the user did not select, or the repository's default branch
+     * (main/master), needs a yes for this run. Unattended runs (queue, bots, evolution) are refused instead of asked.
+     */
+    internal suspend fun commitGateCheck(repo: String, branch: String) {
+        val key = "${repo.lowercase()}@$branch"
+        if (key in approvedWrites) return
+        val background = unattended || isEvolutionSession
+        // Background jobs (queue, issue watch, exams) legitimately work in other repos, on their own prefixed
+        // branches (their writeGuard enforces the prefix); for them only the default branch is closed.
+        val unknown = !background && repo.lowercase() !in knownRepos()
+        val default = branch.equals("main", true) || branch.equals("master", true) ||
+            runCatching { tools.github.defaultBranch(repo) }.getOrNull()?.equals(branch, true) == true
+        if (!unknown && !default) return
+        val why = buildString {
+            if (unknown) append("$repo seçili proje değil. ")
+            if (default) append("$branch bu deponun varsayılan dalı. ")
+        }
+        if (background) {
+            throw com.suarez.coder.tools.ToolException("Yazma reddedildi: ${why}Gözetimsiz işler yalnızca kendi coder/* dallarına yazar.")
+        }
+        if (!unknown && settings.autoApprove) { approvedWrites += key; return }
+        val ui = liveUi ?: throw com.suarez.coder.tools.ToolException("Yazma reddedildi: ${why}Onay alınamadı.")
+        val ok = ui.confirm("Commit onayı", "${why}\nDepo: $repo\nDal: $branch\n\nBu çalıştırmada bu dala yazılsın mı?", "Yaz", "Vazgeç")
+        if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı $repo@$branch dalına yazmayı onaylamadı; yeni bir coder/* dalı kullan.")
+        approvedWrites += key
+    }
+
+    internal suspend fun mergeGateCheck(repo: String, number: Int) {
+        if (unattended || isEvolutionSession) {
+            throw com.suarez.coder.tools.ToolException("Gözetimsiz işler PR birleştiremez (#$number).")
+        }
+        val ui = liveUi ?: throw com.suarez.coder.tools.ToolException("Birleştirme onayı alınamadı.")
+        val title = runCatching {
+            org.json.JSONObject(tools.github.raw("GET", "/repos/$repo/pulls/$number", null).substringAfter('\n')).optString("title")
+        }.getOrDefault("")
+        val ok = ui.confirm("PR birleştirilsin mi?", "Depo: $repo\nPR #$number" + (if (title.isNotBlank()) ": $title" else "") +
+            "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
+        if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı PR #$number birleştirmesini onaylamadı.")
+    }
+
     /**
      * Faz 7A/8B — Sıfır-maliyetli ön geçiş: ana LLM çağrısından önce aktif Refleks kataloğunu ve
      * Merkle-AST semantik önbelleğini dener. Kesin eşleşme + tüm önkoşul/kanıt kapıları geçerse
@@ -1597,6 +1651,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui: AgentUi,
         requestText: String,
     ): Boolean {
+        // A patch replayed from a cache without a model is never committed unattended.
+        if (unattended || isEvolutionSession) return false
         val rawRepo = context.repo.takeIf { it.isNotBlank() } ?: return false
         val repo = tools.normalizeRepo(rawRepo)
         val activeCatalog = loadReflexCatalog().filter { it.status == com.suarez.coder.reflex.ReflexCompiler.Status.ACTIVE }
@@ -1668,6 +1724,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         banner: String,
         modelTag: String,
     ): Boolean {
+        // The cache can match a file that only looks like an earlier one: show what would change and ask.
+        val summary = staged.joinToString("\n") { (p, b, a) -> "- $p (${b?.lines()?.size ?: 0} → ${a?.lines()?.size ?: 0} satır)" }
+        if (!ui.confirm("Önbellekten yama uygulansın mı?", "$banner\n\nModel çağrılmadan, daha önce görülmüş bir değişiklik uygulanacak:\n$summary\n\nDal: $branch",
+                "Uygula", "Normal çalıştır")) return false
         val committed = runCatching {
             tools.preCommit?.invoke(repo, branch, staged)
             tools.beforeWrite?.invoke(repo, branch)
@@ -1680,7 +1740,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             }
         }.getOrNull() ?: return false
         history += ChatMessage.Notice(banner, committed)
-        history += ChatMessage.Assistant("$banner — ${changes.joinToString { it.path }} ($branch) üzerinde doğrulandı.", model = modelTag)
+        history += ChatMessage.Assistant("$banner — ${changes.joinToString { it.path }} ($branch) üzerine önbellekten uygulandı; CI sonucu henüz yok.", model = modelTag)
         ui.update()
         return true
     }
@@ -1693,6 +1753,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         sessionFloorByRole.clear()
         lastArm = null
         lastRoute = null
+        approvedWrites.clear()
+        modeDeniedTools = emptySet()
         tools.oscillation.reset()
         tools.antiLoop.reset()
         tools.readGate.reset()
@@ -2856,7 +2918,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             } else {
                 anchored
             }
-            val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
+            val stepSpecs = (if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs)
+                .filter { it.name !in modeDeniedTools }
             wheelReadOnlyTurn = ro || (runCompletedFiles.isEmpty() && lastTurnWasReadOnlyOnly && consecutiveFailures == 0 && !wheelBackpressureActive && !wheelFirstCompileOrTestFail)
             wheelSingleFilePatchTurn = !wheelReadOnlyTurn && runCompletedFiles.size <= 1
             wheelRepeatedErrorCount = consecutiveFailures
@@ -3248,6 +3311,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
     }
 
+    /** Tools with side effects: anything the registry asks approval for, plus shells and scripts. */
+    private fun isWriteTool(call: ToolCall): Boolean =
+        tools.needsApproval(call) || call.name in setOf("vps_run_shell", "run_batch_script", "github_api", "patch_file",
+            "github_write_files", "github_apply_diff", "codemod", "run_cloud_tool") ||
+            call.name.contains("commit") || call.name.contains("push") || call.name.contains("merge") || call.name.contains("write")
+
     private suspend fun executeToolTimed(call: ToolCall, readOnly: Boolean, allowOps: Boolean, ui: AgentUi, role: String?): Pair<ChatMessage.ToolResult, Boolean> {
         val vpsActive = (call.name == "ci_wait" || call.name == "run_cloud_tool") &&
             settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
@@ -3259,6 +3328,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         })
         return try {
             val method = call.args.optString("method").ifBlank { null }
+            if (call.name in modeDeniedTools) {
+                return ChatMessage.ToolResult(call.id, call.name, "Bu modda ${call.name} kullanılamaz (mod kısıtı).", true) to false
+            }
             botProfile?.let { profile ->
                 com.suarez.coder.bots.BotPolicyGateway.enforceToolAllowedOrThrow(profile, call.name, method)
             }
@@ -3286,7 +3358,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 val rawOut = dog.runWithIdleBreaker(
                     operationName = "Araç:${call.name}",
                     idleTimeoutMs = toolIdleMs,
-                    maxRetries = ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
+                    // A tool that writes (commit, shell, batch script, PR...) is never re-run after an idle timeout: the
+                    // first attempt may have done its work, and a second shell or commit is not harmless.
+                    maxRetries = if (isWriteTool(call)) 0 else ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
                     onRetry = { _, _ ->
                         ui.status("${call.name}: ${toolIdleMs / 1000L} sn yanıtsız · temiz soketle yeniden deneniyor")
                     },

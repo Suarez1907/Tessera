@@ -74,10 +74,16 @@ class VpsHttpServer(
 
     private val jobCreationLock = Any()
     private var server: HttpServer? = null
+    // Bounded: a burst of requests (or a misbehaving client) cannot spawn unbounded threads on the VM.
     private val executor =
-        Executors.newCachedThreadPool { r ->
-            Thread(r, "vps-http").apply { isDaemon = false }
-        }
+        // core == max (SSE streams hold a thread each; a ThreadPoolExecutor only grows past core when the queue is
+        // full), idle threads time out.
+        java.util.concurrent.ThreadPoolExecutor(
+            MAX_HTTP_THREADS, MAX_HTTP_THREADS, 60L, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(256),
+            { r -> Thread(r, "vps-http").apply { isDaemon = false } },
+            java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+        ).apply { allowCoreThreadTimeOut(true) }
 
     /** Gerçekte bağlanılan port (port 0 istenmişse OS'un atadığı port). */
     val port: Int get() = server?.address?.port ?: requestedPort
@@ -470,9 +476,11 @@ class VpsHttpServer(
         )
     }
 
+    /** Closed by default: an empty token never means "anyone may run shells, merge or release". Constant-time compare. */
     private fun authorized(exchange: HttpExchange): Boolean {
-        if (token.isBlank()) return true
-        return exchange.requestHeaders.getFirst("Authorization") == "Bearer $token"
+        if (token.isBlank()) return false
+        val got = exchange.requestHeaders.getFirst("Authorization") ?: return false
+        return java.security.MessageDigest.isEqual(got.toByteArray(Charsets.UTF_8), "Bearer $token".toByteArray(Charsets.UTF_8))
     }
 
     private fun handleHealthAlias(exchange: HttpExchange) {
@@ -523,6 +531,15 @@ class VpsHttpServer(
         if (spec.repo.isBlank()) {
             spec.wipeSecrets()
             sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "repo alanı zorunlu"))
+            return
+        }
+        // Same rules as the tool routes: a job's repo and branches are validated before anything touches git.
+        if (!VpsLocalTools.isSafeRepository(spec.repo) ||
+            (spec.newBranch.isNotBlank() && !VpsLocalTools.isSafeBranch(spec.newBranch)) ||
+            (spec.baseBranch.isNotBlank() && !VpsLocalTools.isSafeBranch(spec.baseBranch))
+        ) {
+            spec.wipeSecrets()
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Geçersiz repo veya dal adı"))
             return
         }
         // Kırmızı çizgi: main'e doğrudan yazılamaz; ancak main'den güvenli feat/evo/fix dalına
@@ -1034,7 +1051,11 @@ class VpsHttpServer(
 
     companion object {
         const val DEFAULT_PORT = 8788
-        const val DEFAULT_HOST = "0.0.0.0"
+        /** Loopback only: the public side is Caddy (TLS) in front of it. */
+        const val DEFAULT_HOST = "127.0.0.1"
+        /** Shortest accepted SANDBOX_TOKEN (32 random bytes hex-encode to 64 characters). */
+        const val MIN_TOKEN_CHARS = 32
+        const val MAX_HTTP_THREADS = 96
         const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
         private val TOOL_ENDPOINT_PATHS =

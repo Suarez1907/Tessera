@@ -205,7 +205,11 @@ async def github_webhook(
         issue = payload.get("issue") or {}
         body = ((payload.get("comment") or issue).get("body") or "")
         title = (issue.get("title") or "")
-        if "@coder" in body.lower() or "@coder" in title.lower():
+        # Only people with write access may wake the VM and start an autonomous fix: on a public repo anyone can
+        # write "@coder" in an issue (same rule as the app's IssueWatcher).
+        assoc = str((payload.get("comment") or issue).get("author_association") or "").upper()
+        trusted = assoc in ("OWNER", "MEMBER", "COLLABORATOR")
+        if trusted and ("@coder" in body.lower() or "@coder" in title.lower()):
             trigger = True
             summary = f"Issue/Comment tetiklendi: {title[:80]} ({repo})"
             meta = {

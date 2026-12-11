@@ -18,13 +18,25 @@ android {
         versionName = "1.0.$buildNumber"
     }
 
-    // Sabit imza anahtarı: her derlenen APK bir öncekinin üzerine güncelleme olarak kurulabilsin diye.
+    // Release signing comes from the environment (GitHub Secrets in CI, ~/.gradle or shell locally):
+    // TESSERA_KEYSTORE_FILE, TESSERA_KEYSTORE_PASSWORD, TESSERA_KEY_ALIAS, TESSERA_KEY_PASSWORD.
+    // The keystore that used to live in the repository is public and must be treated as compromised; it is only a
+    // fallback until the secrets exist (see SECURITY.md), and a build that uses it says so.
+    val envKeystore = System.getenv("TESSERA_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { file(it) }?.takeIf { it.isFile }
     signingConfigs {
         create("coder") {
-            storeFile = file("coder.keystore")
-            storePassword = "coder123"
-            keyAlias = "coder"
-            keyPassword = "coder123"
+            if (envKeystore != null) {
+                storeFile = envKeystore
+                storePassword = System.getenv("TESSERA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("TESSERA_KEY_ALIAS")
+                keyPassword = System.getenv("TESSERA_KEY_PASSWORD")
+            } else {
+                logger.warn("Tessera: TESSERA_KEYSTORE_FILE yok, herkese açık eski anahtar kullanılıyor (yalnızca geçiş için).")
+                storeFile = file("coder.keystore")
+                storePassword = "coder123"
+                keyAlias = "coder"
+                keyPassword = "coder123"
+            }
         }
     }
 

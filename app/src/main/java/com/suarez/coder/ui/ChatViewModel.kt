@@ -688,15 +688,63 @@ class ChatViewModel(
         }
     }
 
-    internal fun notePrFromEvent(json: org.json.JSONObject?) {
+    /** PR opened by each session's job, with the repo it belongs to: a merge never takes another session's number. */
+    private val prBySession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+
+    internal fun prForSession(sid: String): Pair<String, Int>? = prBySession[sid]
+
+    internal fun notePrFromEvent(json: org.json.JSONObject?, sid: String = currentSessionId, repo: String = "") {
         if (json == null) return
-        val n = json.optInt("prNumber", 0)
-        if (n > 0) lastKnownPrNumber = n
+        var n = json.optInt("prNumber", 0)
         val url = json.optString("prUrl").trim()
         if (url.isNotBlank()) {
-            lastKnownPrUrl = url
             val fromUrl = PersistentVpsRunnerClient.prNumberFromUrl(url)
-            if (fromUrl > 0) lastKnownPrNumber = fromUrl
+            if (fromUrl > 0) n = fromUrl
+        }
+        if (n <= 0) return
+        val r = repo.ifBlank { Regex("github\\.com/([^/]+/[^/]+)/pull/").find(url)?.groupValues?.get(1).orEmpty() }
+            .ifBlank { if (sid == currentSessionId) activeSessionTarget.repo.trim() else "" }
+        if (r.isNotBlank()) prBySession[sid] = r to n
+        // The visible "last PR" only follows the session on screen.
+        if (sid == currentSessionId) {
+            lastKnownPrNumber = n
+            if (url.isNotBlank()) lastKnownPrUrl = url
+        }
+    }
+
+    /**
+     * Merge and release are irreversible: the chat command shows the repo, PR number and title (or tag and target
+     * branch) and acts only after an explicit yes. A PR number is only taken from this session's own job.
+     */
+    private fun confirmThen(cmd: ChatDirectCommand) {
+        val sid = currentSessionId
+        viewModelScope.launch {
+            val repo = activeSessionTarget.repo.trim()
+            val gh = com.suarez.coder.tools.GitHub { settings.githubToken }
+            when (cmd) {
+                is ChatDirectCommand.Merge -> {
+                    val own = prBySession[sid]
+                    val n = if (cmd.prNumber > 0) cmd.prNumber else own?.takeIf { it.first.equals(repo, true) }?.second ?: 0
+                    if (repo.isBlank() || n <= 0) {
+                        messages += ChatMessage.Notice("Bu oturumda birleştirilecek PR yok; numarayı yazın (ör. \"#12 merge\").", isError = true)
+                        return@launch
+                    }
+                    val title = withContext(Dispatchers.IO) {
+                        runCatching { org.json.JSONObject(gh.raw("GET", "/repos/$repo/pulls/$n", null).substringAfter('\n')).optString("title") }.getOrDefault("")
+                    }
+                    val ok = ui.confirm("PR birleştirilsin mi?",
+                        "Depo: $repo\nPR #$n" + (if (title.isNotBlank()) ": $title" else "") + "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
+                    if (ok && sid == currentSessionId) mergePrNow(n) else if (!ok) messages += ChatMessage.Notice("Birleştirme iptal edildi.")
+                }
+                is ChatDirectCommand.Release -> {
+                    if (repo.isBlank()) { messages += ChatMessage.Notice("Release için depo seçili değil.", isError = true); return@launch }
+                    val target = withContext(Dispatchers.IO) { runCatching { gh.defaultBranch(repo) }.getOrDefault("main") }
+                    val ok = ui.confirm("Release yayınlansın mı?",
+                        "Depo: $repo\nDal: $target\nEtiket: ${cmd.tag.ifBlank { "(otomatik)" }}\n\nKullanıcılara yeni sürüm gider.", "Yayınla", "Vazgeç")
+                    if (ok && sid == currentSessionId) publishReleaseNow(cmd.tag, target) else if (!ok) messages += ChatMessage.Notice("Release iptal edildi.")
+                }
+            }
+            save(now = true)
         }
     }
 
@@ -758,10 +806,11 @@ class ChatViewModel(
                 .matchEntire(lower)
         if (mergeMatch != null) {
             val n = mergeMatch.groupValues[1].toIntOrNull() ?: 0
-            return ChatDirectCommand.Merge(if (n > 0) n else lastKnownPrNumber)
+            return ChatDirectCommand.Merge(n.coerceAtLeast(0))
         }
         if (lower == "merge et" || lower == "mergele" || lower == "merge") {
-            return ChatDirectCommand.Merge(lastKnownPrNumber)
+            // 0 = "this session's PR", resolved (and confirmed) in confirmThen.
+            return ChatDirectCommand.Merge(0)
         }
         val releaseMatch =
             Regex("""^release\s+(?:yayınla|yayinla|publish)(?:\s+(\S+))?$""").matchEntire(lower)
@@ -1760,17 +1809,10 @@ class ChatViewModel(
     fun send(text: String) {
         // Direct merge/release commands are intercepted before any coding job starts.
         when (val cmd = parseDirectChatCommand(text)) {
-            is ChatDirectCommand.Merge -> {
+            is ChatDirectCommand.Merge, is ChatDirectCommand.Release -> {
                 messages += ChatMessage.User(text.trim())
                 save()
-                mergePrNow(cmd.prNumber)
-                return
-            }
-
-            is ChatDirectCommand.Release -> {
-                messages += ChatMessage.User(text.trim())
-                save()
-                publishReleaseNow(cmd.tag)
+                confirmThen(cmd)
                 return
             }
 
@@ -3010,7 +3052,7 @@ class ChatViewModel(
                     }
 
                     "auto_merge", "release_published" -> {
-                        notePrFromEvent(evt.json)
+                        notePrFromEvent(evt.json, sid, repo)
                         evt.mergeRelease?.let { snap ->
                             val parts =
                                 buildList {
@@ -3125,7 +3167,7 @@ class ChatViewModel(
     }
 
     /** Explicit release via VPS `/v2/releases/publish`; only after a verified merge. */
-    fun publishReleaseNow(tag: String = "") {
+    fun publishReleaseNow(tag: String = "", targetBranch: String = "main") {
         val repo = activeSessionTarget.repo.trim()
         val cleanTag = tag.trim()
         if (repo.isBlank() || settings.githubToken.isBlank()) {
@@ -3140,7 +3182,7 @@ class ChatViewModel(
                 runCatching {
                     buildPersistentRunnerClient(settings.sandboxUrl).publishRelease(
                         repo = repo,
-                        targetBranch = "main",
+                        targetBranch = targetBranch.ifBlank { "main" },
                         tagName = cleanTag,
                         name = cleanTag,
                         body = "",
@@ -3179,14 +3221,15 @@ class ChatViewModel(
         repo: String,
     ) {
         if (sid != currentSessionId) return
-        notePrFromEvent(terminal?.json)
+        notePrFromEvent(terminal?.json, sid, repo)
         val snap = terminal?.telemetry
         val alreadyMerged = snap?.merged == true || terminal?.json?.optBoolean("merged", false) == true
         val failed = terminal == null || terminal.isFailed || terminal.isCancelled || terminal.isStalled
         viewModelScope.launch(Dispatchers.IO) {
             var mergedVerified = alreadyMerged
             if (!failed && settings.autoMergeOnGreenCi && !mergedVerified) {
-                val n = snap?.prNumber?.takeIf { it > 0 } ?: lastKnownPrNumber
+                // Only this job's own PR in this repo (never a number left over from another session).
+                val n = snap?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.takeIf { it.first.equals(repo, true) }?.second ?: 0
                 if (n > 0 && repo.isNotBlank() && settings.githubToken.isNotBlank()) {
                     mergedVerified =
                         runCatching {
@@ -5929,25 +5972,18 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 evoStatus = "PR #${p.number} merge ediliyor"
-                val gh = agent.tools.github
-                val (code, msg) = withContext(Dispatchers.IO) { gh.tryMerge(EvolutionGuard.SELF_REPO, p.number, "squash") }
-                if (code == 405 || code == 409) {
-                    evoStore.savePending(p.copy(state = PrState.CONFLICT))
-                    evoStatus = "Merge yapılamadı (çakışma, HTTP $code): $msg. Dal korunuyor."
-                    return@launch
+                // The same path as automatic merges: it records last_merge.json, which "roll back the last update"
+                // and the crash-spike watch need (the old inline merge never wrote it, so rollback did nothing).
+                val appVersion = runCatching { getApplication<Application>().let { a -> a.packageManager.getPackageInfo(a.packageName, 0).longVersionCode } }.getOrDefault(0L)
+                val (merged, msg) = withContext(Dispatchers.IO) {
+                    com.suarez.coder.evolution.SelfPrActions(agent.tools.github, evoStore).merge(p, appVersion, auto = false)
                 }
-                if (code !in 200..299) {
-                    evoStatus = "Merge hatası (HTTP $code): $msg"
+                if (!merged) {
+                    evoStatus = msg
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    runCatching { gh.deleteBranch(EvolutionGuard.SELF_REPO, p.branch) }
-                    evoStore.savePending(p.copy(state = PrState.MERGED))
                     if (p.clusterKey.isNotBlank()) evoStore.clusters.mark(p.clusterKey, com.suarez.coder.evolution.ClusterStatus.RESOLVED)
-                    evoStore.bump("merged")
-                    // A merged topic is done: never propose the same fix again.
-                    evoStore.reject(p.topic)
-                    evoStore.addLog(EvoTier.SELF_PR, "PR #${p.number} merge edildi: ${p.title}")
                 }
                 refreshEvolution()
                 evoStatus = "Merge edildi. Release derlemesi bekleniyor"

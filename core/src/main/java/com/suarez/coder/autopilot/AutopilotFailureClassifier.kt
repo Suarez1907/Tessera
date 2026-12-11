@@ -287,7 +287,7 @@ object AutopilotFailureClassifier {
     }
 
     fun redact(raw: String): String {
-        var s = raw
+        var s = com.suarez.coder.security.SecretDetector.mask(raw).replace("***REDACTED***", "<redacted>")
         s = Regex("""(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+""").replace(s, "Bearer <redacted>")
         s = Regex("""\bsk-[A-Za-z0-9_\-]{8,}""").replace(s, "<redacted>")
         s = Regex("""\bghp_[A-Za-z0-9]{8,}""").replace(s, "<redacted>")

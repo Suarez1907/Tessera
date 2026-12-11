@@ -98,8 +98,9 @@ class ErrorClusterEngine(private val file: File) {
     }
 
     companion object {
+        /** Evidence from several sessions AND a real cost (money or failed rounds): one bad session never opens a PR. */
         fun ready(c: ErrorCluster, t: ClusterThresholds) =
-            c.distinctSessionIds.size >= t.minSessions || c.estimatedWastedCostUsd >= t.minCostUsd || c.failedFixRounds >= t.minFailedRounds
+            c.distinctSessionIds.size >= t.minSessions && (c.estimatedWastedCostUsd >= t.minCostUsd || c.failedFixRounds >= t.minFailedRounds)
 
         data class Hit(val key: String, val category: String, val occurrences: Int, val rounds: Int, val sample: String)
 
