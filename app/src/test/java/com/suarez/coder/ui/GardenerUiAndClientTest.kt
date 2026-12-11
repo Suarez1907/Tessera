@@ -1,8 +1,12 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.suarez.coder.execution.PersistentVpsRunnerClient
@@ -227,6 +231,53 @@ class GardenerUiAndClientTest {
         compose.onNodeWithText("Sabah Raporu").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("1 bulgu").assertIsDisplayed()
+    }
+
+    @Test
+    fun `full morning report dialog shows untruncated brief and copies it`() {
+        val briefTail = "Raporun kart önizlemesinin çok ötesindeki son satır"
+        val fullBrief = "# Sabah\n" + (1..40).joinToString("\n") { "Bulgu ayrıntısı $it" } + "\n" + briefTail
+        val report =
+            PersistentVpsRunnerClient
+                .parseGardenerReport(JSONObject(reportJson()))
+                .copy(morningBriefMarkdown = fullBrief)
+        lateinit var clipboard: ClipboardManager
+        compose.setContent {
+            clipboard = LocalClipboardManager.current
+            CoderTheme("dark") {
+                RepoGardenerCard(
+                    status = PersistentVpsRunnerClient.GardenerStatusSnapshot(),
+                    reports = listOf(report),
+                    busy = false,
+                    notice = "",
+                    selectedMode = "FULL_OVERNIGHT",
+                    vpsConfigured = true,
+                    onModeSelected = {},
+                    onRun = {},
+                    onPause = {},
+                    onResume = {},
+                    onRefresh = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Sabah Raporu").performClick()
+        compose.onNodeWithText("Tam Raporu Gör").assertIsDisplayed()
+        compose.onAllNodesWithText("Kopyala").assertCountEquals(1)[0].performClick()
+        compose.runOnIdle {
+            assertEquals(fullBrief, clipboard.getText()?.text)
+        }
+
+        compose.onNodeWithText("Tam Raporu Gör").performClick()
+        compose.onAllNodesWithText(fullBrief).assertCountEquals(2)
+        compose.onNodeWithText("1 bulgu · 42 dosya tarandı").assertIsDisplayed()
+        compose.onAllNodesWithText("Kopyala").assertCountEquals(2)[1].performClick()
+        compose.runOnIdle {
+            assertEquals(fullBrief, clipboard.getText()?.text)
+        }
+        compose.onNodeWithText("Kapat").performClick()
+        compose.onAllNodesWithText(fullBrief).assertCountEquals(1)
+        compose.onAllNodesWithText("Kopyala").assertCountEquals(1)
     }
 
     @Test

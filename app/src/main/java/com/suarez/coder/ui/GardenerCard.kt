@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Eco
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,7 +39,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -158,7 +163,9 @@ fun RepoGardenerCard(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
     var briefExpanded by remember { mutableStateOf(false) }
+    var fullBriefVisible by remember { mutableStateOf(false) }
     val paused = status?.paused == true
     val running = status?.running == true
     val latest = reports.firstOrNull()
@@ -184,7 +191,7 @@ fun RepoGardenerCard(
                         "Gece Red-Team & Repo Bahçıvanı",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -300,6 +307,19 @@ fun RepoGardenerCard(
                     Text("Sabah Raporu")
                 }
                 if (briefExpanded) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TextButton(onClick = { fullBriefVisible = true }) {
+                            Text("Tam Raporu Gör")
+                        }
+                        TextButton(
+                            onClick = { clipboard.setText(AnnotatedString(latest.morningBriefMarkdown)) },
+                        ) {
+                            Text("Kopyala")
+                        }
+                    }
                     Text(
                         latest.summary.ifBlank { "Özet yok." },
                         style = MaterialTheme.typography.bodySmall,
@@ -334,6 +354,40 @@ fun RepoGardenerCard(
                 }
             }
         }
+    }
+
+    if (fullBriefVisible && latest != null) {
+        AlertDialog(
+            onDismissRequest = { fullBriefVisible = false },
+            title = { Text("Sabah Raporu") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "${latest.findings.size} bulgu · ${latest.scannedFiles} dosya tarandı",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        latest.morningBriefMarkdown,
+                        style = Mono.micro,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { fullBriefVisible = false }) {
+                    Text("Kapat")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { clipboard.setText(AnnotatedString(latest.morningBriefMarkdown)) },
+                ) {
+                    Text("Kopyala")
+                }
+            },
+        )
     }
 }
 
