@@ -541,12 +541,17 @@ class VpsWheelJobRunner(
                 githubToken = spec.githubToken,
                 targetBranch = spec.newBranch,
             )
+            if (spec.evalOnly && spec.evalBaseSha.isNotBlank()) {
+                val co = tools.checkoutDetached(spec.evalBaseSha)
+                if (co.exitCode != 0) throw IllegalStateException("Değerlendirme commit'i bulunamadı (${spec.evalBaseSha.take(12)}): ${co.output.take(200)}")
+            }
             ctx.emit(
                 "worktree",
                 JSONObject()
                     .put("path", workdir.absolutePath)
                     .put("baseBranch", spec.baseBranch)
-                    .put("message", "Worktree hazır · ${spec.baseBranch}"),
+                    .put("evalOnly", spec.evalOnly)
+                    .put("message", if (spec.evalOnly) "Değerlendirme worktree'si hazır · ${spec.evalBaseSha.take(12).ifBlank { spec.baseBranch }}" else "Worktree hazır · ${spec.baseBranch}"),
             )
 
             val gear =
@@ -2221,8 +2226,22 @@ class VpsWheelJobRunner(
                                 .put("dimensionMismatch", diff?.dimensionMismatch ?: false),
                         )
                     }
+                    if (spec.evalOnly) {
+                        // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
+                        val verifyCmd = spec.evalVerifyCommand.ifBlank { "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q" }
+                        val verify = runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
+                            .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
+                        ctx.emit(
+                            "eval_result",
+                            JSONObject()
+                                .put("passed", verify.exitCode == 0)
+                                .put("verifyExit", verify.exitCode)
+                                .put("changedFiles", tools.changedPaths().size)
+                                .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
+                        )
+                    }
                     val pushedUrl =
-                        tools.commitPushAndDraftPr(
+                        if (spec.evalOnly) null else tools.commitPushAndDraftPr(
                             message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
                             newBranch = spec.newBranch,
                             baseBranch = spec.baseBranch,
@@ -2558,7 +2577,7 @@ class VpsWheelJobRunner(
                 throw t
             }
             val wipEligible =
-                allowWipCheckpointOnStop && !spec.readOnly && (
+                allowWipCheckpointOnStop && !spec.readOnly && !spec.evalOnly && (
                     t is WatchdogStagnationException ||
                         t is StopException ||
                         t is TimeoutCancellationException ||

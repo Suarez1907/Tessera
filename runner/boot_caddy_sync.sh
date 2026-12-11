@@ -2,9 +2,11 @@
 # Syncs /etc/caddy/Caddyfile with the VM's current external NAT IP on boot so
 # ephemeral GCP IPs always serve valid HTTPS at https://<NAT_IP>.sslip.io.
 #
-# The generated file ALWAYS contains both routes. A reboot must never drop /v2/jobs*:
-#   handle /v2/jobs* -> reverse_proxy 127.0.0.1:8788 { flush_interval -1 }
-#   handle           -> reverse_proxy 127.0.0.1:8787
+# The generated file ALWAYS contains both routes, and every route is TLS: the Kotlin runner serves all of /v2/*
+# (jobs, pulls/merge, releases, autopilot, gardener) and the Python sandbox everything else. Both servers listen on
+# 127.0.0.1 only, so nothing (no bearer token, GitHub token or API key) ever crosses the network in plain HTTP.
+#   handle /v2/* -> reverse_proxy 127.0.0.1:8788 { flush_interval -1 }
+#   handle       -> reverse_proxy 127.0.0.1:8787
 # If the metadata server does not return an IP, the existing Caddyfile is left as-is.
 set -euo pipefail
 
@@ -20,7 +22,7 @@ CADDYFILE="/etc/caddy/Caddyfile"
 TMP="$(mktemp)"
 cat >"$TMP" <<EOF
 ${TARGET_HOST} {
-	handle /v2/jobs* {
+	handle /v2/* {
 		reverse_proxy 127.0.0.1:8788 {
 			flush_interval -1
 		}
@@ -32,8 +34,8 @@ ${TARGET_HOST} {
 EOF
 
 # Never install a file that dropped the persistent-runner route or the legacy fallback.
-if ! grep -q '/v2/jobs\*' "$TMP" || ! grep -q '127.0.0.1:8788' "$TMP" || ! grep -q '127.0.0.1:8787' "$TMP"; then
-  echo "boot_caddy_sync: refusing to install a Caddyfile without /v2/jobs* and the 8787 fallback" >&2
+if ! grep -q 'handle /v2/\*' "$TMP" || ! grep -q '127.0.0.1:8788' "$TMP" || ! grep -q '127.0.0.1:8787' "$TMP"; then
+  echo "boot_caddy_sync: refusing to install a Caddyfile without /v2/* and the 8787 fallback" >&2
   rm -f "$TMP"
   exit 1
 fi

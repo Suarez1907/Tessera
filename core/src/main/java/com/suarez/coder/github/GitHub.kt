@@ -198,7 +198,7 @@ class GitHub(
         private val BEARER_SECRET = Regex("(?i)(authorization\\s*[:=]\\s*bearer\\s+|bearer\\s+)[^\\s,;]+")
         private val ASSIGNED_SECRET = Regex("(?i)((?:api[_-]?key|access[_-]?token|token|secret|password|client[_-]?secret)\\s*[:=]\\s*)[^\\s,;]+")
 
-        fun redactSecrets(text: String): String = text
+        fun redactSecrets(text: String): String = com.suarez.coder.security.SecretDetector.mask(text).replace("***REDACTED***", "[REDACTED]")
             .replace(SECRET_TOKEN, "[REDACTED]")
             .replace(BEARER_SECRET) { "${it.groupValues[1]}[REDACTED]" }
             .replace(ASSIGNED_SECRET) { "${it.groupValues[1]}[REDACTED]" }

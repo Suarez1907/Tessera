@@ -38,6 +38,7 @@ Gradle daemon outlives a single job. Persistent worktrees preserve incremental b
 """
 import base64
 import hashlib
+import hmac
 import html
 import ipaddress
 import json
@@ -60,9 +61,12 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
-TOKEN = os.environ.get("SANDBOX_TOKEN", "change-me")
+TOKEN = os.environ.get("SANDBOX_TOKEN", "").strip()
+MIN_TOKEN_CHARS = 32
+# Fail closed: no token, the old "change-me" default or a short token means every authenticated route answers 401.
+TOKEN_OK = len(TOKEN) >= MIN_TOKEN_CHARS and TOKEN != "change-me"
 WORK = os.environ.get("SANDBOX_WORK", "/opt/workspaces")
-HOST = os.environ.get("SANDBOX_HOST", "0.0.0.0")
+HOST = os.environ.get("SANDBOX_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SANDBOX_PORT", "8787"))
 JOB_TTL_SEC = int(os.environ.get("SANDBOX_JOB_TTL_SEC", "3600"))
 REPOS_DIR = os.path.join(WORK, "_repos")
@@ -103,10 +107,49 @@ def touch_activity() -> float:
     return now
 
 
+def token_matches(authorization: str | None) -> bool:
+    if not TOKEN_OK or not authorization:
+        return False
+    return hmac.compare_digest(authorization.encode("utf-8"), ("Bearer " + TOKEN).encode("utf-8"))
+
+
 def require_token(authorization: str | None) -> None:
-    if authorization != "Bearer " + TOKEN:
+    if not token_matches(authorization):
         raise HTTPException(status_code=401, detail="unauthorized")
     touch_activity()
+
+
+# Child processes (Gradle, npm, LLM-written shell, MCP servers) get an allow-listed environment: never
+# SANDBOX_TOKEN, GITHUB_TOKEN or provider keys, so a prompt-injected build script cannot read them.
+_CHILD_ENV_KEYS = (
+    "PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TERM", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+    "GRADLE_USER_HOME", "GRADLE_OPTS", "NODE_PATH", "NPM_CONFIG_CACHE", "PYTHONPATH", "VIRTUAL_ENV", "CI",
+)
+
+
+def child_env(extra: dict | None = None) -> dict:
+    env = {k: os.environ[k] for k in _CHILD_ENV_KEYS if k in os.environ}
+    env.setdefault("GRADLE_USER_HOME", "/opt/gradle-home")
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            if isinstance(k, str) and isinstance(v, str) and not re.search(r"TOKEN|SECRET|KEY|PASSWORD", k, re.I):
+                env[k] = v
+    return env
+
+
+def git_auth_env() -> dict:
+    """Credentials for one git command, via environment-only config: nothing is written to .git/config."""
+    env = child_env()
+    tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if tok:
+        basic = base64.b64encode(f"x-access-token:{tok}".encode()).decode()
+        env.update({
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+            "GIT_TERMINAL_PROMPT": "0",
+        })
+    return env
 
 
 def _cleanup_expired_jobs() -> None:
@@ -127,9 +170,7 @@ def _repo_dir(repo: str) -> str:
 
 
 def _git_url(repo: str) -> str:
-    gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
-    if gh_tok:
-        return f"https://x-access-token:{gh_tok}@github.com/{repo}.git"
+    # Plain URL: the token travels only in git_auth_env() for the command that needs it.
     return f"https://github.com/{repo}.git"
 
 
@@ -144,17 +185,22 @@ def sync_repo_cache(repo: str, branch: str = "") -> str | None:
             if branch:
                 cmd += ["--branch", branch]
             cmd += [_git_url(repo), cache_dir]
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, check=False)
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, check=False, env=git_auth_env())
             if res.returncode != 0:
                 shutil.rmtree(cache_dir, ignore_errors=True)
                 return None
-        elif branch:
+        else:
+            # Caches made by older versions kept the token inside the origin URL: scrub it.
+            subprocess.run(["git", "-C", cache_dir, "remote", "set-url", "origin", _git_url(repo)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10, check=False)
+        if branch and os.path.isdir(os.path.join(cache_dir, ".git")):
             subprocess.run(
                 ["git", "-C", cache_dir, "fetch", "--depth", "1", "origin", branch],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 timeout=60,
                 check=False,
+                env=git_auth_env(),
             )
             subprocess.run(
                 ["git", "-C", cache_dir, "checkout", "-f", "FETCH_HEAD"],
@@ -171,6 +217,8 @@ def _safe_join(root: str, rel_path: str) -> str | None:
         return None
     clean = os.path.normpath(rel_path.lstrip("/"))
     if not clean or clean.startswith("..") or os.path.isabs(clean):
+        return None
+    if clean == ".git" or clean.startswith(".git" + os.sep) or (os.sep + ".git" + os.sep) in (os.sep + clean + os.sep):
         return None
     base = os.path.realpath(root)
     target = os.path.realpath(os.path.join(base, clean))
@@ -277,7 +325,7 @@ def run_job(
                 stderr=subprocess.STDOUT,
                 timeout=60 * 30,
                 check=False,
-                env={**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")},
+                env=child_env(),
             )
         status, code = ("ok", proc.returncode) if proc.returncode == 0 else ("failed", proc.returncode)
     except subprocess.TimeoutExpired:
@@ -325,7 +373,7 @@ def _start_job(payload: dict, default_command: str = "echo sandbox") -> tuple[st
 def health(authorization: str | None = Header(default=None)):
     # Only authenticated pings from Coder app reset the auto-sleep idle timer and expose telemetry.
     base = {"ok": True, "gradle_home": os.environ.get("GRADLE_USER_HOME", "")}
-    if authorization == "Bearer " + TOKEN:
+    if token_matches(authorization):
         touch_activity()
         with LOCK:
             active = sum(1 for info in JOBS.values() if info["status"] in ("queued", "running"))
@@ -348,7 +396,7 @@ def health(authorization: str | None = Header(default=None)):
 
 @app.get("/v1/idle")
 def idle_status(authorization: str | None = Header(default=None)):
-    if authorization != "Bearer " + TOKEN:
+    if not token_matches(authorization):
         raise HTTPException(status_code=401, detail="unauthorized")
     with LOCK:
         active = sum(1 for info in JOBS.values() if info["status"] in ("queued", "running"))
@@ -477,7 +525,7 @@ def warm_repo(payload: dict, authorization: str | None = Header(default=None)):
                 stderr=subprocess.DEVNULL,
                 timeout=45,
                 check=False,
-                env={**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")},
+                env=child_env(),
             )
         threading.Thread(target=_warm_gradle, daemon=True).start()
         gradle_warmed = True
@@ -556,7 +604,7 @@ def lsp_check(payload: dict, authorization: str | None = Header(default=None)):
         tool = "none"
         raw_out = ""
         ok = True
-        env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
+        env = child_env()
         if os.path.isfile(os.path.join(workspace, "gradlew")) and exts & {".kt", ".kts", ".java"}:
             tool = "gradle-compile"
             cmd = ["sh", "-c", "chmod +x gradlew && (./gradlew compileDebugKotlin --daemon --build-cache --offline || ./gradlew compileDebugKotlin --daemon --build-cache)"]
@@ -666,7 +714,8 @@ def _get_stdio_entry(name: str, command: str, args: list[str], extra_env: dict |
         base_bin = os.path.basename(command)
         if base_bin not in ALLOWED_STDIO_BINS and not base_bin.startswith("mcp-"):
             raise HTTPException(status_code=400, detail=f"disallowed stdio binary: {base_bin}")
-        env = {**os.environ}
+        # MCP servers get the allow-listed base plus what the caller passes explicitly for them.
+        env = child_env()
         if isinstance(extra_env, dict):
             for k, v in extra_env.items():
                 if isinstance(k, str) and isinstance(v, str):
@@ -1165,7 +1214,7 @@ def run_visual_qa(payload: dict, authorization: str | None = Header(default=None
     workspace = ensure_worktree(repo, branch, wt_id)
     if not workspace:
         raise HTTPException(status_code=404, detail="repo not available")
-    env = {**os.environ, "GRADLE_USER_HOME": os.environ.get("GRADLE_USER_HOME", "/opt/gradle-home")}
+    env = child_env()
     try:
         cmd = f"chmod +x gradlew && (./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --build-cache --offline || ./gradlew testDebugUnitTest --tests '{test_filter}' --daemon --build-cache)"
         proc = subprocess.run(["sh", "-c", cmd], cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180, check=False, env=env)
@@ -1326,8 +1375,10 @@ def _run_autofix_worker(fix_id: str, payload: dict) -> None:
             files_map = (fix_plan or {}).get("files") if isinstance(fix_plan, dict) else None
             if isinstance(files_map, dict) and files_map:
                 for rel, content in files_map.items():
-                    clean_rel = str(rel).lstrip("/").replace("..", "")
-                    target_f = os.path.join(wt_path, clean_rel)
+                    target_f = _safe_join(wt_path, str(rel))
+                    # No .git/ (hooks), no CI definitions: an autonomous fix only touches source files.
+                    if not target_f or str(rel).lstrip("/").startswith(".github/"):
+                        continue
                     os.makedirs(os.path.dirname(target_f), exist_ok=True)
                     with open(target_f, "w", encoding="utf-8") as fh:
                         fh.write(str(content))
@@ -1336,7 +1387,7 @@ def _run_autofix_worker(fix_id: str, payload: dict) -> None:
                     if os.path.isfile(os.path.join(wt_path, "gradlew"))
                     else ("pytest -q" if shutil.which("pytest") else "true")
                 )
-                v = subprocess.run(["sh", "-c", verify_cmd], cwd=wt_path, capture_output=True, text=True, timeout=180)
+                v = subprocess.run(["sh", "-c", verify_cmd], cwd=wt_path, capture_output=True, text=True, timeout=180, env=child_env())
                 if v.returncode == 0:
                     fix_branch = f"coder/autofix-{fix_id}"
                     commit_msg = str(fix_plan.get("commit_message") or f"fix: autonomous repair {fix_id}")
@@ -1346,9 +1397,8 @@ def _run_autofix_worker(fix_id: str, payload: dict) -> None:
                         ["git", "-c", "user.name=CoderBot", "-c", "user.email=bot@suarez1907.local", "commit", "-m", commit_msg],
                         cwd=wt_path, check=False, capture_output=True,
                     )
-                    gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
-                    push_url = f"https://x-access-token:{gh_tok}@github.com/{repo}.git"
-                    p = subprocess.run(["git", "push", push_url, f"HEAD:{fix_branch}"], cwd=wt_path, capture_output=True, text=True, timeout=45)
+                    p = subprocess.run(["git", "push", _git_url(repo), f"HEAD:{fix_branch}"], cwd=wt_path, capture_output=True,
+                                       text=True, timeout=45, env=git_auth_env())
                     if p.returncode == 0:
                         pr_code, pr_body = _gh_api(
                             "POST",
@@ -2118,7 +2168,13 @@ def artifact(job_id: str, name: str, authorization: str | None = Header(default=
     return FileResponse(target)
 
 
+if not TOKEN_OK:
+    print("[sandbox] SANDBOX_TOKEN eksik/kısa/varsayılan: tüm kimlikli uçlar 401 döner. Üret: openssl rand -hex 32", flush=True)
+
 if __name__ == "__main__":
     import uvicorn
+
+    if not TOKEN_OK:
+        raise SystemExit(2)
 
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")

@@ -309,7 +309,7 @@ fun OnDeviceNpuScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 NpuDualOrbitCoreCanvas(
-                                    phaseSec = telemetry.frameTimeSec.toFloat(),
+                                    phaseSec = { telemetry.frameTimeSec.toFloat() },
                                     animate = telemetry.clockRunning && s.agslQualityMode != AgslQualityMode.POWER_SAVE_0FPS,
                                     accelLabel = activeAccel.shortLabel,
                                     accentColor = accelColor,
@@ -921,18 +921,18 @@ fun OnDeviceNpuScreen(
 @Suppress("ktlint:standard:function-naming")
 @Composable
 private fun NpuDualOrbitCoreCanvas(
-    phaseSec: Float,
+    phaseSec: () -> Float,
     animate: Boolean,
     accelLabel: String,
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val angleBase = if (animate) phaseSec else 0f
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            val angleBase = if (animate) phaseSec() else 0f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
             val outerR = (minOf(size.width, size.height) * 0.44f).coerceAtLeast(10f)
             val innerR = outerR * 0.64f

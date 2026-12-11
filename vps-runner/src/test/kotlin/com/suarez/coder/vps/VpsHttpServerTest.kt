@@ -233,10 +233,11 @@ class VpsHttpServerTest {
     }
 
     @Test
-    fun token_bos_ise_auth_devre_disi() {
+    fun token_bos_ise_sunucu_kapali_kalir() {
         val s = start(idleEngine, token = "")
-        val (code, _) = get(s, "/v2/jobs/health", auth = null)
-        assertEquals(200, code)
+        assertEquals(401, get(s, "/v2/jobs/health", auth = null).first)
+        assertEquals(401, get(s, "/v2/jobs/health", auth = "Bearer ").first)
+        assertEquals(401, post(s, "/v2/pulls/merge", "{}", auth = null).first)
     }
 
     @Test

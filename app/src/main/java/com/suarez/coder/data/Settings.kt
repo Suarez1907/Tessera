@@ -11,18 +11,65 @@ import com.suarez.coder.cost.FreeTierPoolRouter
 class Settings(
     context: Context,
 ) {
-    private val prefs: SharedPreferences =
-        try {
-            EncryptedSharedPreferences.create(
-                "coder_secure",
-                MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
-                context,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        } catch (e: Exception) {
-            context.getSharedPreferences("coder_plain", Context.MODE_PRIVATE)
+    /** Set when the encrypted store could not be used: the UI shows it instead of silently storing keys in plain text. */
+    var storageWarning: String? = null
+        private set
+
+    /** Process-wide cached store: values are decrypted once, every Settings instance sees every write. */
+    private val prefs: CachingSharedPreferences = sharedPrefs(context)
+
+    /** Increases on every saved change; the UI can observe this instead of a manual refresh counter. */
+    val changes: kotlinx.coroutines.flow.StateFlow<Long> get() = prefs.version
+
+    private fun sharedPrefs(context: Context): CachingSharedPreferences {
+        // Keyed by the application object: one cache per process, and a fresh one when the application is recreated
+        // (each Robolectric test gets a new application, so values never leak between tests).
+        val owner = context.applicationContext ?: context
+        shared?.takeIf { it.owner.get() === owner }?.let {
+            storageWarning = it.warning
+            return it.prefs
         }
+        synchronized(LOCK) {
+            shared?.takeIf { it.owner.get() === owner }?.let {
+                storageWarning = it.warning
+                return it.prefs
+            }
+            val p = CachingSharedPreferences(openPrefs(context))
+            shared = SharedStore(java.lang.ref.WeakReference(owner), p, storageWarning)
+            return p
+        }
+    }
+
+    private fun encrypted(context: Context): SharedPreferences =
+        EncryptedSharedPreferences.create(
+            "coder_secure",
+            MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+            context,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+
+    private fun openPrefs(context: Context): SharedPreferences {
+        try {
+            return encrypted(context)
+        } catch (first: Exception) {
+            // Usually the Keystore key was lost (restore to a new phone, cleared credentials): the old file cannot be
+            // decrypted. Keep it aside (never deleted) and start a fresh encrypted store; the keys must be re-entered.
+            val dir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
+            val old = java.io.File(dir, "coder_secure.xml")
+            if (old.isFile) runCatching { old.renameTo(java.io.File(dir, "coder_secure.unreadable-${System.currentTimeMillis()}.xml")) }
+            try {
+                return encrypted(context).also {
+                    storageWarning = "Şifreli ayarlar okunamadı (cihaz anahtarı değişmiş). API anahtarlarını yeniden girmen gerekiyor; " +
+                        "eski dosya silinmedi, kenara alındı."
+                }
+            } catch (second: Exception) {
+                storageWarning = "Bu cihazda şifreli depolama kullanılamıyor (${second.javaClass.simpleName}). Anahtarlar uygulama " +
+                    "verisinde şifresiz duruyor; yalnızca uygulama erişebilir ama cihaz yedeğine girmemesi için allowBackup kapalı."
+                return context.getSharedPreferences("coder_plain", Context.MODE_PRIVATE)
+            }
+        }
+    }
 
     private fun str(
         key: String,
@@ -37,6 +84,14 @@ class Settings(
     var geminiKey: String
         get() = str("gemini_key")
         set(v) = put("gemini_key", v.trim())
+
+    /**
+     * Daily USD for measured evolution rounds (VPS replays with real model calls). 0 = off: nothing is spent until
+     * the user sets an amount; the evolution card shows what one round costs.
+     */
+    var logEvoDailyBudgetUsd: Double
+        get() = str("log_evo_budget", "0").toDoubleOrNull()?.coerceIn(0.0, 50.0) ?: 0.0
+        set(v) = put("log_evo_budget", v.coerceIn(0.0, 50.0).toString())
 
     var deepseekKey: String
         get() = str("deepseek_key")
@@ -280,6 +335,22 @@ class Settings(
         set(v) = prefs.edit().putInt("max_concurrent_bots", v.coerceIn(1, 8)).apply()
 
     companion object {
+        private val LOCK = Any()
+
+        private class SharedStore(
+            val owner: java.lang.ref.WeakReference<Context>,
+            val prefs: CachingSharedPreferences,
+            val warning: String?,
+        )
+
+        @Volatile private var shared: SharedStore? = null
+
+        /** Tests that swap the backing store between cases reset the process cache here. */
+        @androidx.annotation.VisibleForTesting
+        fun resetSharedCacheForTest() {
+            synchronized(LOCK) { shared = null }
+        }
+
         /** Gemini 4 long decode allows up to the 1M-token context window. */
         const val MAX_OUTPUT = 1_048_576
 
@@ -1630,4 +1701,5 @@ class Settings(
     var omniRouterEnabled: Boolean
         get() = prefs.getBoolean("omni_router_enabled", false)
         set(v) = prefs.edit().putBoolean("omni_router_enabled", v).apply()
+
 }

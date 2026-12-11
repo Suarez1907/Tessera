@@ -1,5 +1,6 @@
 package com.suarez.coder.ui
 
+import com.suarez.coder.util.runCatchingCancellable
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -239,6 +240,41 @@ class ChatViewModel(
     app: Application,
 ) : AndroidViewModel(app) {
     val settings = Settings(app)
+
+    // The evolution champion (values measured on real replays) before any agent is built.
+    @Suppress("unused") private val evolvedLoaded = runCatching { Agent.applyEvolvedConfig(app.filesDir) }
+
+    /** Measured self-improvement: replay scenarios, champion archive, the curve. */
+    val logEvolution by lazy {
+        com.suarez.coder.evolution.LogEvolutionService(java.io.File(app.filesDir, "evolution"), settings)
+    }
+    var logEvoStatus by mutableStateOf("")
+    var logEvoBusy by mutableStateOf(false)
+        private set
+
+    /** Runs one measured evolution round now (VPS replays within the daily evolution budget). */
+    fun runLogEvolutionRound() {
+        if (logEvoBusy) return
+        logEvoBusy = true
+        logEvoStatus = "Evrim turu: senaryolar VPS'te yeniden oynatılıyor…"
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { logEvolution.runRound() }
+                runCatching { Agent.applyEvolvedConfig(getApplication<Application>().filesDir) }
+                logEvoStatus = text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logEvoStatus = "Evrim turu hatası: ${e.message?.take(160)}"
+            } finally {
+                logEvoBusy = false
+            }
+        }
+    }
+
+    /** Prompt of each session's running VPS job (a finished job becomes a replay scenario). */
+    private val vpsJobPrompts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     val embeddingManager =
         com.suarez.coder.memory.MemoryRuntime.embeddingManager(app).apply {
             setUnifiedEnabled(settings.embeddingGemmaEnabled)
@@ -258,13 +294,11 @@ class ChatViewModel(
         com.suarez.coder.prefetch
             .SpeculativePrefetcher()
     val sharedTaskBoard =
-        com.suarez.coder.bots
-            .SharedTaskBoard(File(app.filesDir, "bots/taskboard.json"))
+        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/taskboard.json")) { com.suarez.coder.bots.SharedTaskBoard(it) }
     val botMailbox =
-        com.suarez.coder.bots
-            .DurableMailbox(File(app.filesDir, "bots/mailbox.json"))
+        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/mailbox.json")) { com.suarez.coder.bots.DurableMailbox(it) }
     val botProfileStore = BotProfileStore(File(app.filesDir, "bot_profiles.json"))
-    val botQueueStore = BotQueueStore(File(app.filesDir, "bot_queue.json"))
+    val botQueueStore = com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bot_queue.json"), ::BotQueueStore)
     val botWalletGuard =
         com.suarez.coder.bots
             .BotWalletGuard(File(app.filesDir, "bots/wallets.json"), profileStore = botProfileStore)
@@ -275,8 +309,7 @@ class ChatViewModel(
         com.suarez.coder.bots
             .ResearchSkillLoader(File(app.filesDir, "bots/research_skills"))
     val researchReportStore =
-        com.suarez.coder.bots
-            .ResearchReportStore(File(app.filesDir, "bots/research_reports.json"))
+        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/research_reports.json")) { com.suarez.coder.bots.ResearchReportStore(it) }
     val ongoingDotStore =
         com.suarez.coder.bots.OngoingDotScheduler
             .store(app)
@@ -688,15 +721,63 @@ class ChatViewModel(
         }
     }
 
-    internal fun notePrFromEvent(json: org.json.JSONObject?) {
+    /** PR opened by each session's job, with the repo it belongs to: a merge never takes another session's number. */
+    private val prBySession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+
+    internal fun prForSession(sid: String): Pair<String, Int>? = prBySession[sid]
+
+    internal fun notePrFromEvent(json: org.json.JSONObject?, sid: String = currentSessionId, repo: String = "") {
         if (json == null) return
-        val n = json.optInt("prNumber", 0)
-        if (n > 0) lastKnownPrNumber = n
+        var n = json.optInt("prNumber", 0)
         val url = json.optString("prUrl").trim()
         if (url.isNotBlank()) {
-            lastKnownPrUrl = url
             val fromUrl = PersistentVpsRunnerClient.prNumberFromUrl(url)
-            if (fromUrl > 0) lastKnownPrNumber = fromUrl
+            if (fromUrl > 0) n = fromUrl
+        }
+        if (n <= 0) return
+        val r = repo.ifBlank { Regex("github\\.com/([^/]+/[^/]+)/pull/").find(url)?.groupValues?.get(1).orEmpty() }
+            .ifBlank { if (sid == currentSessionId) activeSessionTarget.repo.trim() else "" }
+        if (r.isNotBlank()) prBySession[sid] = r to n
+        // The visible "last PR" only follows the session on screen.
+        if (sid == currentSessionId) {
+            lastKnownPrNumber = n
+            if (url.isNotBlank()) lastKnownPrUrl = url
+        }
+    }
+
+    /**
+     * Merge and release are irreversible: the chat command shows the repo, PR number and title (or tag and target
+     * branch) and acts only after an explicit yes. A PR number is only taken from this session's own job.
+     */
+    private fun confirmThen(cmd: ChatDirectCommand) {
+        val sid = currentSessionId
+        viewModelScope.launch {
+            val repo = activeSessionTarget.repo.trim()
+            val gh = com.suarez.coder.tools.GitHub { settings.githubToken }
+            when (cmd) {
+                is ChatDirectCommand.Merge -> {
+                    val own = prBySession[sid]
+                    val n = if (cmd.prNumber > 0) cmd.prNumber else own?.takeIf { it.first.equals(repo, true) }?.second ?: 0
+                    if (repo.isBlank() || n <= 0) {
+                        messages += ChatMessage.Notice("Bu oturumda birleştirilecek PR yok; numarayı yazın (ör. \"#12 merge\").", isError = true)
+                        return@launch
+                    }
+                    val title = withContext(Dispatchers.IO) {
+                        runCatching { org.json.JSONObject(gh.raw("GET", "/repos/$repo/pulls/$n", null).substringAfter('\n')).optString("title") }.getOrDefault("")
+                    }
+                    val ok = ui.confirm("PR birleştirilsin mi?",
+                        "Depo: $repo\nPR #$n" + (if (title.isNotBlank()) ": $title" else "") + "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
+                    if (ok && sid == currentSessionId) mergePrNow(n) else if (!ok) messages += ChatMessage.Notice("Birleştirme iptal edildi.")
+                }
+                is ChatDirectCommand.Release -> {
+                    if (repo.isBlank()) { messages += ChatMessage.Notice("Release için depo seçili değil.", isError = true); return@launch }
+                    val target = withContext(Dispatchers.IO) { runCatching { gh.defaultBranch(repo) }.getOrDefault("main") }
+                    val ok = ui.confirm("Release yayınlansın mı?",
+                        "Depo: $repo\nDal: $target\nEtiket: ${cmd.tag.ifBlank { "(otomatik)" }}\n\nKullanıcılara yeni sürüm gider.", "Yayınla", "Vazgeç")
+                    if (ok && sid == currentSessionId) publishReleaseNow(cmd.tag, target) else if (!ok) messages += ChatMessage.Notice("Release iptal edildi.")
+                }
+            }
+            save(now = true)
         }
     }
 
@@ -758,10 +839,11 @@ class ChatViewModel(
                 .matchEntire(lower)
         if (mergeMatch != null) {
             val n = mergeMatch.groupValues[1].toIntOrNull() ?: 0
-            return ChatDirectCommand.Merge(if (n > 0) n else lastKnownPrNumber)
+            return ChatDirectCommand.Merge(n.coerceAtLeast(0))
         }
         if (lower == "merge et" || lower == "mergele" || lower == "merge") {
-            return ChatDirectCommand.Merge(lastKnownPrNumber)
+            // 0 = "this session's PR", resolved (and confirmed) in confirmThen.
+            return ChatDirectCommand.Merge(0)
         }
         val releaseMatch =
             Regex("""^release\s+(?:yayınla|yayinla|publish)(?:\s+(\S+))?$""").matchEntire(lower)
@@ -1160,6 +1242,20 @@ class ChatViewModel(
     var settingsVersion by mutableStateOf(0)
         private set
 
+    init {
+        // Every saved setting (from any screen, worker or the agent) refreshes the UI state; screens no longer
+        // depend on remembering to call refreshSettings() after a write.
+        viewModelScope.launch {
+            var last = settings.changes.value
+            settings.changes.collect { v ->
+                if (v == last) return@collect
+                last = v
+                kotlinx.coroutines.delay(SETTINGS_REFRESH_COALESCE_MS)
+                if (settings.changes.value == v) refreshSettings()
+            }
+        }
+    }
+
     var effectiveExecutionMode by mutableStateOf(settings.executionMode)
         private set
     var executionModeNotice by mutableStateOf<String?>(null)
@@ -1239,6 +1335,7 @@ class ChatViewModel(
             if (settings.evoEnabled) {
                 com.suarez.coder.evolution.WeeklyWorker
                     .schedule(app, settings.evoWifiOnly)
+                com.suarez.coder.evolution.LogEvolutionWorker.schedule(app)
             }
             if (settings.sentinelEnabled) {
                 com.suarez.coder.evolution.RepoSentinelWorker
@@ -1316,7 +1413,8 @@ class ChatViewModel(
                 }
             }
             initLedger()
-            refreshEvolution()
+            // Açılışta ücretli hakem çağrısı yapılmaz; hakem kullanıcı Evrim ekranını açınca / elle çalışır.
+            refreshEvolution(autoJudge = false)
             if (settings.openrouterMeta.isNotBlank()) {
                 val cachedOr = OpenRouterCatalog.fromMeta(settings.openrouterMeta)
                 if (cachedOr.isNotEmpty()) {
@@ -1351,7 +1449,7 @@ class ChatViewModel(
                 }
             }
         }
-        refreshEvolution()
+        // refreshEvolution() yukarıdaki başlangıç işinde bir kez çalışır; ikinci çağrı kaldırıldı.
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".
         if (System.currentTimeMillis() - settings.catalogAt > 24 * 3_600_000L) refreshCatalog(quiet = true)
     }
@@ -1760,17 +1858,10 @@ class ChatViewModel(
     fun send(text: String) {
         // Direct merge/release commands are intercepted before any coding job starts.
         when (val cmd = parseDirectChatCommand(text)) {
-            is ChatDirectCommand.Merge -> {
+            is ChatDirectCommand.Merge, is ChatDirectCommand.Release -> {
                 messages += ChatMessage.User(text.trim())
                 save()
-                mergePrNow(cmd.prNumber)
-                return
-            }
-
-            is ChatDirectCommand.Release -> {
-                messages += ChatMessage.User(text.trim())
-                save()
-                publishReleaseNow(cmd.tag)
+                confirmThen(cmd)
                 return
             }
 
@@ -2280,7 +2371,7 @@ class ChatViewModel(
     ): String {
         VpsBaseBranchResolver.configured(branch, "")?.let { return it }
         if (repo.isBlank() || settings.githubToken.isBlank()) return "main"
-        val remote = runCatching { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
+        val remote = runCatchingCancellable { withContext(Dispatchers.IO) { a.tools.github.defaultBranch(repo) } }.getOrNull()
         return VpsBaseBranchResolver.resolve(branch, "", remote)
     }
 
@@ -2462,7 +2553,7 @@ class ChatViewModel(
                     baseBranch = baseBranch,
                     prompt = promptText,
                     npuSemanticHints = hints?.toJson(),
-                )
+                ).also { vpsJobPrompts[sid] = promptText }
             val created =
                 try {
                     withContext(Dispatchers.IO) { client.createJob(req) }
@@ -2858,201 +2949,35 @@ class ChatViewModel(
             jobId = jobId,
             initialLastEventId = initialLastEventId,
             onEvent = { evt ->
-                val toolLabel = evt.json?.optString("tool")?.takeIf { it.isNotBlank() }
-                toolLabel?.let {
-                    lastToolLabel = it
-                    onObservedTool?.invoke(it)
-                }
-                if (!evt.id.isNullOrBlank()) {
-                    sessionStore.updateVpsJob(sid, jobId, evt.id, repo)
-                }
-                val kind = evt.type.lowercase()
-                val text = evt.message
-                val incomingStep = extractVpsEventStep(evt)
-                val now = clockMs()
-                when (kind) {
-                    "status", "progress", "phase", "step" -> {
-                        if (incomingStep != null || kind == "step" || kind == "progress") {
-                            observedStepCount =
-                                maxOf(
-                                    observedStepCount,
-                                    incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
-                                )
-                            agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
-                        }
-                        // LLM keepalive: refresh the live clock without a chat row or a status rewrite.
-                        if (evt.json?.optBoolean("keepalive") == true) {
-                            agentUi.meaningfulProgress(now)
-                            return@streamEvents
-                        }
-                        val clean = text.take(80)
-                        if (clean.isNotBlank() && clean != currentStatus) {
-                            currentStatus = clean
-                            agentUi.status(clean)
-                        }
-                        agentUi.meaningfulProgress(now)
+                // The stream is read on IO; everything below touches Compose state and the shared work list, which
+                // must only change on the main thread (concurrent modification, lost or doubled messages).
+                withContext(Dispatchers.Main.immediate) mainCtx@{
+                    val toolLabel = evt.json?.optString("tool")?.takeIf { it.isNotBlank() }
+                    toolLabel?.let {
+                        lastToolLabel = it
+                        onObservedTool?.invoke(it)
                     }
-
-                    "tool" -> {
-                        observedStepCount =
-                            maxOf(
-                                observedStepCount,
-                                incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
-                            )
-                        val activeLabel = toolLabel ?: text.take(60).takeIf { it.isNotBlank() } ?: lastToolLabel
-                        if (!activeLabel.isNullOrBlank()) lastToolLabel = activeLabel
-                        agentUi.step(observedStepCount, activeLabel)
-                        val clean = text.take(80)
-                        if (clean.isNotBlank() && clean != currentStatus) {
-                            currentStatus = clean
-                            agentUi.status(clean)
-                        }
-                        agentUi.meaningfulProgress(now)
-                        if (!evt.isTerminal && text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
+                    if (!evt.id.isNullOrBlank()) {
+                        withContext(Dispatchers.IO) { sessionStore.updateVpsJob(sid, jobId, evt.id, repo) }
                     }
-
-                    "paused" -> {
-                        viewModelScope.launch(Dispatchers.Main.immediate) {
-                            if (sid == currentSessionId) activeVpsJobPaused = true
-                        }
-                        work += ChatMessage.Notice(text.ifBlank { "VPS görevi duraklatıldı." })
-                        agentUi.update()
-                    }
-
-                    "resumed" -> {
-                        viewModelScope.launch(Dispatchers.Main.immediate) {
-                            if (sid == currentSessionId) activeVpsJobPaused = false
-                        }
-                        agentUi.meaningfulProgress(now)
-                        work += ChatMessage.Notice(text.ifBlank { "VPS görevi sürdürüldü." })
-                        agentUi.update()
-                    }
-
-                    "delta", "token", "stream" -> {
-                        streamBuf.append(evt.data)
-                        agentUi.streamText(streamBuf.toString())
-                        agentUi.meaningfulProgress(now)
-                    }
-
-                    "assistant", "message" -> {
-                        streamBuf.setLength(0)
-                        agentUi.streamText(null)
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Assistant(text)
-                            agentUi.update()
-                        }
-                    }
-
-                    "notice", "warning" -> {
-                        if (incomingStep != null) {
-                            observedStepCount = maxOf(observedStepCount, incomingStep)
-                            agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
-                        }
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
-                    }
-
-                    "benchmark_summary" -> {
-                        // Yapılandırılmış koşu karnesi: yerel deftere yazılır, Kokpit A/B bunu okur.
-                        recordBenchmarkSummary(evt.json)
-                        agentUi.meaningfulProgress(now)
-                    }
-
-                    "free_tier", "free_tier_rotate" -> {
-                        // Canlı Free Tier havuz durumu (Kokpit kartı). Anahtar alanı asla okunmaz/saklanmaz.
-                        applyFreeTierEvent(kind, evt.json)
-                        agentUi.meaningfulProgress(now)
-                    }
-
-                    "swarm_plan", "swarm_subtask", "swarm_subtask_done", "swarm_merge", "swarm_integrated", "swarm_fallback" -> {
-                        // Canlı Swarm DAG durumu (Kokpit kartı). Yalnızca id/branch/status/özet okunur.
-                        evt.json?.let {
-                            applySwarmEvent(kind, it)
-                            applyVpsWheelEvent(kind, it)
-                        }
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
-                    }
-
-                    "prefix", "cache", "failure_chord" -> {
-                        // Canlı VPS çark telemetrisi (NPU Wheel v2 kartı). Ham gövde saklanmaz.
-                        evt.json?.let { applyVpsWheelEvent(kind, it) }
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
-                    }
-
-                    "visual_proof" -> {
-                        PersistentVpsRunnerClient.parseVisualProof(evt.json)?.let { lastVisualProof = it }
-                        agentUi.meaningfulProgress(now)
-                    }
-
-                    "mutation_kill_score" -> {
-                        // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
-                        evt.json?.let { applyMutationEvent(kind, it) }
-                        agentUi.meaningfulProgress(now)
-                        if (text.isNotBlank()) {
-                            work += ChatMessage.Notice(text)
-                            agentUi.update()
-                        }
-                    }
-
-                    "auto_merge", "release_published" -> {
-                        notePrFromEvent(evt.json)
-                        evt.mergeRelease?.let { snap ->
-                            val parts =
-                                buildList {
-                                    if (snap.merged) add("merge edildi · PR #${snap.prNumber} · ${snap.mergeSha.take(12)}")
-                                    if (snap.releaseUrl.isNotBlank()) add("release · ${snap.releaseTag} · ${snap.releaseUrl}")
-                                }
-                            if (parts.isNotEmpty()) {
-                                lastMergeReleaseNotice = parts.joinToString(" · ")
-                                work += ChatMessage.Notice("Otomatik merge/release: $lastMergeReleaseNotice")
-                                agentUi.update()
-                            }
-                        }
-                        agentUi.meaningfulProgress(now)
-                    }
-
-                    "telemetry", "usage" -> {
-                        val snap = evt.telemetry ?: return@streamEvents
-                        if (snap.hasUsage) {
-                            val fallbackModel = activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider)
-                            activeUsageIndex = upsertVpsUsageRecord(work, activeUsageIndex, snap, fallbackModel)
-                            withContext(Dispatchers.Main.immediate) {
-                                agentUi.update()
-                            }
-                        }
-                        if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
-                    }
-
-                    "done", "completed", "failed", "error", "cancelled", "canceled", "hard_stop", "stalled", "watchdog_stagnation" -> {
-                        if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
-                        if (!evt.isTerminal) {
-                            if (text.isNotBlank()) {
-                                work += ChatMessage.Notice(text)
-                                agentUi.update()
-                            }
-                        }
-                    }
-
-                    else -> {
-                        if (!evt.isTerminal) {
-                            if (incomingStep != null) {
-                                observedStepCount = maxOf(observedStepCount, incomingStep)
+                    val kind = evt.type.lowercase()
+                    val text = evt.message
+                    val incomingStep = extractVpsEventStep(evt)
+                    val now = clockMs()
+                    when (kind) {
+                        "status", "progress", "phase", "step" -> {
+                            if (incomingStep != null || kind == "step" || kind == "progress") {
+                                observedStepCount =
+                                    maxOf(
+                                        observedStepCount,
+                                        incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
+                                    )
                                 agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
+                            }
+                            // LLM keepalive: refresh the live clock without a chat row or a status rewrite.
+                            if (evt.json?.optBoolean("keepalive") == true) {
+                                agentUi.meaningfulProgress(now)
+                                return@mainCtx
                             }
                             val clean = text.take(80)
                             if (clean.isNotBlank() && clean != currentStatus) {
@@ -3060,9 +2985,179 @@ class ChatViewModel(
                                 agentUi.status(clean)
                             }
                             agentUi.meaningfulProgress(now)
+                        }
+
+                        "tool" -> {
+                            observedStepCount =
+                                maxOf(
+                                    observedStepCount,
+                                    incomingStep ?: (observedStepCount + 1).coerceAtLeast(1),
+                                )
+                            val activeLabel = toolLabel ?: text.take(60).takeIf { it.isNotBlank() } ?: lastToolLabel
+                            if (!activeLabel.isNullOrBlank()) lastToolLabel = activeLabel
+                            agentUi.step(observedStepCount, activeLabel)
+                            val clean = text.take(80)
+                            if (clean.isNotBlank() && clean != currentStatus) {
+                                currentStatus = clean
+                                agentUi.status(clean)
+                            }
+                            agentUi.meaningfulProgress(now)
+                            if (!evt.isTerminal && text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
+                                agentUi.update()
+                            }
+                        }
+
+                        "paused" -> {
+                            viewModelScope.launch(Dispatchers.Main.immediate) {
+                                if (sid == currentSessionId) activeVpsJobPaused = true
+                            }
+                            work += ChatMessage.Notice(text.ifBlank { "VPS görevi duraklatıldı." })
+                            agentUi.update()
+                        }
+
+                        "resumed" -> {
+                            viewModelScope.launch(Dispatchers.Main.immediate) {
+                                if (sid == currentSessionId) activeVpsJobPaused = false
+                            }
+                            agentUi.meaningfulProgress(now)
+                            work += ChatMessage.Notice(text.ifBlank { "VPS görevi sürdürüldü." })
+                            agentUi.update()
+                        }
+
+                        "delta", "token", "stream" -> {
+                            streamBuf.append(evt.data)
+                            agentUi.streamText(streamBuf.toString())
+                            agentUi.meaningfulProgress(now)
+                        }
+
+                        "assistant", "message" -> {
+                            streamBuf.setLength(0)
+                            agentUi.streamText(null)
+                            agentUi.meaningfulProgress(now)
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Assistant(text)
+                                agentUi.update()
+                            }
+                        }
+
+                        "notice", "warning" -> {
+                            if (incomingStep != null) {
+                                observedStepCount = maxOf(observedStepCount, incomingStep)
+                                agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
+                            }
+                            agentUi.meaningfulProgress(now)
                             if (text.isNotBlank()) {
                                 work += ChatMessage.Notice(text)
                                 agentUi.update()
+                            }
+                        }
+
+                        "benchmark_summary" -> {
+                            // Yapılandırılmış koşu karnesi: yerel deftere yazılır, Kokpit A/B bunu okur.
+                            recordBenchmarkSummary(evt.json)
+                            agentUi.meaningfulProgress(now)
+                        }
+
+                        "free_tier", "free_tier_rotate" -> {
+                            // Canlı Free Tier havuz durumu (Kokpit kartı). Anahtar alanı asla okunmaz/saklanmaz.
+                            applyFreeTierEvent(kind, evt.json)
+                            agentUi.meaningfulProgress(now)
+                        }
+
+                        "swarm_plan", "swarm_subtask", "swarm_subtask_done", "swarm_merge", "swarm_integrated", "swarm_fallback" -> {
+                            // Canlı Swarm DAG durumu (Kokpit kartı). Yalnızca id/branch/status/özet okunur.
+                            evt.json?.let {
+                                applySwarmEvent(kind, it)
+                                applyVpsWheelEvent(kind, it)
+                            }
+                            agentUi.meaningfulProgress(now)
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
+                                agentUi.update()
+                            }
+                        }
+
+                        "prefix", "cache", "failure_chord" -> {
+                            // Canlı VPS çark telemetrisi (NPU Wheel v2 kartı). Ham gövde saklanmaz.
+                            evt.json?.let { applyVpsWheelEvent(kind, it) }
+                            agentUi.meaningfulProgress(now)
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
+                                agentUi.update()
+                            }
+                        }
+
+                        "visual_proof" -> {
+                            PersistentVpsRunnerClient.parseVisualProof(evt.json)?.let { lastVisualProof = it }
+                            agentUi.meaningfulProgress(now)
+                        }
+
+                        "mutation_kill_score" -> {
+                            // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
+                            evt.json?.let { applyMutationEvent(kind, it) }
+                            agentUi.meaningfulProgress(now)
+                            if (text.isNotBlank()) {
+                                work += ChatMessage.Notice(text)
+                                agentUi.update()
+                            }
+                        }
+
+                        "auto_merge", "release_published" -> {
+                            notePrFromEvent(evt.json, sid, repo)
+                            evt.mergeRelease?.let { snap ->
+                                val parts =
+                                    buildList {
+                                        if (snap.merged) add("merge edildi · PR #${snap.prNumber} · ${snap.mergeSha.take(12)}")
+                                        if (snap.releaseUrl.isNotBlank()) add("release · ${snap.releaseTag} · ${snap.releaseUrl}")
+                                    }
+                                if (parts.isNotEmpty()) {
+                                    lastMergeReleaseNotice = parts.joinToString(" · ")
+                                    work += ChatMessage.Notice("Otomatik merge/release: $lastMergeReleaseNotice")
+                                    agentUi.update()
+                                }
+                            }
+                            agentUi.meaningfulProgress(now)
+                        }
+
+                        "telemetry", "usage" -> {
+                            val snap = evt.telemetry ?: return@mainCtx
+                            if (snap.hasUsage) {
+                                val fallbackModel = activeSingleModelOverride()?.model ?: settings.modelFor(settings.provider)
+                                activeUsageIndex = upsertVpsUsageRecord(work, activeUsageIndex, snap, fallbackModel)
+                                withContext(Dispatchers.Main.immediate) {
+                                    agentUi.update()
+                                }
+                            }
+                            if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
+                        }
+
+                        "done", "completed", "failed", "error", "cancelled", "canceled", "hard_stop", "stalled", "watchdog_stagnation" -> {
+                            if (evt.isTerminal) recordVpsWheelCacheOnCompletion()
+                            if (!evt.isTerminal) {
+                                if (text.isNotBlank()) {
+                                    work += ChatMessage.Notice(text)
+                                    agentUi.update()
+                                }
+                            }
+                        }
+
+                        else -> {
+                            if (!evt.isTerminal) {
+                                if (incomingStep != null) {
+                                    observedStepCount = maxOf(observedStepCount, incomingStep)
+                                    agentUi.step(observedStepCount, toolLabel ?: lastToolLabel)
+                                }
+                                val clean = text.take(80)
+                                if (clean.isNotBlank() && clean != currentStatus) {
+                                    currentStatus = clean
+                                    agentUi.status(clean)
+                                }
+                                agentUi.meaningfulProgress(now)
+                                if (text.isNotBlank()) {
+                                    work += ChatMessage.Notice(text)
+                                    agentUi.update()
+                                }
                             }
                         }
                     }
@@ -3125,7 +3220,7 @@ class ChatViewModel(
     }
 
     /** Explicit release via VPS `/v2/releases/publish`; only after a verified merge. */
-    fun publishReleaseNow(tag: String = "") {
+    fun publishReleaseNow(tag: String = "", targetBranch: String = "main") {
         val repo = activeSessionTarget.repo.trim()
         val cleanTag = tag.trim()
         if (repo.isBlank() || settings.githubToken.isBlank()) {
@@ -3140,7 +3235,7 @@ class ChatViewModel(
                 runCatching {
                     buildPersistentRunnerClient(settings.sandboxUrl).publishRelease(
                         repo = repo,
-                        targetBranch = "main",
+                        targetBranch = targetBranch.ifBlank { "main" },
                         tagName = cleanTag,
                         name = cleanTag,
                         body = "",
@@ -3179,14 +3274,29 @@ class ChatViewModel(
         repo: String,
     ) {
         if (sid != currentSessionId) return
-        notePrFromEvent(terminal?.json)
+        notePrFromEvent(terminal?.json, sid, repo)
+        // Every finished real task feeds the measured evolution (scenario pool + regression watch of the champion).
+        run {
+            val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled
+            val pr = terminal?.telemetry?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.second ?: 0
+            val prompt = vpsJobPrompts.remove(sid).orEmpty()
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    logEvolution.onRealTaskFinished(agent.tools.github, repo, prompt, pr, ok, "$sid-${System.currentTimeMillis()}")
+                }.getOrNull()?.let { note ->
+                    runCatching { Agent.applyEvolvedConfig(getApplication<Application>().filesDir) }
+                    withContext(Dispatchers.Main) { messages += ChatMessage.Notice(note) }
+                }
+            }
+        }
         val snap = terminal?.telemetry
         val alreadyMerged = snap?.merged == true || terminal?.json?.optBoolean("merged", false) == true
         val failed = terminal == null || terminal.isFailed || terminal.isCancelled || terminal.isStalled
         viewModelScope.launch(Dispatchers.IO) {
             var mergedVerified = alreadyMerged
             if (!failed && settings.autoMergeOnGreenCi && !mergedVerified) {
-                val n = snap?.prNumber?.takeIf { it > 0 } ?: lastKnownPrNumber
+                // Only this job's own PR in this repo (never a number left over from another session).
+                val n = snap?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.takeIf { it.first.equals(repo, true) }?.second ?: 0
                 if (n > 0 && repo.isNotBlank() && settings.githubToken.isNotBlank()) {
                     mergedVerified =
                         runCatching {
@@ -3232,14 +3342,14 @@ class ChatViewModel(
             terminal.isStalled -> {
                 val base = "Watchdog Seviye 3 (VPS durduruldu): $msgText"
                 val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
-                work += ChatMessage.Notice(text, isError = true)
+                work += ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3)
             }
 
             terminal.isFailed -> {
                 val prefix = if (msgText.contains("HARD_STOP", ignoreCase = true)) "" else "HARD_STOP: "
                 val base = "$prefix$msgText"
                 val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
-                work += ChatMessage.Notice(text, isError = true)
+                work += ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
             }
 
             terminal.isCancelled -> {
@@ -3507,6 +3617,14 @@ class ChatViewModel(
                             okText: String,
                             cancelText: String,
                         ) = ui.confirm(if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
+
+                        override suspend fun confirmKind(
+                            kind: com.suarez.coder.agent.ConfirmKind,
+                            title: String,
+                            body: String,
+                            okText: String,
+                            cancelText: String,
+                        ) = ui.confirmKind(kind, if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
                     }
                 try {
                     block(target, work, agentUi)
@@ -3514,13 +3632,13 @@ class ChatViewModel(
                         work
                             .drop(runStart)
                             .filterIsInstance<ChatMessage.Notice>()
-                            .lastOrNull { it.text.contains("Watchdog Seviye 3", ignoreCase = true) }
+                            .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }
                     val watchdogPlan = activePlan?.note?.takeIf { it.contains("Watchdog Durdurdu", ignoreCase = true) }
                     val hardStoppedNotice =
                         work
                             .drop(runStart)
                             .filterIsInstance<ChatMessage.Notice>()
-                            .lastOrNull { it.text.contains("HARD_STOP", ignoreCase = true) }
+                            .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.HARD_STOP }
                     val hardStoppedPlan = activePlan?.note?.takeIf { it.contains("HARD_STOP", ignoreCase = true) }
                     if (watchdogNotice != null || watchdogPlan != null) {
                         notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
@@ -3548,11 +3666,12 @@ class ChatViewModel(
                         notifyDetail = if (answer.isBlank()) "Süre: $elapsedTr" else "Süre: $elapsedTr\n$answer"
                     }
                 } catch (e: WatchdogStagnationException) {
-                    if (work.drop(runStart).none { it is ChatMessage.Notice && it.text.contains("Watchdog Seviye 3") }) {
+                    if (work.drop(runStart).none { it is ChatMessage.Notice && com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }) {
                         work +=
                             ChatMessage.Notice(
                                 "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${e.summary3Lines}",
                                 isError = true,
+                                code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
                             )
                     }
                     if (sid == currentSessionId) runError = e.summary3Lines.take(300)
@@ -3561,17 +3680,20 @@ class ChatViewModel(
                     notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
                     notifyDetail = e.summary3Lines
                 } catch (e: CancellationException) {
-                    work += ChatMessage.Notice("Durduruldu.")
+                    work += ChatMessage.Notice("Durduruldu.", code = com.suarez.coder.llm.NoticeCode.STOPPED)
                 } catch (e: StopException) {
                     val msg = e.message ?: "Durduruldu."
-                    work += ChatMessage.Notice(msg)
+                    work += ChatMessage.Notice(
+                        msg,
+                        code = e.code ?: if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.STOPPED,
+                    )
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
                         notifyOutcome = TaskNotificationOutcome.HARD_STOP
                         notifyDetail = msg
                     }
                 } catch (e: Exception) {
                     val msg = e.message ?: e.toString()
-                    work += ChatMessage.Notice("Hata: $msg", isError = true)
+                    work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
                     // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
                     if (sid == currentSessionId) runError = msg.take(300)
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
@@ -3581,7 +3703,7 @@ class ChatViewModel(
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
                     val msg = t.message ?: t.toString()
-                    work += ChatMessage.Notice("Hata: $msg", isError = true)
+                    work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
                     if (sid == currentSessionId) runError = msg.take(300)
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
                         notifyOutcome = TaskNotificationOutcome.HARD_STOP
@@ -3730,7 +3852,7 @@ class ChatViewModel(
         if (plan.git.action == "create_branch" && !sha.isNullOrBlank() && plan.git.repo.isNotBlank()) {
             viewModelScope.launch {
                 val r =
-                    runCatching { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(plan.git.repo, plan.git.branch, sha) } }
+                    runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(plan.git.repo, plan.git.branch, sha) } }
                 messages +=
                     ChatMessage.Notice(
                         r.fold({ "Geri alma dalı: ${plan.git.branch}" }, { "Dal oluşturulamadı: ${it.message?.take(160)}" }),
@@ -3757,14 +3879,17 @@ class ChatViewModel(
                 repo = cp.repo.ifBlank { sourceTarget.repo },
                 branch = fork.branch.ifBlank { sourceTarget.branch },
             )
-        sessionStore.save(id, kept, forkTarget.repo, cp.cumulativeCostUsd, forkTarget.branch, forkTarget.projectId)
         sessionTargets[id] = forkTarget
         viewModelScope.launch {
+            // Disk yazımı ana iş parçacığında yapılmaz (büyük sohbetlerde takılma).
+            withContext(Dispatchers.IO) {
+                sessionStore.save(id, kept, forkTarget.repo, cp.cumulativeCostUsd, forkTarget.branch, forkTarget.projectId)
+            }
             val sha = cp.commitSha
             if (!sha.isNullOrBlank() && cp.repo.isNotBlank()) {
-                runCatching { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(cp.repo, fork.branch, sha) } }
+                runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(cp.repo, fork.branch, sha) } }
             }
-            sessions = sessionStore.list()
+            sessions = withContext(Dispatchers.IO) { sessionStore.list() }
             openSession(id)
             messages += ChatMessage.Notice("Bu noktadan dallanıldı: ${fork.branch}")
             save()
@@ -3790,6 +3915,7 @@ class ChatViewModel(
                 }
             }
         if (saved.isFailure) return null
+        val listedAfterFork = withContext(Dispatchers.IO) { sessionStore.list() }
         withContext(Dispatchers.Main) {
             save(now = true)
             releaseForegroundAgent()
@@ -3801,7 +3927,7 @@ class ChatViewModel(
             configureAgentTarget(agent, forkTarget)
             messages.clear()
             messages.addAll(slice)
-            sessions = sessionStore.list()
+            sessions = listedAfterFork
             preview = null
             timeline = emptyList()
             activePlan = null
@@ -3924,6 +4050,95 @@ class ChatViewModel(
             embeddingManager.deleteUnifiedModel()
             settings.embeddingGemmaLastAccelerator = "NONE"
             refreshSettings()
+        }
+    }
+
+    var mcpDiscoveryStatus by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * MCP araç keşfi: etkin her sunucuya initialize + tools/list gönderir ve sonucu ayarlara yazar.
+     * Eskiden hiçbir üretim kodu araç listesini doldurmuyordu; sunucu eklense de ajan hiçbir araç görmüyordu.
+     * Model çağrısı yapmaz; yalnızca sunuculara ağ isteği gider.
+     */
+    fun discoverMcpTools() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val registry = agent.tools.mcpRegistry()
+            val servers = registry.enabled()
+            if (servers.isEmpty()) {
+                withContext(Dispatchers.Main) { mcpDiscoveryStatus = "Etkin MCP sunucusu yok." }
+                return@launch
+            }
+            withContext(Dispatchers.Main) { mcpDiscoveryStatus = "Araçlar keşfediliyor (${servers.size} sunucu)..." }
+            val client = agent.tools.mcpClient()
+            val found = ArrayList<com.suarez.coder.mcp.McpToolInfo>()
+            val lines = ArrayList<String>()
+            for (server in servers) {
+                val r = runCatchingCancellable { client.discoverTools(server) }
+                r.onSuccess { list ->
+                    found += list
+                    val writes = list.count { it.write }
+                    val usable = if (server.readOnly) list.size - writes else list.size
+                    lines += "${server.name}: ${list.size} araç ($usable kullanılabilir)"
+                }.onFailure { e ->
+                    // Erişilemeyen sunucunun önceki araçları korunur.
+                    found += com.suarez.coder.mcp.McpRegistry.toolsFromJson(settings.mcpTools)
+                        .filter { it.server.equals(server.name, true) }
+                    lines += "${server.name}: erişilemedi (${e.message?.take(80)})"
+                }
+            }
+            settings.mcpTools = com.suarez.coder.mcp.McpRegistry.toolsToJson(found)
+            withContext(Dispatchers.Main) {
+                mcpDiscoveryStatus = lines.joinToString("\n")
+                refreshSettings()
+            }
+        }
+    }
+
+    var tier0ImportNotice by mutableStateOf<String?>(null)
+        private set
+
+    /**
+     * Tier-0 yerel model seçimi: belge seçicinin verdiği content:// adresi dosya yolu değildir. Dosya
+     * uygulamanın kendi klasörüne kopyalanır ve LiteRT bu gerçek yolu açar.
+     */
+    fun importTier0Model(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val name =
+                runCatchingCancellable {
+                    app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()?.substringAfterLast('/')?.replace(Regex("[^A-Za-z0-9._-]"), "_").orEmpty()
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val msg =
+                if (ext !in setOf("litertlm", "task")) {
+                    "Desteklenmeyen model dosyası: '$name'. .litertlm veya .task seçin."
+                } else {
+                    val dir = File(app.filesDir, "edge").apply { mkdirs() }
+                    val target = File(dir, name)
+                    val tmp = File(dir, "$name.part")
+                    val copied =
+                        runCatchingCancellable {
+                            app.contentResolver.openInputStream(uri)?.use { input ->
+                                tmp.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+                            } ?: error("dosya açılamadı")
+                            if (target.exists()) target.delete()
+                            check(tmp.renameTo(target)) { "dosya taşınamadı" }
+                        }
+                    if (copied.isSuccess) {
+                        settings.tier0ModelPath = target.absolutePath
+                        "Tier-0 modeli yüklendi: $name (${target.length() / (1024 * 1024)} MB)"
+                    } else {
+                        tmp.delete()
+                        "Tier-0 modeli kopyalanamadı: ${copied.exceptionOrNull()?.message?.take(120)}"
+                    }
+                }
+            withContext(Dispatchers.Main) {
+                tier0ImportNotice = msg
+                refreshSettings()
+            }
         }
     }
 
@@ -4152,7 +4367,8 @@ class ChatViewModel(
 
     private fun edgeBackend(): com.suarez.coder.edge.LocalEdgeModelBackend {
         val path = settings.tier0ModelPath
-        return if (path.isBlank()) {
+        // Eski sürümler content:// adresini kaydediyordu; bu bir dosya yolu değildir, sezgisel moda düşülür.
+        return if (path.isBlank() || path.startsWith("content://")) {
             com.suarez.coder.edge
                 .HeuristicFallbackBackend()
         } else {
@@ -4233,7 +4449,7 @@ class ChatViewModel(
             return
         }
         viewModelScope.launch {
-            onResult(runCatching { agent.tools.hotBackend().pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
+            onResult(runCatchingCancellable { agent.tools.hotBackend().pingLabel() }.getOrDefault("Erişilemedi · GitHub Actions"))
         }
     }
 
@@ -4250,7 +4466,7 @@ class ChatViewModel(
         viewModelScope.launch {
             val t =
                 withContext(Dispatchers.IO) {
-                    runCatching { agent.tools.hotBackend().telemetry() }
+                    runCatchingCancellable { agent.tools.hotBackend().telemetry() }
                         .getOrDefault(
                             com.suarez.coder.execution.HotSandboxBackend
                                 .SandboxTelemetry(false, 0),
@@ -4402,7 +4618,7 @@ class ChatViewModel(
         viewModelScope.launch {
             val ok =
                 withContext(Dispatchers.IO) {
-                    runCatching { agent.tools.hotBackend().warm(repo, branch) }.getOrDefault(false)
+                    runCatchingCancellable { agent.tools.hotBackend().warm(repo, branch) }.getOrDefault(false)
                 }
             onResult(if (ok) "✓ $repo ($branch) VPS'e ısıtıldı" else "✗ VPS ısıtma başarısız")
         }
@@ -4428,7 +4644,7 @@ class ChatViewModel(
             ) {
                 return@launch
             }
-            val r = runCatching { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(p.repo, branch, sha) } }
+            val r = runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(p.repo, branch, sha) } }
             messages +=
                 ChatMessage.Notice(
                     r.fold({ "Geri alma dalı: $branch" }, { "Dal oluşturulamadı: ${it.message?.take(200)}" }),
@@ -4513,7 +4729,7 @@ class ChatViewModel(
         if (importBusy != null) return
         importBusy = "Yıldızlı repolar alınıyor"
         viewModelScope.launch {
-            val r = runCatching { withContext(Dispatchers.IO) { agent.tools.github.starredRepos() } }
+            val r = runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.starredRepos() } }
             starred =
                 r.getOrNull()?.sortedByDescending { s ->
                     val text = (s.fullName + " " + s.description + " " + s.topics.joinToString(" ")).lowercase()
@@ -4536,7 +4752,7 @@ class ChatViewModel(
         importBusy = "${ref.repo} taranıyor"
         candidates = null
         viewModelScope.launch {
-            val r = runCatching { withContext(Dispatchers.IO) { importer.scan(ref.repo, ref.ref, ref.path) } }
+            val r = runCatchingCancellable { withContext(Dispatchers.IO) { importer.scan(ref.repo, ref.ref, ref.path) } }
             candidates = r.getOrNull()
             importStatus =
                 when {
@@ -4598,7 +4814,7 @@ class ChatViewModel(
                 ?.origin ?: return
         viewModelScope.launch {
             skillsStatus = "$name güncelleniyor"
-            val s = runCatching { withContext(Dispatchers.IO) { importer.update(origin) } }.getOrNull()
+            val s = runCatchingCancellable { withContext(Dispatchers.IO) { importer.update(origin) } }.getOrNull()
             skillsStatus =
                 if (s == null) {
                     "$name güncellenemedi (kaynak bulunamadı)."
@@ -4614,7 +4830,7 @@ class ChatViewModel(
         val repo = agent.tools.activeRepo()
         viewModelScope.launch {
             val s = agent.tools.skills ?: return@launch
-            if (fetchRepo) runCatching { withContext(Dispatchers.IO) { s.refreshRepo(repo, force = true) } }
+            if (fetchRepo) runCatchingCancellable { withContext(Dispatchers.IO) { s.refreshRepo(repo, force = true) } }
             skills = withContext(Dispatchers.IO) { s.all(repo) }
         }
     }
@@ -4654,7 +4870,7 @@ class ChatViewModel(
             return
         }
         viewModelScope.launch {
-            cloudInstalls = runCatching { withContext(Dispatchers.IO) { agent.tools.cloud?.installState(repo, null) } }.getOrNull()
+            cloudInstalls = runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.cloud?.installState(repo, null) } }.getOrNull()
         }
     }
 
@@ -4663,7 +4879,7 @@ class ChatViewModel(
         viewModelScope.launch {
             skillsStatus = "${t.file} kuruluyor"
             skillsStatus =
-                runCatching { withContext(Dispatchers.IO) { agent.tools.cloud!!.install(repo, t, null, force = true) } }
+                runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.cloud!!.install(repo, t, null, force = true) } }
                     .getOrElse { "Kurulamadı: ${it.message?.take(160)}" }
             refreshCloudTools()
         }
@@ -4796,9 +5012,10 @@ class ChatViewModel(
                             }
                         val completer =
                             com.suarez.coder.evolution.EvolutionCompleter { sys, user, _ ->
+                                val judgeHistory = mutableListOf<ChatMessage>()
                                 val resp =
                                     agent.callModel(
-                                        history = mutableListOf(),
+                                        history = judgeHistory,
                                         messages =
                                             listOf(
                                                 com.suarez.coder.llm.ChatMessage
@@ -4817,7 +5034,7 @@ class ChatViewModel(
                                 resp.text.takeIf { it.isNotBlank() }?.let {
                                     com.suarez.coder.evolution.EvolutionCompletion(
                                         text = it,
-                                        costUsd = 0.0,
+                                        costUsd = judgeHistory.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) },
                                         modelId = judgeModel,
                                         provider =
                                             if (provider == com.suarez.coder.data.Provider.GEMINI) {
@@ -5313,7 +5530,7 @@ class ChatViewModel(
 
     private var evoSummaryCache by mutableStateOf<Map<String, String>>(emptyMap())
 
-    fun refreshEvolution() {
+    fun refreshEvolution(autoJudge: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             val p = evoStore.pending()
             val log = evoStore.log().asReversed()
@@ -5414,7 +5631,8 @@ class ChatViewModel(
                 evoOpenedPrs = openedPrs
                 evoSummaryCache = summary
             }
-            if (!evoJudgeBusy &&
+            if (autoJudge &&
+                !evoJudgeBusy &&
                 triage.survivors.any { it.judgeRecommendation == null } &&
                 hasConfiguredJudgeKey()
             ) {
@@ -5520,9 +5738,10 @@ class ChatViewModel(
                             }
                         val completer =
                             com.suarez.coder.evolution.EvolutionCompleter { sys, user, _ ->
+                                val judgeHistory = mutableListOf<ChatMessage>()
                                 val resp =
                                     agent.callModel(
-                                        history = mutableListOf(),
+                                        history = judgeHistory,
                                         messages = listOf(ChatMessage.User(user)),
                                         ref =
                                             com.suarez.coder.llm
@@ -5538,7 +5757,7 @@ class ChatViewModel(
                                 resp.text.takeIf { it.isNotBlank() }?.let {
                                     com.suarez.coder.evolution.EvolutionCompletion(
                                         text = it,
-                                        costUsd = 0.0,
+                                        costUsd = judgeHistory.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) },
                                         modelId = judgeModel,
                                         provider =
                                             if (provider == com.suarez.coder.data.Provider.GEMINI) {
@@ -5917,7 +6136,7 @@ class ChatViewModel(
         evoPending
             ?.let { p ->
                 withContext(Dispatchers.IO) {
-                    runCatching { agent.tools.github.pullRequestFiles(EvolutionGuard.SELF_REPO, p.number) }.getOrDefault(p.files)
+                    runCatchingCancellable { agent.tools.github.pullRequestFiles(EvolutionGuard.SELF_REPO, p.number) }.getOrDefault(p.files)
                 }
             }.orEmpty()
 
@@ -5929,25 +6148,18 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 evoStatus = "PR #${p.number} merge ediliyor"
-                val gh = agent.tools.github
-                val (code, msg) = withContext(Dispatchers.IO) { gh.tryMerge(EvolutionGuard.SELF_REPO, p.number, "squash") }
-                if (code == 405 || code == 409) {
-                    evoStore.savePending(p.copy(state = PrState.CONFLICT))
-                    evoStatus = "Merge yapılamadı (çakışma, HTTP $code): $msg. Dal korunuyor."
-                    return@launch
+                // The same path as automatic merges: it records last_merge.json, which "roll back the last update"
+                // and the crash-spike watch need (the old inline merge never wrote it, so rollback did nothing).
+                val appVersion = runCatching { getApplication<Application>().let { a -> a.packageManager.getPackageInfo(a.packageName, 0).longVersionCode } }.getOrDefault(0L)
+                val (merged, msg) = withContext(Dispatchers.IO) {
+                    com.suarez.coder.evolution.SelfPrActions(agent.tools.github, evoStore).merge(p, appVersion, auto = false)
                 }
-                if (code !in 200..299) {
-                    evoStatus = "Merge hatası (HTTP $code): $msg"
+                if (!merged) {
+                    evoStatus = msg
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    runCatching { gh.deleteBranch(EvolutionGuard.SELF_REPO, p.branch) }
-                    evoStore.savePending(p.copy(state = PrState.MERGED))
                     if (p.clusterKey.isNotBlank()) evoStore.clusters.mark(p.clusterKey, com.suarez.coder.evolution.ClusterStatus.RESOLVED)
-                    evoStore.bump("merged")
-                    // A merged topic is done: never propose the same fix again.
-                    evoStore.reject(p.topic)
-                    evoStore.addLog(EvoTier.SELF_PR, "PR #${p.number} merge edildi: ${p.title}")
                 }
                 refreshEvolution()
                 evoStatus = "Merge edildi. Release derlemesi bekleniyor"
@@ -7753,14 +7965,14 @@ class ChatViewModel(
         ref: String?,
         limit: Int,
     ): List<com.suarez.coder.context.HybridCodeRetriever.CodeFile> {
-        val tree = runCatching { agent.tools.filteredTree(repo, ref) }.getOrDefault(emptyList())
+        val tree = runCatchingCancellable { agent.tools.filteredTree(repo, ref) }.getOrDefault(emptyList())
         val selectedPaths = selectCoreFilesForNpuIndex(tree, limit)
         if (selectedPaths.isEmpty()) return emptyList()
         currentCoroutineContext().ensureActive()
         val out = ArrayList<com.suarez.coder.context.HybridCodeRetriever.CodeFile>(selectedPaths.size)
         val vpsFiles =
             if (agent.tools.vpsSelected()) {
-                runCatching { agent.tools.hotBackend().readRepoFiles(repo, ref.orEmpty(), selectedPaths) }.getOrNull()
+                runCatchingCancellable { agent.tools.hotBackend().readRepoFiles(repo, ref.orEmpty(), selectedPaths) }.getOrNull()
             } else {
                 null
             }
@@ -7778,7 +7990,7 @@ class ChatViewModel(
         }
         for (path in selectedPaths) {
             currentCoroutineContext().ensureActive()
-            val content = runCatching { agent.tools.github.readFileRaw(repo, path, ref) }.getOrNull() ?: continue
+            val content = runCatchingCancellable { agent.tools.github.readFileRaw(repo, path, ref) }.getOrNull() ?: continue
             if (content.isNotBlank()) {
                 out +=
                     com.suarez.coder.context.HybridCodeRetriever
@@ -8275,6 +8487,11 @@ class ChatViewModel(
         }
     }
 
+    /** Activity onStop: gecikmeli (debounce) kayıtları beklemeden diske yazar. */
+    fun flushPendingSaves() {
+        saver.flushOnTeardown()
+    }
+
     override fun onCleared() {
         cancelAutoNpuIndex()
         konseyRunJob?.cancel()
@@ -8295,6 +8512,7 @@ class ChatViewModel(
         )? = null
         private val VPS_STEP_REGEX = Regex("""(?:^|\b)(?:ad[ıi]m|step|tur)(?=\s|#)\s*#?\s*(\d+)\b""", RegexOption.IGNORE_CASE)
         const val AUTO_NPU_MAX_FILES = 40
+        private const val SETTINGS_REFRESH_COALESCE_MS = 120L
         private val CORE_CODE_EXTENSIONS =
             setOf(
                 "kt",

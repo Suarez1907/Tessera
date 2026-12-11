@@ -124,7 +124,7 @@ internal class AgentPrompts(private val agent: Agent) {
             """
             You are the ARCHITECT: a read-only planner. You never write code, edit files, produce diffs, run anything or fix
             implementation errors; a cheaper EXECUTOR model does all of that and repairs its own mistakes.
-            You are called at most $Agent.MAX_ARCHITECT_CALLS times per task. Choose exactly one:
+            You are called at most ${Agent.MAX_ARCHITECT_CALLS} times per task. Choose exactly one:
             1. submit_plan: a short technical contract, NOT code. Per file: path, action (modify/create/delete), the functions/
                classes/signatures to add or change, data flow and dependency notes, numbered steps and acceptance criteria.
                No code blocks; a signature or a one-line expression only when essential.

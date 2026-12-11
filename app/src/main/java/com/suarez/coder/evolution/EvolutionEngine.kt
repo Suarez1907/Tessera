@@ -489,7 +489,7 @@ class EvolutionEngine(
             if (EvoTier.SELF_PR in tiersForModel && si != null && cluster != null) {
                 val open = runCatching { agent.tools.github.openPullRequests(EvolutionGuard.SELF_REPO).count { it.head.startsWith(EvolutionGuard.BRANCH_PREFIX) } }.getOrDefault(1)
                 val gate = EvolutionGuard.mayOpenPr(open, store.pending()?.state == PrState.PENDING, startedToday + spent, budget,
-                    si.topic, store.rejectedTopics(), maxOf(t.troubleScore, recentTrouble, EvolutionGuard.MIN_TROUBLE_FOR_PR))
+                    si.topic, store.rejectedTopics(), maxOf(t.troubleScore, recentTrouble))
                 if (gate == EvolutionGuard.Block.OK) {
                     val out = SelfPrOrchestrator(agent, onStatus).run(si, cluster) { spent }
                     // The topic is closed as soon as a PR exists. The orchestrator never merges it.

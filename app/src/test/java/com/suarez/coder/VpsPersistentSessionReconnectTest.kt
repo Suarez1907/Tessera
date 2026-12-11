@@ -256,7 +256,7 @@ class VpsPersistentSessionReconnectTest {
                 waited++
             }
             assertNotNull("Expected ChatViewModel init to auto-reconnect persisted vpsJobId", streamJob)
-            streamJob!!.join()
+            awaitWhileIdlingMain(streamJob!!)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val req1 = recordedV2.first { it.path == "/v2/jobs/job-resume-1/events" }
@@ -285,7 +285,7 @@ class VpsPersistentSessionReconnectTest {
 
             val stallJob = vm.reconnectActiveVpsJob("sess-resume-stall", "job-stall-2", "evt-99")
             assertNotNull(stallJob)
-            stallJob!!.join()
+            awaitWhileIdlingMain(stallJob!!)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val req2 = recordedV2.first { it.path == "/v2/jobs/job-stall-2/events" }
@@ -363,7 +363,7 @@ class VpsPersistentSessionReconnectTest {
                 waits++
             }
             assertNotNull(streamJob)
-            streamJob!!.join()
+            awaitWhileIdlingMain(streamJob!!)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             observedStepDuringRun = vm.liveStepCount
             observedProgressMsDuringRun = vm.lastMeaningfulProgressMs
@@ -377,5 +377,15 @@ class VpsPersistentSessionReconnectTest {
             settings.sandboxUrl = ""
             settings.sandboxToken = ""
         }
+    }
+
+    /** SSE olayları ana iş parçacığında işlenir: beklerken Robolectric ana döngüsü çalıştırılmalı. */
+    private suspend fun awaitWhileIdlingMain(job: kotlinx.coroutines.Job, timeoutMs: Long = 20_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(10L)
+        }
+        assertTrue("SSE akışı zamanında bitmedi", job.isCompleted)
     }
 }

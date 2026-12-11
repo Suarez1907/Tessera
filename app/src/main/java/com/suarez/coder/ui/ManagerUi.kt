@@ -240,9 +240,19 @@ fun ManagerSection(vm: ChatViewModel) {
 
         Text("Yetki seviyesi", style = MaterialTheme.typography.labelLarge, color = dim)
         var level by remember { mutableStateOf(s.autonomyLevel) }
+        var confirmLevel3 by remember { mutableStateOf(false) }
+        // Level 3 lets the app merge its own code: it is never switched on by a single tap.
+        if (confirmLevel3) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmLevel3 = false },
+            title = { Text("Seviye 3 açılsın mı?") },
+            text = { Text("Uygulama kendi koduna açtığı PR'ları kurallar sağlanınca (CI yeşil, küçük değişiklik, korumalı dosya yok) " +
+                "sana sormadan merge edebilir. Merge geri alınamaz; çökme artarsa geri alma denenir.") },
+            confirmButton = { TextButton(onClick = { confirmLevel3 = false; level = 3; s.autonomyLevel = 3; vm.refreshSettings() }) { Text("Aç") } },
+            dismissButton = { TextButton(onClick = { confirmLevel3 = false }) { Text("Vazgeç") } },
+        )
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             listOf(1, 2, 3).forEachIndexed { i, l ->
-                SegmentedButton(selected = level == l, onClick = { level = l; s.autonomyLevel = l; vm.refreshSettings() },
+                SegmentedButton(selected = level == l, onClick = { if (l == 3 && level != 3) confirmLevel3 = true else { level = l; s.autonomyLevel = l; vm.refreshSettings() } },
                     shape = SegmentedButtonDefaults.itemShape(i, 3),
                     colors = SegmentedButtonDefaults.colors(activeContainerColor = MaterialTheme.colorScheme.surfaceVariant, activeContentColor = ink,
                         inactiveContainerColor = MaterialTheme.colorScheme.surface, inactiveContentColor = dim, activeBorderColor = rule, inactiveBorderColor = rule),

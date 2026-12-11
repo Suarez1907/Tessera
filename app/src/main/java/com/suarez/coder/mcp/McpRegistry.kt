@@ -13,8 +13,10 @@ class McpRegistry(servers: List<McpServerConfig> = emptyList(), tools: List<McpT
     }
 
     fun bound(): List<BoundTool> = enabled().flatMap { server ->
-        tools.filter { it.server.equals(server.name, true) }.map { tool ->
-            BoundTool(toolName(server.name, tool.name), server, tool.name, tool.description, tool.write && !server.readOnly)
+        // A read-only server offers only its read tools: its write tools are not bound at all (they used to be bound
+        // as "not write", i.e. callable without approval, while the UI said they could not run).
+        tools.filter { it.server.equals(server.name, true) && !(server.readOnly && it.write) }.map { tool ->
+            BoundTool(toolName(server.name, tool.name), server, tool.name, tool.description, tool.write)
         }
     }.sortedBy { it.qualifiedName }
 

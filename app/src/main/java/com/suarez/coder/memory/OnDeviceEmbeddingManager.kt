@@ -40,6 +40,18 @@ import kotlin.math.sqrt
  *   `OpenDocument` ile seçtiği yerel `.onnx` / `tokenizer.json` / `vocab.txt` dosyalarını kopyalar.
  * - Hızlandırıcı sırası: `ONNX • NNAPI` → `ONNX • CPU (4-thread XNNPACK)` → `BM25 / VPS`.
  */
+/**
+ * Model dosyaları yalnızca https üzerinden indirilir. Tek istisna aynı cihazdaki geri döngü adresi
+ * (yerel geliştirme ve testler); ağ üzerinden düz http hiçbir zaman kabul edilmez.
+ */
+internal fun isAllowedModelUrl(url: String): Boolean {
+    val u = url.trim()
+    if (u.startsWith("https://", ignoreCase = true)) return true
+    if (!u.startsWith("http://", ignoreCase = true)) return false
+    val host = u.substring(7).substringBefore('/').substringBefore('?').substringBeforeLast(':').trim('[', ']').lowercase()
+    return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 class OnDeviceEmbeddingManager(
     private val modelsDir: File,
     private val httpClient: OkHttpClient = Http.client,
@@ -986,6 +998,8 @@ class OnDeviceEmbeddingManager(
             for (asset in assets) {
                 val finalFile = File(modelsDir, asset.targetFileName)
                 val tmpFile = File(modelsDir, "${asset.targetFileName}.part")
+                // Models are executable input for the runtime: only over HTTPS, and only a complete file is accepted.
+                require(isAllowedModelUrl(asset.url)) { "${asset.targetFileName}: yalnızca https:// adresinden model indirilir" }
                 val req = Request.Builder().url(asset.url).build()
                 val call = httpClient.newCall(req)
                 unifiedActiveCall = call
@@ -1003,6 +1017,7 @@ class OnDeviceEmbeddingManager(
                     val buffer = ByteArray(32 * 1024)
                     var written = 0L
                     var lastEmit = 0L
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
                     body.byteStream().use { input ->
                         FileOutputStream(tmpFile, false).use { out ->
                             while (true) {
@@ -1012,6 +1027,7 @@ class OnDeviceEmbeddingManager(
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 out.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
                                 written += read
                                 val now = System.currentTimeMillis()
                                 if (now - lastEmit >= 100L) {
@@ -1035,6 +1051,14 @@ class OnDeviceEmbeddingManager(
                         tmpFile.delete()
                         if (!asset.required) return@use false
                         error("${asset.targetFileName}: Boş dosya indirildi.")
+                    }
+                    // A connection cut mid-way must not leave a truncated model that later counts as installed.
+                    if (contentLen > 0L && resp.code != 206 && written != contentLen) {
+                        tmpFile.delete()
+                        error("${asset.targetFileName}: eksik indirildi ($written / $contentLen bayt)")
+                    }
+                    runCatching {
+                        File(tmpFile.parentFile, "${asset.targetFileName}.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
                     }
                     completedBytesBefore += written
                     tempFiles += (tmpFile to finalFile)
@@ -1119,6 +1143,7 @@ class OnDeviceEmbeddingManager(
             for (asset in assets) {
                 val finalFile = File(dir, asset.targetFileName)
                 val tmpFile = File(dir, "${asset.targetFileName}.part")
+                require(isAllowedModelUrl(asset.url)) { "${asset.targetFileName}: yalnızca https:// adresinden model indirilir" }
                 val call = httpClient.newCall(Request.Builder().url(asset.url).build())
                 visionTowerActiveCall = call
                 val ok = call.execute().use { resp ->
@@ -1133,6 +1158,7 @@ class OnDeviceEmbeddingManager(
                     val buffer = ByteArray(32 * 1024)
                     var written = 0L
                     var lastEmit = 0L
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
                     body.byteStream().use { input ->
                         FileOutputStream(tmpFile, false).use { out ->
                             while (true) {
@@ -1142,6 +1168,7 @@ class OnDeviceEmbeddingManager(
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 out.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
                                 written += read
                                 val now = System.currentTimeMillis()
                                 if (now - lastEmit >= 100L) {
@@ -1165,6 +1192,14 @@ class OnDeviceEmbeddingManager(
                         tmpFile.delete()
                         if (!asset.required) return@use false
                         error("${asset.targetFileName}: Boş dosya indirildi.")
+                    }
+                    // A connection cut mid-way must not leave a truncated model that later counts as installed.
+                    if (contentLen > 0L && resp.code != 206 && written != contentLen) {
+                        tmpFile.delete()
+                        error("${asset.targetFileName}: eksik indirildi ($written / $contentLen bayt)")
+                    }
+                    runCatching {
+                        File(tmpFile.parentFile, "${asset.targetFileName}.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
                     }
                     completedBytesBefore += written
                     tempFiles += (tmpFile to finalFile)
@@ -1298,6 +1333,7 @@ class OnDeviceEmbeddingManager(
         )
 
         val result = runCatching {
+            require(isAllowedModelUrl(url)) { "Yalnızca https:// adresinden model indirilir" }
             val reqBuilder = Request.Builder().url(url)
             if (existingBytes > 0L) {
                 reqBuilder.header("Range", "bytes=$existingBytes-")

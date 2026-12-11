@@ -80,7 +80,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                     if (decision.hardStop) {
                         recovery.record(t.id, attempt, decision)
                         pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
-                        history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true)
+                        history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
                         ui.update()
                         break
                     }
@@ -145,7 +145,7 @@ open class SequentialOrchestrator(agent: Agent, hooks: OrchestratorHooks) : Orch
                 recovery.record(t.id, attempt + 1, decision)
                 if (decision.hardStop) {
                     pausedReason = decision.stopReason ?: "HARD_STOP — Geri döndürülemez kırmızı çizgi: ${decision.what}"
-                    history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true)
+                    history += ChatMessage.Notice("🛑 ${t.id} HARD_STOP ile durduruldu", decision.what, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
                     break
                 }
                 if (decision.kind == ObstacleKind.EXTERNAL_INFO_MISSING) {

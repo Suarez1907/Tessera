@@ -256,7 +256,7 @@ class VpsWheelJobRunnerTest {
             val push = gitLog.firstOrNull { it.contains("push") }
             assertNotNull(push)
             assertTrue(push!!.contains("HEAD:refs/heads/feat/kotlin-vps-runner"))
-            assertTrue(push.contains("--force"))
+            assertTrue(push.any { it.startsWith("--force-with-lease=refs/heads/feat/kotlin-vps-runner:") })
             assertFalse(gitLog.any { args -> args.any { it.endsWith(":refs/heads/main") } })
 
             // 5) GitHub: yalnızca Draft PR; merge çağrısı YOK
@@ -1022,7 +1022,7 @@ class VpsWheelJobRunnerTest {
                     "push",
                     "https://github.com/Suarez1907/coder.git",
                     "HEAD:refs/heads/fix/vps-runner-git-push-auth",
-                    "--force",
+                    "--force-with-lease=refs/heads/fix/vps-runner-git-push-auth:",
                 ),
                 recorded[pushIdx],
             )
@@ -1052,7 +1052,7 @@ class VpsWheelJobRunnerTest {
             assertEquals(null, noTokenPr)
             val fallbackPush = recorded.first { it.size >= 2 && it[0] == "git" && it[1] == "push" }
             assertEquals(
-                listOf("git", "push", "origin", "HEAD:refs/heads/fix/no-token", "--force"),
+                listOf("git", "push", "origin", "HEAD:refs/heads/fix/no-token", "--force-with-lease=refs/heads/fix/no-token:"),
                 fallbackPush,
             )
         }

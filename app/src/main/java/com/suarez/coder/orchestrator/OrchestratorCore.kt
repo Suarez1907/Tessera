@@ -38,6 +38,8 @@ class SerialUi(private val ui: AgentUi) : AgentUi {
     override fun meaningfulProgress(atMs: Long) = ui.meaningfulProgress(atMs)
     override suspend fun confirm(title: String, body: String, okText: String, cancelText: String): Boolean =
         lock.withLock { ui.confirm(title, body, okText, cancelText) }
+    override suspend fun confirmKind(kind: com.suarez.coder.agent.ConfirmKind, title: String, body: String, okText: String, cancelText: String): Boolean =
+        lock.withLock { ui.confirmKind(kind, title, body, okText, cancelText) }
 }
 
 data class ReviewIssue(val taskId: String?, val path: String, val problem: String)

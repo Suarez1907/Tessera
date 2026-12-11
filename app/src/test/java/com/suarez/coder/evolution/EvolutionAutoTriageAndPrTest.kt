@@ -192,9 +192,20 @@ class EvolutionAutoTriageAndPrTest {
                 assertEquals(1, proposals.size)
 
                 val gh = GitHub { "ghp_test_token_123" }
-                val result =
+                // A simulated proposal never becomes a PR.
+                val simulated =
                     EvolutionPrPublisher.publishDraftPr(
                         proposal = proposals.first(),
+                        gateway = EvolutionPrPublisher.RealEvolutionGitHubGateway(gh),
+                        githubToken = "ghp_test_token_123",
+                        proposalStore = propStore,
+                        paretoGate = paretoGate,
+                    )
+                assertTrue((simulated as EvolutionPrPublisher.PublishResult.Failure).errorMessage.contains("SİMÜLASYON"))
+                val measured = proposals.first().let { it.copy(selectionVsHeldOutSummary = it.selectionVsHeldOutSummary + " " + EvolutionPrPublisher.MEASURED_MARKER) }
+                val result =
+                    EvolutionPrPublisher.publishDraftPr(
+                        proposal = measured,
                         gateway = EvolutionPrPublisher.RealEvolutionGitHubGateway(gh),
                         repo = EvolutionGuard.SELF_REPO,
                         configuredBaseBranch = "main", // kırmızı çizgi: yalnızca draft=true PR açılır, allowAutoMerge=false
@@ -267,6 +278,7 @@ class EvolutionAutoTriageAndPrTest {
                             metaCandidates = emptyList(),
                             alphaRecords = emptyList(),
                         ).first()
+                        .let { it.copy(selectionVsHeldOutSummary = it.selectionVsHeldOutSummary + " " + EvolutionPrPublisher.MEASURED_MARKER) }
 
                 val shouldFail = AtomicBoolean(true)
                 val gw =

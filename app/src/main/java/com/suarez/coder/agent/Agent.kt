@@ -47,10 +47,19 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
+/**
+ * Machine-readable kind of a confirmation. Headless workers decide by kind, never by the (translatable) title text.
+ */
+enum class ConfirmKind { TOOL_PERMISSION, COMMIT, MERGE, BUDGET, CONTINUE_AFTER_FAILURE, SECURITY, COST, OTHER }
+
 /** What the agent needs from the screen. */
 interface AgentUi {
     fun update()
     suspend fun confirm(title: String, body: String, okText: String = "Onayla", cancelText: String = "Reddet"): Boolean
+
+    /** Typed confirmation; screens show it like [confirm], workers override this to decide by [kind]. */
+    suspend fun confirmKind(kind: ConfirmKind, title: String, body: String, okText: String = "Onayla", cancelText: String = "Reddet"): Boolean =
+        confirm(title, body, okText, cancelText)
     /** What the agent is waiting for right now (shown with a running timer); null clears it. */
     fun status(text: String?) {}
     /** Live streamed assistant text preview; null clears it when the turn finishes. */
@@ -90,10 +99,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.memory.MultimodalSemanticMemory(
                 storeFile = com.suarez.coder.memory.MultimodalSemanticMemory.defaultFile(dir),
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
     /** Faz 8B — Merkle-AST semantik önbelleği (CI-yeşil yamaları kaydedip $0 tekrar uygular). */
@@ -103,10 +109,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** 3-Vitesli Semantik Tekerlek Topolojisi (Ring + Merkez NPU Spoke + Geri-Akış + Kısa Devre). */
     var wheelBus: com.suarez.coder.wheel.SemanticWheelBus = if (filesDir != null) {
         val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
-        val embMgr = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-            modelsDir = embDir,
-            runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-        )
+        val embMgr = sharedEmbeddingManager(embDir)
         com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = embMgr)
     } else {
         com.suarez.coder.wheel.SemanticWheelBus()
@@ -205,16 +208,41 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (filesDir != null) {
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
             tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
         wheelBus.memoryMmu = tools.memoryMmu
         attachNpuImpact()
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
         tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
+        tools.criticJudge = { task, diff -> runCriticModel(task, diff) }
+    }
+
+    /** Karşıt eleştirmen: uygulayıcıdan farklı aileden ucuz bir model, düşük sıcaklık, yalnızca JSON. */
+    private suspend fun runCriticModel(task: String, diff: String): String? {
+        val catalog = settings.modelCatalog.mapNotNull { ModelRef.parse(it) }
+            .filter { settings.keyFor(it.provider).isNotBlank() }
+        if (catalog.isEmpty()) return null
+        val implementer = editorRef()
+        val pick = com.suarez.coder.qa.AdversarialCritic.select(implementer, catalog, architectRef().key)
+        val ref = ModelRef(pick.provider, pick.modelId)
+        if (settings.freeOnlyMode && !isFreeModel(ref)) return null
+        val userGoal = liveHistory?.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
+            ?.let { (it as ChatMessage.User).text.take(800) }.orEmpty()
+        val reply = callModel(
+            history = liveHistory ?: ArrayList(),
+            messages = listOf(ChatMessage.User(com.suarez.coder.qa.AdversarialCritic.prompt("$task\n$userGoal", diff))),
+            ref = ref,
+            role = "critic",
+            system = "Bağımsız kod eleştirmeni. Yalnızca istenen JSON'u döndür.",
+            toolSpecs = emptyList(),
+            ui = liveUi ?: NoUi,
+            useCache = false,
+            maxOut = 1_500,
+            jsonMode = true,
+            temperature = pick.temperature,
+        )
+        return reply.text
     }
     fun steer(instruction: String) {
         val clean = instruction.trim()
@@ -273,6 +301,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             guards.proofGate(repo, branch, changes)
             changes.forEach { (p, _, a) -> if (a != null) runCompletedFiles += p }
         }
+        tools.github.commitGate = { repo, branch -> commitGateCheck(repo, branch) }
+        tools.github.mergeGate = { repo, number -> mergeGateCheck(repo, number) }
         tools.beforeWrite = { repo, branch ->
             guards.checkpoint(repo, branch)
             speculativeStack?.let { st ->
@@ -363,10 +393,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.mesh.SemanticDecisionCache(
                 storeFile = com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(dir),
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                similarityThreshold = evolved.double("mesh.similarity"),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
     internal var hybridCodeRetriever: com.suarez.coder.context.HybridCodeRetriever? =
@@ -502,6 +530,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         override fun update() {}
         override fun status(text: String?) {}
         override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = ui.confirm(title, body, okText, cancelText)
+        override suspend fun confirmKind(kind: ConfirmKind, title: String, body: String, okText: String, cancelText: String) =
+            ui.confirmKind(kind, title, body, okText, cancelText)
     }
 
     internal object NoUi : AgentUi {
@@ -526,10 +556,15 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             CustomMode.Access.NO_OPS -> tools.specs.filter { it.name !in setOf("github_create_pull_request", "github_merge_pull_request", "github_run_workflow") }
             CustomMode.Access.FULL -> tools.specs
         }
+        // The mode's limit holds even when lazy tool schemas or discover_tools load more tools later.
+        modeDeniedTools = (tools.specs.map { it.name }.toSet() - specs.map { it.name }.toSet())
         val system = (if (readOnly) questionSystem() else agentSystem()) + "\nACTIVE MODE \"${mode.name}\" (follow it): ${mode.instructions}"
         agentLoop(history, ui, ref, "agent", system, "agent", specs, readOnly = readOnly, stopTool = null,
             maxOut = settings.maxOutAgent, thinking = settings.thinkingLevel, writeIntent = writeIntent, writeSpecs = tools.specs)
     }
+
+    /** Tools the active custom mode forbids; enforced at execution time, not only in the offered schemas. */
+    @Volatile internal var modeDeniedTools: Set<String> = emptySet()
 
     private val cache = GeminiCacheManager(settings)
     private var budgetApprovedUpTo = 0.0
@@ -582,6 +617,31 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     companion object {
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val SUMMARIZE_AFTER_CHARS = 24_000
+
+        private val embeddingManagers = java.util.concurrent.ConcurrentHashMap<String, com.suarez.coder.memory.OnDeviceEmbeddingManager>()
+
+        /**
+         * One ONNX embedding engine per models directory for the whole process. Every Agent used to build four (about
+         * 300 MB each for Gemma INT8) and never closed them; an agent made only to create a worktree did the same.
+         */
+        fun sharedEmbeddingManager(modelsDir: java.io.File): com.suarez.coder.memory.OnDeviceEmbeddingManager =
+            embeddingManagers.getOrPut(modelsDir.absolutePath) {
+                com.suarez.coder.memory.OnDeviceEmbeddingManager(modelsDir = modelsDir, runtime = com.suarez.coder.memory.MemoryRuntime.createDriver())
+            }
+
+        /** Evolved values measured on real replays (evolution champion); defaults until the first acceptance. */
+        @Volatile var evolved: com.suarez.coder.evolution.science.EvolvableConfig =
+            com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT
+            private set
+
+        /** Loads the champion configuration and applies the parts that live in process-wide state. */
+        fun applyEvolvedConfig(filesDir: java.io.File) {
+            val cfg = com.suarez.coder.evolution.science.EvolvableConfig.load(
+                java.io.File(java.io.File(filesDir, "evolution"), com.suarez.coder.evolution.LogEvolutionService.CONFIG_FILE))
+            evolved = cfg
+            com.suarez.coder.mesh.ConfidenceGatedRouter.applyThresholds(
+                com.suarez.coder.mesh.ConfidenceGatedRouter.RiskThresholds(cfg.int("router.riskLow"), cfg.int("router.riskHigh")))
+        }
         const val MAX_ARCHITECT_READS = 8
         /** The architect is called at most this many times per task: plan, or ask for ≤8 files and then plan. */
         const val MAX_ARCHITECT_CALLS = 4
@@ -1116,12 +1176,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (!budgetPauseRequired(history, ref)) return
         val cost = sessionCost(history)
         val limit = maxOf(settings.budgetUsd, budgetApprovedUpTo)
-        val ok = ui.confirm(
+        val ok = ui.confirmKind(
+            ConfirmKind.BUDGET,
             "Bütçe eşiği aşıldı",
             "Bu sohbetin maliyeti ${money(cost)}, eşik ${money(limit)}.\nYeni API isteği gönderilsin mi?",
             "Devam et", "Durdur",
         )
-        if (!ok) throw StopException("Bütçe eşiğinde durduruldu (${money(cost)}).")
+        if (!ok) throw StopException("Bütçe eşiğinde durduruldu (${money(cost)}).", com.suarez.coder.llm.NoticeCode.BUDGET_STOP)
         budgetApprovedUpTo = cost + settings.budgetUsd
     }
 
@@ -1157,7 +1218,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui.status(if (kind == "architect") "Proje bağlamı ve repo haritası hazırlanıyor" else "Proje bağlamı hazırlanıyor")
         val parts = ArrayList<String>()
         if (settings.projectNotes) context.loadNotes()?.let { parts += "PROJECT NOTES (.coder/NOTES.md):\n$it" }
-        context.loadRepoInstructions()?.let { parts += "REPO AGENT RULES (AGENTS.md / CLAUDE.md / .coder/rules.md — strictly follow):\n$it" }
+        context.loadRepoInstructions()?.let { parts += com.suarez.coder.security.RepoInstructionGuard.section(it) }
         context.repo.takeIf { it.isNotBlank() }?.let { r -> lessonsFor?.invoke(tools.normalizeRepo(r))?.takeIf { it.isNotBlank() } }
             ?.let { parts += "LEARNED LESSONS (Coder's memory for this repo; follow them):\n$it" }
         if (settings.multiRepoMeshEnabled && filesDir != null) runCatching {
@@ -1270,7 +1331,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     waterfallNext(cur, tried, preferFree = role != "architect")
                         ?: (escalationChain() + listOfNotNull(escalationRef())).firstOrNull { it.key !in tried && settings.keyFor(it.provider).isNotBlank() }
                 } else null
-                if (next == null || tried.size > MAX_FAILOVERS) throw e
+                if (next == null || tried.size > evolved.int("llm.failoverCount")) throw e
                 history += ChatMessage.Notice("${cur.model} yanıt vermedi; aynı istek ${next.model} ile tekrarlanıyor", e.message?.take(300))
                 ui.update()
                 cur = next
@@ -1460,7 +1521,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 cache.invalidate()
                 client.complete(system, full, toolSpecs, o.copy(cachedContent = null))
             } catch (e: GeminiClient.FlexUnavailableException) {
-                val ok = (isEvolutionSession || unattended) || ui.confirm(
+                val ok = (isEvolutionSession || unattended) || ui.confirmKind(
+                    ConfirmKind.COST,
                     "Flex kullanılamıyor",
                     "${e.message}\nFlex (%50 indirimli) kendiliğinden standart fiyata geçmez. Bu çalıştırma standart fiyatla devam etsin mi?",
                     "Standart fiyatla devam", "Durdur",
@@ -1587,6 +1649,54 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
 
     // ---- Entry point ----
 
+    /** repo@branch pairs the user allowed for this run (default-branch writes, unknown repositories). */
+    private val approvedWrites = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun knownRepos(): Set<String> = listOf(context.repo, settings.defaultRepo, settings.contextRepo)
+        .map { tools.normalizeRepo(it).lowercase() }.filter { it.isNotBlank() }.toSet()
+
+    /**
+     * Every commit, from every path: a repository the user did not select, or the repository's default branch
+     * (main/master), needs a yes for this run. Unattended runs (queue, bots, evolution) are refused instead of asked.
+     */
+    internal suspend fun commitGateCheck(repo: String, branch: String) {
+        val key = "${repo.lowercase()}@$branch"
+        if (key in approvedWrites) return
+        val background = unattended || isEvolutionSession
+        // Background jobs (queue, issue watch, exams) legitimately work in other repos, on their own prefixed
+        // branches (their writeGuard enforces the prefix); for them only the default branch is closed.
+        val unknown = !background && repo.lowercase() !in knownRepos()
+        val default = branch.equals("main", true) || branch.equals("master", true) ||
+            runCatching { tools.github.defaultBranch(repo) }.getOrNull()?.equals(branch, true) == true
+        if (!unknown && !default) return
+        val why = buildString {
+            if (unknown) append("$repo seçili proje değil. ")
+            if (default) append("$branch bu deponun varsayılan dalı. ")
+        }
+        if (background) {
+            throw com.suarez.coder.tools.ToolException("Yazma reddedildi: ${why}Gözetimsiz işler yalnızca kendi coder/* dallarına yazar.")
+        }
+        if (!unknown && settings.autoApprove) { approvedWrites += key; return }
+        // No run in progress (liveUi unset): the caller is app code acting on an explicit user action, not a model.
+        val ui = liveUi ?: return
+        val ok = ui.confirmKind(ConfirmKind.COMMIT, "Commit onayı", "${why}\nDepo: $repo\nDal: $branch\n\nBu çalıştırmada bu dala yazılsın mı?", "Yaz", "Vazgeç")
+        if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı $repo@$branch dalına yazmayı onaylamadı; yeni bir coder/* dalı kullan.")
+        approvedWrites += key
+    }
+
+    internal suspend fun mergeGateCheck(repo: String, number: Int) {
+        if (unattended || isEvolutionSession) {
+            throw com.suarez.coder.tools.ToolException("Gözetimsiz işler PR birleştiremez (#$number).")
+        }
+        val ui = liveUi ?: return
+        val title = runCatching {
+            org.json.JSONObject(tools.github.raw("GET", "/repos/$repo/pulls/$number", null).substringAfter('\n')).optString("title")
+        }.getOrDefault("")
+        val ok = ui.confirmKind(ConfirmKind.MERGE, "PR birleştirilsin mi?", "Depo: $repo\nPR #$number" + (if (title.isNotBlank()) ": $title" else "") +
+            "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
+        if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı PR #$number birleştirmesini onaylamadı.")
+    }
+
     /**
      * Faz 7A/8B — Sıfır-maliyetli ön geçiş: ana LLM çağrısından önce aktif Refleks kataloğunu ve
      * Merkle-AST semantik önbelleğini dener. Kesin eşleşme + tüm önkoşul/kanıt kapıları geçerse
@@ -1597,6 +1707,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui: AgentUi,
         requestText: String,
     ): Boolean {
+        // A patch replayed from a cache without a model is never committed unattended.
+        if (unattended || isEvolutionSession) return false
         val rawRepo = context.repo.takeIf { it.isNotBlank() } ?: return false
         val repo = tools.normalizeRepo(rawRepo)
         val activeCatalog = loadReflexCatalog().filter { it.status == com.suarez.coder.reflex.ReflexCompiler.Status.ACTIVE }
@@ -1668,6 +1780,10 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         banner: String,
         modelTag: String,
     ): Boolean {
+        // The cache can match a file that only looks like an earlier one: show what would change and ask.
+        val summary = staged.joinToString("\n") { (p, b, a) -> "- $p (${b?.lines()?.size ?: 0} → ${a?.lines()?.size ?: 0} satır)" }
+        if (!ui.confirm("Önbellekten yama uygulansın mı?", "$banner\n\nModel çağrılmadan, daha önce görülmüş bir değişiklik uygulanacak:\n$summary\n\nDal: $branch",
+                "Uygula", "Normal çalıştır")) return false
         val committed = runCatching {
             tools.preCommit?.invoke(repo, branch, staged)
             tools.beforeWrite?.invoke(repo, branch)
@@ -1680,7 +1796,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             }
         }.getOrNull() ?: return false
         history += ChatMessage.Notice(banner, committed)
-        history += ChatMessage.Assistant("$banner — ${changes.joinToString { it.path }} ($branch) üzerinde doğrulandı.", model = modelTag)
+        history += ChatMessage.Assistant("$banner — ${changes.joinToString { it.path }} ($branch) üzerine önbellekten uygulandı; CI sonucu henüz yok.", model = modelTag)
         ui.update()
         return true
     }
@@ -1693,6 +1809,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         sessionFloorByRole.clear()
         lastArm = null
         lastRoute = null
+        approvedWrites.clear()
+        modeDeniedTools = emptySet()
         tools.oscillation.reset()
         tools.antiLoop.reset()
         tools.readGate.reset()
@@ -2637,7 +2755,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Folds compacted old turns into a short summary once they get large (only right after a checkpoint). */
     private suspend fun maybeSummarize(history: MutableList<ChatMessage>, ui: AgentUi) {
         val p = HistoryPruner.prepare(history, settings.keepTurns)
-        if (HistoryPruner.charSize(p.summarizable) < SUMMARIZE_AFTER_CHARS) return
+        if (HistoryPruner.charSize(p.summarizable) < evolved.int("context.summarizeTokens")) return
         val prompt = buildString {
             if (p.summary != null) append("Önceki özet:\n").append(p.summary).append("\n\n")
             append("Konuşma:\n").append(HistoryPruner.transcript(p.summarizable))
@@ -2784,6 +2902,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     history += ChatMessage.Notice(
                         "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${wv.rootCause3Lines}",
                         isError = true,
+                        code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
                     )
                     ui.update()
                     throw WatchdogStagnationException(wv.rootCause3Lines, wv.stagnantMs)
@@ -2856,7 +2975,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             } else {
                 anchored
             }
-            val stepSpecs = if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs
+            val stepSpecs = (if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs)
+                .filter { it.name !in modeDeniedTools }
             wheelReadOnlyTurn = ro || (runCompletedFiles.isEmpty() && lastTurnWasReadOnlyOnly && consecutiveFailures == 0 && !wheelBackpressureActive && !wheelFirstCompileOrTestFail)
             wheelSingleFilePatchTurn = !wheelReadOnlyTurn && runCompletedFiles.size <= 1
             wheelRepeatedErrorCount = consecutiveFailures
@@ -3140,7 +3260,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     }
                 }
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                    val ok = ui.confirm(
+                    val ok = ui.confirmKind(
+                        ConfirmKind.CONTINUE_AFTER_FAILURE,
                         "$MAX_CONSECUTIVE_FAILURES deneme üst üste başarısız",
                         "Ajan aynı hatayı tekrarlıyor olabilir; devam etmek maliyeti artırır.\n\nSon hata:\n${result.content.take(800)}\n\nDevam edilsin mi?",
                         "Devam et", "Durdur",
@@ -3157,7 +3278,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             if (stopCall != null) return stopCall
             lastTurnWasReadOnlyOnly = !stepHadNonRead
         }
-        history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.")
+        history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.", code = com.suarez.coder.llm.NoticeCode.STEP_LIMIT)
         return null
         } finally {
             activeLoopModelRef = null
@@ -3248,6 +3369,12 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         }
     }
 
+    /** Tools with side effects: anything the registry asks approval for, plus shells and scripts. */
+    private fun isWriteTool(call: ToolCall): Boolean =
+        tools.needsApproval(call) || call.name in setOf("vps_run_shell", "run_batch_script", "github_api", "patch_file",
+            "github_write_files", "github_apply_diff", "codemod", "run_cloud_tool") ||
+            call.name.contains("commit") || call.name.contains("push") || call.name.contains("merge") || call.name.contains("write")
+
     private suspend fun executeToolTimed(call: ToolCall, readOnly: Boolean, allowOps: Boolean, ui: AgentUi, role: String?): Pair<ChatMessage.ToolResult, Boolean> {
         val vpsActive = (call.name == "ci_wait" || call.name == "run_cloud_tool") &&
             settings.executionBackend == "sandbox" && settings.sandboxUrl.isNotBlank()
@@ -3259,6 +3386,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         })
         return try {
             val method = call.args.optString("method").ifBlank { null }
+            if (call.name in modeDeniedTools) {
+                return ChatMessage.ToolResult(call.id, call.name, "Bu modda ${call.name} kullanılamaz (mod kısıtı).", true) to false
+            }
             botProfile?.let { profile ->
                 com.suarez.coder.bots.BotPolicyGateway.enforceToolAllowedOrThrow(profile, call.name, method)
             }
@@ -3266,7 +3396,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             // Hard rules (prompt injection, auto-approve): dangerous API calls and writes to unknown repos always ask.
             securityQuestion(call, method)?.let { (title, body) ->
                 if (unattended || isEvolutionSession) return ChatMessage.ToolResult(call.id, call.name, "Güvenlik: $title gözetimsiz çalışmada yapılamaz.", true) to false
-                if (!ui.confirm(title, body, "Yine de yap", "İptal")) {
+                if (!ui.confirmKind(ConfirmKind.SECURITY, title, body, "Yine de yap", "İptal")) {
                     return ChatMessage.ToolResult(call.id, call.name, "Kullanıcı güvenlik onayı vermedi: $title. Bunu neden yapmak istediğini kullanıcıya açıkla.", true) to true
                 }
                 call.args.optString("repo").takeIf { it.isNotBlank() }?.let { safety.confirmedRepos += tools.normalizeRepo(it).lowercase() }
@@ -3274,7 +3404,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val denied = (if (role in ToolRegistry.ARCHITECT_ROLES) ToolRegistry.architectDenied(call.name, method) else null)
                 ?: ToolRegistry.accessError(call.name, method, readOnly, allowOps)
             if (denied == null && tools.needsApproval(call) && !settings.autoApprove &&
-                !ui.confirm("İzin ver: ${call.name}", "Bu işlem GitHub'da değişiklik yapacak.\n\n" + call.args.toString(2).take(20_000))
+                !ui.confirmKind(ConfirmKind.TOOL_PERMISSION, "İzin ver: ${call.name}", "Bu işlem GitHub'da değişiklik yapacak.\n\n" + call.args.toString(2).take(20_000))
             ) {
                 ChatMessage.ToolResult(call.id, call.name, "Kullanıcı bu işlemi reddetti. Ne yapmak istediğini kullanıcıya sor.", true) to true
             } else {
@@ -3286,7 +3416,9 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 val rawOut = dog.runWithIdleBreaker(
                     operationName = "Araç:${call.name}",
                     idleTimeoutMs = toolIdleMs,
-                    maxRetries = ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
+                    // A tool that writes (commit, shell, batch script, PR...) is never re-run after an idle timeout: the
+                    // first attempt may have done its work, and a second shell or commit is not harmless.
+                    maxRetries = if (isWriteTool(call)) 0 else ExecutionWatchdog.MAX_CLEAN_SOCKET_RETRIES,
                     onRetry = { _, _ ->
                         ui.status("${call.name}: ${toolIdleMs / 1000L} sn yanıtsız · temiz soketle yeniden deneniyor")
                     },

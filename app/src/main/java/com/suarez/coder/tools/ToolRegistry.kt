@@ -82,6 +82,12 @@ class ToolRegistry(private val settings: Settings) {
     /** Stops an automatic merge after Visual QA or the adversarial critic records a blocking verdict. */
     val shipGuard = com.suarez.coder.qa.ShipGuard()
 
+    /**
+     * Karşıt eleştirmen için ikinci model çağrısı (görev, diff) -> JSON yanıt. Agent bağlar; null ise
+     * $0 sezgisel tarama kullanılır. Bu kanca mimar seçimini değiştirmez.
+     */
+    var criticJudge: (suspend (task: String, diff: String) -> String?)? = null
+
     /** Disk cache for fetch_live_docs. Null uses a temp directory. */
     var docsCacheDir: java.io.File? = null
 
@@ -605,6 +611,7 @@ class ToolRegistry(private val settings: Settings) {
     val singleShotSpecs: List<ToolSpec> = listOf(submitPlan, needMoreInfo, delegateToExecutor)
 
     companion object {
+        const val MAX_VISUAL_PROBES = 4
         /** Planning roles: read-only, whatever a caller passes (enforced in [execute], not only in the prompt). */
         val ARCHITECT_ROLES = setOf("architect", "planner")
         const val REF_SCAN_FILES = 150
@@ -845,6 +852,8 @@ class ToolRegistry(private val settings: Settings) {
                 }
             }
             "github_merge_pull_request" -> {
+                val mergeNumber = i("number") ?: throw ToolException("'number' gerekli")
+                if (settings.adversarialCritic) runAdversarialCritic(repo(), mergeNumber)
                 shipGuard.hold(settings.autoShip, settings.visualQa, settings.adversarialCritic)?.let { throw ToolException(it) }
                 if (settings.storeComplianceGate) {
                     val report = auditStoreCompliance(repo(), s("ref"))
@@ -852,7 +861,7 @@ class ToolRegistry(private val settings: Settings) {
                         throw ToolException("Mağaza Uyumluluk Kapısı merge işlemini durdurdu:\n${report.summary()}")
                     }
                 }
-                github.mergePullRequest(repo(), i("number") ?: throw ToolException("'number' gerekli"),
+                github.mergePullRequest(repo(), mergeNumber,
                     (s("method") ?: "merge").lowercase(), s("commit_title"))
             }
             "github_run_workflow" -> github.dispatchWorkflow(repo(), req("workflow"), s("ref"),
@@ -1286,6 +1295,32 @@ class ToolRegistry(private val settings: Settings) {
         }
     }
 
+    /**
+     * Merge öncesi karşıt eleştirmen. Önce $0 gizli anahtar taraması, sonra (bağlıysa) farklı model
+     * ailesinden ikinci görüş. Kritik bulgu merge'i durdurur; otomatik gönderim kapalı olsa da geçerlidir.
+     */
+    private suspend fun runAdversarialCritic(repo: String, number: Int) {
+        val diff = runCatching { github.pullRequestPatch(repo, number) }.getOrDefault("")
+        if (diff.isBlank()) return
+        var verdict = com.suarez.coder.qa.AdversarialCritic.heuristic(diff)
+        if (verdict.status == com.suarez.coder.qa.AdversarialCritic.APPROVE) {
+            val judge = criticJudge
+            if (judge != null) {
+                val raw = runCatching { judge("PR #$number ($repo)", diff) }.getOrNull()
+                if (!raw.isNullOrBlank()) verdict = com.suarez.coder.qa.AdversarialCritic.parse(raw)
+            }
+        }
+        shipGuard.critic = verdict
+        if (com.suarez.coder.qa.AdversarialCritic.blocksMerge(verdict) && !shipGuard.userApproved) {
+            shipGuard.criticRounds += 1
+            val sites = verdict.findings.joinToString("\n") { "- ${it.site} ${it.category}: ${it.detail}" }
+            throw ToolException(
+                "Karşıt eleştirmen merge'i durdurdu (BLOCK_CRITICAL). Bulguları düzelt ve tekrar dene; " +
+                    "ya da Ayarlar'dan Karşıt eleştirmeni kapat.\n$sites",
+            )
+        }
+    }
+
     private suspend fun runVpsVisualQa(repo: String, branch: String, testFilter: String): String {
         if (!vpsSelected()) throw ToolException("VPS görsel QA için Sıcak VPS Sandbox etkin olmalıdır.")
         val qa = hotBackend().runVisualQa(repo, branch, testFilter)
@@ -1293,43 +1328,58 @@ class ToolRegistry(private val settings: Settings) {
         val header = "[VPS Visual QA · ${qa.elapsedMs}ms · ${qa.screenshots.size} görüntü]"
         val multimodal = com.suarez.coder.memory.MemoryRuntime.multimodal()
         val regressionMemory = com.suarez.coder.memory.MemoryRuntime.visualRegressionMemory()
-        val firstShot = qa.screenshots.firstOrNull()
-        val probes = if (firstShot != null) {
-            listOf(com.suarez.coder.qa.VisualQaGate.Probe(firstShot.name, firstShot.artifact.toByteArray()))
-        } else {
-            listOf(com.suarez.coder.qa.VisualQaGate.Probe("vps_visual_qa", qa.log.take(256).toByteArray()))
+        // Gerçek PNG baytları indirilir. Eskiden artefakt YOLUNUN metni karşılaştırılıyordu; bu
+        // her zaman "geçti" sonucunu veriyordu. Bayt alınamazsa regresyon kapısı doğrulanmadı sayılır.
+        val probes = qa.screenshots.take(MAX_VISUAL_PROBES).mapNotNull { shot ->
+            hotBackend().fetchArtifactBytes(shot.artifact)?.let { com.suarez.coder.qa.VisualQaGate.Probe(shot.name, it) }
         }
-        val gateOutcome = runCatching {
-            com.suarez.coder.qa.VisualQaGate.evaluateWithRegressionMemory(
-                regressionMemory = regressionMemory,
-                repoKey = repo,
-                probe = probes.first(),
-            )
-        }.getOrNull()
-        val qaResult = if (qa.ok && gateOutcome?.result?.passed != false) {
+        val gateOutcomes = probes.mapNotNull { probe ->
+            runCatching {
+                com.suarez.coder.qa.VisualQaGate.evaluateWithRegressionMemory(
+                    regressionMemory = regressionMemory,
+                    repoKey = repo,
+                    probe = probe,
+                )
+            }.getOrNull()
+        }
+        val verified = probes.isNotEmpty() && gateOutcomes.size == probes.size
+        val gateFailed = gateOutcomes.any { !it.result.passed }
+        val qaResult = if (qa.ok && !gateFailed) {
             com.suarez.coder.qa.VisualQaGate.Result(com.suarez.coder.qa.VisualQaGate.PASS, emptyList())
         } else {
-            val gateIssues = gateOutcome?.result?.issues.orEmpty()
+            val gateIssues = gateOutcomes.flatMap { it.result.issues }
             com.suarez.coder.qa.VisualQaGate.Result(
                 com.suarez.coder.qa.VisualQaGate.VISUAL_DEFECT,
                 (gateIssues + listOfNotNull(qa.log.lineSequence().firstOrNull { it.isNotBlank() }?.take(180))).distinct()
                     .ifEmpty { listOf("VPS görsel QA başarısız") },
             )
         }
-        runCatching {
-            com.suarez.coder.qa.VisualQaGate.recordVisualMemory(
-                memory = multimodal,
-                repoKey = repo,
-                probes = probes,
-                result = qaResult,
-                regressionMemory = regressionMemory,
-            )
+        if (verified || !qa.ok) {
+            shipGuard.visual = qaResult
+            if (!qaResult.passed) shipGuard.visualRounds += 1
+        }
+        if (probes.isNotEmpty()) {
+            runCatching {
+                com.suarez.coder.qa.VisualQaGate.recordVisualMemory(
+                    memory = multimodal,
+                    repoKey = repo,
+                    probes = probes,
+                    result = qaResult,
+                    regressionMemory = regressionMemory,
+                )
+            }
         }
         if (!qa.ok) {
             throw ToolException("$header testler başarısız:\n${qa.log.take(2_500)}")
         }
         val list = qa.screenshots.joinToString("\n") { "- ${it.name} (${it.bytes} B): ${it.artifact}" }
-        return "$header\n$list"
+        val note = when {
+            qa.screenshots.isEmpty() -> "Görsel regresyon: ekran görüntüsü üretilmedi, karşılaştırma yapılmadı."
+            gateFailed -> "Görsel regresyon: SAPMA bulundu, kontrol et:\n" + qaResult.issues.joinToString("\n") { "- $it" }
+            !verified -> "Görsel regresyon: DOĞRULANMADI (artefakt baytları indirilemedi)."
+            else -> "Görsel regresyon: ${probes.size} görüntü önceki kabul edilmiş sürümle karşılaştırıldı, sorun yok."
+        }
+        return "$header\n$list\n$note"
     }
 
     private fun parseSubagentTasks(args: JSONObject): List<SubagentTask> {
@@ -1487,10 +1537,13 @@ class ToolRegistry(private val settings: Settings) {
             readGate.block(path, exists = original != null, enabled = readGateDiffEnabled())?.let { throw ToolException(it) }
             originals[path] = original
             var res = SearchReplace.applyToFile(original, blocks)
-            if (res.failures.isNotEmpty() && original != null) {
-                // Kademe 4: deterministik fuzzy onarım; yalnızca tek blok başarısızsa anlamlı.
+            if (res.failures.size == 1 && original != null) {
+                // Kademe 4: deterministik fuzzy onarım; yalnızca tek blok başarısızsa anlamlı. It works on the text
+                // WITH the other blocks already applied (it used to start from the original and silently drop them
+                // while reporting them as applied).
                 val bad = res.failures.first().block
-                val fixed = com.suarez.coder.diff.FuzzyPatchRepairEngine.repairAndApply(original, bad.search, bad.replace)
+                val partial = res.content
+                val fixed = com.suarez.coder.diff.FuzzyPatchRepairEngine.repairAndApply(partial, bad.search, bad.replace)
                 if (fixed is SearchReplace.Match.Ok) {
                     res = res.copy(content = fixed.text, failures = res.failures.drop(1))
                     summary.append("$path fuzzy onarım uygulandı (kademe 4)\n")

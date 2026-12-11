@@ -54,6 +54,8 @@ class SelfHealingLadder(
         invariants: List<InvariantMiner.Invariant> = emptyList(),
         oscillationDetected: Boolean = false,
         verifyFix: (StagedTransaction) -> Boolean = { it.edits().isNotEmpty() },
+        /** True only when [verifyFix] really builds/tests the patch; otherwise results say "not verified yet". */
+        verifierRuns: Boolean = false,
         handoffPacket: com.suarez.coder.mesh.HandoffPacket? = null,
         lockedRoleBindings: Map<com.suarez.coder.data.AgentRole, com.suarez.coder.data.RoleEndpointBinding> = emptyMap(),
     ): HealingResult {
@@ -66,6 +68,8 @@ class SelfHealingLadder(
         val implementerLocked = lockedRoleBindings[com.suarez.coder.data.AgentRole.IMPLEMENTER]?.locked == true
         var llmCalls = 0
         var totalCost = 0.0
+        // The default verifier only checks that something changed: never announce "CI passed" on that basis.
+        val verified = if (verifierRuns) "doğrulandı" else "aday yama (CI henüz çalışmadı)"
 
         fun validateTx(updatedFiles: Map<String, String>): StagedTransaction? {
             val tx = StagedTransaction()
@@ -85,13 +89,13 @@ class SelfHealingLadder(
             (invariants.isEmpty() || !ProofCarryingPatchGate.verify(tx, invariants).blocked) && verifyFix(tx)
         })
         if (cached.applied) {
-            return HealingResult(true, Tier.TIER_0_DETERMINISTIC, cached.staged, 0, 0.0, lockedArchitectModelId, "Hata-imza önbelleği ile çözüldü · CI geçti")
+            return HealingResult(true, Tier.TIER_0_DETERMINISTIC, cached.staged, 0, 0.0, lockedArchitectModelId, "Hata-imza önbelleğinden yama · $verified")
         }
 
         // Tier 0B ($0): CompilerQuickFixer (<100 ms)
         val quick = CompilerQuickFixer.tryFix(errorLog, files, symbolPackages, invariants)
         if (quick.fixed && verifyFix(quick.staged)) {
-            return HealingResult(true, Tier.TIER_0_DETERMINISTIC, quick.staged, 0, 0.0, lockedArchitectModelId, "${quick.rulesApplied.size} mekanik düzeltme (${quick.rulesApplied.joinToString(", ")}) · CI geçti")
+            return HealingResult(true, Tier.TIER_0_DETERMINISTIC, quick.staged, 0, 0.0, lockedArchitectModelId, "${quick.rulesApplied.size} mekanik düzeltme (${quick.rulesApplied.joinToString(", ")}) · $verified")
         }
 
         val t1 = tier1FreeRepair
@@ -101,10 +105,10 @@ class SelfHealingLadder(
         // Tier 1 ($0): ZeroCostWaterfall / local Tier-0 (skipped when IMPLEMENTER is explicitly locked)
         if (!oscillationDetected && !implementerLocked && t1 != null) {
             llmCalls++
-            val cand = runCatching { t1.invoke(errorLog, files) }.getOrNull()
+            val cand = com.suarez.coder.util.runCatchingCancellable { t1.invoke(errorLog, files) }.getOrNull()
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_1_FREE_QUOTA, tx, llmCalls, 0.0, effectiveArchitectId, "Ücretsiz kota/yerel katman ile çözüldü")
+                    return HealingResult(true, Tier.TIER_1_FREE_QUOTA, tx, llmCalls, 0.0, effectiveArchitectId, "Ücretsiz kota/yerel katman yaması · $verified")
                 }
             }
         }
@@ -112,11 +116,11 @@ class SelfHealingLadder(
         // Tier 2 (low cost): Paid Implementer (skipped directly to Tier 3 on oscillation)
         if (!oscillationDetected && t2 != null) {
             llmCalls++
-            val (cand, cost) = runCatching { t2.invoke(errorLog, files) }.getOrDefault(null to 0.0)
+            val (cand, cost) = com.suarez.coder.util.runCatchingCancellable { t2.invoke(errorLog, files) }.getOrDefault(null to 0.0)
             totalCost += cost.coerceAtLeast(0.0)
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_2_PAID_IMPLEMENTER, tx, llmCalls, totalCost, effectiveArchitectId, "Uygulayıcı modeli ile çözüldü")
+                    return HealingResult(true, Tier.TIER_2_PAID_IMPLEMENTER, tx, llmCalls, totalCost, effectiveArchitectId, "Uygulayıcı modeli yaması · $verified")
                 }
             }
         }
@@ -131,18 +135,18 @@ class SelfHealingLadder(
                 targetFiles = files.keys.take(4).map { com.suarez.coder.mesh.TargetRange(it, 1, 80) },
                 rootCauseDigest = digest,
             )).let { if (it.rootCauseDigest.isBlank()) it.copy(rootCauseDigest = digest) else it }
-            val consult = runCatching {
+            val consult = com.suarez.coder.util.runCatchingCancellable {
                 mc.requestSurgicalGuidance(effectiveArchitectId, basePacket, files)
             }.getOrNull()
             if (consult != null && consult.guidance.isNotBlank()) {
                 llmCalls += 2
                 totalCost += consult.costUsd.coerceAtLeast(0.0)
                 val guidedError = "$errorLog\n\n[Tier-2.5 MicroConsult ($effectiveArchitectId)]\n${consult.guidance}"
-                val (cand, cost) = runCatching { t2.invoke(guidedError, files) }.getOrDefault(null to 0.0)
+                val (cand, cost) = com.suarez.coder.util.runCatchingCancellable { t2.invoke(guidedError, files) }.getOrDefault(null to 0.0)
                 totalCost += cost.coerceAtLeast(0.0)
                 if (cand != null) {
                     validateTx(cand)?.let { tx ->
-                        return HealingResult(true, Tier.TIER_2_5_MICRO_CONSULT, tx, llmCalls, totalCost, effectiveArchitectId, "Kademe 2.5 MicroConsult ($effectiveArchitectId) yönlendirmesiyle uygulayıcı çözdü")
+                        return HealingResult(true, Tier.TIER_2_5_MICRO_CONSULT, tx, llmCalls, totalCost, effectiveArchitectId, "Kademe 2.5 MicroConsult ($effectiveArchitectId) yönlendirmesiyle uygulayıcı yaması · $verified")
                     }
                 }
             }
@@ -151,11 +155,11 @@ class SelfHealingLadder(
         // Tier 3 (Final resolution): User's locked Architect model
         if (t3 != null) {
             llmCalls++
-            val (cand, cost) = runCatching { t3.invoke(effectiveArchitectId, errorLog, files) }.getOrDefault(null to 0.0)
+            val (cand, cost) = com.suarez.coder.util.runCatchingCancellable { t3.invoke(effectiveArchitectId, errorLog, files) }.getOrDefault(null to 0.0)
             totalCost += cost.coerceAtLeast(0.0)
             if (cand != null) {
                 validateTx(cand)?.let { tx ->
-                    return HealingResult(true, Tier.TIER_3_LOCKED_ARCHITECT, tx, llmCalls, totalCost, effectiveArchitectId, "Kilitli Mimar ($effectiveArchitectId) ile kesin çözüldü")
+                    return HealingResult(true, Tier.TIER_3_LOCKED_ARCHITECT, tx, llmCalls, totalCost, effectiveArchitectId, "Kilitli Mimar ($effectiveArchitectId) yaması · $verified")
                 }
             }
         }

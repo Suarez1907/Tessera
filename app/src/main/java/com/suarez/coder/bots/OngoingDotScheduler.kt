@@ -266,9 +266,9 @@ class OngoingDotWorker(
         val settings = Settings(ctx)
         val dotStore = OngoingDotScheduler.store(ctx)
         val profileStore = BotProfileStore(File(ctx.filesDir, "bot_profiles.json"))
-        val queueStore = BotQueueStore(File(ctx.filesDir, "bot_queue.json"))
-        val mailbox = DurableMailbox(File(ctx.filesDir, "bots/mailbox.json"))
-        val reportStore = ResearchReportStore(File(ctx.filesDir, "bots/research_reports.json"))
+        val queueStore = SharedFileStores.get(File(ctx.filesDir, "bot_queue.json"), ::BotQueueStore)
+        val mailbox = SharedFileStores.get(File(ctx.filesDir, "bots/mailbox.json"), ::DurableMailbox)
+        val reportStore = SharedFileStores.get(File(ctx.filesDir, "bots/research_reports.json"), ::ResearchReportStore)
 
         val requestedId = inputData.getString(OngoingDotScheduler.KEY_JOB_ID).orEmpty()
         val jobs = dotStore.all().filter {

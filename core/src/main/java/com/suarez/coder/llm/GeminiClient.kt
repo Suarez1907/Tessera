@@ -417,6 +417,11 @@ class GeminiClient(
                                 if (cont.isActive) cont.resumeWithException(stallOr(e, client))
                             } catch (e: org.json.JSONException) {
                                 if (cont.isActive) cont.resumeWithException(LlmException("Gemini akışı okunamadı: ${e.message}"))
+                            } catch (e: Throwable) {
+                                // Anything else (an exception from onProgress or the watchdog, a NPE in parsing) must
+                                // reach the caller: uncaught here it would crash OkHttp's dispatcher thread and leave
+                                // the call suspended forever.
+                                if (cont.isActive) cont.resumeWithException(if (e is Exception) e else LlmException("Gemini akışı hatası: $e"))
                             }
                         }
                     }

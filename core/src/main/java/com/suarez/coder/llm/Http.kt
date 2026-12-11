@@ -114,6 +114,19 @@ object Http {
         return false
     }
 
+    fun isIdempotent(method: String): Boolean = method.uppercase() in setOf("GET", "HEAD", "PUT", "DELETE", "OPTIONS")
+
+    /** True when the failure happened before any byte of the request was sent (name lookup or TCP connect). */
+    fun failedBeforeSending(e: IOException): Boolean {
+        var cur: Throwable? = e
+        var depth = 0
+        while (cur != null && depth++ < 8) {
+            if (cur is UnknownHostException || cur is ConnectException) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
     /**
      * Executes a request; retries up to 3 times (500ms -> 1500ms -> 3000ms + jitter) on transient
      * UnknownHostException, SocketTimeoutException, ConnectException, or SocketException;
@@ -142,6 +155,9 @@ object Http {
             } catch (e: IOException) {
                 coroutineContext.ensureActive()
                 if (!isTransientNetworkFailure(e)) throw e
+                // POST/PATCH are not idempotent (commit, PR, paid LLM call): they are retried only when the request
+                // never left the phone (DNS or connect failure). A timeout after sending could repeat the action.
+                if (!isIdempotent(request.method) && !failedBeforeSending(e)) throw e
                 lastErr = e
                 if (attempt < backoffsMs.size) {
                     val baseMs = backoffsMs[attempt].coerceAtLeast(0L)

@@ -12,4 +12,23 @@ Before a push, `:vps-runner` runs a Gitleaks gate (`gitleaks detect --no-git --r
 
 `allowAutoMerge = false` everywhere. Tessera opens GitHub **draft** pull requests and does not merge them. A human merges. Jobs cannot target `main`. Force-push to `main`, `master`, or the integration branch `ccr-cb1cf617-73w6ci` is refused.
 
-Do not commit real tokens, keystores other than the published debug/release keystore already in the tree, or environment dumps.
+Do not commit real tokens, keystores or environment dumps.
+
+## Release signing key (action required)
+
+`app/coder.keystore` and its password were public in this repository, so anyone could sign an APK that Android
+accepts as an update of Tessera. Treat that key as compromised:
+
+1. Generate a new key: `keytool -genkeypair -v -keystore tessera-release.jks -alias tessera -keyalg RSA -keysize 4096 -validity 10000`.
+2. Add four repository secrets: `TESSERA_KEYSTORE_B64` (`base64 -w0 tessera-release.jks`), `TESSERA_KEYSTORE_PASSWORD`,
+   `TESSERA_KEY_ALIAS`, `TESSERA_KEY_PASSWORD`. CI then signs with it; the build summary warns while they are missing.
+3. Phones with the old build must uninstall once (different signature), then install the new APK.
+4. Delete `app/coder.keystore` and remove the `!app/coder.keystore` line from `.gitignore`; for Play, enrol in Play App Signing.
+5. Rewriting git history does not un-publish the key (clones and forks keep it); rotating it is what closes the hole.
+
+## Network exposure of the VPS
+
+Both servers bind to `127.0.0.1` and refuse to start without a `SANDBOX_TOKEN` of at least 32 characters
+(`openssl rand -hex 32`); an empty token no longer disables authentication. Caddy terminates TLS for every route
+(`/v2/*` → Kotlin runner on 8788, the rest → Python sandbox on 8787). Child processes (Gradle, shell, MCP) get an
+allow-listed environment without tokens, and git credentials are passed per command, never written to `.git/config`.

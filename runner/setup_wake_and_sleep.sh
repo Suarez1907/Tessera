@@ -13,9 +13,21 @@ vm_setup_cmds() {
   cat <<'VMEOF'
 set -euo pipefail
 REPO_RAW="https://raw.githubusercontent.com/Suarez1907/coder/ccr-cb1cf617-73w6ci"
-sudo curl -fsSL "${REPO_RAW}/runner/hot_sandbox_server.py" -o /opt/sandbox/hot_sandbox_server.py
-sudo curl -fsSL "${REPO_RAW}/runner/boot_caddy_sync.sh" -o /opt/sandbox/boot_caddy_sync.sh
-sudo curl -fsSL "${REPO_RAW}/runner/autosleep.sh" -o /opt/sandbox/autosleep.sh
+# Each file is downloaded to a temp file, its SHA-256 printed, and (when EXPECT_<NAME>_SHA256 is set) verified
+# before it replaces the running copy.
+fetch() {
+  local name="$1" dest="$2" tmp expect got
+  tmp="$(mktemp)"
+  curl -fsSL "${REPO_RAW}/runner/${name}" -o "$tmp"
+  got="$(sha256sum "$tmp" | cut -d' ' -f1)"
+  expect="$(printenv "EXPECT_$(echo "$name" | tr 'a-z.' 'A-Z_')_SHA256" || true)"
+  if [ -n "$expect" ] && [ "$expect" != "$got" ]; then echo "SHA-256 uyuşmadı: $name" >&2; rm -f "$tmp"; exit 1; fi
+  echo "$name sha256=$got"
+  sudo install -m 0644 "$tmp" "$dest"; rm -f "$tmp"
+}
+fetch hot_sandbox_server.py /opt/sandbox/hot_sandbox_server.py
+fetch boot_caddy_sync.sh /opt/sandbox/boot_caddy_sync.sh
+fetch autosleep.sh /opt/sandbox/autosleep.sh
 sudo chmod +x /opt/sandbox/boot_caddy_sync.sh /opt/sandbox/autosleep.sh
 
 if [ -x /opt/sandbox/venv/bin/pip ] && ! /opt/sandbox/venv/bin/python -c "import playwright" 2>/dev/null; then
@@ -51,22 +63,36 @@ if [ -z "$TOK" ]; then
   exit 1
 fi
 
-echo "[3/4] Cloud Run API ve Compute Engine yetkisi ayarlaniyor..."
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com compute.googleapis.com artifactregistry.googleapis.com --project="$P"
-PNUM="$(gcloud projects describe "$P" --format='value(projectNumber)')"
-gcloud projects add-iam-policy-binding "$P" \
-  --member="serviceAccount:${PNUM}-compute@developer.gserviceaccount.com" \
-  --role="roles/compute.instanceAdmin.v1" >/dev/null
+echo "[3/4] Cloud Run API, ayrı hizmet hesabı ve sır (Secret Manager) ayarlanıyor..."
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com compute.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project="$P"
+# Least privilege: a dedicated service account that may start/stop ONLY this VM (instance-level binding),
+# instead of compute.instanceAdmin on the whole project for the default compute account.
+SA="coder-wake@${P}.iam.gserviceaccount.com"
+gcloud iam service-accounts describe "$SA" --project="$P" >/dev/null 2>&1 || \
+  gcloud iam service-accounts create coder-wake --project="$P" --display-name="Tessera wake controller"
+gcloud compute instances add-iam-policy-binding "$VM" --project="$P" --zone="$ZONE" \
+  --member="serviceAccount:${SA}" --role="roles/compute.instanceAdmin.v1" >/dev/null
+# The token goes to Secret Manager, not into plain --set-env-vars (visible to anyone who can read the service).
+if gcloud secrets describe coder-sandbox-token --project="$P" >/dev/null 2>&1; then
+  printf '%s' "$TOK" | gcloud secrets versions add coder-sandbox-token --project="$P" --data-file=- >/dev/null
+else
+  printf '%s' "$TOK" | gcloud secrets create coder-sandbox-token --project="$P" --data-file=- >/dev/null
+fi
+gcloud secrets add-iam-policy-binding coder-sandbox-token --project="$P" \
+  --member="serviceAccount:${SA}" --role="roles/secretmanager.secretAccessor" >/dev/null
 
 echo "[4/4] coder-wake Cloud Run servisi deploy ediliyor..."
 rm -rf /tmp/coder-wake
 git clone --depth 1 -b ccr-cb1cf617-73w6ci https://github.com/Suarez1907/coder.git /tmp/coder-wake
+echo "Kaynak commit: $(git -C /tmp/coder-wake rev-parse HEAD)"
 gcloud run deploy coder-wake \
   --source=/tmp/coder-wake/runner/wake \
   --project="$P" \
   --region="$REGION" \
   --allow-unauthenticated \
-  --set-env-vars="GCP_PROJECT=${P},GCP_ZONE=${ZONE},GCP_INSTANCE=${VM},SANDBOX_TOKEN=${TOK}"
+  --service-account="$SA" \
+  --set-env-vars="GCP_PROJECT=${P},GCP_ZONE=${ZONE},GCP_INSTANCE=${VM}" \
+  --set-secrets="SANDBOX_TOKEN=coder-sandbox-token:latest"
 
 WAKE_URL="$(gcloud run services describe coder-wake --project="$P" --region="$REGION" --format='value(status.url)')"
 echo ""

@@ -73,7 +73,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applySystemBars(isDarkTheme(vm.settings.themeMode) ?: isSystemDark())
-        handleInstallIntent(intent)
+// A recreated activity (rotation) gets the original intent back: never download twice.
+        if (savedInstanceState == null) handleInstallIntent(intent)
         setContent {
             @Suppress("UNUSED_VARIABLE") val v = vm.settingsVersion
             val dark = isDarkTheme(vm.settings.themeMode) ?: isSystemInDarkTheme()
@@ -233,6 +234,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Uygulama arka plana geçince bekleyen sohbet kayıtları hemen yazılır (süreç öldürülse de kaybolmaz). */
+    override fun onStop() {
+        super.onStop()
+        vm.flushPendingSaves()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleInstallIntent(intent)
@@ -243,6 +250,22 @@ class MainActivity : ComponentActivity() {
         val url = intent?.getStringExtra(CiWatchService.EXTRA_INSTALL_URL) ?: return
         intent.removeExtra(CiWatchService.EXTRA_INSTALL_URL)
         val target = ApkLinks.find(url).firstOrNull()?.second ?: return
+        // The activity is exported (launcher), so any app could send this extra. Only GitHub release/artifact files of
+        // a repository configured in Tessera are accepted, never an arbitrary https URL, and the user confirms first.
+        val known = listOf(vm.settings.defaultRepo, vm.settings.contextRepo).map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        if (target is com.suarez.coder.apk.ApkTarget.Direct || "${target.owner}/${target.repo}".lowercase() !in known) {
+            Toast.makeText(this, "Bilinmeyen kaynaktan APK kurma isteği yok sayıldı", Toast.LENGTH_LONG).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("APK indirilip kurulsun mu?")
+            .setMessage("${target.owner}/${target.repo}\n$url")
+            .setPositiveButton("İndir") { _, _ -> downloadAndInstall(url, target) }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    private fun downloadAndInstall(url: String, target: com.suarez.coder.apk.ApkTarget) {
         Toast.makeText(this, "APK indiriliyor…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val file = vm.fetchApk(url, target)

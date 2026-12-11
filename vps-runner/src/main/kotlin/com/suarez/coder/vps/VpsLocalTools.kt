@@ -897,6 +897,12 @@ class VpsLocalTools(
         return GradleResult(result.exitCode, result.output)
     }
 
+    /** Evolution replay: moves the prepared worktree to an exact commit (detached), so a scenario starts where it did. */
+    fun checkoutDetached(sha: String): CommandResult {
+        require(Regex("^[0-9a-fA-F]{7,40}$").matches(sha)) { "Geçersiz commit: $sha" }
+        return commandRunner.run(listOf("git", "checkout", "--detach", "--force", sha), root)
+    }
+
     /**
      * `bash -lc` strictly inside the job worktree. Catastrophic host-escape commands are rejected
      * before the process starts. Stdout/stderr is secret-redacted and capped (head + tail).
@@ -1746,21 +1752,25 @@ class VpsLocalTools(
             } else {
                 "https://github.com/$repo.git"
             }
-        val pushFlag =
-            if (forceWithLease) {
-                val expectedSha =
+        // Overwriting history is only ever allowed on a branch this runner owns (feat/, evo/, fix/, bot prefix), and
+        // then only with a lease; on any other branch (develop, release/x, gh-pages...) the push must fast-forward.
+        val pushFlag: String? =
+            if (forceWithLease || isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
+                // Lease = "overwrite only if the remote is still where we saw it". If the remote cannot be read, push
+                // without any force (fails safely on a non-fast-forward) instead of forcing blind.
+                runCatching {
                     resolveRemoteBranchSha(
                         pushTarget = pushTarget,
                         branch = newBranch,
                         effectiveToken = effectiveToken,
                         gitEnvironment = gitEnvironment,
                     )
-                "--force-with-lease=refs/heads/$newBranch:$expectedSha"
+                }.getOrNull()?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
             } else {
-                "--force"
+                null
             }
         checked(
-            listOf("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag),
+            listOfNotNull("git", "push", pushTarget, "HEAD:refs/heads/$newBranch", pushFlag),
             root,
             "git push",
             effectiveToken,
@@ -2783,6 +2793,11 @@ class VpsLocalTools(
                 append("- Gradle: ").append(gradle.ifBlank { "not run" })
             }
 
+        private val SECRET_ENV = Regex("TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|APIKEY|PRIVATE_KEY|_KEY$", RegexOption.IGNORE_CASE)
+
+        /** Environment names that carry credentials and are stripped from child processes. */
+        fun isSecretEnvName(name: String): Boolean = SECRET_ENV.containsMatchIn(name)
+
         fun isSafeRepository(repo: String): Boolean =
             Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
                 .matches(repo) && repo.split('/').none { it.endsWith('.') || it.endsWith(".lock") }
@@ -3337,6 +3352,8 @@ class VpsLocalTools(
             }
             masked = BEARER_REGEX.replace(masked, "Bearer $REDACTED")
             masked = API_KEY_REGEX.replace(masked, REDACTED)
+            // Shared detector: whole tokens of every known provider, private key blocks, URL credentials.
+            masked = com.suarez.coder.security.SecretDetector.mask(masked).replace("***REDACTED***", REDACTED)
             return masked
         }
 
@@ -3610,6 +3627,9 @@ class VpsLocalTools(
                 ProcessBuilder(args)
                     .directory(workdir)
                     .redirectErrorStream(true)
+            // The server's own secrets (SANDBOX_TOKEN, GITHUB_TOKEN, provider keys) are not inherited: a prompt-injected
+            // build script or shell command cannot read them. What a command needs is passed in [environment].
+            pb.environment().keys.removeAll { isSecretEnvName(it) }
             pb.environment()["GIT_TERMINAL_PROMPT"] = "0"
             pb.environment().putAll(environment)
             val proc = pb.start()

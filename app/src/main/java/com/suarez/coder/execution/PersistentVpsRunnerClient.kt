@@ -144,6 +144,10 @@ class PersistentVpsRunnerClient(
         /** When true (and [releaseTag] non-blank) the runner may publish a Release after a verified merge. */
         val autoRelease: Boolean = false,
         val releaseTag: String = "",
+        /** Evolution replay: run on [evalBaseSha], never push/PR/merge, decide with [evalVerifyCommand]. */
+        val evalOnly: Boolean = false,
+        val evalBaseSha: String = "",
+        val evalVerifyCommand: String = "",
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -386,6 +390,11 @@ class PersistentVpsRunnerClient(
                 .trim()
                 .takeIf { it.isNotBlank() }
                 ?.let { payload.put("releaseTag", it) }
+        }
+        if (req.evalOnly) {
+            payload.put("evalOnly", true).put("autoRebase", false).put("waitForCi", false)
+            if (req.evalBaseSha.isNotBlank()) payload.put("evalBaseSha", req.evalBaseSha.trim())
+            if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
         return payload
     }

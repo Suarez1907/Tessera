@@ -240,6 +240,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             }
         }
         vm.evoPending?.let { PendingPrCard(vm, it) }
+        EvoCard { LogEvolutionCard(vm, Mono2.strong, Mono2.weak, Mono2.line) }
         ManagerSection(vm)
 
         EvoCard {
@@ -471,6 +472,7 @@ private fun LogRow(vm: ChatViewModel, e: EvolutionLogEntry) {
 private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
     var reviewing by remember { mutableStateOf(false) }
     var confirmReject by remember { mutableStateOf(false) }
+    var confirmMerge by remember { mutableStateOf(false) }
     EvoCard {
         when (p.state) {
             PrState.PENDING, PrState.CONFLICT -> {
@@ -488,7 +490,7 @@ private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
                     style = Mono.small, color = Mono2.weak)
                 if (p.state == PrState.CONFLICT) Text("Merge çakışması: dal korunuyor; GitHub'da çözün veya reddedin.",
                     style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
-                Button(onClick = { vm.evoMerge() }, enabled = !vm.evoBusy && p.state == PrState.PENDING, modifier = Modifier.fillMaxWidth(),
+                Button(onClick = { confirmMerge = true }, enabled = !vm.evoBusy && p.state == PrState.PENDING, modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Mono2.strong, contentColor = MaterialTheme.colorScheme.surface)) {
                     Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Merge Et & Release Yayınla")
                 }
@@ -512,6 +514,16 @@ private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
         }
     }
     if (reviewing) ReviewDialog(vm, p) { reviewing = false }
+    // Merging the app's own code and publishing an APK is irreversible: one more explicit step, like rejecting.
+    if (confirmMerge) AlertDialog(
+        onDismissRequest = { confirmMerge = false },
+        icon = { Icon(Icons.Outlined.Info, null) },
+        title = { Text("Merge edilip release yayınlansın mı?") },
+        text = { Text("PR #${p.number}: ${p.title}\n${p.files.size} dosya, dal ${p.branch}. CI: ${if (p.ciPassed) "geçti" else "doğrulanmadı"}.\n" +
+            "Merge geri alınamaz; yeni APK tüm kurulumlara güncelleme olarak gider.") },
+        confirmButton = { TextButton(onClick = { confirmMerge = false; vm.evoMerge() }) { Text("Merge et") } },
+        dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text("Vazgeç") } },
+    )
     if (confirmReject) AlertDialog(
         onDismissRequest = { confirmReject = false },
         icon = { Icon(Icons.Outlined.Info, null) },

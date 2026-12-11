@@ -133,6 +133,7 @@ class ApkDownloader(
                 if (!r.isSuccessful) throw DownloadException("İndirme başarısız (HTTP ${r.code})")
                 val body = r.body ?: throw DownloadException("Boş yanıt")
                 val total = body.contentLength()
+                if (total > MAX_APK_BYTES) throw DownloadException("Dosya çok büyük (${total / 1_000_000} MB)")
                 var read = 0L
                 var lastPct = -1
                 body.byteStream().use { input ->
@@ -144,6 +145,7 @@ class ApkDownloader(
                             if (n < 0) break
                             output.write(buf, 0, n)
                             read += n
+                            if (read > MAX_APK_BYTES) throw DownloadException("Dosya ${MAX_APK_BYTES / 1_000_000} MB sınırını aştı")
                             if (total > 0) {
                                 val pct = (read * 100 / total).toInt()
                                 if (pct != lastPct) { lastPct = pct; onProgress(pct) }
@@ -182,5 +184,7 @@ class ApkDownloader(
 
     companion object {
         const val MAX_REDIRECTS = 6
+        /** No real APK of this app is near this size; a bigger download is not an update. */
+        const val MAX_APK_BYTES = 400_000_000L
     }
 }

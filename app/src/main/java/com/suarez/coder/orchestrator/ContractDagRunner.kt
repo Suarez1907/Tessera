@@ -25,6 +25,10 @@ import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicReference
 
+
+/** How long the DAG waits for the shared prompt prefix before starting workers without it. */
+private const val SHARED_PREFIX_WAIT_MS = 1_200L
+
 /**
  * Runs a contract DAG on the real editor ladder. The architect id captured at the start is never replaced.
  * Nodes write into one staged tree. A single commit is pushed only after preflight and the signature gate pass.
@@ -71,6 +75,8 @@ open class ContractDagRunner(
     private class WatchdogSiblingAbortException(
         val stop: DagFatalStop,
     ) : CancellationException("DAG fatal stop on ${stop.nodeId}")
+
+    @Volatile private var sharedPrefixJob: Job? = null
 
     suspend fun run(history: MutableList<ChatMessage>, ui: AgentUi, start: OrchestratorPlan): OrchestratorPlan {
         runningLock.set(true)
@@ -120,6 +126,7 @@ open class ContractDagRunner(
         } finally {
             withContext(NonCancellable) {
                 runningLock.set(false)
+                sharedPrefixJob?.cancel(); sharedPrefixJob = null
                 agent.dagSharedPrefixSnapshot = null
                 agent.budgetDeferred = false
                 agent.wheelOuterParallelWorker = false
@@ -188,7 +195,18 @@ open class ContractDagRunner(
             .map { it.id }
             .toSet()
         var plan = save(start.copy(state = PlanState.RUNNING, note = "Kontrat kilitli. Mimar: $architectId"), ui)
-        agent.dagSharedPrefixSnapshot = assembleDagSharedPrefix(history, ui, plan, contract)
+        // The shared prefix (project context + repo map from GitHub) only makes worker prompts cache-friendly; it must
+        // not hold the first worker back. Wait a short budget, then let it finish in the background.
+        // Own scope on IO (not a child of the run: the run must never wait for it); cancelled in run()'s finally.
+        val prefixJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+            .async { assembleDagSharedPrefix(ArrayList(history), ui, plan, contract) }
+        sharedPrefixJob = prefixJob
+        agent.dagSharedPrefixSnapshot = kotlinx.coroutines.withTimeoutOrNull(SHARED_PREFIX_WAIT_MS) { prefixJob.await() }
+        if (agent.dagSharedPrefixSnapshot == null) {
+            prefixJob.invokeOnCompletion { cause ->
+                if (cause == null && runningLock.get()) agent.dagSharedPrefixSnapshot = runCatching { prefixJob.getCompleted() }.getOrNull()
+            }
+        }
         val run = try {
             agent.budgetDeferred = true
             orch.execute(nodes, validate = { tx ->
@@ -821,6 +839,15 @@ open class ContractDagRunner(
     ): FailureStep {
         watchdog.recordFailure(lastError)
         if (agent.activeWatchdog !== watchdog) agent.activeWatchdog?.recordFailure(lastError)
+        // A red line stops the whole DAG: decide it first so sibling workers are cancelled at once, before the
+        // (slow) failure telemetry below runs.
+        val decision = AutoRecoveryPolicy.classifyDecision(lastError)
+        recoveryLedger.record(nodeId, attempt + 1, decision)
+        if (decision.hardStop) {
+            return FailureStep.Fatal(
+                hardStopRedLine(nodeId, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop),
+            )
+        }
         runCatching {
             agent.wheelBus.routeVerifierFailure(
                 findings = listOf(lastError),
@@ -831,13 +858,6 @@ open class ContractDagRunner(
                 queryForIntent = plan.request,
             )
             agent.notifyWheelTelemetry()
-        }
-        val decision = AutoRecoveryPolicy.classifyDecision(lastError)
-        recoveryLedger.record(nodeId, attempt + 1, decision)
-        if (decision.hardStop) {
-            return FailureStep.Fatal(
-                hardStopRedLine(nodeId, decision.stopReason ?: decision.what, decision.what, nodeMsgs, ui, fatalStop),
-            )
         }
         return when (val wv = watchdog.evaluate()) {
             is ExecutionWatchdog.Verdict.HardStopStagnation ->
@@ -933,6 +953,7 @@ open class ContractDagRunner(
         nodeMsgs += ChatMessage.Notice(
             "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma — $nodeId)\n$summary3Lines",
             isError = true,
+            code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
         )
         ui.update()
         fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.WATCHDOG_STAGNATION, summary3Lines))
@@ -947,7 +968,7 @@ open class ContractDagRunner(
         ui: AgentUi,
         fatalStop: AtomicReference<DagFatalStop?>,
     ): NodeResult.Fail {
-        nodeMsgs += ChatMessage.Notice("🛑 $nodeId HARD_STOP ile durduruldu", what, isError = true)
+        nodeMsgs += ChatMessage.Notice("🛑 $nodeId HARD_STOP ile durduruldu", what, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
         ui.update()
         fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.HARD_STOP, stopReason))
         return NodeResult.Fail(stopReason, fatal = true)

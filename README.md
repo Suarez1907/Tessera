@@ -105,7 +105,7 @@ SANDBOX_TOKEN='<strong-random-token>' \
   ./vps-runner/build/install/vps-runner/bin/vps-runner
 ```
 
-Front `:vps-runner` behind an HTTPS reverse proxy (such as Caddy with TLS routing `/v2/*` to `127.0.0.1:8788`) and keep `8788` bound to loopback. Never expose the runner directly over plain HTTP or without a strong `SANDBOX_TOKEN`.
+`VPS_RUNNER_HOST` defaults to `127.0.0.1`. Front `:vps-runner` behind an HTTPS reverse proxy (such as Caddy with TLS routing `/v2/*` to `127.0.0.1:8788`, see `runner/boot_caddy_sync.sh`) and never expose the port over plain HTTP. `SANDBOX_TOKEN` is required: the runner refuses to start without a token of at least 32 characters (generate one with `openssl rand -hex 32`). The phone's VPS Persistent mode points at the `https://` proxy address. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
 
 ## Security & Status
 

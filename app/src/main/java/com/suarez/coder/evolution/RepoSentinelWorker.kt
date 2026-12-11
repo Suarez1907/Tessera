@@ -33,16 +33,24 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
         val choice = EvolutionModel.fromFields(settings.architectModel, settings.evoProvider, settings.evoModel, settings.evoGeminiModel)
         val left = EvolutionModel.budgetLeft(spent, config.dailyBudgetUsd)
         val llm = evolutionCompleter(settings, choice)
+        var spentNow = 0.0
         val actions = runCatching {
             engine.scan(
                 probe = { repo -> probe(gh, repo) },
                 openDraft = if (config.draftFix) { req, files -> openDraft(gh, req, files) } else null,
                 model = choice,
                 budgetLeft = left,
-                diagnose = { log, _, cap -> llm?.complete(DIAGNOSE_SYSTEM, log, cap) },
-                proposePatch = { cause, _, cap -> llm?.complete(PATCH_SYSTEM, cause, cap) },
+                diagnose = { log, _, cap -> llm?.complete(DIAGNOSE_SYSTEM, log, cap)?.also { spentNow += it.costUsd } },
+                // The model sees the real current text of the files the failure points at (a 400-character cause
+                // alone made it invent whole files).
+                proposePatch = { cause, _, cap ->
+                    val context = sourceContext(gh, cause)
+                    llm?.complete(PATCH_SYSTEM, "$cause\n\nCURRENT FILES:\n$context", cap)?.also { spentNow += it.costUsd }
+                },
             )
         }.getOrDefault(emptyList())
+        // The daily budget is only a budget if spending is written down.
+        SentinelSpend.add(File(ctx.filesDir, "evolution"), spentNow)
         val reports = actions.map { action ->
             val pr = (action as? SentinelAction.Draft)?.pr
             val text = if (pr != null) RepoSentinel.notification(action.repo, action.base, pr) else "${action.repo} `${action.base}` CI kırmızı — ${action.cause}"
@@ -54,6 +62,7 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
     }
 
     private suspend fun probe(gh: GitHub, repo: String): CiSnapshot {
+        lastRepo = repo
         val base = runCatching { gh.defaultBranch(repo) }.getOrDefault("main")
         val runs = runCatching { JSONObject(bodyOf(gh.raw("GET", "/repos/$repo/actions/runs?per_page=5&branch=$base", null))) }.getOrNull()
         val arr = runs?.optJSONArray("workflow_runs")
@@ -91,8 +100,22 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
 
     private fun bodyOf(raw: String): String = raw.substringAfter('\n')
 
+    /** Current text of up to 3 source files named in the failure (paths from the log), from the default branch. */
+    private var lastRepo: String = ""
+
+    private suspend fun sourceContext(gh: GitHub, cause: String): String {
+        val repo = lastRepo.ifBlank { return "(yok)" }
+        val paths = Regex("([\\w./-]+\\.(?:kt|kts|java|py|ts|tsx|js|gd|go|rs))").findAll(cause).map { it.value.trimStart('/') }.distinct().take(3).toList()
+        return paths.mapNotNull { p -> runCatching { gh.readFileRaw(repo, p, null) }.getOrNull()?.let { "### $p\n${it.take(8_000)}" } }
+            .joinToString("\n\n").ifBlank { "(log'da dosya yolu yok)" }
+    }
+
     private suspend fun openDraft(gh: GitHub, req: DraftRequest, files: List<Pair<String, String>>): Int? {
         if (!RepoSentinel.allowsPush(req.branch, merge = false)) return null
+        // A non-test file the patch "fixes" must exist: a made-up path means the model invented the code.
+        for ((path, _) in files) {
+            if (!SentinelPatchParser.isTest(path) && runCatching { gh.readFileRaw(req.repo, path, req.base) }.getOrNull() == null) return null
+        }
         if (req.branch.equals(req.base, true) || req.branch.equals("main", true) || req.branch.equals("master", true)) return null
         runCatching { gh.createBranch(req.repo, req.branch, req.base) }.getOrElse { return null }
         val note = "Kök neden: ${req.cause}\n\nBu dal otomatik merge edilmez. İncelemeden birleştirme.\n"
@@ -289,6 +312,15 @@ object SentinelPatchParser {
 }
 
 object SentinelSpend {
+    fun add(dir: File, usd: Double) {
+        if (usd <= 0.0) return
+        val day = java.time.LocalDate.now().toString()
+        runCatching {
+            dir.mkdirs()
+            File(dir, "sentinel_spend.json").writeText(JSONObject().put("day", day).put("usd", read(dir) + usd).toString())
+        }
+    }
+
     fun read(dir: File): Double = runCatching {
         val o = JSONObject(File(dir, "sentinel_spend.json").readText())
         val day = java.time.LocalDate.now().toString()

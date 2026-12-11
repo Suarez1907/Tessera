@@ -98,8 +98,11 @@ class ErrorClusterEngine(private val file: File) {
     }
 
     companion object {
-        fun ready(c: ErrorCluster, t: ClusterThresholds) =
-            c.distinctSessionIds.size >= t.minSessions || c.estimatedWastedCostUsd >= t.minCostUsd || c.failedFixRounds >= t.minFailedRounds
+        /**
+         * A repeating failure means several sessions: one expensive or stubborn session, however bad, never opens a
+         * self-PR on its own (it used to: cost OR rounds OR sessions).
+         */
+        fun ready(c: ErrorCluster, t: ClusterThresholds) = c.distinctSessionIds.size >= t.minSessions.coerceAtLeast(2)
 
         data class Hit(val key: String, val category: String, val occurrences: Int, val rounds: Int, val sample: String)
 
@@ -148,14 +151,20 @@ class ErrorClusterEngine(private val file: File) {
 
         fun hasRealSnippet(c: ErrorCluster) = c.sampleTraces.any { EvalGate.caseFromSnippet(it) != null }
 
+        /**
+         * Code windows end up in eval files and PR bodies of the app's own (public) repository, so only windows from
+         * that repository are kept. Code from the user's other (possibly private) repositories never leaves them:
+         * those traces contribute an anonymized error line only.
+         */
         fun sample(t: SessionTrace, kind: String): String {
-            val window = t.failureWindows.firstOrNull { EvalGate.caseFromSnippet(it)?.optString("kind") == kind }
+            val ownCode = t.repo.trim().equals(EvolutionGuard.SELF_REPO, ignoreCase = true)
+            val window = if (ownCode) t.failureWindows.firstOrNull { EvalGate.caseFromSnippet(it)?.optString("kind") == kind } else null
             if (window != null) return window.take(4_000)
             val raw = (t.diffErrorSamples + t.ciSignatures + t.escalations).firstOrNull { it.isNotBlank() } ?: t.request
             return anonymize(raw).take(180)
         }
 
-        fun anonymize(text: String) = text
+        fun anonymize(text: String) = com.suarez.coder.security.SecretDetector.mask(text)
             .replace(Regex("ghp_[A-Za-z0-9]+"), "<token>")
             .replace(Regex("github_pat_[A-Za-z0-9_]+"), "<token>")
             .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "<email>")

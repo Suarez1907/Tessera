@@ -18,9 +18,18 @@ class ToolCallAutoHealerTest {
 
     @Test
     fun removesTrailingComma() {
-        val args = JSONObject().put("diff", "{\"a\": 1,}")
-        val healed = ToolCallAutoHealer.heal("github_apply_diff", args)
-        assertEquals("{\"a\": 1}", healed.optString("diff"))
+        // JSON payload fields are repaired...
+        val args = JSONObject().put("inputs_json", "{\"a\": 1,}")
+        val healed = ToolCallAutoHealer.heal("github_run_workflow", args)
+        assertEquals("{\"a\": 1}", healed.optString("inputs_json"))
+    }
+
+    @Test
+    fun keepsTrailingCommaInCodeFields() {
+        // ...but code is never rewritten: a trailing comma is valid Kotlin/TypeScript/Python.
+        val code = "foo(\n    a,\n    b,\n)"
+        val healed = ToolCallAutoHealer.heal("github_apply_diff", JSONObject().put("diff", code))
+        assertEquals(code, healed.optString("diff"))
     }
 
     @Test

@@ -1,9 +1,9 @@
 FROM python:3.12-slim
 
-# The image is the sandbox. No model weights. Gradle home is a volume so the daemon stays warm.
+# The image is the sandbox. No model weights. SANDBOX_TOKEN must be passed at run time (openssl rand -hex 32);
+# without it every authenticated route answers 401. Publish the port on loopback only: -p 127.0.0.1:8787:8787. Gradle home is a volume so the daemon stays warm.
 ENV GRADLE_USER_HOME=/opt/gradle-home \
     SANDBOX_WORK=/opt/workspaces \
-    SANDBOX_TOKEN=change-me \
     SANDBOX_PORT=8787 \
     PYTHONDONTWRITEBYTECODE=1
 

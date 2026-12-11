@@ -20,10 +20,10 @@ object HandoffRedactor {
             Regex("""ghp_[A-Za-z0-9]{8,}"""),
             Regex("""gho_[A-Za-z0-9]{8,}"""),
             Regex("""github_pat_[A-Za-z0-9_]{8,}"""),
-            Regex("""sk-ant-[A-Za-z0-9_\-]{8,}"""),
-            Regex("""sk-or-[A-Za-z0-9_\-]{8,}"""),
-            Regex("""sk-[A-Za-z0-9_\-]{8,}"""),
-            Regex("""xai-[A-Za-z0-9_\-]{8,}"""),
+            Regex("""\bsk-ant-[A-Za-z0-9_\-]{8,}"""),
+            Regex("""\bsk-or-[A-Za-z0-9_\-]{8,}"""),
+            Regex("""\bsk-[A-Za-z0-9_\-]{8,}"""),
+            Regex("""\bxai-[A-Za-z0-9_\-]{8,}"""),
             Regex("""nvapi-[A-Za-z0-9_\-]{8,}"""),
             Regex("""AKIA[0-9A-Z]{16}"""),
             Regex("""AIza[0-9A-Za-z_\-]{10,}"""),
@@ -66,6 +66,8 @@ object HandoffRedactor {
         for (pattern in TOKEN_PATTERNS) out = pattern.replace(out, MASK)
         out = BEARER.replace(out, "Bearer $MASK")
         out = ASSIGNMENT.replace(out) { m -> m.groupValues[1] + m.groupValues[2] + MASK }
+        // Last: the shared detector covers the shapes this list does not (JWT, Slack, Stripe, URL credentials...).
+        out = com.suarez.coder.security.SecretDetector.mask(out).replace("***REDACTED PRIVATE KEY***", MASK).replace("***REDACTED***", MASK)
         return out
     }
 

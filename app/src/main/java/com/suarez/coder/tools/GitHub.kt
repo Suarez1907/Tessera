@@ -2,6 +2,7 @@ package com.suarez.coder.tools
 
 import android.util.Base64
 import com.suarez.coder.llm.Http
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -91,11 +92,28 @@ class GitHub(private val token: () -> String) {
     /** [base64]: content is base64-encoded binary (documents); it goes through a blob instead of inline text. */
     data class FileChange(val path: String, val content: String?, val delete: Boolean, val base64: Boolean = false)
 
+    /**
+     * The token only ever goes to the configured API host: an absolute URL (pagination, artifact links) must be on the
+     * same scheme+host+port as [API]; anything else — a URL a model wrote after reading a web page or an issue — is
+     * refused instead of receiving `Authorization: Bearer <token>`.
+     */
+    internal fun resolveUrl(path: String): String {
+        if (!path.startsWith("http://", true) && !path.startsWith("https://", true)) {
+            return api + (if (path.startsWith("/")) path else "/$path")
+        }
+        val want = api.toHttpUrlOrNull() ?: throw ToolException("GitHub API adresi geçersiz")
+        val got = path.toHttpUrlOrNull() ?: throw ToolException("Geçersiz URL")
+        if (got.scheme != want.scheme || !got.host.equals(want.host, true) || got.port != want.port) {
+            throw ToolException("GitHub token yalnızca ${want.host} adresine gönderilir; ${got.host} reddedildi.")
+        }
+        return got.toString()
+    }
+
     /** Builds an authenticated request (for streaming downloads). */
     fun request(method: String, path: String, accept: String = "application/vnd.github+json"): Request {
         val t = token()
         if (t.isBlank()) throw ToolException("GitHub token girilmemiş.")
-        val url = if (path.startsWith("http")) path else api + (if (path.startsWith("/")) path else "/$path")
+        val url = resolveUrl(path)
         return Request.Builder().url(url)
             .header("Authorization", "Bearer $t").header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "Coder-Android")
@@ -152,7 +170,7 @@ class GitHub(private val token: () -> String) {
     private suspend fun call(method: String, path: String, body: Any? = null, accept: String = "application/vnd.github+json"): Http.Result {
         val t = token()
         if (t.isBlank()) throw ToolException("GitHub token girilmemiş. Kullanıcıdan Ayarlar'a GitHub token eklemesini iste.")
-        val url = if (path.startsWith("http")) path else api + (if (path.startsWith("/")) path else "/$path")
+        val url = resolveUrl(path)
         val reqBody = when {
             body != null -> body.toString().toRequestBody(Http.JSON)
             method in setOf("POST", "PUT", "PATCH") -> "{}".toRequestBody(Http.JSON)
@@ -326,6 +344,12 @@ class GitHub(private val token: () -> String) {
     }
 
     companion object {
+        /** New scripts are committed executable: `gradlew`, `*.sh`, `*.bash`. */
+        fun modeForNewFile(path: String): String {
+            val name = path.substringAfterLast('/')
+            return if (name == "gradlew" || name.endsWith(".sh") || name.endsWith(".bash")) "100755" else "100644"
+        }
+
         /** API root; end-to-end tests point it at a fake GitHub. */
         @Volatile var API = "https://api.github.com"
         const val GRAPHQL_BATCH = 40
@@ -450,20 +474,63 @@ class GitHub(private val token: () -> String) {
      */
     var writeGuard: ((repo: String, branch: String?) -> String?)? = null
 
+    /**
+     * The single gate every commit passes, whatever path made it (tool calls, architect/orchestrator/DAG runners,
+     * zero-cost cache patches, codemods, merges): the agent wires it to "known repository + confirmation for the
+     * default branch". It may suspend for a user answer or throw [ToolException] to refuse.
+     */
+    @Volatile var commitGate: (suspend (repo: String, branch: String) -> Unit)? = null
+
+    /** Merges ask the same gate with the base branch they land on. */
+    @Volatile var mergeGate: (suspend (repo: String, number: Int) -> Unit)? = null
+
     private fun checkWrite(repo: String, branch: String?) {
         writeGuard?.invoke(repo, branch)?.let { throw ToolException(it) }
         ReadCache.invalidate(repo)
     }
 
+    /**
+     * Keeps the file mode of existing files (gradlew, *.sh stay executable). Only the changed paths are looked up,
+     * one recursive tree read per commit; on any failure the caller falls back to [modeForNewFile].
+     */
+    private suspend fun existingModes(repo: String, treeSha: String, paths: List<String>): Map<String, String> {
+        if (paths.isEmpty()) return emptyMap()
+        val r = runCatching { call("GET", "/repos/$repo/git/trees/$treeSha?recursive=1") }.getOrNull() ?: return emptyMap()
+        if (r.code !in 200..299) return emptyMap()
+        val arr = runCatching { JSONObject(r.body).optJSONArray("tree") }.getOrNull() ?: return emptyMap()
+        val wanted = paths.toHashSet()
+        val out = HashMap<String, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val p = o.optString("path")
+            if (p in wanted && o.optString("type") == "blob") {
+                val mode = o.optString("mode")
+                // Symlinks (120000) are rewritten as regular files; everything else keeps its mode.
+                if (mode == "100644" || mode == "100755") out[p] = mode
+            }
+        }
+        return out
+    }
+
     suspend fun commitFiles(repo: String, branch: String, message: String, files: List<FileChange>, baseBranch: String?): String {
         checkWrite(repo, branch)
+        commitGate?.invoke(repo, branch)
         if (files.isEmpty()) throw ToolException("Değiştirilecek dosya yok.")
         var refRes = call("GET", "/repos/$repo/git/ref/heads/${enc(branch)}")
         if (refRes.code == 409) return commitToEmptyRepo(repo, branch, message, files)
         if (refRes.code == 404) {
             val base = baseBranch?.takeIf { it.isNotBlank() } ?: defaultBranch(repo)
             val baseRef = call("GET", "/repos/$repo/git/ref/heads/${enc(base)}")
-            if (baseRef.code == 409 || baseRef.code == 404) return commitToEmptyRepo(repo, branch, message, files)
+            if (baseRef.code == 409) return commitToEmptyRepo(repo, branch, message, files)
+            if (baseRef.code == 404) {
+                // A mistyped base branch used to create an orphan branch with no history. Only a truly empty
+                // repository (no default branch either) may start from scratch.
+                val def = runCatching { defaultBranch(repo) }.getOrNull()
+                if (def == null || def == base) return commitToEmptyRepo(repo, branch, message, files)
+                val defaultRef = call("GET", "/repos/$repo/git/ref/heads/${enc(def)}")
+                if (defaultRef.code == 409 || defaultRef.code == 404) return commitToEmptyRepo(repo, branch, message, files)
+                throw ToolException("Taban dal bulunamadı: '$base'. Var olan bir dal adı ver (varsayılan: $def).")
+            }
             if (baseRef.code !in 200..299) throw ToolException("Base branch alınamadı: ${baseRef.body.take(300)}")
             val sha = JSONObject(baseRef.body).getJSONObject("object").getString("sha")
             json("POST", "/repos/$repo/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha))
@@ -472,9 +539,11 @@ class GitHub(private val token: () -> String) {
         if (refRes.code !in 200..299) throw ToolException("Branch alınamadı: ${refRes.body.take(300)}")
         val headSha = JSONObject(refRes.body).getJSONObject("object").getString("sha")
         val baseTree = json("GET", "/repos/$repo/git/commits/$headSha").getJSONObject("tree").getString("sha")
+        val modes = existingModes(repo, baseTree, files.filterNot { it.delete }.map { it.path.trim('/') })
         val entries = JSONArray()
         for (f in files) {
-            val e = JSONObject().put("path", f.path.trim('/')).put("mode", "100644").put("type", "blob")
+            val path = f.path.trim('/')
+            val e = JSONObject().put("path", path).put("mode", modes[path] ?: modeForNewFile(path)).put("type", "blob")
             when {
                 f.delete -> e.put("sha", JSONObject.NULL)
                 f.base64 -> e.put("sha", json("POST", "/repos/$repo/git/blobs",
@@ -496,7 +565,7 @@ class GitHub(private val token: () -> String) {
     private suspend fun commitToEmptyRepo(repo: String, branch: String, message: String, files: List<FileChange>): String {
         val entries = JSONArray()
         for (f in files.filterNot { it.delete }) {
-            val entry = JSONObject().put("path", f.path.trim('/')).put("mode", "100644").put("type", "blob")
+            val entry = JSONObject().put("path", f.path.trim('/')).put("mode", modeForNewFile(f.path.trim('/'))).put("type", "blob")
             if (f.base64) {
                 entry.put("sha", json("POST", "/repos/$repo/git/blobs",
                     JSONObject().put("content", f.content ?: "").put("encoding", "base64")).getString("sha"))
@@ -540,6 +609,7 @@ class GitHub(private val token: () -> String) {
 
     suspend fun mergePullRequest(repo: String, number: Int, method: String, title: String?): String {
         checkWrite(repo, null)
+        mergeGate?.invoke(repo, number)
         val body = JSONObject().put("merge_method", method)
         title?.let { body.put("commit_title", it) }
         val o = json("PUT", "/repos/$repo/pulls/$number/merge", body)
@@ -682,6 +752,22 @@ class GitHub(private val token: () -> String) {
         return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { "${it.optString("filename")} +${it.optInt("additions")} −${it.optInt("deletions")}" } }
     }
 
+    /** Unified-diff text of a pull request built from the files API (`patch` fields), capped at [maxChars]. */
+    suspend fun pullRequestPatch(repo: String, number: Int, maxChars: Int = 40_000): String {
+        val r = call("GET", "/repos/$repo/pulls/$number/files?per_page=100")
+        if (r.code !in 200..299) return ""
+        val arr = runCatching { JSONArray(r.body) }.getOrNull() ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val f = arr.optJSONObject(i) ?: continue
+            val name = f.optString("filename")
+            sb.append("--- a/").append(name).append('\n').append("+++ b/").append(name).append('\n')
+            sb.append(f.optString("patch")).append('\n')
+            if (sb.length >= maxChars) break
+        }
+        return sb.toString().take(maxChars)
+    }
+
     /** Starts a workflow_dispatch run; [workflow] is the file name (e.g. android.yml) or id. */
     suspend fun dispatchWorkflow(repo: String, workflow: String, ref: String?, inputs: JSONObject?): String {
         checkWrite(repo, null)
@@ -711,8 +797,9 @@ class GitHub(private val token: () -> String) {
     /** Synchronize only when the PR head is behind its base. Returns true if a server-side update was requested. */
     suspend fun updatePullRequestBranchIfBehind(repo: String, prNumber: Int): Boolean {
         val pull = json("GET", "/repos/$repo/pulls/$prNumber")
-        val baseSha = pull.optJSONObject("base")?.optJSONObject("sha")?.optString("sha").orEmpty()
-        val headSha = pull.optJSONObject("head")?.optJSONObject("sha")?.optString("sha").orEmpty()
+        // base.sha / head.sha are plain strings in the pulls API (they used to be read as objects, so this never ran).
+        val baseSha = pull.optJSONObject("base")?.optString("sha").orEmpty()
+        val headSha = pull.optJSONObject("head")?.optString("sha").orEmpty()
         if (baseSha.isBlank() || headSha.isBlank()) return false
         val comparison = json("GET", "/repos/$repo/compare/${enc(baseSha)}...${enc(headSha)}")
         if (comparison.optInt("behind_by", 0) <= 0) return false
@@ -823,6 +910,8 @@ class GitHub(private val token: () -> String) {
     }
 
     suspend fun raw(method: String, path: String, body: String?): String {
+        // The model-facing github_api tool takes API paths only ("/repos/..."); full URLs are not accepted here at all.
+        if (!path.trim().startsWith("/")) throw ToolException("github_api yalnızca \"/\" ile başlayan API yollarını kabul eder: $path")
         if (method.uppercase() != "GET") checkWrite("", null)
         val parsedBody: Any? = body?.takeIf { it.isNotBlank() }?.let {
             runCatching { JSONObject(it) }.getOrElse { _ -> runCatching { JSONArray(it) }.getOrElse { _ -> throw ToolException("body geçerli JSON değil") } }
