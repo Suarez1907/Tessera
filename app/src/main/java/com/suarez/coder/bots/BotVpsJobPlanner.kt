@@ -84,10 +84,12 @@ object BotVpsJobPlanner {
                 branch = branch,
             )
         }
-        if (com.suarez.coder.ui.VpsBaseBranchResolver.sanitize(baseBranch) == null) {
+        // The VPS runner opens draft PRs only against `main` (a runner red line). Repositories whose default branch
+        // is something else (master, develop, trunk) use the local GitHub API loop, which supports any base.
+        if (baseBranch.trim() != "main") {
             return Plan(
                 useVps = false,
-                fallbackReason = "VPS kodlama işi için geçerli bir taban dalı yok.",
+                fallbackReason = "VPS kodlama işi yalnızca main tabanlı repolarda çalışır (taban: ${baseBranch.trim().ifBlank { "yok" }}); yerel GitHub API ajan döngüsü kullanılıyor.",
                 request = null,
                 branch = branch,
             )
