@@ -210,29 +210,6 @@ object DifferentialVerifier {
         return count
     }
 
-    private fun hasBalancedBraces(src: String): Boolean {
-        var depth = 0
-        var inStr: Char? = null
-        var inLine = false
-        var inBlock = false
-        var i = 0
-        while (i < src.length) {
-            val c = src[i]
-            val next = if (i + 1 < src.length) src[i + 1] else '\u0000'
-            if (inLine) { if (c == '\n') inLine = false; i++; continue }
-            if (inBlock) { if (c == '*' && next == '/') { inBlock = false; i += 2 } else i++; continue }
-            if (inStr != null) {
-                if (c == '\\') { i += 2; continue }
-                if (c == inStr) inStr = null
-                i++; continue
-            }
-            if (c == '/' && next == '/') { inLine = true; i += 2; continue }
-            if (c == '/' && next == '*') { inBlock = true; i += 2; continue }
-            if (c == '"' || c == '\'') { inStr = c; i++; continue }
-            if (c == '{') depth++
-            else if (c == '}') { depth--; if (depth < 0) return false }
-            i++
-        }
-        return depth == 0
-    }
+    /** Shared scanner: skips strings (raw strings too), char literals and comments; checks (), [] and {}. */
+    private fun hasBalancedBraces(src: String): Boolean = !com.suarez.coder.harness.PreFlightValidator.unbalanced(src, "kt")
 }

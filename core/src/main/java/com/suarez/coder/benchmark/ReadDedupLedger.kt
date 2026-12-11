@@ -11,7 +11,7 @@ package com.suarez.coder.benchmark
  * Böylece davranış değişmez (2. okuma gerçek içeriğini alır), ama `dedupHits` ve kaçınılan bayt
  * gerçek telemetri olur. İş başındaki değişmez KV-cache önekine dokunulmaz.
  */
-class SessionReadDeduplicator {
+class ReadDedupLedger {
     data class Snapshot(
         val hits: Int,
         val blockedRepeats: Int,

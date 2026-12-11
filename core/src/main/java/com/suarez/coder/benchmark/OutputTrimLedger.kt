@@ -14,7 +14,7 @@ import java.util.Locale
  * Muhasebe, iş başındaki değişmez KV-cache önekini ASLA değiştirmez; yalnızca araç çıktılarının
  * ne kadarının bağlama girmediğini ölçer. Saf JVM, Android bağımlılığı yok.
  */
-object RtkOutputCompressor {
+object OutputTrimLedger {
     /** Deterministik elipsiyon belirteci; `%d` atlanan karakter sayısıdır. */
     const val ELISION_MARKER = "\n[... %d chars omitted by RTK compressor ...]\n"
 

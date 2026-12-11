@@ -71,8 +71,8 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
-import com.suarez.coder.benchmark.RtkOutputCompressor as BenchmarkRtkOutputCompressor
-import com.suarez.coder.benchmark.SessionReadDeduplicator as BenchmarkSessionReadDeduplicator
+import com.suarez.coder.benchmark.OutputTrimLedger
+import com.suarez.coder.benchmark.ReadDedupLedger
 
 /**
  * Python `persistent_runner.py` servisinin yerini alan, `:core` üzerindeki TEK kod tabanlı
@@ -315,10 +315,10 @@ class VpsWheelJobRunner(
         var firstGreenTestTurn: Int? = null
 
         /** RTK çıktı azaltma muhasebesi: modele gönderilmeyen gerçek bayt. */
-        val rtk = BenchmarkRtkOutputCompressor.Ledger()
+        val rtk = OutputTrimLedger.Ledger()
 
         /** Okuma/arama tekilleştirme muhasebesi. */
-        val dedup = BenchmarkSessionReadDeduplicator()
+        val dedup = ReadDedupLedger()
 
         fun recordStep() {
             synchronized(counterLock) { totalSteps++ }
@@ -4093,7 +4093,7 @@ class VpsWheelJobRunner(
                 telemetry?.recordReadDedupe(dedupedOutcome!!.bytesSaved, dedupedOutcome!!.estimatedTokensSaved)
             }
             val targetPath = normalizePath(args.optString("path")).ifBlank { if (normTool == "rg_search") "." else "" }
-            val outBytes = BenchmarkRtkOutputCompressor.utf8Bytes(result)
+            val outBytes = OutputTrimLedger.utf8Bytes(result)
             // Paralel okumalarda kayıp/çift sayım olmaması için sayaç güncellemesi kilit altında.
             synchronized(readSearchLock) {
                 val entry = readSearchCounts[key]

@@ -11,25 +11,25 @@ class RtkOutputCompressorTest {
     @Test
     fun utf8_bytes_count_multibyte_characters_correctly() {
         // 'ş' (U+015F) 2 bayt, '€' (U+20AC) 3 bayt: tasarruf karakter değil bayt cinsinden ölçülür.
-        assertEquals(6L, RtkOutputCompressor.utf8Bytes("şşş"))
-        assertEquals(3L, RtkOutputCompressor.utf8Bytes("€"))
-        assertEquals(0L, RtkOutputCompressor.utf8Bytes(""))
+        assertEquals(6L, OutputTrimLedger.utf8Bytes("şşş"))
+        assertEquals(3L, OutputTrimLedger.utf8Bytes("€"))
+        assertEquals(0L, OutputTrimLedger.utf8Bytes(""))
     }
 
     @Test
     fun measure_reports_only_real_reduction() {
         val raw = "x".repeat(5_000)
         val kept = raw.take(2_000)
-        val reduction = RtkOutputCompressor.measure(raw, kept)
+        val reduction = OutputTrimLedger.measure(raw, kept)
         assertEquals(3_000L, reduction.bytesSaved)
         assertEquals(kept, reduction.text)
-        assertEquals(0L, RtkOutputCompressor.measure(raw, raw).bytesSaved)
+        assertEquals(0L, OutputTrimLedger.measure(raw, raw).bytesSaved)
     }
 
     @Test
     fun cap_keeps_input_below_threshold() {
         val raw = "short output"
-        val reduction = RtkOutputCompressor.cap(raw, maxChars = 100)
+        val reduction = OutputTrimLedger.cap(raw, maxChars = 100)
         assertEquals(raw, reduction.text)
         assertEquals(0L, reduction.bytesSaved)
     }
@@ -37,8 +37,8 @@ class RtkOutputCompressorTest {
     @Test
     fun cap_is_deterministic_and_keeps_head_and_tail() {
         val raw = "HEAD" + "m".repeat(10_000) + "TAIL"
-        val first = RtkOutputCompressor.cap(raw, maxChars = 1_000, headChars = 200, tailChars = 800)
-        val second = RtkOutputCompressor.cap(raw, maxChars = 1_000, headChars = 200, tailChars = 800)
+        val first = OutputTrimLedger.cap(raw, maxChars = 1_000, headChars = 200, tailChars = 800)
+        val second = OutputTrimLedger.cap(raw, maxChars = 1_000, headChars = 200, tailChars = 800)
         assertEquals(first.text, second.text)
         assertTrue(first.text.startsWith("HEAD"))
         assertTrue(first.text.endsWith("TAIL"))
@@ -49,7 +49,7 @@ class RtkOutputCompressorTest {
 
     @Test
     fun ledger_accumulates_only_positive_savings() {
-        val ledger = RtkOutputCompressor.Ledger()
+        val ledger = OutputTrimLedger.Ledger()
         assertEquals(0L, ledger.bytesSaved)
         ledger.note("a".repeat(1_000), "a".repeat(400))
         ledger.note("same", "same")
