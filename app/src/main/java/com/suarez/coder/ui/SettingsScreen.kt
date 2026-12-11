@@ -110,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.util.runCatchingCancellable
 import com.suarez.coder.data.AgentRole
 import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
@@ -591,14 +592,6 @@ private fun ProvidersPage(vm: ChatViewModel) {
     var fetchStatus by remember { mutableStateOf("") }
     var modelVersion by remember { mutableIntStateOf(0) }
     var ping by remember { mutableStateOf("") }
-    var geminiPing by remember { mutableStateOf("") }
-    var deepseekPing by remember { mutableStateOf("") }
-    var openrouterPing by remember { mutableStateOf("") }
-    var anthropicPing by remember { mutableStateOf("") }
-    var qwenPing by remember { mutableStateOf("") }
-    var nimPing by remember { mutableStateOf("") }
-    var bedrockPing by remember { mutableStateOf("") }
-    var azurePing by remember { mutableStateOf("") }
     var balances by remember { mutableStateOf<List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>>(emptyList()) }
     var balLoading by remember { mutableStateOf(false) }
 
@@ -712,29 +705,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 vm.refreshSettings()
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.GEMINI },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.GEMINI.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "Gemini modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.GEMINI).size} Gemini modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    geminiPing = "Test ediliyor…"
-                    geminiPing = vm.testProviderConnection(Provider.GEMINI)
-                }
-            }) {
-                Text("Bağlantıyı test et")
-            }
-        }
-        if (geminiPing.isNotBlank()) Text(geminiPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.GEMINI,
+            fetchingLabel = "Gemini modelleri alınıyor…",
+            countLabel = "Gemini modeli",
+            onPick = { pickerProvider = Provider.GEMINI },
+            onFetch = { refreshProviderModels(Provider.GEMINI).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.GEMINI) },
+        )
     }
 
     Group {
@@ -751,30 +730,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         TextSetting("API adresi", s.deepseekBaseUrl, mono = true) { s.deepseekBaseUrl = it.ifBlank { "https://api.deepseek.com" } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.DEEPSEEK },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.DEEPSEEK.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "DeepSeek modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.DEEPSEEK).size} DeepSeek modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    deepseekPing = "Test ediliyor…"
-                    deepseekPing =
-                        vm.testProviderConnection(Provider.DEEPSEEK)
-                }
-            }) {
-                Text("Bağlantıyı test et")
-            }
-        }
-        if (deepseekPing.isNotBlank()) Text(deepseekPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.DEEPSEEK,
+            fetchingLabel = "DeepSeek modelleri alınıyor…",
+            countLabel = "DeepSeek modeli",
+            onPick = { pickerProvider = Provider.DEEPSEEK },
+            onFetch = { refreshProviderModels(Provider.DEEPSEEK).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.DEEPSEEK) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -796,30 +760,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 vm.refreshSettings()
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.OPENROUTER },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.OPENROUTER.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "OpenRouter modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.OPENROUTER).size} OpenRouter modeli (araç destekli)" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    openrouterPing = "Test ediliyor…"
-                    openrouterPing =
-                        vm.testProviderConnection(Provider.OPENROUTER)
-                }
-            }) {
-                Text("Bağlantıyı test et")
-            }
-        }
-        if (openrouterPing.isNotBlank()) Text(openrouterPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.OPENROUTER,
+            fetchingLabel = "OpenRouter modelleri alınıyor…",
+            countLabel = "OpenRouter modeli (araç destekli)",
+            onPick = { pickerProvider = Provider.OPENROUTER },
+            onFetch = { refreshProviderModels(Provider.OPENROUTER).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.OPENROUTER) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -839,30 +788,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             }
         }
         TextSetting("API adresi", s.anthropicBaseUrl, mono = true) { s.anthropicBaseUrl = it.ifBlank { "https://api.anthropic.com" } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.ANTHROPIC },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.ANTHROPIC.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "Claude modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.ANTHROPIC).size} Claude modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    anthropicPing = "Test ediliyor…"
-                    anthropicPing =
-                        vm.testProviderConnection(Provider.ANTHROPIC)
-                }
-            }) {
-                Text("Bağlantıyı test et")
-            }
-        }
-        if (anthropicPing.isNotBlank()) Text(anthropicPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.ANTHROPIC,
+            fetchingLabel = "Claude modelleri alınıyor…",
+            countLabel = "Claude modeli",
+            onPick = { pickerProvider = Provider.ANTHROPIC },
+            onFetch = { refreshProviderModels(Provider.ANTHROPIC).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.ANTHROPIC) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -887,29 +821,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.qwenBaseUrl =
                 it.ifBlank { "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.QWEN },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.QWEN.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "Qwen modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.QWEN).size} Qwen modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    qwenPing = "Test ediliyor…"
-                    qwenPing = vm.testProviderConnection(Provider.QWEN)
-                }
-            }) {
-                Text("Bağlantıyı test et")
-            }
-        }
-        if (qwenPing.isNotBlank()) Text(qwenPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.QWEN,
+            fetchingLabel = "Qwen modelleri alınıyor…",
+            countLabel = "Qwen modeli",
+            onPick = { pickerProvider = Provider.QWEN },
+            onFetch = { refreshProviderModels(Provider.QWEN).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.QWEN) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -942,27 +862,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
         TextSetting("API adresi", s.nvidiaNimBaseUrl, mono = true, placeholder = NvidiaNimProvider.DEFAULT_BASE_URL) {
             s.nvidiaNimBaseUrl = it.ifBlank { NvidiaNimProvider.DEFAULT_BASE_URL }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.NVIDIA_NIM },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.NVIDIA_NIM.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "NVIDIA NIM modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.NVIDIA_NIM).size} NVIDIA NIM modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    nimPing = "Test ediliyor…"
-                    nimPing = vm.testProviderConnection(Provider.NVIDIA_NIM)
-                }
-            }) { Text("Bağlantıyı test et") }
-        }
-        if (nimPing.isNotBlank()) Text(nimPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.NVIDIA_NIM,
+            fetchingLabel = "NVIDIA NIM modelleri alınıyor…",
+            countLabel = "NVIDIA NIM modeli",
+            onPick = { pickerProvider = Provider.NVIDIA_NIM },
+            onFetch = { refreshProviderModels(Provider.NVIDIA_NIM).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.NVIDIA_NIM) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -998,27 +906,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 color = TesseraSpatialPalette.PrimaryBlue,
             )
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.AWS_BEDROCK },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.AWS_BEDROCK.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "AWS Bedrock modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.AWS_BEDROCK).size} AWS Bedrock modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    bedrockPing = "Test ediliyor…"
-                    bedrockPing = vm.testProviderConnection(Provider.AWS_BEDROCK)
-                }
-            }) { Text("Bağlantıyı test et") }
-        }
-        if (bedrockPing.isNotBlank()) Text(bedrockPing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.AWS_BEDROCK,
+            fetchingLabel = "AWS Bedrock modelleri alınıyor…",
+            countLabel = "AWS Bedrock modeli",
+            onPick = { pickerProvider = Provider.AWS_BEDROCK },
+            onFetch = { refreshProviderModels(Provider.AWS_BEDROCK).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.AWS_BEDROCK) },
+        )
     }
     Group {
         ProviderCardHeader(
@@ -1040,27 +936,15 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.azureAiBaseUrl = it.ifBlank { RoleBindingResolver.AZURE_AI_DEFAULT_URL }
             vm.refreshSettings()
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { pickerProvider = Provider.AZURE_AI },
-                modifier = Modifier.testTag("provider_model_picker_${Provider.AZURE_AI.name}"),
-            ) { Text("Model seç") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    fetchStatus = "Azure AI modelleri alınıyor…"
-                    fetchStatus =
-                        runCatching { "${refreshProviderModels(Provider.AZURE_AI).size} Azure AI modeli" }
-                            .getOrElse { it.message ?: "Hata" }
-                }
-            }) { Text("Modelleri getir") }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    azurePing = "Test ediliyor…"
-                    azurePing = vm.testProviderConnection(Provider.AZURE_AI)
-                }
-            }) { Text("Bağlantıyı test et") }
-        }
-        if (azurePing.isNotBlank()) Text(azurePing, style = Mono.tiny, color = coder.muted)
+        ProviderActions(
+            provider = Provider.AZURE_AI,
+            fetchingLabel = "Azure AI modelleri alınıyor…",
+            countLabel = "Azure AI modeli",
+            onPick = { pickerProvider = Provider.AZURE_AI },
+            onFetch = { refreshProviderModels(Provider.AZURE_AI).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.AZURE_AI) },
+        )
     }
     if (fetchStatus.isNotBlank()) Text(fetchStatus, style = Mono.tiny, color = coder.muted)
 
@@ -3400,3 +3284,38 @@ private fun EmbeddingGemmaVisionTowerCard(
 @Suppress("unused")
 @Composable
 private fun Divider() = HorizontalDivider(color = coder.border)
+
+/** Per-provider actions: model picker, model list fetch, connection test; the test result shows below. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderActions(
+    provider: Provider,
+    fetchingLabel: String,
+    countLabel: String,
+    onPick: () -> Unit,
+    onFetch: suspend () -> Int,
+    onStatus: (String) -> Unit,
+    onTest: suspend () -> String,
+) {
+    val scope = rememberCoroutineScope()
+    var ping by remember(provider) { mutableStateOf("") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onPick,
+            modifier = Modifier.testTag("provider_model_picker_${provider.name}"),
+        ) { Text("Model seç") }
+        OutlinedButton(onClick = {
+            scope.launch {
+                onStatus(fetchingLabel)
+                onStatus(runCatchingCancellable { "${onFetch()} $countLabel" }.getOrElse { it.message ?: "Hata" })
+            }
+        }) { Text("Modelleri getir") }
+        OutlinedButton(onClick = {
+            scope.launch {
+                ping = "Test ediliyor…"
+                ping = onTest()
+            }
+        }) { Text("Bağlantıyı test et") }
+    }
+    if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
+}
