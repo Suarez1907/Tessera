@@ -953,6 +953,7 @@ open class ContractDagRunner(
         nodeMsgs += ChatMessage.Notice(
             "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma — $nodeId)\n$summary3Lines",
             isError = true,
+            code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
         )
         ui.update()
         fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.WATCHDOG_STAGNATION, summary3Lines))
@@ -967,7 +968,7 @@ open class ContractDagRunner(
         ui: AgentUi,
         fatalStop: AtomicReference<DagFatalStop?>,
     ): NodeResult.Fail {
-        nodeMsgs += ChatMessage.Notice("🛑 $nodeId HARD_STOP ile durduruldu", what, isError = true)
+        nodeMsgs += ChatMessage.Notice("🛑 $nodeId HARD_STOP ile durduruldu", what, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
         ui.update()
         fatalStop.compareAndSet(null, DagFatalStop(nodeId, TaskNotificationOutcome.HARD_STOP, stopReason))
         return NodeResult.Fail(stopReason, fatal = true)

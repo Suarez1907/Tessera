@@ -72,24 +72,25 @@ class QueueWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         agent.tools.github.writeGuard = { _, branch -> if (branch != null && !branch.startsWith(t.branchPrefix)) "Kuyruk görevi yalnızca ${t.branchPrefix}* dallarına yazabilir." else null }
         var spent = 0.0
         agent.onUsage = { spent += it }
-        agent.beforeCall = { if (spent >= settings.queueTaskBudget) throw StopException("Görev bütçesi (${"%.2f".format(settings.queueTaskBudget)} $) doldu.") }
+        agent.beforeCall = { if (spent >= settings.queueTaskBudget) throw StopException("Görev bütçesi (${"%.2f".format(settings.queueTaskBudget)} $) doldu.", com.suarez.coder.llm.NoticeCode.BUDGET_STOP) }
         val sessionId = "q-" + t.id
         val history = mutableListOf<ChatMessage>(ChatMessage.User(TaskQueueStore.prompt(t)))
         val ui = object : AgentUi {
             override fun update() {}
             // Tool permissions and commits are allowed (the write guard limits them); "keep going?" questions stop the run.
-            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) =
-                title.startsWith("İzin ver") || title.startsWith("Commit onayı")
+            override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = false
+            override suspend fun confirmKind(kind: com.suarez.coder.agent.ConfirmKind, title: String, body: String, okText: String, cancelText: String) =
+                kind == com.suarez.coder.agent.ConfirmKind.TOOL_PERMISSION || kind == com.suarez.coder.agent.ConfirmKind.COMMIT
         }
         val outcome = try {
             withTimeout(MAX_TASK_MS) { agent.run(history, ui) }
             null
         } catch (e: StopException) {
-            e.message ?: "Durduruldu"
+            (e.message ?: "Durduruldu") to (e.code ?: com.suarez.coder.llm.NoticeCode.STOPPED)
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            "Zaman aşımı (${MAX_TASK_MS / 60_000} dk)"
+            "Zaman aşımı (${MAX_TASK_MS / 60_000} dk)" to com.suarez.coder.llm.NoticeCode.TIMEOUT
         }
-        outcome?.let { history += ChatMessage.Notice(it, isError = true) }
+        outcome?.let { (text, code) -> history += ChatMessage.Notice(text, isError = true, code = code) }
         val sessions = SessionStore(File(ctx.filesDir, "chats"))
         val cost = history.filterIsInstance<ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
         sessions.save(sessionId, history, t.repo, cost)
@@ -99,7 +100,7 @@ class QueueWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val text = history.joinToString("\n") { m -> when (m) { is ChatMessage.Assistant -> m.text; is ChatMessage.ToolResult -> m.content; else -> "" } }
         val pr = Regex("https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+").findAll(text).lastOrNull()?.value
         return t.copy(state = if (pr != null) QueuedTask.State.DONE else QueuedTask.State.FAILED, sessionId = sessionId,
-            note = pr ?: outcome ?: "PR açılmadı; sohbete bakın.")
+            note = pr ?: outcome?.first ?: "PR açılmadı; sohbete bakın.")
     }
 
     companion object {

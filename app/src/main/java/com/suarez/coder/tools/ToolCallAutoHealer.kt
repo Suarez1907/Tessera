@@ -105,6 +105,11 @@ object ToolCallAutoHealer {
         }
     }
 
+    private fun isJsonPayloadKey(key: String): Boolean {
+        val k = key.lowercase()
+        return k.endsWith("json") || k == "inputs" || k == "arguments"
+    }
+
     private fun healString(key: String, raw: String, notes: MutableList<String>): String {
         var text = raw
         val trimmed = text.trim()
@@ -117,6 +122,9 @@ object ToolCallAutoHealer {
             text = text.trimEnd()
             notes += "$key: markdown fence"
         }
+        // Trailing commas are only a defect in JSON payloads. In code fields (diff, new_block, script, content...)
+        // a ",)" or ",]" is valid JavaScript/TypeScript/Python/Kotlin and must not be touched.
+        if (!isJsonPayloadKey(key)) return text
         val cleaned = TRAILING_COMMA.replace(text, "$1")
         if (cleaned != text) {
             text = cleaned

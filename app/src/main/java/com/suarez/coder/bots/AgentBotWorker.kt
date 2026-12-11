@@ -200,7 +200,7 @@ class AgentBotWorker(
                     explicitPaidLock = usesExplicitPaidLock,
                 ) && spent >= safe.maxBudgetUsd
             ) {
-                throw StopException("Bot bütçesi (\$%.2f) doldu.".format(safe.maxBudgetUsd))
+                throw StopException("Bot bütçesi (\$%.2f) doldu.".format(safe.maxBudgetUsd), com.suarez.coder.llm.NoticeCode.BUDGET_STOP)
             }
             walletGuard?.check(safe)?.let { wVerdict ->
                 if (!wVerdict.allowed) {
@@ -222,10 +222,21 @@ class AgentBotWorker(
                     body: String,
                     okText: String,
                     cancelText: String,
-                ): Boolean {
-                    if (title.startsWith("Bütçe")) return true
-                    return !readOnly && (title.startsWith("İzin ver") || title.startsWith("Commit onayı"))
-                }
+                ): Boolean = false
+
+                override suspend fun confirmKind(
+                    kind: com.suarez.coder.agent.ConfirmKind,
+                    title: String,
+                    body: String,
+                    okText: String,
+                    cancelText: String,
+                ): Boolean =
+                    when (kind) {
+                        // The bot wallet guard enforces the real limit; the chat budget prompt does not stop a bot.
+                        com.suarez.coder.agent.ConfirmKind.BUDGET -> true
+                        com.suarez.coder.agent.ConfirmKind.TOOL_PERMISSION, com.suarez.coder.agent.ConfirmKind.COMMIT -> !readOnly
+                        else -> false
+                    }
             }
 
         val holdZeroVpsForeground =
@@ -242,14 +253,20 @@ class AgentBotWorker(
                 ),
             )
         }
-        val outcome =
+        val outcome: Pair<String, String>? =
             try {
                 withTimeout(AGENT_TIMEOUT_MS) { agent.run(history, ui) }
                 null
             } catch (e: StopException) {
-                e.message ?: "Durduruldu"
+                val m = e.message ?: "Durduruldu"
+                val code = e.code ?: when {
+                    m.contains("FREE_ONLY", ignoreCase = true) -> com.suarez.coder.llm.NoticeCode.FREE_ONLY_BLOCK
+                    m.contains("bütçe", ignoreCase = true) -> com.suarez.coder.llm.NoticeCode.BUDGET_STOP
+                    else -> com.suarez.coder.llm.NoticeCode.STOPPED
+                }
+                m to code
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                "Zaman aşımı"
+                "Zaman aşımı" to com.suarez.coder.llm.NoticeCode.TIMEOUT
             } finally {
                 if (holdZeroVpsForeground) {
                     withContext(NonCancellable) {
@@ -260,7 +277,7 @@ class AgentBotWorker(
                     }
                 }
             }
-        outcome?.let { history += ChatMessage.Notice(it, isError = true) }
+        outcome?.let { (text, code) -> history += ChatMessage.Notice(text, isError = true, code = code) }
         chat.syncFrom(history.toList())
 
         val delta = history.drop(startCount)

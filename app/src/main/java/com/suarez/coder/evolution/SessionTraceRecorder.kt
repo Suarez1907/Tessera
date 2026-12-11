@@ -49,7 +49,15 @@ object SessionTraceRecorder {
         }
         val fin = finOps(run)
         val routes = run.filterIsInstance<ChatMessage.RouteInfo>()
-        val stopped = notices.any { n -> n.text.startsWith("Durduruldu") || n.text.startsWith("Bütçe eşiğinde") || n.text.startsWith("Hata:") } ||
+        val stopped = notices.any { n ->
+            com.suarez.coder.llm.NoticeCode.of(n) in setOf(
+                com.suarez.coder.llm.NoticeCode.STOPPED,
+                com.suarez.coder.llm.NoticeCode.BUDGET_STOP,
+                com.suarez.coder.llm.NoticeCode.ERROR,
+                com.suarez.coder.llm.NoticeCode.HARD_STOP,
+                com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
+            )
+        } ||
             run.any { it is ChatMessage.Assistant && (it.text.startsWith("⚠️") || it.text.startsWith("⏸")) }
 
         return SessionTrace(

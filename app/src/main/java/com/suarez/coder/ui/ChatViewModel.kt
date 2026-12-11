@@ -1242,6 +1242,20 @@ class ChatViewModel(
     var settingsVersion by mutableStateOf(0)
         private set
 
+    init {
+        // Every saved setting (from any screen, worker or the agent) refreshes the UI state; screens no longer
+        // depend on remembering to call refreshSettings() after a write.
+        viewModelScope.launch {
+            var last = settings.changes.value
+            settings.changes.collect { v ->
+                if (v == last) return@collect
+                last = v
+                kotlinx.coroutines.delay(SETTINGS_REFRESH_COALESCE_MS)
+                if (settings.changes.value == v) refreshSettings()
+            }
+        }
+    }
+
     var effectiveExecutionMode by mutableStateOf(settings.executionMode)
         private set
     var executionModeNotice by mutableStateOf<String?>(null)
@@ -3328,14 +3342,14 @@ class ChatViewModel(
             terminal.isStalled -> {
                 val base = "Watchdog Seviye 3 (VPS durduruldu): $msgText"
                 val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
-                work += ChatMessage.Notice(text, isError = true)
+                work += ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3)
             }
 
             terminal.isFailed -> {
                 val prefix = if (msgText.contains("HARD_STOP", ignoreCase = true)) "" else "HARD_STOP: "
                 val base = "$prefix$msgText"
                 val text = if (footer != null && !base.contains(footer)) "$base\n$footer" else base
-                work += ChatMessage.Notice(text, isError = true)
+                work += ChatMessage.Notice(text, isError = true, code = com.suarez.coder.llm.NoticeCode.HARD_STOP)
             }
 
             terminal.isCancelled -> {
@@ -3603,6 +3617,14 @@ class ChatViewModel(
                             okText: String,
                             cancelText: String,
                         ) = ui.confirm(if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
+
+                        override suspend fun confirmKind(
+                            kind: com.suarez.coder.agent.ConfirmKind,
+                            title: String,
+                            body: String,
+                            okText: String,
+                            cancelText: String,
+                        ) = ui.confirmKind(kind, if (sid == currentSessionId) title else "[Arka plan] $title", body, okText, cancelText)
                     }
                 try {
                     block(target, work, agentUi)
@@ -3610,13 +3632,13 @@ class ChatViewModel(
                         work
                             .drop(runStart)
                             .filterIsInstance<ChatMessage.Notice>()
-                            .lastOrNull { it.text.contains("Watchdog Seviye 3", ignoreCase = true) }
+                            .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }
                     val watchdogPlan = activePlan?.note?.takeIf { it.contains("Watchdog Durdurdu", ignoreCase = true) }
                     val hardStoppedNotice =
                         work
                             .drop(runStart)
                             .filterIsInstance<ChatMessage.Notice>()
-                            .lastOrNull { it.text.contains("HARD_STOP", ignoreCase = true) }
+                            .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.HARD_STOP }
                     val hardStoppedPlan = activePlan?.note?.takeIf { it.contains("HARD_STOP", ignoreCase = true) }
                     if (watchdogNotice != null || watchdogPlan != null) {
                         notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
@@ -3644,11 +3666,12 @@ class ChatViewModel(
                         notifyDetail = if (answer.isBlank()) "Süre: $elapsedTr" else "Süre: $elapsedTr\n$answer"
                     }
                 } catch (e: WatchdogStagnationException) {
-                    if (work.drop(runStart).none { it is ChatMessage.Notice && it.text.contains("Watchdog Seviye 3") }) {
+                    if (work.drop(runStart).none { it is ChatMessage.Notice && com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }) {
                         work +=
                             ChatMessage.Notice(
                                 "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${e.summary3Lines}",
                                 isError = true,
+                                code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
                             )
                     }
                     if (sid == currentSessionId) runError = e.summary3Lines.take(300)
@@ -3657,17 +3680,20 @@ class ChatViewModel(
                     notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
                     notifyDetail = e.summary3Lines
                 } catch (e: CancellationException) {
-                    work += ChatMessage.Notice("Durduruldu.")
+                    work += ChatMessage.Notice("Durduruldu.", code = com.suarez.coder.llm.NoticeCode.STOPPED)
                 } catch (e: StopException) {
                     val msg = e.message ?: "Durduruldu."
-                    work += ChatMessage.Notice(msg)
+                    work += ChatMessage.Notice(
+                        msg,
+                        code = e.code ?: if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.STOPPED,
+                    )
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
                         notifyOutcome = TaskNotificationOutcome.HARD_STOP
                         notifyDetail = msg
                     }
                 } catch (e: Exception) {
                     val msg = e.message ?: e.toString()
-                    work += ChatMessage.Notice("Hata: $msg", isError = true)
+                    work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
                     // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
                     if (sid == currentSessionId) runError = msg.take(300)
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
@@ -3677,7 +3703,7 @@ class ChatViewModel(
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
                     val msg = t.message ?: t.toString()
-                    work += ChatMessage.Notice("Hata: $msg", isError = true)
+                    work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
                     if (sid == currentSessionId) runError = msg.take(300)
                     if (msg.contains("HARD_STOP", ignoreCase = true)) {
                         notifyOutcome = TaskNotificationOutcome.HARD_STOP
@@ -8486,6 +8512,7 @@ class ChatViewModel(
         )? = null
         private val VPS_STEP_REGEX = Regex("""(?:^|\b)(?:ad[ıi]m|step|tur)(?=\s|#)\s*#?\s*(\d+)\b""", RegexOption.IGNORE_CASE)
         const val AUTO_NPU_MAX_FILES = 40
+        private const val SETTINGS_REFRESH_COALESCE_MS = 120L
         private val CORE_CODE_EXTENSIONS =
             setOf(
                 "kt",

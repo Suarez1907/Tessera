@@ -88,6 +88,8 @@ sealed class ChatMessage {
         val text: String,
         val detail: String? = null,
         val isError: Boolean = false,
+        /** Machine-readable outcome ([NoticeCode]); logic reads this, never the translatable [text]. */
+        val code: String? = null,
     ) : ChatMessage()
 
     /** Cost bookkeeping for one API call (or cache storage); never sent to the model. */
@@ -280,6 +282,7 @@ object MessageJson {
             is ChatMessage.Notice -> {
                 o.put("t", "notice").put("text", m.text).put("err", m.isError)
                 m.detail?.let { o.put("detail", it) }
+                m.code?.let { o.put("code", it) }
             }
 
             is ChatMessage.Summary -> {
@@ -364,7 +367,12 @@ object MessageJson {
             }
 
             "notice" -> {
-                ChatMessage.Notice(o.getString("text"), if (o.has("detail")) o.getString("detail") else null, o.optBoolean("err"))
+                ChatMessage.Notice(
+                    o.getString("text"),
+                    if (o.has("detail")) o.getString("detail") else null,
+                    o.optBoolean("err"),
+                    o.optString("code").ifBlank { null },
+                )
             }
 
             "summary" -> {
@@ -432,4 +440,40 @@ object MessageJson {
                 )
             }
         }
+}
+
+/**
+ * Stable outcome codes carried by [ChatMessage.Notice.code]. Older saved chats have no code; readers fall back to
+ * [NoticeCode.infer], which keeps the legacy text matching in one place.
+ */
+object NoticeCode {
+    const val STOPPED = "stopped"
+    const val BUDGET_STOP = "budget_stop"
+    const val TIMEOUT = "timeout"
+    const val ERROR = "error"
+    const val CI_FAILED = "ci_failed"
+    const val STEP_LIMIT = "step_limit"
+    const val WATCHDOG_L3 = "watchdog_l3"
+    const val HARD_STOP = "hard_stop"
+    const val FREE_ONLY_BLOCK = "free_only_block"
+
+    /** The code of [n], or for legacy notices without one, the code its text used to imply. */
+    fun of(n: ChatMessage.Notice): String? = n.code ?: infer(n)
+
+    fun infer(n: ChatMessage.Notice): String? {
+        val t = n.text
+        return when {
+            t.contains("Watchdog Seviye 3", ignoreCase = true) -> WATCHDOG_L3
+            t.contains("HARD_STOP", ignoreCase = true) -> HARD_STOP
+            t.startsWith("Durduruldu") -> STOPPED
+            t.startsWith("Bütçe eşiğinde") || (n.isError && t.contains("bütçe", ignoreCase = true)) -> BUDGET_STOP
+            n.isError && t.contains("Zaman aşımı", ignoreCase = true) -> TIMEOUT
+            n.isError && t.contains("FREE_ONLY", ignoreCase = true) -> FREE_ONLY_BLOCK
+            t.contains("Adım sınırına", ignoreCase = true) -> STEP_LIMIT
+            n.isError && (t.contains("CI", ignoreCase = true) || t.contains("derleme", ignoreCase = true)) -> CI_FAILED
+            t.startsWith("Hata:") -> ERROR
+            n.isError && t.contains("hata", ignoreCase = true) -> ERROR
+            else -> null
+        }
+    }
 }

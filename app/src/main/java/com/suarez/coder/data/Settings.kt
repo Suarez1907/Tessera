@@ -15,7 +15,30 @@ class Settings(
     var storageWarning: String? = null
         private set
 
-    private val prefs: SharedPreferences = openPrefs(context)
+    /** Process-wide cached store: values are decrypted once, every Settings instance sees every write. */
+    private val prefs: CachingSharedPreferences = sharedPrefs(context)
+
+    /** Increases on every saved change; the UI can observe this instead of a manual refresh counter. */
+    val changes: kotlinx.coroutines.flow.StateFlow<Long> get() = prefs.version
+
+    private fun sharedPrefs(context: Context): CachingSharedPreferences {
+        // Keyed by the application object: one cache per process, and a fresh one when the application is recreated
+        // (each Robolectric test gets a new application, so values never leak between tests).
+        val owner = context.applicationContext ?: context
+        shared?.takeIf { it.owner.get() === owner }?.let {
+            storageWarning = it.warning
+            return it.prefs
+        }
+        synchronized(LOCK) {
+            shared?.takeIf { it.owner.get() === owner }?.let {
+                storageWarning = it.warning
+                return it.prefs
+            }
+            val p = CachingSharedPreferences(openPrefs(context))
+            shared = SharedStore(java.lang.ref.WeakReference(owner), p, storageWarning)
+            return p
+        }
+    }
 
     private fun encrypted(context: Context): SharedPreferences =
         EncryptedSharedPreferences.create(
@@ -312,6 +335,22 @@ class Settings(
         set(v) = prefs.edit().putInt("max_concurrent_bots", v.coerceIn(1, 8)).apply()
 
     companion object {
+        private val LOCK = Any()
+
+        private class SharedStore(
+            val owner: java.lang.ref.WeakReference<Context>,
+            val prefs: CachingSharedPreferences,
+            val warning: String?,
+        )
+
+        @Volatile private var shared: SharedStore? = null
+
+        /** Tests that swap the backing store between cases reset the process cache here. */
+        @androidx.annotation.VisibleForTesting
+        fun resetSharedCacheForTest() {
+            synchronized(LOCK) { shared = null }
+        }
+
         /** Gemini 4 long decode allows up to the 1M-token context window. */
         const val MAX_OUTPUT = 1_048_576
 
@@ -1662,4 +1701,5 @@ class Settings(
     var omniRouterEnabled: Boolean
         get() = prefs.getBoolean("omni_router_enabled", false)
         set(v) = prefs.edit().putBoolean("omni_router_enabled", v).apply()
+
 }

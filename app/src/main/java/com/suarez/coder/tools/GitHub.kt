@@ -344,6 +344,12 @@ class GitHub(private val token: () -> String) {
     }
 
     companion object {
+        /** New scripts are committed executable: `gradlew`, `*.sh`, `*.bash`. */
+        fun modeForNewFile(path: String): String {
+            val name = path.substringAfterLast('/')
+            return if (name == "gradlew" || name.endsWith(".sh") || name.endsWith(".bash")) "100755" else "100644"
+        }
+
         /** API root; end-to-end tests point it at a fake GitHub. */
         @Volatile var API = "https://api.github.com"
         const val GRAPHQL_BATCH = 40
@@ -483,6 +489,29 @@ class GitHub(private val token: () -> String) {
         ReadCache.invalidate(repo)
     }
 
+    /**
+     * Keeps the file mode of existing files (gradlew, *.sh stay executable). Only the changed paths are looked up,
+     * one recursive tree read per commit; on any failure the caller falls back to [modeForNewFile].
+     */
+    private suspend fun existingModes(repo: String, treeSha: String, paths: List<String>): Map<String, String> {
+        if (paths.isEmpty()) return emptyMap()
+        val r = runCatching { call("GET", "/repos/$repo/git/trees/$treeSha?recursive=1") }.getOrNull() ?: return emptyMap()
+        if (r.code !in 200..299) return emptyMap()
+        val arr = runCatching { JSONObject(r.body).optJSONArray("tree") }.getOrNull() ?: return emptyMap()
+        val wanted = paths.toHashSet()
+        val out = HashMap<String, String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val p = o.optString("path")
+            if (p in wanted && o.optString("type") == "blob") {
+                val mode = o.optString("mode")
+                // Symlinks (120000) are rewritten as regular files; everything else keeps its mode.
+                if (mode == "100644" || mode == "100755") out[p] = mode
+            }
+        }
+        return out
+    }
+
     suspend fun commitFiles(repo: String, branch: String, message: String, files: List<FileChange>, baseBranch: String?): String {
         checkWrite(repo, branch)
         commitGate?.invoke(repo, branch)
@@ -492,7 +521,16 @@ class GitHub(private val token: () -> String) {
         if (refRes.code == 404) {
             val base = baseBranch?.takeIf { it.isNotBlank() } ?: defaultBranch(repo)
             val baseRef = call("GET", "/repos/$repo/git/ref/heads/${enc(base)}")
-            if (baseRef.code == 409 || baseRef.code == 404) return commitToEmptyRepo(repo, branch, message, files)
+            if (baseRef.code == 409) return commitToEmptyRepo(repo, branch, message, files)
+            if (baseRef.code == 404) {
+                // A mistyped base branch used to create an orphan branch with no history. Only a truly empty
+                // repository (no default branch either) may start from scratch.
+                val def = runCatching { defaultBranch(repo) }.getOrNull()
+                if (def == null || def == base) return commitToEmptyRepo(repo, branch, message, files)
+                val defaultRef = call("GET", "/repos/$repo/git/ref/heads/${enc(def)}")
+                if (defaultRef.code == 409 || defaultRef.code == 404) return commitToEmptyRepo(repo, branch, message, files)
+                throw ToolException("Taban dal bulunamadı: '$base'. Var olan bir dal adı ver (varsayılan: $def).")
+            }
             if (baseRef.code !in 200..299) throw ToolException("Base branch alınamadı: ${baseRef.body.take(300)}")
             val sha = JSONObject(baseRef.body).getJSONObject("object").getString("sha")
             json("POST", "/repos/$repo/git/refs", JSONObject().put("ref", "refs/heads/$branch").put("sha", sha))
@@ -501,9 +539,11 @@ class GitHub(private val token: () -> String) {
         if (refRes.code !in 200..299) throw ToolException("Branch alınamadı: ${refRes.body.take(300)}")
         val headSha = JSONObject(refRes.body).getJSONObject("object").getString("sha")
         val baseTree = json("GET", "/repos/$repo/git/commits/$headSha").getJSONObject("tree").getString("sha")
+        val modes = existingModes(repo, baseTree, files.filterNot { it.delete }.map { it.path.trim('/') })
         val entries = JSONArray()
         for (f in files) {
-            val e = JSONObject().put("path", f.path.trim('/')).put("mode", "100644").put("type", "blob")
+            val path = f.path.trim('/')
+            val e = JSONObject().put("path", path).put("mode", modes[path] ?: modeForNewFile(path)).put("type", "blob")
             when {
                 f.delete -> e.put("sha", JSONObject.NULL)
                 f.base64 -> e.put("sha", json("POST", "/repos/$repo/git/blobs",
@@ -525,7 +565,7 @@ class GitHub(private val token: () -> String) {
     private suspend fun commitToEmptyRepo(repo: String, branch: String, message: String, files: List<FileChange>): String {
         val entries = JSONArray()
         for (f in files.filterNot { it.delete }) {
-            val entry = JSONObject().put("path", f.path.trim('/')).put("mode", "100644").put("type", "blob")
+            val entry = JSONObject().put("path", f.path.trim('/')).put("mode", modeForNewFile(f.path.trim('/'))).put("type", "blob")
             if (f.base64) {
                 entry.put("sha", json("POST", "/repos/$repo/git/blobs",
                     JSONObject().put("content", f.content ?: "").put("encoding", "base64")).getString("sha"))
@@ -757,8 +797,9 @@ class GitHub(private val token: () -> String) {
     /** Synchronize only when the PR head is behind its base. Returns true if a server-side update was requested. */
     suspend fun updatePullRequestBranchIfBehind(repo: String, prNumber: Int): Boolean {
         val pull = json("GET", "/repos/$repo/pulls/$prNumber")
-        val baseSha = pull.optJSONObject("base")?.optJSONObject("sha")?.optString("sha").orEmpty()
-        val headSha = pull.optJSONObject("head")?.optJSONObject("sha")?.optString("sha").orEmpty()
+        // base.sha / head.sha are plain strings in the pulls API (they used to be read as objects, so this never ran).
+        val baseSha = pull.optJSONObject("base")?.optString("sha").orEmpty()
+        val headSha = pull.optJSONObject("head")?.optString("sha").orEmpty()
         if (baseSha.isBlank() || headSha.isBlank()) return false
         val comparison = json("GET", "/repos/$repo/compare/${enc(baseSha)}...${enc(headSha)}")
         if (comparison.optInt("behind_by", 0) <= 0) return false

@@ -47,10 +47,19 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
+/**
+ * Machine-readable kind of a confirmation. Headless workers decide by kind, never by the (translatable) title text.
+ */
+enum class ConfirmKind { TOOL_PERMISSION, COMMIT, MERGE, BUDGET, CONTINUE_AFTER_FAILURE, SECURITY, COST, OTHER }
+
 /** What the agent needs from the screen. */
 interface AgentUi {
     fun update()
     suspend fun confirm(title: String, body: String, okText: String = "Onayla", cancelText: String = "Reddet"): Boolean
+
+    /** Typed confirmation; screens show it like [confirm], workers override this to decide by [kind]. */
+    suspend fun confirmKind(kind: ConfirmKind, title: String, body: String, okText: String = "Onayla", cancelText: String = "Reddet"): Boolean =
+        confirm(title, body, okText, cancelText)
     /** What the agent is waiting for right now (shown with a running timer); null clears it. */
     fun status(text: String?) {}
     /** Live streamed assistant text preview; null clears it when the turn finishes. */
@@ -521,6 +530,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         override fun update() {}
         override fun status(text: String?) {}
         override suspend fun confirm(title: String, body: String, okText: String, cancelText: String) = ui.confirm(title, body, okText, cancelText)
+        override suspend fun confirmKind(kind: ConfirmKind, title: String, body: String, okText: String, cancelText: String) =
+            ui.confirmKind(kind, title, body, okText, cancelText)
     }
 
     internal object NoUi : AgentUi {
@@ -1165,12 +1176,13 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (!budgetPauseRequired(history, ref)) return
         val cost = sessionCost(history)
         val limit = maxOf(settings.budgetUsd, budgetApprovedUpTo)
-        val ok = ui.confirm(
+        val ok = ui.confirmKind(
+            ConfirmKind.BUDGET,
             "Bütçe eşiği aşıldı",
             "Bu sohbetin maliyeti ${money(cost)}, eşik ${money(limit)}.\nYeni API isteği gönderilsin mi?",
             "Devam et", "Durdur",
         )
-        if (!ok) throw StopException("Bütçe eşiğinde durduruldu (${money(cost)}).")
+        if (!ok) throw StopException("Bütçe eşiğinde durduruldu (${money(cost)}).", com.suarez.coder.llm.NoticeCode.BUDGET_STOP)
         budgetApprovedUpTo = cost + settings.budgetUsd
     }
 
@@ -1509,7 +1521,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                 cache.invalidate()
                 client.complete(system, full, toolSpecs, o.copy(cachedContent = null))
             } catch (e: GeminiClient.FlexUnavailableException) {
-                val ok = (isEvolutionSession || unattended) || ui.confirm(
+                val ok = (isEvolutionSession || unattended) || ui.confirmKind(
+                    ConfirmKind.COST,
                     "Flex kullanılamıyor",
                     "${e.message}\nFlex (%50 indirimli) kendiliğinden standart fiyata geçmez. Bu çalıştırma standart fiyatla devam etsin mi?",
                     "Standart fiyatla devam", "Durdur",
@@ -1666,7 +1679,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (!unknown && settings.autoApprove) { approvedWrites += key; return }
         // No run in progress (liveUi unset): the caller is app code acting on an explicit user action, not a model.
         val ui = liveUi ?: return
-        val ok = ui.confirm("Commit onayı", "${why}\nDepo: $repo\nDal: $branch\n\nBu çalıştırmada bu dala yazılsın mı?", "Yaz", "Vazgeç")
+        val ok = ui.confirmKind(ConfirmKind.COMMIT, "Commit onayı", "${why}\nDepo: $repo\nDal: $branch\n\nBu çalıştırmada bu dala yazılsın mı?", "Yaz", "Vazgeç")
         if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı $repo@$branch dalına yazmayı onaylamadı; yeni bir coder/* dalı kullan.")
         approvedWrites += key
     }
@@ -1679,7 +1692,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         val title = runCatching {
             org.json.JSONObject(tools.github.raw("GET", "/repos/$repo/pulls/$number", null).substringAfter('\n')).optString("title")
         }.getOrDefault("")
-        val ok = ui.confirm("PR birleştirilsin mi?", "Depo: $repo\nPR #$number" + (if (title.isNotBlank()) ": $title" else "") +
+        val ok = ui.confirmKind(ConfirmKind.MERGE, "PR birleştirilsin mi?", "Depo: $repo\nPR #$number" + (if (title.isNotBlank()) ": $title" else "") +
             "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
         if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı PR #$number birleştirmesini onaylamadı.")
     }
@@ -2889,6 +2902,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     history += ChatMessage.Notice(
                         "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${wv.rootCause3Lines}",
                         isError = true,
+                        code = com.suarez.coder.llm.NoticeCode.WATCHDOG_L3,
                     )
                     ui.update()
                     throw WatchdogStagnationException(wv.rootCause3Lines, wv.stagnantMs)
@@ -3246,7 +3260,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     }
                 }
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                    val ok = ui.confirm(
+                    val ok = ui.confirmKind(
+                        ConfirmKind.CONTINUE_AFTER_FAILURE,
                         "$MAX_CONSECUTIVE_FAILURES deneme üst üste başarısız",
                         "Ajan aynı hatayı tekrarlıyor olabilir; devam etmek maliyeti artırır.\n\nSon hata:\n${result.content.take(800)}\n\nDevam edilsin mi?",
                         "Devam et", "Durdur",
@@ -3263,7 +3278,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             if (stopCall != null) return stopCall
             lastTurnWasReadOnlyOnly = !stepHadNonRead
         }
-        history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.")
+        history += ChatMessage.Notice("Adım sınırına (${settings.maxSteps}) ulaşıldı. Devam etmek için \"devam et\" yazın.", code = com.suarez.coder.llm.NoticeCode.STEP_LIMIT)
         return null
         } finally {
             activeLoopModelRef = null
@@ -3381,7 +3396,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             // Hard rules (prompt injection, auto-approve): dangerous API calls and writes to unknown repos always ask.
             securityQuestion(call, method)?.let { (title, body) ->
                 if (unattended || isEvolutionSession) return ChatMessage.ToolResult(call.id, call.name, "Güvenlik: $title gözetimsiz çalışmada yapılamaz.", true) to false
-                if (!ui.confirm(title, body, "Yine de yap", "İptal")) {
+                if (!ui.confirmKind(ConfirmKind.SECURITY, title, body, "Yine de yap", "İptal")) {
                     return ChatMessage.ToolResult(call.id, call.name, "Kullanıcı güvenlik onayı vermedi: $title. Bunu neden yapmak istediğini kullanıcıya açıkla.", true) to true
                 }
                 call.args.optString("repo").takeIf { it.isNotBlank() }?.let { safety.confirmedRepos += tools.normalizeRepo(it).lowercase() }
@@ -3389,7 +3404,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val denied = (if (role in ToolRegistry.ARCHITECT_ROLES) ToolRegistry.architectDenied(call.name, method) else null)
                 ?: ToolRegistry.accessError(call.name, method, readOnly, allowOps)
             if (denied == null && tools.needsApproval(call) && !settings.autoApprove &&
-                !ui.confirm("İzin ver: ${call.name}", "Bu işlem GitHub'da değişiklik yapacak.\n\n" + call.args.toString(2).take(20_000))
+                !ui.confirmKind(ConfirmKind.TOOL_PERMISSION, "İzin ver: ${call.name}", "Bu işlem GitHub'da değişiklik yapacak.\n\n" + call.args.toString(2).take(20_000))
             ) {
                 ChatMessage.ToolResult(call.id, call.name, "Kullanıcı bu işlemi reddetti. Ne yapmak istediğini kullanıcıya sor.", true) to true
             } else {

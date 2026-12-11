@@ -2,6 +2,7 @@ package com.suarez.coder.bots
 
 import com.suarez.coder.data.SessionStore
 import com.suarez.coder.llm.ChatMessage
+import com.suarez.coder.llm.NoticeCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -410,17 +411,18 @@ class BotRunnerPool(
         val toolTexts = delta.filterIsInstance<ChatMessage.ToolResult>().map { it.content }
         val combined = (listOf(lastAnswer) + notices.map { it.text + "\n" + (it.detail ?: "") } + toolTexts).joinToString("\n")
         val prUrl = Regex("https://github\\.com/[\\w.-]+/[\\w.-]+/pull/\\d+").findAll(combined).lastOrNull()?.value
+        // Outcomes are read from notice codes; legacy notices without a code fall back to NoticeCode.infer.
         val budgetOrFatal = notices.firstOrNull {
-            it.isError && (it.text.contains("bütçe", true) || it.text.contains("Zaman aşımı", true) || it.text.contains("FREE_ONLY", true))
+            it.isError && NoticeCode.of(it) in setOf(NoticeCode.BUDGET_STOP, NoticeCode.TIMEOUT, NoticeCode.FREE_ONLY_BLOCK)
         }
         val ciFailNotice = notices.firstOrNull {
-            it.isError && (it.text.contains("CI", true) || it.text.contains("derleme", true) || it.text.contains("hata", true))
+            it.isError && NoticeCode.of(it) in setOf(NoticeCode.CI_FAILED, NoticeCode.ERROR)
         }
         val hasToolOrCompileFail = ciFailNotice != null ||
             combined.contains("BUILD FAILED") ||
             combined.contains("Unresolved reference") ||
             combined.contains("[BASARISIZ")
-        val needsMoreSteps = notices.any { it.text.contains("Adım sınırına", true) }
+        val needsMoreSteps = notices.any { NoticeCode.of(it) == NoticeCode.STEP_LIMIT }
         val ciErrorLog = listOfNotNull(ciFailNotice?.text, ciFailNotice?.detail).joinToString("\n")
             .ifBlank { combined.lines().filter { it.contains("error:", true) || it.contains("FAILED") }.take(6).joinToString("\n") }
 
