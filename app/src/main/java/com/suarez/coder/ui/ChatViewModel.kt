@@ -1204,7 +1204,7 @@ class ChatViewModel(
         private set
 
     // ---- Pinned Live LLM Council ("Konsey"): KonseyController ----
-    val konsey by lazy { KonseyController(app, viewModelScope, settings, konseyHost) }
+    val konsey by lazy { KonseyController(app, viewModelScope, settings, konseyHost()) }
     val konseyStore: KonseyStore get() = konsey.konseyStore
     val konseyConfig: KonseyConfig get() = konsey.konseyConfig
     val konseyState: KonseyState get() = konsey.konseyState
@@ -7673,7 +7673,8 @@ class ChatViewModel(
     fun flushSaves() = saver.flush()
 
     // ---- Pinned Live LLM Council ("Konsey") Actions (KonseyController) ----
-    private val konseyHost =
+    /** A function, not a property: init code builds [konsey] before this part of the file is initialized. */
+    private fun konseyHost(): KonseyController.Host =
         object : KonseyController.Host {
             override fun repo() = repoNow()
             override fun pendingDocBlocks() = this@ChatViewModel.pendingDocBlocks()
