@@ -287,6 +287,7 @@ class ChatViewModel(
         private set
 
     // Declared early: init code below may reach these before their own sections in this file.
+    val costs by lazy { CostController(settings, { ledger }, { evoStore }) }
     val mcp by lazy { McpController(viewModelScope, settings, { agent.tools }, { refreshSettings() }) }
     val edgeModels by lazy { EdgeModelController(getApplication(), viewModelScope, settings) { refreshSettings() } }
     val evals by lazy { EvalController(getApplication(), viewModelScope, settings, evoStore) { evoStatus = it } }
@@ -1202,21 +1203,16 @@ class ChatViewModel(
     var benchmarkRuns by mutableStateOf<List<com.suarez.coder.benchmark.SessionBenchmarkRecord>>(emptyList())
         private set
 
-    // ---- Pinned Live LLM Council ("Konsey") state ----
-    val konseyStore = KonseyStore(File(app.filesDir, "konsey/session.json"))
-    var konseyConfig by mutableStateOf(KonseyConfigSeeder.resolveOrSeed(settings))
-        private set
-    var konseyState by mutableStateOf(KonseyState())
-        private set
-    var konseyOpen by mutableStateOf(false)
-        private set
-    var konseyRevisionTargetVerdictId by mutableStateOf<String?>(null)
-        private set
-    internal var konseyClientFactoryOverride: CouncilClientFactory? = null
-    private var konseyOrchestrator: LiveCouncilOrchestrator? = null
-    private var konseyCollectJob: Job? = null
-    private var konseyRunJob: Job? = null
-    private var lastSeenKonseyMsgCount: Int = 0
+    // ---- Pinned Live LLM Council ("Konsey"): KonseyController ----
+    val konsey by lazy { KonseyController(app, viewModelScope, settings, konseyHost()) }
+    val konseyStore: KonseyStore get() = konsey.konseyStore
+    val konseyConfig: KonseyConfig get() = konsey.konseyConfig
+    val konseyState: KonseyState get() = konsey.konseyState
+    val konseyOpen: Boolean get() = konsey.konseyOpen
+    val konseyRevisionTargetVerdictId: String? get() = konsey.konseyRevisionTargetVerdictId
+    internal var konseyClientFactoryOverride: CouncilClientFactory?
+        get() = konsey.konseyClientFactoryOverride
+        set(value) { konsey.konseyClientFactoryOverride = value }
 
     /** Kümülatif NPU tasarruf kartı. Açık tur tahmini [NpuImpactTelemetry.Snapshot.liveInputTokensSaved] içindedir. */
     var npuImpact by mutableStateOf(NpuImpactTelemetry.Snapshot())
@@ -1405,13 +1401,7 @@ class ChatViewModel(
                     if (recoveryMsg != null) messages += recoveryMsg
                     activePlan = recoveredPlan
                 }
-                if (konseyRunJob?.isActive != true && konseyState.messages.isEmpty() &&
-                    (loadedKonsey.messages.isNotEmpty() || loadedKonsey.unreadCount > 0 || loadedKonsey.latestVerdict != null)
-                ) {
-                    konseyState = loadedKonsey
-                    lastSeenKonseyMsgCount = loadedKonsey.messages.size
-                    konseyOrchestrator?.replaceState(loadedKonsey)
-                }
+                konsey.restoreLoaded(loadedKonsey)
                 if (!running && crashRec != null && settings.autoCrashRepair &&
                     com.suarez.coder.qa.CrashLoopRecorder
                         .shouldAutoRepair(app.filesDir, crashRec)
@@ -1643,9 +1633,7 @@ class ChatViewModel(
     fun refreshSettings() {
         settingsVersion++
         profiles = settings.profiles()
-        if (settings.konseyConfigJson.isBlank()) {
-            konseyConfig = KonseyConfigSeeder.resolveOrSeed(settings)
-        }
+        konsey.reseedConfigIfBlank()
         if (!modeOverriddenByFallback || !running) {
             effectiveExecutionMode = settings.executionMode
         }
@@ -6934,28 +6922,8 @@ class ChatViewModel(
 
     // ---- Cost dashboard ----
 
-    suspend fun finOpsSummary(): com.suarez.coder.cost.FinOpsReport.Summary =
-        withContext(Dispatchers.IO) {
-            com.suarez.coder.cost.FinOpsReport
-                .summarize(evoStore.traces())
-        }
-
-    /** Altın değerlendirme + Cost-to-Green karnesi: son oturumları önceki yarısıyla kıyaslar ($0 yerel). */
-    suspend fun goldenEvalScorecard(): String =
-        withContext(Dispatchers.IO) {
-            val all = evoStore.traces()
-            if (all.size < 2) {
-                val single =
-                    com.suarez.coder.evolution.GoldenEvalHarness
-                        .evaluateSuite("güncel", all)
-                return@withContext "Altın Değerlendirme: ${single.passed}/${single.total} başarılı, " +
-                    "ort. Cost-to-Green=$${String.format(java.util.Locale.US, "%.4f", single.avgCostToGreenUsd)}"
-            }
-            val mid = all.size / 2
-            com.suarez.coder.evolution.GoldenEvalHarness
-                .compareSuites("önceki-$mid", all.take(mid), "son-${all.size - mid}", all.drop(mid))
-                .formatScorecard()
-        }
+    suspend fun finOpsSummary(): com.suarez.coder.cost.FinOpsReport.Summary = costs.finOpsSummary()
+    suspend fun goldenEvalScorecard(): String = costs.goldenEvalScorecard()
 
     /** OpenRouter / DeepSeek canlı kredi bakiyesi + diğerleri için yerel defter kullanımı (5dk TTL önbellekli). */
     fun fetchProviderBalances(
@@ -6963,42 +6931,7 @@ class ChatViewModel(
         onResult: (List<com.suarez.coder.cost.ProviderBalanceClient.BalanceInfo>) -> Unit,
     ) {
         viewModelScope.launch {
-            val entries = withContext(Dispatchers.IO) { ledger.readAll() }
-            val byProv =
-                entries.groupBy { e ->
-                    val m = e.model.lowercase()
-                    when {
-                        m.startsWith("gemini/") || (m.contains("gemini") && !m.contains("/")) -> com.suarez.coder.data.Provider.GEMINI
-
-                        m.startsWith("deepseek/") || (m.contains("deepseek") && !m.contains("/")) -> com.suarez.coder.data.Provider.DEEPSEEK
-
-                        m.startsWith("anthropic/") || m.startsWith("claude") -> com.suarez.coder.data.Provider.ANTHROPIC
-
-                        m.startsWith("qwen/") || m.startsWith("qwen") -> com.suarez.coder.data.Provider.QWEN
-
-                        m.startsWith("nvidia_nim/") ||
-                            (
-                                settings.nvidiaNimKey.isNotBlank() &&
-                                    (m.startsWith("nvidia/") || m.startsWith("meta/") || m.startsWith("deepseek-ai/"))
-                            ) -> com.suarez.coder.data.Provider.NVIDIA_NIM
-
-                        m.startsWith("aws_bedrock/") || m.startsWith("bedrock/") -> com.suarez.coder.data.Provider.AWS_BEDROCK
-
-                        m.startsWith("azure_ai/") || m.startsWith("azure/") -> com.suarez.coder.data.Provider.AZURE_AI
-
-                        else -> com.suarez.coder.data.Provider.OPENROUTER
-                    }
-                }
-            val list =
-                com.suarez.coder.data.Provider.entries.map { p ->
-                    val spent = byProv[p]?.sumOf { it.usd } ?: 0.0
-                    com.suarez.coder.cost.ProviderBalanceClient.fetchBalance(
-                        provider = p,
-                        apiKey = settings.keyFor(p),
-                        localSpentUsd = spent,
-                        forceRefresh = forceRefresh,
-                    )
-                }
+            val list = costs.providerBalances(forceRefresh)
             providerBalances = list
             onResult(list)
         }
@@ -7227,58 +7160,14 @@ class ChatViewModel(
         send("Şu GitHub webhook olayını teşhis et ve çöz:\n$summary")
     }
 
-    suspend fun costBreakdown(): CostBreakdown =
-        withContext(Dispatchers.IO) {
-            // Evolution runs bill outside the chat; they appear as their own role.
-            val evo =
-                evoStore.log().filter { it.costUsd > 0 }.map {
-                    com.suarez.coder.cost
-                        .LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", settings.evoModel, 0, 0, 0, it.costUsd)
-                }
-            Ledger.aggregate(ledger.readAll() + evo)
-        }
-
     data class DailyFinOpsPoint(
         val dayLabel: String,
         val costUsd: Double,
         val cacheHitRate: Float,
     )
 
-    suspend fun dailyFinOpsHistory(days: Int = 7): List<DailyFinOpsPoint> =
-        withContext(Dispatchers.IO) {
-            val safeDays = days.coerceIn(1, 30)
-            val entries =
-                ledger.readAll() +
-                    evoStore.log().filter { it.costUsd > 0 }.map {
-                        LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", settings.evoModel, 0, 0, 0, it.costUsd)
-                    }
-            val cal =
-                java.util.Calendar.getInstance().apply {
-                    set(java.util.Calendar.HOUR_OF_DAY, 0)
-                    set(java.util.Calendar.MINUTE, 0)
-                    set(java.util.Calendar.SECOND, 0)
-                    set(java.util.Calendar.MILLISECOND, 0)
-                }
-            val dayLabels = arrayOf("Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt")
-            val buckets = ArrayList<Triple<Long, Long, String>>(safeDays)
-            cal.add(java.util.Calendar.DAY_OF_YEAR, -(safeDays - 1))
-            repeat(safeDays) {
-                val start = cal.timeInMillis
-                val dow = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1
-                val label = dayLabels[dow.coerceIn(0, 6)]
-                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                val end = cal.timeInMillis
-                buckets += Triple(start, end, label)
-            }
-            buckets.map { (start, end, label) ->
-                val dayEntries = entries.filter { it.at in start until end }
-                val usd = dayEntries.sumOf { it.usd }
-                val calls = dayEntries.filter { it.role != "cache" && it.role != "decision" }
-                val totalInput = calls.sumOf { it.input }
-                val hit = if (totalInput > 0L) (calls.sumOf { it.cached }.toFloat() / totalInput.toFloat()).coerceIn(0f, 1f) else 0f
-                DailyFinOpsPoint(dayLabel = label, costUsd = usd, cacheHitRate = hit)
-            }
-        }
+    suspend fun costBreakdown(): CostBreakdown = costs.costBreakdown()
+    suspend fun dailyFinOpsHistory(days: Int = 7): List<DailyFinOpsPoint> = costs.dailyFinOpsHistory(days)
 
     private fun currentDefaultTarget(): ChatSessionTarget {
         val profile = runCatching { settings.activeProfile() }.getOrNull()
@@ -7783,408 +7672,43 @@ class ChatViewModel(
     /** Called when the app goes to the background: nothing typed or generated may wait in memory. */
     fun flushSaves() = saver.flush()
 
-    // ---- Pinned Live LLM Council ("Konsey") Actions ----
-
-    fun konseyModelOptions(): List<ModelRef> = KonseyConfigSeeder.allSelectableModels(settings, modelOptions())
-
-    fun konseyProviderConfigured(provider: Provider): Boolean = settings.keyFor(provider).isNotBlank()
-
-    fun konseyListPreview(): String {
-        val state = konseyState
-        val chairman = konseyConfig.chairmanLabel()
-        return when {
-            state.isDebateActive -> {
-                val speaker = state.activeSpeakerName?.takeIf { it.isNotBlank() }
-                val roundTag =
-                    if (state.currentRound > 0 && state.targetRounds > 0) {
-                        "Tur ${state.currentRound}/${state.targetRounds}"
-                    } else {
-                        null
-                    }
-                when {
-                    roundTag != null && speaker != null -> "Tartışma sürüyor · $roundTag · $speaker..."
-                    roundTag != null -> "Tartışma sürüyor · $roundTag..."
-                    speaker != null -> "Tartışma sürüyor · $speaker..."
-                    else -> "Tartışma sürüyor..."
-                }
-            }
-
-            state.latestVerdict?.consensusState == ConsensusState.DRAFT_VERDICT -> {
-                "Başkan kararı onay bekliyor · $chairman"
-            }
-
-            state.latestVerdict?.consensusState == ConsensusState.REVISION_REQUESTED -> {
-                "Revize bekleniyor · Başkan: $chairman"
-            }
-
-            state.latestVerdict?.consensusState == ConsensusState.APPROVED -> {
-                "Mutabık kalındı · ${konseyConfig.seats.size} üye · Başkan: $chairman"
-            }
-
-            else -> {
-                "${konseyConfig.seats.size} üye hazır · Başkan: $chairman"
-            }
+    // ---- Pinned Live LLM Council ("Konsey") Actions (KonseyController) ----
+    /** A function, not a property: init code builds [konsey] before this part of the file is initialized. */
+    private fun konseyHost(): KonseyController.Host =
+        object : KonseyController.Host {
+            override fun repo() = repoNow()
+            override fun pendingDocBlocks() = this@ChatViewModel.pendingDocBlocks()
+            override fun clearPendingDocs() = this@ChatViewModel.clearPendingDocs()
+            override fun modelOptions() = this@ChatViewModel.modelOptions()
+            override val botRateLimiter get() = this@ChatViewModel.botRateLimiter
+            override val ledger get() = this@ChatViewModel.ledger
+            override val botQueueStore get() = this@ChatViewModel.botQueueStore
+            override val botMailbox get() = this@ChatViewModel.botMailbox
+            override val botProfileStore get() = this@ChatViewModel.botProfileStore
+            override val botPool get() = this@ChatViewModel.botPool
+            override fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String, branch: String) =
+                this@ChatViewModel.createBotChatSession(linkedChatId = linkedChatId, userIdea = userIdea, brief = brief, repo = repo, branch = branch)
+            override fun bumpBots() { botsVersion++ }
         }
-    }
 
-    fun openKonsey() {
-        konseyOpen = true
-        if (konseyState.unreadCount > 0) {
-            val cleared = konseyState.copy(unreadCount = 0)
-            konseyState = cleared
-            konseyOrchestrator?.clearUnread()
-            viewModelScope.launch(Dispatchers.IO) { runCatching { konseyStore.save(cleared) } }
-        }
-    }
-
-    fun closeKonsey() {
-        konseyOpen = false
-    }
-
-    fun updateKonseyConfig(next: KonseyConfig) {
-        val safe = next.sanitized()
-        settings.konseyConfigJson = safe.toJson()
-        konseyConfig = safe
-    }
-
-    fun resetKonseyConfigAutoSeed() {
-        settings.konseyConfigJson = ""
-        konseyConfig = KonseyConfigSeeder.resolveOrSeed(settings)
-    }
-
-    private fun ensureKonseyOrchestrator(): LiveCouncilOrchestrator {
-        val existing = konseyOrchestrator
-        if (existing != null) return existing
-        val created =
-            LiveCouncilOrchestrator(
-                clientFactory =
-                    CouncilClientFactory { ref ->
-                        val override = konseyClientFactoryOverride
-                        if (override != null) {
-                            override.create(ref)
-                        } else {
-                            if (settings.keyFor(ref.provider).isBlank()) {
-                                throw LlmException("${ref.provider.label} API anahtarı ayarlı değil.")
-                            }
-                            val orModels = OpenRouterCatalog.fromMeta(settings.openrouterMeta)
-                            val baseClient = RoleBindingResolver.buildClient(settings, ref, orModels)
-                            if (botRateLimiter.isFreeModel(ref.model)) {
-                                object : LlmClient {
-                                    override val model: String = baseClient.model
-
-                                    override suspend fun complete(
-                                        system: String,
-                                        history: List<ChatMessage>,
-                                        tools: List<ToolSpec>,
-                                        options: CallOptions,
-                                    ): LlmResponse {
-                                        botRateLimiter.acquire(ref.model)
-                                        return baseClient.complete(system, history, tools, options)
-                                    }
-
-                                    override suspend fun listModels(): List<String> = baseClient.listModels()
-                                }
-                            } else {
-                                baseClient
-                            }
-                        }
-                    },
-                priceLookup =
-                    CouncilPriceLookup { modelId ->
-                        val orPrice = OpenRouterCatalog.fromMeta(settings.openrouterMeta)[modelId]?.price
-                        orPrice ?: Pricing.priceFor(modelId, Pricing.parseOverrides(settings.priceOverrides))
-                    },
-                onCallRecorded = { ref, roleTag, usage, usd ->
-                    val entry =
-                        LedgerEntry(
-                            at = System.currentTimeMillis(),
-                            session = "konsey",
-                            repo = repoNow(),
-                            role = "konsey-$roleTag",
-                            model = ref.key,
-                            input = usage.input,
-                            cached = usage.cached,
-                            output = usage.output + usage.thoughts,
-                            usd = usd,
-                        )
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { ledger.append(listOf(entry)) }
-                    }
-                },
-                initialState = konseyState,
-            )
-        konseyOrchestrator = created
-        konseyCollectJob?.cancel()
-        konseyCollectJob =
-            viewModelScope.launch {
-                var lastPersistedSig = ""
-                created.state.collect { next ->
-                    val prevUnread = konseyState.unreadCount
-                    val addedCount = (next.messages.size - lastSeenKonseyMsgCount).coerceAtLeast(0)
-                    val newMemberOrVerdict =
-                        if (addedCount > 0) {
-                            next.messages.takeLast(addedCount).count {
-                                it.kind == KonseyMessageKind.MEMBER_ROUND_1 ||
-                                    it.kind == KonseyMessageKind.MEMBER_ROUND_2 ||
-                                    it.kind == KonseyMessageKind.MEMBER_REVISION ||
-                                    it.kind == KonseyMessageKind.CHAIRMAN_VERDICT
-                            }
-                        } else {
-                            0
-                        }
-                    lastSeenKonseyMsgCount = next.messages.size
-                    val effectiveUnread =
-                        if (konseyOpen) {
-                            0
-                        } else {
-                            (prevUnread + newMemberOrVerdict).coerceAtLeast(next.unreadCount)
-                        }
-                    val published = next.copy(unreadCount = effectiveUnread)
-                    konseyState = published
-                    val sig =
-                        "${published.agendaId}:${published.phase.name}:${published.currentRound}:${published.targetRounds}:" +
-                            "${published.messages.size}:${published.stats.callsCount}:${published.stats.totalCachedTokens}:" +
-                            "${published.latestVerdict?.consensusState?.name}:${published.latestVerdict?.sentToKodcuMissionId}:${published.unreadCount}"
-                    if (sig != lastPersistedSig) {
-                        lastPersistedSig = sig
-                        launch(Dispatchers.IO) { runCatching { konseyStore.save(published) } }
-                    }
-                }
-            }
-        return created
-    }
-
-    fun sendKonseyMessage(text: String) {
-        val docBlocks = pendingDocBlocks()
-        val clean =
-            (text.trim() + if (docBlocks.isNotEmpty()) "\n\n" + docBlocks.joinToString("\n\n") else "")
-                .trim()
-        if (clean.isBlank()) return
-        clearPendingDocs()
-        val orch = ensureKonseyOrchestrator()
-        if (konseyRunJob?.isActive == true) {
-            orch.injectUserIntervention(clean)
-            return
-        }
-        val revTargetId = konseyRevisionTargetVerdictId
-        if (revTargetId != null) {
-            konseyRevisionTargetVerdictId = null
-            val configSnapshot = konseyConfig.sanitized()
-            konseyRunJob =
-                viewModelScope.launch(Dispatchers.IO) {
-                    orch.runRevisionRound(revTargetId, clean, configSnapshot)
-                }
-            return
-        }
-        val configSnapshot = konseyConfig.sanitized()
-        konseyRunJob =
-            viewModelScope.launch(Dispatchers.IO) {
-                orch.runDebate(clean, configSnapshot)
-            }
-    }
-
-    fun toggleKonseyPause() {
-        val orch = ensureKonseyOrchestrator()
-        if (konseyState.paused) orch.resumeDebate() else orch.pauseDebate()
-    }
-
-    fun requestKonseyChairmanNow() {
-        ensureKonseyOrchestrator().requestChairmanNow()
-    }
-
-    fun extendKonseyByOneRound() {
-        val orch = ensureKonseyOrchestrator()
-        if (konseyRunJob?.isActive == true) {
-            orch.requestExtraRound()
-            return
-        }
-        val state = konseyState
-        if (state.agendaId.isBlank() || state.topic.isBlank()) return
-        if (state.latestVerdict?.consensusState == ConsensusState.APPROVED) return
-        konseyRevisionTargetVerdictId = null
-        val configSnapshot = konseyConfig.sanitized()
-        konseyRunJob =
-            viewModelScope.launch(Dispatchers.IO) {
-                orch.extendOneMoreRound(configSnapshot)
-            }
-    }
-
-    fun stopKonseyDebate() {
-        konseyRunJob?.cancel()
-        konseyRunJob = null
-        konseyOrchestrator?.markStopped()
-        val settledPhase = if (konseyState.latestVerdict != null) KonseyPhase.COMPLETE else KonseyPhase.IDLE
-        val next =
-            konseyState.copy(
-                phase = settledPhase,
-                activeSpeakerName = null,
-                activeSpeakerModel = null,
-                activeSpeakerPreview = "",
-                paused = false,
-            )
-        konseyState = next
-        viewModelScope.launch(Dispatchers.IO) { runCatching { konseyStore.save(next) } }
-    }
-
-    fun clearKonseyAgenda() {
-        konseyRunJob?.cancel()
-        konseyRunJob = null
-        konseyRevisionTargetVerdictId = null
-        lastSeenKonseyMsgCount = 0
-        konseyOrchestrator?.clearAgenda()
-        konseyState = KonseyState()
-        viewModelScope.launch(Dispatchers.IO) { runCatching { konseyStore.clear() } }
-    }
-
-    fun approveKonseyVerdict(verdictId: String): ChairmanVerdict? {
-        val orchUpdated = konseyOrchestrator?.approveVerdict(verdictId)
-        val approved =
-            orchUpdated ?: konseyState.latestVerdict
-                ?.takeIf { it.verdictId == verdictId }
-                ?.copy(consensusState = ConsensusState.APPROVED)
-                ?: konseyState.messages
-                    .lastOrNull { it.verdict?.verdictId == verdictId }
-                    ?.verdict
-                    ?.copy(consensusState = ConsensusState.APPROVED)
-                ?: return null
-        val nextState =
-            konseyState.copy(
-                messages =
-                    konseyState.messages.map { m ->
-                        if (m.verdict?.verdictId == verdictId) m.copy(verdict = approved) else m
-                    },
-                latestVerdict = if (konseyState.latestVerdict?.verdictId == verdictId) approved else konseyState.latestVerdict,
-            )
-        konseyState = nextState
-        val repo = repoNow()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { konseyStore.save(nextState) }
-            runCatching {
-                com.suarez.coder.memory.MemoryRuntime
-                    .semanticMemoryHub(getApplication())
-                    .archiveArchitecturalDecision(
-                        repoKey = repo,
-                        title = "Konsey Kararı: ${approved.topic.take(90)}",
-                        summary = "${approved.recommendation}\n\nUzlaşma: ${approved.consensusSummary}",
-                        id = "konsey-${approved.verdictId}",
-                    )
-            }
-        }
-        return approved
-    }
-
-    fun startKonseyRevision(verdictId: String) {
-        konseyOrchestrator?.markRevisionRequested(verdictId)
-        val nextState =
-            konseyState.copy(
-                messages =
-                    konseyState.messages.map { m ->
-                        val v = m.verdict
-                        if (v != null && v.verdictId == verdictId) {
-                            m.copy(verdict = v.copy(consensusState = ConsensusState.REVISION_REQUESTED))
-                        } else {
-                            m
-                        }
-                    },
-                latestVerdict =
-                    konseyState.latestVerdict?.let { v ->
-                        if (v.verdictId == verdictId) v.copy(consensusState = ConsensusState.REVISION_REQUESTED) else v
-                    },
-            )
-        konseyState = nextState
-        konseyRevisionTargetVerdictId = verdictId
-        viewModelScope.launch(Dispatchers.IO) { runCatching { konseyStore.save(nextState) } }
-    }
-
-    fun cancelKonseyRevision() {
-        konseyRevisionTargetVerdictId = null
-    }
-
-    fun sendKonseyVerdictToKodcu(
-        verdictId: String,
-        onDispatched: ((BotMission) -> Unit)? = null,
-    ) {
-        val currentVerdict =
-            konseyState.latestVerdict?.takeIf { it.verdictId == verdictId }
-                ?: konseyState.messages.lastOrNull { it.verdict?.verdictId == verdictId }?.verdict
-                ?: return
-        val existingMissionId = currentVerdict.sentToKodcuMissionId
-        if (!existingMissionId.isNullOrBlank()) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val existing = botQueueStore.get(existingMissionId)
-                if (existing != null) {
-                    withContext(Dispatchers.Main) { onDispatched?.invoke(existing) }
-                }
-            }
-            return
-        }
-        val approved =
-            if (currentVerdict.consensusState != ConsensusState.APPROVED) {
-                approveKonseyVerdict(verdictId) ?: currentVerdict.copy(consensusState = ConsensusState.APPROVED)
-            } else {
-                currentVerdict
-            }
-        val repo = repoNow()
-        viewModelScope.launch(Dispatchers.IO) {
-            val bots = botProfileStore.all()
-            val kodcu =
-                (
-                    bots.firstOrNull { it.handle.equals("@kodcu", ignoreCase = true) }
-                        ?: bots.firstOrNull { !it.readOnly }
-                )?.sanitized()
-                    ?: return@launch
-            val safeKodcu = kodcu.copy(allowAutoMerge = false).sanitized()
-            val missionRepo = repo.ifBlank { safeKodcu.defaultRepo }
-            val prompt = KonseyConfigSeeder.buildKodcuMissionPrompt(approved)
-            val mission =
-                BotMission(
-                    botId = safeKodcu.id,
-                    userIdea = prompt,
-                    status = BotMissionStatus.QUEUED,
-                    repo = missionRepo,
-                    branchName = "${safeKodcu.branchPrefix}konsey-${approved.verdictId.take(6)}",
-                    decisionLog =
-                        listOf(
-                            SupervisorDecision(
-                                type = SupervisorDecisionType.CONTINUE,
-                                summary = "Konsey onaylı karar (${approved.chairmanDisplayName}) @kodcu'ya atandı (allowAutoMerge=false).",
-                            ),
-                        ),
-                )
-            botQueueStore.enqueue(mission)
-            botMailbox.post(
-                toBotId = safeKodcu.id,
-                fromBotId = "konsey",
-                body = prompt,
-                missionId = mission.missionId,
-            )
-            val updatedVerdict =
-                konseyOrchestrator?.markSentToKodcu(verdictId, mission.missionId)
-                    ?: approved.copy(consensusState = ConsensusState.APPROVED, sentToKodcuMissionId = mission.missionId)
-            val nextState =
-                konseyState.copy(
-                    messages =
-                        konseyState.messages.map { m ->
-                            if (m.verdict?.verdictId == verdictId) m.copy(verdict = updatedVerdict) else m
-                        },
-                    latestVerdict = if (konseyState.latestVerdict?.verdictId == verdictId) updatedVerdict else konseyState.latestVerdict,
-                )
-            runCatching { konseyStore.save(nextState) }
-            withContext(Dispatchers.Main) {
-                konseyState = nextState
-                createBotChatSession(
-                    linkedChatId = mission.linkedChatId,
-                    userIdea = approved.topic,
-                    brief = prompt,
-                    repo = missionRepo,
-                    branch = mission.branchName,
-                )
-                botsVersion++
-                onDispatched?.invoke(mission)
-            }
-            botPool.kick()
-        }
-    }
+    fun konseyModelOptions(): List<ModelRef> = konsey.konseyModelOptions()
+    fun konseyProviderConfigured(provider: Provider): Boolean = konsey.konseyProviderConfigured(provider)
+    fun konseyListPreview(): String = konsey.konseyListPreview()
+    fun openKonsey() = konsey.openKonsey()
+    fun closeKonsey() = konsey.closeKonsey()
+    fun updateKonseyConfig(next: KonseyConfig) = konsey.updateKonseyConfig(next)
+    fun resetKonseyConfigAutoSeed() = konsey.resetKonseyConfigAutoSeed()
+    fun sendKonseyMessage(text: String) = konsey.sendKonseyMessage(text)
+    fun toggleKonseyPause() = konsey.toggleKonseyPause()
+    fun requestKonseyChairmanNow() = konsey.requestKonseyChairmanNow()
+    fun extendKonseyByOneRound() = konsey.extendKonseyByOneRound()
+    fun stopKonseyDebate() = konsey.stopKonseyDebate()
+    fun clearKonseyAgenda() = konsey.clearKonseyAgenda()
+    fun approveKonseyVerdict(verdictId: String): ChairmanVerdict? = konsey.approveKonseyVerdict(verdictId)
+    fun startKonseyRevision(verdictId: String) = konsey.startKonseyRevision(verdictId)
+    fun cancelKonseyRevision() = konsey.cancelKonseyRevision()
+    fun sendKonseyVerdictToKodcu(verdictId: String, onDispatched: ((BotMission) -> Unit)? = null) =
+        konsey.sendKonseyVerdictToKodcu(verdictId, onDispatched)
 
     /** Activity onStop: gecikmeli (debounce) kayıtları beklemeden diske yazar. */
     fun flushPendingSaves() {
@@ -8193,8 +7717,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         cancelAutoNpuIndex()
-        konseyRunJob?.cancel()
-        konseyCollectJob?.cancel()
+        konsey.cancelJobs()
         // Yalnızca yerel SSE okuyucu işlerini durdur; VPS üzerindeki kalıcı iş arka planda yaşamaya devam eder.
         vpsJobStreams.values.forEach { it.cancel() }
         vpsJobStreams.clear()
