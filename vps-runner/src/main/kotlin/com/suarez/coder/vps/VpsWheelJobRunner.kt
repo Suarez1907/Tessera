@@ -410,6 +410,7 @@ class VpsWheelJobRunner(
     }
 
     private enum class TurnResult { NEXT, STOP_DELIVERY }
+    private enum class DeliveryStep { RETRY, STOP }
 
     /**
      * One job's run. Its shared state (roles, routers, guards, the worker loop's counters and the delivery
@@ -850,548 +851,7 @@ class VpsWheelJobRunner(
                     while (turn < turnBudget && !verified) {
                         if (workerTurn(gear, snapshot, workerMessages, workerPrefix) == TurnResult.STOP_DELIVERY) break@delivery
                     }
-                    if (!verified) {
-                        val blocked = gateBlockFeedback
-                        if (blocked != null) allowWipCheckpointOnStop = false
-                        throw StopException(
-                            if (blocked != null) {
-                                securityGateFeedback(blocked)
-                            } else {
-                                "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
-                            },
-                        )
-                    }
-
-                    if (spec.readOnly) {
-                        heldSecurity = "SKIPPED — readOnly=true; no delivery security gate was run."
-                        heldProof = "readOnly=true — no files were committed or delivered."
-                        heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
-                    } else {
-                        if (spec.effectiveAutoRebase()) {
-                            val rebase = tools.rebaseOntoBase(spec.baseBranch, repo = spec.repo, githubToken = spec.githubToken)
-                            ctx.emit(
-                                "rebase",
-                                JSONObject()
-                                    .put("kind", rebase.kind.name)
-                                    .put(
-                                        "message",
-                                        when (rebase.kind) {
-                                            VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
-                                            VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
-                                            VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
-                                            VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
-                                        },
-                                    ),
-                            )
-                            when (rebase.kind) {
-                                VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
-                                    forceWithLeasePush = false
-                                }
-
-                                VpsLocalTools.RebaseResult.Kind.CLEAN -> {
-                                    if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
-                                        heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
-                                        break@delivery
-                                    }
-                                    forceWithLeasePush = true
-                                    if (rebase.codeFilesChanged) {
-                                        val rebaseGradleTask =
-                                            resolveFinalGradleTask(
-                                                gradleTask,
-                                                currentChangedPathsForFinalVerify(
-                                                    tools,
-                                                    spec.baseBranch,
-                                                    allTouchedFiles,
-                                                ),
-                                            )
-                                        ctx.emit(
-                                            "verify",
-                                            JSONObject()
-                                                .put("task", rebaseGradleTask)
-                                                .put("message", "Rebase sonrası doğrulama · $rebaseGradleTask"),
-                                        )
-                                        val gradle = tools.runGradle(rebaseGradleTask)
-                                        mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
-                                        watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
-                                        if (gradle.exitCode != 0) {
-                                            verified = false
-                                            gradleGuard.onFilesChanged()
-                                            workerMessages +=
-                                                JSONObject()
-                                                    .put("role", "user")
-                                                    .put(
-                                                        "content",
-                                                        "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($rebaseGradleTask). " +
-                                                            "Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n" +
-                                                            gradle.output.take(4_000),
-                                                    )
-                                            allowWipCheckpointOnStop = true
-                                            deliveryPass = true
-                                            continue@delivery
-                                        }
-                                        gradleSummary = "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
-                                        val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
-                                        val gate =
-                                            tools.runSecurityLintGate(
-                                                gradleSummary = gradleSummary,
-                                                baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
-                                                allowKtlintWarnOnly = allowKtlintWarn,
-                                            )
-                                        if (gate.blocked) {
-                                            if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
-                                            verified = false
-                                            gradleGuard.onFilesChanged()
-                                            heldSecurity = gate.checklist
-                                            workerMessages +=
-                                                JSONObject()
-                                                    .put("role", "user")
-                                                    .put("content", securityGateFeedback(gate.feedback))
-                                            allowWipCheckpointOnStop = true
-                                            deliveryPass = true
-                                            continue@delivery
-                                        }
-                                        heldSecurity = gate.checklist
-                                    }
-                                }
-
-                                VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
-                                    if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
-                                        heldStopNote = rebase.summary
-                                        break@delivery
-                                    }
-                                    rebaseAttempts++
-                                    verified = false
-                                    workerMessages +=
-                                        JSONObject()
-                                            .put("role", "user")
-                                            .put(
-                                                "content",
-                                                VpsLocalTools.rebaseConflictFeedback(
-                                                    rebase,
-                                                    rebaseAttempts,
-                                                    spec.clampedRebaseRetries(),
-                                                ),
-                                            )
-                                    allowWipCheckpointOnStop = true
-                                    deliveryPass = true
-                                    continue@delivery
-                                }
-                            }
-                        }
-
-                        // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
-                        allowWipCheckpointOnStop = false
-                        // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
-                        val original = tools.stagedChanges()
-                        val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
-                        for ((path, _, after) in original) {
-                            if (after == null) continue
-                            val masked = SecretScanner.mask(after)
-                            if (masked != after) tools.writeFile(path, masked)
-                        }
-                        if (realSecrets.isNotEmpty()) {
-                            ctx.emit(
-                                "secret_scan",
-                                JSONObject()
-                                    .put("masked", realSecrets.size)
-                                    .put("message", "Sır desenleri ***REDACTED*** ile maskelendi; anahtarları iptal edip yenileyin."),
-                            )
-                        }
-                        val invariants = loadInvariants(File(workdir, ".coder/invariants.json"))
-                        val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
-                        if (proof.blocked) throw StopException(proof.blockMessage())
-
-                        // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok; final ktlint nits warn.
-                        val finalGate =
-                            tools.runSecurityLintGate(
-                                gradleSummary = gradleSummary,
-                                baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
-                                allowKtlintWarnOnly = true,
-                            )
-                        if (finalGate.blocked) {
-                            ctx.emit(
-                                "security_gate",
-                                JSONObject()
-                                    .put("blocked", true)
-                                    .put("feedback", finalGate.feedback.take(1_500))
-                                    .put("message", "Security & Lint Gate · push engellendi"),
-                            )
-                            throw StopException(securityGateFeedback(finalGate.feedback))
-                        }
-                        if (finalGate.ktlintAutoFormatted) {
-                            ctx.emit(
-                                "security_gate",
-                                JSONObject()
-                                    .put("blocked", false)
-                                    .put("ktlintAutoFormatted", true)
-                                    .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
-                            )
-                        }
-                        if (finalGate.ktlintWarnOnly) {
-                            ctx.emit(
-                                "security_gate",
-                                JSONObject()
-                                    .put("blocked", false)
-                                    .put("ktlintWarnOnly", true)
-                                    .put(
-                                        "message",
-                                        "Security & Lint Gate · ktlint onarım sınırı ($MAX_KTLINT_REPAIR_TURNS) doldu; " +
-                                            "yalnızca biçim uyarısı (warn) olarak PR kontrol listesine yazıldı",
-                                    ),
-                            )
-                        }
-                        heldSecurityBlocked = finalGate.blocked
-                        heldSecurity = finalGate.checklist
-                        if (spec.enableCriticReview && !spec.readOnly && freeRouter == null) {
-                            val criticBinding = resolveCriticBinding(spec, roles)
-                            if (criticBinding == null) {
-                                val missingReason =
-                                    "Bağımsız Critic/Architect model binding'i bulunamadı (Tek Model modu); " +
-                                        "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı."
-                                criticReviewSummary = "UNAVAILABLE_DEGRADED — $missingReason"
-                                handoffLedger.recordVerifiedFact(
-                                    "Adversarial Critic: UNAVAILABLE_DEGRADED (bağımsız binding yok; Draft PR uyarı ile açıldı)",
-                                )
-                                ctx.emit(
-                                    "critic_review",
-                                    JSONObject()
-                                        .put("status", "UNAVAILABLE_DEGRADED")
-                                        .put("degraded", true)
-                                        .put("reason", "no_independent_binding")
-                                        .put("allowAutoMerge", false)
-                                        .put("warning", missingReason)
-                                        .put("message", "UNAVAILABLE_DEGRADED: $missingReason"),
-                                )
-                            } else {
-                                val reviewSecrets =
-                                    listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
-                                ctx.emit(
-                                    "critic_review",
-                                    JSONObject()
-                                        .put("status", "RUNNING")
-                                        .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
-                                )
-                                val criticHandoff =
-                                    handoffLedger.packet(
-                                        nextAction = "Bağımsız inceleme: diff ve bağlamı denetle; HIGH/CRITICAL bulguları JSON ile bildir.",
-                                        sensitiveValues = sensitiveValues,
-                                    )
-                                emitHandoff("WORKER", "CRITIC", criticHandoff)
-
-                                var diffUnavailableWarning: String? = null
-
-                                suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
-                                    try {
-                                        withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
-                                            runAdversarialReview(
-                                                reviewer = adversarialReviewer,
-                                                tools = tools,
-                                                baseBranch = spec.baseBranch,
-                                                binding = criticBinding,
-                                                sensitiveValues = reviewSecrets,
-                                                watchdog = watchdog,
-                                                gearCtl = gearCtl,
-                                                telemetry = telemetry,
-                                                handoff = criticHandoff,
-                                                sse = { type, payload -> ctx.emit(type, payload) },
-                                            )
-                                        }
-                                    } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
-                                        val safeReason =
-                                            tools
-                                                .redactSensitiveText(
-                                                    incomplete.message.orEmpty().ifBlank { "Critic bağlamı için gerekli diff toplanamadı." },
-                                                    reviewSecrets,
-                                                ).take(300)
-                                        diffUnavailableWarning = safeReason
-                                        adversarialReviewer.parseResponse("").copy(
-                                            warning = "Critic diff/bağlam toplanamadı: $safeReason",
-                                        )
-                                    } catch (timeout: TimeoutCancellationException) {
-                                        adversarialReviewer.parseResponse("").copy(
-                                            warning =
-                                                "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(
-                                                    timeout.message.orEmpty(),
-                                                    reviewSecrets,
-                                                ).take(160)}",
-                                        )
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (t: Throwable) {
-                                        adversarialReviewer.parseResponse("").copy(
-                                            warning =
-                                                "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(
-                                                    t.message ?: t.javaClass.simpleName,
-                                                    reviewSecrets,
-                                                ).take(160)}",
-                                        )
-                                    }
-
-                                var review = invokeCriticOnce()
-                                if (diffUnavailableWarning == null && review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
-                                    ctx.emit(
-                                        "critic_review",
-                                        JSONObject()
-                                            .put("status", "RETRYING")
-                                            .put("attempt", 1)
-                                            .put("message", "Bağımsız Critic yanıt veremedi (UNAVAILABLE); 1 kez yeniden deneniyor..."),
-                                    )
-                                    review = invokeCriticOnce()
-                                }
-                                if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
-                                    val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
-                                    val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                                    val attemptsUsed = if (diffUnavailableWarning != null) 1 else 2
-                                    criticReviewSummary =
-                                        "UNAVAILABLE_DEGRADED — Bağımsız Critic doğrulanamadı ($safeWarning); " +
-                                        "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
-                                        degradedDetail
-                                    handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (Draft PR uyarı ile açıldı)")
-                                    ctx.emit(
-                                        "critic_review",
-                                        JSONObject()
-                                            .put("status", "UNAVAILABLE_DEGRADED")
-                                            .put("degraded", true)
-                                            .put("reason", if (diffUnavailableWarning != null) "diff_unavailable" else "critic_unavailable")
-                                            .put("attempts", attemptsUsed)
-                                            .put("allowAutoMerge", false)
-                                            .put("warning", safeWarning)
-                                            .put(
-                                                "message",
-                                                "UNAVAILABLE_DEGRADED: Bağımsız Critic doğrulanamadı; " +
-                                                    "Draft PR (allowAutoMerge=false) uyarı ile açılıyor. $safeWarning",
-                                            ),
-                                    )
-                                } else {
-                                    val blockers = review.highOrCritical
-                                    heldCriticBlocked = blockers.isNotEmpty()
-                                    if (blockers.isNotEmpty()) {
-                                        if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
-                                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                                            val safeSummary = tools.redactSensitiveText(criticReviewSummary)
-                                            ctx.emit(
-                                                "critic_review",
-                                                JSONObject()
-                                                    .put("status", "BLOCKED")
-                                                    .put("findings", blockers.size)
-                                                    .put(
-                                                        "message",
-                                                        "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu.",
-                                                    ),
-                                            )
-                                            throw StopException(
-                                                "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
-                                            )
-                                        }
-                                        fixedCriticFindings += blockers
-                                        val repairCycle = criticRepairCycles + 1
-                                        ctx.emit(
-                                            "critic_review",
-                                            JSONObject()
-                                                .put("status", "FIX_REQUIRED")
-                                                .put("findings", blockers.size)
-                                                .put("cycle", repairCycle)
-                                                .put(
-                                                    "message",
-                                                    "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
-                                                ),
-                                        )
-                                        blockers.forEach {
-                                            handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}")
-                                        }
-                                        val repairHandoff =
-                                            handoffLedger.packet(
-                                                nextAction =
-                                                    "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
-                                                        "sonra run_gradle ile doğrula.",
-                                                sensitiveValues = sensitiveValues,
-                                            )
-                                        emitHandoff("CRITIC", "WORKER", repairHandoff)
-                                        workerMessages +=
-                                            JSONObject()
-                                                .put("role", "user")
-                                                .put(
-                                                    "content",
-                                                    repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers),
-                                                )
-                                        criticRepairCycles = repairCycle
-                                        verified = false
-                                        allowWipCheckpointOnStop = true
-                                        deliveryPass = true
-                                        continue@delivery
-                                    }
-                                    handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
-                                    handoffLedger.clearOpenFailures("critic")
-                                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
-                                    ctx.emit(
-                                        "critic_review",
-                                        JSONObject()
-                                            .put("status", review.verdict.name)
-                                            .put("findings", review.findings.size)
-                                            .put("repairCycles", criticRepairCycles)
-                                            .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
-                                    )
-                                }
-                            }
-                        } else if (spec.readOnly) {
-                            criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
-                        } else if (freeRouter != null) {
-                            criticReviewSummary =
-                                "SKIPPED — Free Tier Modu; bağımsız Critic için ücretli uç çalıştırılmaz " +
-                                "(allowAutoMerge=false korunur)."
-                        }
-                        // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
-                        // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
-                        // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
-                        if (spec.effectiveMutationGateEnabled()) {
-                            val mutationRunner =
-                                VpsMutationGateRunner(
-                                    tools = tools,
-                                    gradleTask = gradleTask,
-                                )
-                            val mutationReport =
-                                runCatching {
-                                    mutationRunner.run(
-                                        changedPaths = tools.changedPaths(),
-                                        maxMutants = spec.clampedMutationMaxMutants(),
-                                        baseBranch = spec.baseBranch,
-                                    )
-                                }.getOrNull()
-                            if (mutationReport != null) {
-                                mutationSummary = mutationReport.renderMarkdownCard()
-                                ctx.emit(
-                                    "mutation_kill_score",
-                                    mutationRunner.eventPayload(mutationReport),
-                                )
-                            } else {
-                                mutationSummary = "Mutation kapısı çalıştırılamadı; kill score hesaplanamadı."
-                                ctx.emit(
-                                    "mutation_kill_score",
-                                    JSONObject()
-                                        .put("status", "UNAVAILABLE")
-                                        .put("killScorePercent", 100)
-                                        .put("message", "Mutation Kill Score hesaplanamadı; teslimat sürdürülüyor."),
-                                )
-                            }
-                        }
-                        // Killer #4 Visual Proof (opt-in): collect before PR, embed section.
-                        var visualProofMarkdown = ""
-                        if (VpsVisualProofCollector.isEnabled(spec)) {
-                            val report =
-                                VpsVisualProofCollector.collect(
-                                    worktreeRoot = tools.root,
-                                    voiceTranscript = spec.voiceTranscript,
-                                    redact = { tools.redactSensitiveText(it, sensitiveValues) },
-                                )
-                            visualProofReport = report
-                            visualProofMarkdown = report.toPrMarkdown(redact = { tools.redactSensitiveText(it, sensitiveValues) })
-                            val diff = report.pixelDiff
-                            ctx.emit(
-                                "visual_proof",
-                                JSONObject()
-                                    .put("status", if (report.passed) "OK" else "FAILED")
-                                    .put("artifactCount", report.artifacts.size)
-                                    .put("passed", report.passed)
-                                    .put("pixelDiffPct", diff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
-                                    .put("diffRatio", diff?.diffRatio ?: JSONObject.NULL)
-                                    .put("changedPixels", diff?.changedPixels ?: JSONObject.NULL)
-                                    .put("totalPixels", diff?.totalPixels ?: JSONObject.NULL)
-                                    .put("dimensionMismatch", diff?.dimensionMismatch ?: false),
-                            )
-                        }
-                        if (spec.evalOnly) {
-                            // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
-                            val verifyCmd = spec.evalVerifyCommand.ifBlank { "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q" }
-                            val verify = runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
-                                .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
-                            ctx.emit(
-                                "eval_result",
-                                JSONObject()
-                                    .put("passed", verify.exitCode == 0)
-                                    .put("verifyExit", verify.exitCode)
-                                    .put("changedFiles", tools.changedPaths().size)
-                                    .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
-                            )
-                        }
-                        val pushedUrl =
-                            if (spec.evalOnly) null else tools.commitPushAndDraftPr(
-                                message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
-                                newBranch = spec.newBranch,
-                                baseBranch = spec.baseBranch,
-                                repo = spec.repo,
-                                githubToken = spec.githubToken,
-                                proofSummary = proof.prSummary(),
-                                gradleSummary = gradleSummary,
-                                selfReview = selfReview,
-                                adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
-                                securityChecklist = finalGate.checklist,
-                                securityGate = finalGate,
-                                forceWithLease = forceWithLeasePush,
-                                branchPrefix = spec.branchPrefix,
-                                readOnly = spec.readOnly,
-                                mutationSummary = mutationSummary,
-                                visualProofMarkdown = visualProofMarkdown,
-                                draftPr = !spec.effectiveAllowAutoMerge(),
-                            )
-                        if (pushedUrl != null) {
-                            heldPrUrl = pushedUrl
-                            benchmarkPrUrl = pushedUrl
-                        }
-                        if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
-                        if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
-                        heldPrNumber = VpsLocalTools.prNumberFromUrl(heldPrUrl)
-                        heldProof = proof.prSummary()
-
-                        val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
-                        if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
-                            val watched =
-                                ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
-                                    ctx.emit(
-                                        "ci",
-                                        JSONObject()
-                                            .put("status", "PENDING")
-                                            .put("message", msg),
-                                    )
-                                }
-                            heldCiStatus = watched.status
-                            heldFailingChecks = watched.failingChecks
-                            when (watched.status) {
-                                VpsGitHubCiWatcher.STATUS_GREEN -> {
-                                    // Auto-merge bloğu aşağıda çalışsın diye delivery döngüsünden çıkma;
-                                    // yalnızca bu delivery turunu bitir.
-                                }
-
-                                VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
-                                    heldStopNote = watched.detail
-                                }
-
-                                else -> {
-                                    if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
-                                        heldStopNote = watched.detail
-                                        // Onarım hakkı yok: auto-merge bloğu (RED kapısı) çalışsın.
-                                    } else {
-                                        ciRepairs++
-                                        verified = false
-                                        allowWipCheckpointOnStop = true
-                                        workerMessages +=
-                                            JSONObject()
-                                                .put("role", "user")
-                                                .put(
-                                                    "content",
-                                                    VpsGitHubCiWatcher.ciRepairFeedback(
-                                                        watched.detail,
-                                                        ciRepairs,
-                                                        spec.clampedCiRepairCycles(),
-                                                    ),
-                                                )
-                                        deliveryPass = true
-                                        continue@delivery
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    autoMergeIfAllowed()
+                    if (deliver(gear, snapshot, workerMessages, workerPrefix) == DeliveryStep.RETRY) continue@delivery
                     break@delivery
                 }
                 completeJob()
@@ -1415,6 +875,562 @@ class VpsWheelJobRunner(
                 freeRouter?.wipeSecrets()
                 spec.wipeSecrets()
             }
+        }
+
+        /**
+         * Delivery after the worker turns: verified check, read-only finish, commit/push, Draft PR, CI watch and
+         * repair, critic and security gates, rebase retries, then opt-in auto-merge. RETRY runs another delivery
+         * pass (more worker turns); STOP ends delivery.
+         */
+        private suspend fun deliver(
+            gear: WheelGear,
+            snapshot: SemanticWheelBus.WheelContextSnapshot,
+            workerMessages: AppendOnlyTail,
+            workerPrefix: ImmutablePrefix,
+        ): DeliveryStep {
+            if (!verified) {
+                val blocked = gateBlockFeedback
+                if (blocked != null) allowWipCheckpointOnStop = false
+                throw StopException(
+                    if (blocked != null) {
+                        securityGateFeedback(blocked)
+                    } else {
+                        "Maksimum işçi turu ($turnBudget) aşıldı; Gradle doğrulaması yeşile dönmedi."
+                    },
+                )
+            }
+
+            if (spec.readOnly) {
+                heldSecurity = "SKIPPED — readOnly=true; no delivery security gate was run."
+                heldProof = "readOnly=true — no files were committed or delivered."
+                heldDiff = tools.lastDiffStat.ifBlank { "(read-only inspection; no commit diff)" }
+            } else {
+                if (spec.effectiveAutoRebase()) {
+                    val rebase = tools.rebaseOntoBase(spec.baseBranch, repo = spec.repo, githubToken = spec.githubToken)
+                    ctx.emit(
+                        "rebase",
+                        JSONObject()
+                            .put("kind", rebase.kind.name)
+                            .put(
+                                "message",
+                                when (rebase.kind) {
+                                    VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> "Rebase gerekmedi · origin/${spec.baseBranch}"
+                                    VpsLocalTools.RebaseResult.Kind.CLEAN -> "Rebase temiz · origin/${spec.baseBranch}"
+                                    VpsLocalTools.RebaseResult.Kind.CONFLICT -> "Rebase çatışması · abort"
+                                    VpsLocalTools.RebaseResult.Kind.ERROR -> "Rebase hatası"
+                                },
+                            ),
+                    )
+                    when (rebase.kind) {
+                        VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
+                            forceWithLeasePush = false
+                        }
+
+                        VpsLocalTools.RebaseResult.Kind.CLEAN -> {
+                            if (!VpsLocalTools.isForceWithLeaseAllowed(spec.newBranch, spec.baseBranch, spec.branchPrefix)) {
+                                heldStopNote = "KIRMIZI ÇİZGİ: --force-with-lease engellendi (${spec.newBranch})"
+                                return DeliveryStep.STOP
+                            }
+                            forceWithLeasePush = true
+                            if (rebase.codeFilesChanged) {
+                                val rebaseGradleTask =
+                                    resolveFinalGradleTask(
+                                        gradleTask,
+                                        currentChangedPathsForFinalVerify(
+                                            tools,
+                                            spec.baseBranch,
+                                            allTouchedFiles,
+                                        ),
+                                    )
+                                ctx.emit(
+                                    "verify",
+                                    JSONObject()
+                                        .put("task", rebaseGradleTask)
+                                        .put("message", "Rebase sonrası doğrulama · $rebaseGradleTask"),
+                                )
+                                val gradle = tools.runGradle(rebaseGradleTask)
+                                mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
+                                watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
+                                if (gradle.exitCode != 0) {
+                                    verified = false
+                                    gradleGuard.onFilesChanged()
+                                    workerMessages +=
+                                        JSONObject()
+                                            .put("role", "user")
+                                            .put(
+                                                "content",
+                                                "REBASE SONRASI DOĞRULAMA BAŞARISIZ ($rebaseGradleTask). " +
+                                                    "Kodu tabana uyarlayıp run_gradle ile yeniden doğrula. allowAutoMerge=false.\n" +
+                                                    gradle.output.take(4_000),
+                                            )
+                                    allowWipCheckpointOnStop = true
+                                    deliveryPass = true
+                                    return DeliveryStep.RETRY
+                                }
+                                gradleSummary = "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
+                                val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
+                                val gate =
+                                    tools.runSecurityLintGate(
+                                        gradleSummary = gradleSummary,
+                                        baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
+                                        allowKtlintWarnOnly = allowKtlintWarn,
+                                    )
+                                if (gate.blocked) {
+                                    if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
+                                    verified = false
+                                    gradleGuard.onFilesChanged()
+                                    heldSecurity = gate.checklist
+                                    workerMessages +=
+                                        JSONObject()
+                                            .put("role", "user")
+                                            .put("content", securityGateFeedback(gate.feedback))
+                                    allowWipCheckpointOnStop = true
+                                    deliveryPass = true
+                                    return DeliveryStep.RETRY
+                                }
+                                heldSecurity = gate.checklist
+                            }
+                        }
+
+                        VpsLocalTools.RebaseResult.Kind.CONFLICT, VpsLocalTools.RebaseResult.Kind.ERROR -> {
+                            if (!shouldRetryRebase(rebaseAttempts, spec.clampedRebaseRetries())) {
+                                heldStopNote = rebase.summary
+                                return DeliveryStep.STOP
+                            }
+                            rebaseAttempts++
+                            verified = false
+                            workerMessages +=
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put(
+                                        "content",
+                                        VpsLocalTools.rebaseConflictFeedback(
+                                            rebase,
+                                            rebaseAttempts,
+                                            spec.clampedRebaseRetries(),
+                                        ),
+                                    )
+                            allowWipCheckpointOnStop = true
+                            deliveryPass = true
+                            return DeliveryStep.RETRY
+                        }
+                    }
+                }
+
+                // Teslimat kapılarına (Proof/SecurityGate/Critic) girildiğinde bloklama olursa WIP push yapılmasın.
+                allowWipCheckpointOnStop = false
+                // ---- Commit kapısı: SecretScanner + ProofCarryingPatchGate ----
+                val original = tools.stagedChanges()
+                val realSecrets = original.flatMap { (p, _, after) -> after?.let { SecretScanner.blocking(it, p) } ?: emptyList() }
+                for ((path, _, after) in original) {
+                    if (after == null) continue
+                    val masked = SecretScanner.mask(after)
+                    if (masked != after) tools.writeFile(path, masked)
+                }
+                if (realSecrets.isNotEmpty()) {
+                    ctx.emit(
+                        "secret_scan",
+                        JSONObject()
+                            .put("masked", realSecrets.size)
+                            .put("message", "Sır desenleri ***REDACTED*** ile maskelendi; anahtarları iptal edip yenileyin."),
+                    )
+                }
+                val invariants = loadInvariants(File(workdir, ".coder/invariants.json"))
+                val proof = ProofCarryingPatchGate.verifyChanges(tools.stagedChanges(), invariants)
+                if (proof.blocked) throw StopException(proof.blockMessage())
+
+                // Pre-PR Security & Lint Gate: git push / Draft PR hemen öncesi. Sır varsa push yok; final ktlint nits warn.
+                val finalGate =
+                    tools.runSecurityLintGate(
+                        gradleSummary = gradleSummary,
+                        baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
+                        allowKtlintWarnOnly = true,
+                    )
+                if (finalGate.blocked) {
+                    ctx.emit(
+                        "security_gate",
+                        JSONObject()
+                            .put("blocked", true)
+                            .put("feedback", finalGate.feedback.take(1_500))
+                            .put("message", "Security & Lint Gate · push engellendi"),
+                    )
+                    throw StopException(securityGateFeedback(finalGate.feedback))
+                }
+                if (finalGate.ktlintAutoFormatted) {
+                    ctx.emit(
+                        "security_gate",
+                        JSONObject()
+                            .put("blocked", false)
+                            .put("ktlintAutoFormatted", true)
+                            .put("message", "Security & Lint Gate · ktlint --format ile otomatik düzeltildi"),
+                    )
+                }
+                if (finalGate.ktlintWarnOnly) {
+                    ctx.emit(
+                        "security_gate",
+                        JSONObject()
+                            .put("blocked", false)
+                            .put("ktlintWarnOnly", true)
+                            .put(
+                                "message",
+                                "Security & Lint Gate · ktlint onarım sınırı ($MAX_KTLINT_REPAIR_TURNS) doldu; " +
+                                    "yalnızca biçim uyarısı (warn) olarak PR kontrol listesine yazıldı",
+                            ),
+                    )
+                }
+                heldSecurityBlocked = finalGate.blocked
+                heldSecurity = finalGate.checklist
+                if (spec.enableCriticReview && !spec.readOnly && freeRouter == null) {
+                    val criticBinding = resolveCriticBinding(spec, roles)
+                    if (criticBinding == null) {
+                        val missingReason =
+                            "Bağımsız Critic/Architect model binding'i bulunamadı (Tek Model modu); " +
+                                "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı."
+                        criticReviewSummary = "UNAVAILABLE_DEGRADED — $missingReason"
+                        handoffLedger.recordVerifiedFact(
+                            "Adversarial Critic: UNAVAILABLE_DEGRADED (bağımsız binding yok; Draft PR uyarı ile açıldı)",
+                        )
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject()
+                                .put("status", "UNAVAILABLE_DEGRADED")
+                                .put("degraded", true)
+                                .put("reason", "no_independent_binding")
+                                .put("allowAutoMerge", false)
+                                .put("warning", missingReason)
+                                .put("message", "UNAVAILABLE_DEGRADED: $missingReason"),
+                        )
+                    } else {
+                        val reviewSecrets =
+                            listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject()
+                                .put("status", "RUNNING")
+                                .put("message", "Bağımsız Critic incelemesi başlatıldı (${criticBinding.role})."),
+                        )
+                        val criticHandoff =
+                            handoffLedger.packet(
+                                nextAction = "Bağımsız inceleme: diff ve bağlamı denetle; HIGH/CRITICAL bulguları JSON ile bildir.",
+                                sensitiveValues = sensitiveValues,
+                            )
+                        emitHandoff("WORKER", "CRITIC", criticHandoff)
+
+                        var diffUnavailableWarning: String? = null
+
+                        suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
+                            try {
+                                withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
+                                    runAdversarialReview(
+                                        reviewer = adversarialReviewer,
+                                        tools = tools,
+                                        baseBranch = spec.baseBranch,
+                                        binding = criticBinding,
+                                        sensitiveValues = reviewSecrets,
+                                        watchdog = watchdog,
+                                        gearCtl = gearCtl,
+                                        telemetry = telemetry,
+                                        handoff = criticHandoff,
+                                        sse = { type, payload -> ctx.emit(type, payload) },
+                                    )
+                                }
+                            } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
+                                val safeReason =
+                                    tools
+                                        .redactSensitiveText(
+                                            incomplete.message.orEmpty().ifBlank { "Critic bağlamı için gerekli diff toplanamadı." },
+                                            reviewSecrets,
+                                        ).take(300)
+                                diffUnavailableWarning = safeReason
+                                adversarialReviewer.parseResponse("").copy(
+                                    warning = "Critic diff/bağlam toplanamadı: $safeReason",
+                                )
+                            } catch (timeout: TimeoutCancellationException) {
+                                adversarialReviewer.parseResponse("").copy(
+                                    warning =
+                                        "Critic çağrısı zaman aşımına uğradı: ${tools.redactSensitiveText(
+                                            timeout.message.orEmpty(),
+                                            reviewSecrets,
+                                        ).take(160)}",
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                adversarialReviewer.parseResponse("").copy(
+                                    warning =
+                                        "Critic çağrısı başarısız oldu: ${tools.redactSensitiveText(
+                                            t.message ?: t.javaClass.simpleName,
+                                            reviewSecrets,
+                                        ).take(160)}",
+                                )
+                            }
+
+                        var review = invokeCriticOnce()
+                        if (diffUnavailableWarning == null && review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", "RETRYING")
+                                    .put("attempt", 1)
+                                    .put("message", "Bağımsız Critic yanıt veremedi (UNAVAILABLE); 1 kez yeniden deneniyor..."),
+                            )
+                            review = invokeCriticOnce()
+                        }
+                        if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
+                            val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
+                            val degradedDetail = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                            val attemptsUsed = if (diffUnavailableWarning != null) 1 else 2
+                            criticReviewSummary =
+                                "UNAVAILABLE_DEGRADED — Bağımsız Critic doğrulanamadı ($safeWarning); " +
+                                "Gradle ve Security Gate geçtiği için Draft PR (allowAutoMerge=false) uyarı ile açıldı.\n" +
+                                degradedDetail
+                            handoffLedger.recordVerifiedFact("Adversarial Critic: UNAVAILABLE_DEGRADED (Draft PR uyarı ile açıldı)")
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", "UNAVAILABLE_DEGRADED")
+                                    .put("degraded", true)
+                                    .put("reason", if (diffUnavailableWarning != null) "diff_unavailable" else "critic_unavailable")
+                                    .put("attempts", attemptsUsed)
+                                    .put("allowAutoMerge", false)
+                                    .put("warning", safeWarning)
+                                    .put(
+                                        "message",
+                                        "UNAVAILABLE_DEGRADED: Bağımsız Critic doğrulanamadı; " +
+                                            "Draft PR (allowAutoMerge=false) uyarı ile açılıyor. $safeWarning",
+                                    ),
+                            )
+                        } else {
+                            val blockers = review.highOrCritical
+                            heldCriticBlocked = blockers.isNotEmpty()
+                            if (blockers.isNotEmpty()) {
+                                if (criticRepairCycles >= spec.clampedCriticReviewCycles()) {
+                                    criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                                    val safeSummary = tools.redactSensitiveText(criticReviewSummary)
+                                    ctx.emit(
+                                        "critic_review",
+                                        JSONObject()
+                                            .put("status", "BLOCKED")
+                                            .put("findings", blockers.size)
+                                            .put(
+                                                "message",
+                                                "Critic onarım sınırı doldu; çözülmemiş HIGH/CRITICAL bulgular nedeniyle push durduruldu.",
+                                            ),
+                                    )
+                                    throw StopException(
+                                        "Adversarial Critic HIGH/CRITICAL bulguları çözülemedi; push engellendi.\n$safeSummary",
+                                    )
+                                }
+                                fixedCriticFindings += blockers
+                                val repairCycle = criticRepairCycles + 1
+                                ctx.emit(
+                                    "critic_review",
+                                    JSONObject()
+                                        .put("status", "FIX_REQUIRED")
+                                        .put("findings", blockers.size)
+                                        .put("cycle", repairCycle)
+                                        .put(
+                                            "message",
+                                            "Bağımsız Critic incelemesi ${blockers.size} kritik/yüksek bulgu yakaladı; düzeltiliyor...",
+                                        ),
+                                )
+                                blockers.forEach {
+                                    handoffLedger.recordOpenFailure("critic", "[${it.severity}] ${it.file}: ${it.issue}")
+                                }
+                                val repairHandoff =
+                                    handoffLedger.packet(
+                                        nextAction =
+                                            "Critic HIGH/CRITICAL bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
+                                                "sonra run_gradle ile doğrula.",
+                                        sensitiveValues = sensitiveValues,
+                                    )
+                                emitHandoff("CRITIC", "WORKER", repairHandoff)
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            repairHandoff.renderSummary() + "\n\n" + adversarialReviewer.repairMessage(blockers),
+                                        )
+                                criticRepairCycles = repairCycle
+                                verified = false
+                                allowWipCheckpointOnStop = true
+                                deliveryPass = true
+                                return DeliveryStep.RETRY
+                            }
+                            handoffLedger.recordVerifiedFact("Adversarial Critic: ${review.verdict}")
+                            handoffLedger.clearOpenFailures("critic")
+                            criticReviewSummary = adversarialReviewer.summarize(review, criticRepairCycles, fixedCriticFindings)
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", review.verdict.name)
+                                    .put("findings", review.findings.size)
+                                    .put("repairCycles", criticRepairCycles)
+                                    .put("message", tools.redactSensitiveText(criticReviewSummary).take(1_000)),
+                            )
+                        }
+                    }
+                } else if (spec.readOnly) {
+                    criticReviewSummary = "SKIPPED — readOnly=true; Critic review/push akışı çalıştırılmadı."
+                } else if (freeRouter != null) {
+                    criticReviewSummary =
+                        "SKIPPED — Free Tier Modu; bağımsız Critic için ücretli uç çalıştırılmaz " +
+                        "(allowAutoMerge=false korunur)."
+                }
+                // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
+                // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
+                // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
+                if (spec.effectiveMutationGateEnabled()) {
+                    val mutationRunner =
+                        VpsMutationGateRunner(
+                            tools = tools,
+                            gradleTask = gradleTask,
+                        )
+                    val mutationReport =
+                        runCatching {
+                            mutationRunner.run(
+                                changedPaths = tools.changedPaths(),
+                                maxMutants = spec.clampedMutationMaxMutants(),
+                                baseBranch = spec.baseBranch,
+                            )
+                        }.getOrNull()
+                    if (mutationReport != null) {
+                        mutationSummary = mutationReport.renderMarkdownCard()
+                        ctx.emit(
+                            "mutation_kill_score",
+                            mutationRunner.eventPayload(mutationReport),
+                        )
+                    } else {
+                        mutationSummary = "Mutation kapısı çalıştırılamadı; kill score hesaplanamadı."
+                        ctx.emit(
+                            "mutation_kill_score",
+                            JSONObject()
+                                .put("status", "UNAVAILABLE")
+                                .put("killScorePercent", 100)
+                                .put("message", "Mutation Kill Score hesaplanamadı; teslimat sürdürülüyor."),
+                        )
+                    }
+                }
+                // Killer #4 Visual Proof (opt-in): collect before PR, embed section.
+                var visualProofMarkdown = ""
+                if (VpsVisualProofCollector.isEnabled(spec)) {
+                    val report =
+                        VpsVisualProofCollector.collect(
+                            worktreeRoot = tools.root,
+                            voiceTranscript = spec.voiceTranscript,
+                            redact = { tools.redactSensitiveText(it, sensitiveValues) },
+                        )
+                    visualProofReport = report
+                    visualProofMarkdown = report.toPrMarkdown(redact = { tools.redactSensitiveText(it, sensitiveValues) })
+                    val diff = report.pixelDiff
+                    ctx.emit(
+                        "visual_proof",
+                        JSONObject()
+                            .put("status", if (report.passed) "OK" else "FAILED")
+                            .put("artifactCount", report.artifacts.size)
+                            .put("passed", report.passed)
+                            .put("pixelDiffPct", diff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
+                            .put("diffRatio", diff?.diffRatio ?: JSONObject.NULL)
+                            .put("changedPixels", diff?.changedPixels ?: JSONObject.NULL)
+                            .put("totalPixels", diff?.totalPixels ?: JSONObject.NULL)
+                            .put("dimensionMismatch", diff?.dimensionMismatch ?: false),
+                    )
+                }
+                if (spec.evalOnly) {
+                    // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
+                    val verifyCmd = spec.evalVerifyCommand.ifBlank { "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q" }
+                    val verify = runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
+                        .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
+                    ctx.emit(
+                        "eval_result",
+                        JSONObject()
+                            .put("passed", verify.exitCode == 0)
+                            .put("verifyExit", verify.exitCode)
+                            .put("changedFiles", tools.changedPaths().size)
+                            .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
+                    )
+                }
+                val pushedUrl =
+                    if (spec.evalOnly) null else tools.commitPushAndDraftPr(
+                        message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                        newBranch = spec.newBranch,
+                        baseBranch = spec.baseBranch,
+                        repo = spec.repo,
+                        githubToken = spec.githubToken,
+                        proofSummary = proof.prSummary(),
+                        gradleSummary = gradleSummary,
+                        selfReview = selfReview,
+                        adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
+                        securityChecklist = finalGate.checklist,
+                        securityGate = finalGate,
+                        forceWithLease = forceWithLeasePush,
+                        branchPrefix = spec.branchPrefix,
+                        readOnly = spec.readOnly,
+                        mutationSummary = mutationSummary,
+                        visualProofMarkdown = visualProofMarkdown,
+                        draftPr = !spec.effectiveAllowAutoMerge(),
+                    )
+                if (pushedUrl != null) {
+                    heldPrUrl = pushedUrl
+                    benchmarkPrUrl = pushedUrl
+                }
+                if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
+                if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
+                heldPrNumber = VpsLocalTools.prNumberFromUrl(heldPrUrl)
+                heldProof = proof.prSummary()
+
+                val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+                if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
+                    val watched =
+                        ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
+                            ctx.emit(
+                                "ci",
+                                JSONObject()
+                                    .put("status", "PENDING")
+                                    .put("message", msg),
+                            )
+                        }
+                    heldCiStatus = watched.status
+                    heldFailingChecks = watched.failingChecks
+                    when (watched.status) {
+                        VpsGitHubCiWatcher.STATUS_GREEN -> {
+                            // Auto-merge bloğu aşağıda çalışsın diye delivery döngüsünden çıkma;
+                            // yalnızca bu delivery turunu bitir.
+                        }
+
+                        VpsGitHubCiWatcher.STATUS_TIMEOUT, VpsGitHubCiWatcher.STATUS_SKIPPED -> {
+                            heldStopNote = watched.detail
+                        }
+
+                        else -> {
+                            if (!shouldStartCiRepair(ciRepairs, spec.clampedCiRepairCycles())) {
+                                heldStopNote = watched.detail
+                                // Onarım hakkı yok: auto-merge bloğu (RED kapısı) çalışsın.
+                            } else {
+                                ciRepairs++
+                                verified = false
+                                allowWipCheckpointOnStop = true
+                                workerMessages +=
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put(
+                                            "content",
+                                            VpsGitHubCiWatcher.ciRepairFeedback(
+                                                watched.detail,
+                                                ciRepairs,
+                                                spec.clampedCiRepairCycles(),
+                                            ),
+                                        )
+                                deliveryPass = true
+                                return DeliveryStep.RETRY
+                            }
+                        }
+                    }
+                }
+            }
+            autoMergeIfAllowed()
+            return DeliveryStep.STOP
         }
 
         /**
@@ -1519,175 +1535,7 @@ class VpsWheelJobRunner(
             val activeFreeRouter = freeRouter
             var freeTierCtx: FreeTierCallContext? = null
             if (activeFreeRouter != null && freeActiveEndpointId != null) {
-                var sel = activeFreeRouter.select()
-                var cooldownWaitedMs = 0L
-                while (sel == null && cooldownWaitedMs <= FREE_POOL_MAX_COOLDOWN_WAIT_MS) {
-                    val waitMs =
-                        (activeFreeRouter.waitMsUntilNextAvailable() ?: 0L)
-                            .coerceIn(1L, FREE_POOL_COOLDOWN_CAP_MS)
-                    cooldownWaitedMs += waitMs
-                    watchdog.recordProgress(
-                        ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
-                        "free_pool_cooldown_wait",
-                    )
-                    ctx.emit(
-                        "free_tier_cooldown_wait",
-                        JSONObject()
-                            .put("waitMs", waitMs)
-                            .put("message", "Free Tier havuzu cooldown'da; ${waitMs}ms bekleniyor"),
-                    )
-                    delay(waitMs)
-                    sel = activeFreeRouter.select()
-                }
-                if (sel != null && sel.endpoint.id != freeActiveEndpointId) {
-                    val fromProvider = roles.outer.provider
-                    val to = sel.endpoint
-                    roles =
-                        roles.copy(
-                            outer = to.toFreeBinding("worker"),
-                            inner = to.toFreeBinding("planner"),
-                            architect = to.toFreeBinding("architect"),
-                        )
-                    freeActiveEndpointId = to.id
-                    ctx.emit(
-                        "free_tier_rotate",
-                        JSONObject()
-                            .put("active", to.id)
-                            .put("activeLabel", to.label)
-                            .put("provider", to.provider)
-                            .put("model", to.model)
-                            .put("switchedFrom", sel.switchedFromId ?: JSONObject.NULL)
-                            .put("reason", sel.switchReason ?: "")
-                            .put("rotationCount", activeFreeRouter.status().rotationCount)
-                            .put("message", "Free Tier rotasyon · ${to.label} (${sel.switchReason})"),
-                    )
-                    if (!to.provider.equals(fromProvider, ignoreCase = true)) {
-                        val stripped = stripProviderSpecificMessageKeys(workerMessages.toList())
-                        val diffStat =
-                            runCatching {
-                                tools.runCommand(listOf("git", "diff", "--stat")).output
-                            }.getOrDefault("")
-                        val remaining =
-                            checklistGate
-                                .evaluate(
-                                    workerSummaries.joinToString("\n"),
-                                    allTouchedFiles,
-                                ).missingItems
-                                .map { "#${it.number} ${it.title}" }
-                        val packet =
-                            ModelHandoffPacket.create(
-                                goal = spec.prompt.take(1_200),
-                                lockedConstraints =
-                                    listOf(
-                                        "allowAutoMerge=false",
-                                        "hedef yalnızca ${spec.newBranch}",
-                                        "Free Tier: yalnızca ücretsiz uçlar",
-                                    ),
-                                verifiedFacts =
-                                    buildList {
-                                        if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
-                                        if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
-                                        if (gradleSummary.isNotBlank()) add("Son doğrulama: ${gradleSummary.take(300)}")
-                                    },
-                                openFailures =
-                                    if (gradleSummary.isNotBlank()) {
-                                        listOf(
-                                            com.suarez.coder.handoff
-                                                .OpenFailure("verification", gradleSummary.take(300)),
-                                        )
-                                    } else {
-                                        emptyList()
-                                    },
-                                nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
-                                sensitiveValues = sensitiveValues,
-                            )
-                        emitHandoff(fromProvider, to.provider, packet)
-                        // Append-only: strip edilmiş kopya + handoff yeni mesajlar olarak eklenir (önek baytları korunur).
-                        workerMessages.appendTurnTail(
-                            JSONObject()
-                                .put("role", "system")
-                                .put("content", freeTierHandoffSystemPrefix(to)),
-                        )
-                        workerMessages.appendTurnTail(
-                            JSONObject()
-                                .put("role", "user")
-                                .put("content", HandoffRenderer.render(packet)),
-                        )
-                        @Suppress("UNUSED_EXPRESSION")
-                        stripped
-                    }
-                }
-                freeTierCtx =
-                    FreeTierCallContext(
-                        router = activeFreeRouter,
-                        activeEndpointId = freeActiveEndpointId!!,
-                        activeProvider = roles.outer.provider,
-                        onRotate = { ep, reason ->
-                            roles =
-                                roles.copy(
-                                    outer = ep.toFreeBinding("worker"),
-                                    inner = ep.toFreeBinding("planner"),
-                                    architect = ep.toFreeBinding("architect"),
-                                )
-                            freeActiveEndpointId = ep.id
-                            ctx.emit(
-                                "free_tier_rotate",
-                                JSONObject()
-                                    .put("active", ep.id)
-                                    .put("activeLabel", ep.label)
-                                    .put("provider", ep.provider)
-                                    .put("model", ep.model)
-                                    .put("reason", reason)
-                                    .put("rotationCount", activeFreeRouter.status().rotationCount)
-                                    .put("message", "Free Tier rotasyon · ${ep.label} ($reason)"),
-                            )
-                        },
-                        buildHandoffMessages = { fromProvider, to ->
-                            val diffStat =
-                                runCatching {
-                                    tools.runCommand(listOf("git", "diff", "--stat")).output
-                                }.getOrDefault("")
-                            val remaining =
-                                checklistGate
-                                    .evaluate(
-                                        workerSummaries.joinToString("\n"),
-                                        allTouchedFiles,
-                                    ).missingItems
-                                    .map { "#${it.number} ${it.title}" }
-                            val packet =
-                                ModelHandoffPacket.create(
-                                    goal = spec.prompt.take(1_200),
-                                    lockedConstraints =
-                                        listOf(
-                                            "allowAutoMerge=false",
-                                            "hedef yalnızca ${spec.newBranch}",
-                                            "Free Tier: yalnızca ücretsiz uçlar",
-                                        ),
-                                    verifiedFacts =
-                                        buildList {
-                                            if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
-                                            if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
-                                        },
-                                    openFailures =
-                                        if (gradleSummary.isNotBlank()) {
-                                            listOf(
-                                                com.suarez.coder.handoff
-                                                    .OpenFailure("verification", gradleSummary.take(300)),
-                                            )
-                                        } else {
-                                            emptyList()
-                                        },
-                                    nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
-                                    sensitiveValues = sensitiveValues,
-                                )
-                            emitHandoff(fromProvider, to.provider, packet)
-                            stripProviderSpecificMessageKeys(workerMessages.toList()) +
-                                listOf(
-                                    JSONObject().put("role", "system").put("content", freeTierHandoffSystemPrefix(to)),
-                                    JSONObject().put("role", "user").put("content", HandoffRenderer.render(packet)),
-                                )
-                        },
-                    )
+                freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
             val (llmResp, usedBinding) =
                 callOuterWithInnerFallback(
@@ -1761,179 +1609,7 @@ class VpsWheelJobRunner(
             val touched = ArrayList<String>()
 
             if (llmResp.toolCalls.isNotEmpty()) {
-                usedNativeToolCalls = true
-                var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
-                var batchGitHint: GitErrorLoopDetector.RecoveryHint? = null
-                // Ardışık saf salt-okunur bloklar sınırlı paralel koşar; mutating/shell/Gradle çağrıları
-                // her zaman tekil ve sıralı kalır. Yanıt sırası özgün toolCalls sırasıyla birebir korunur.
-                val batches = partitionToolCallBatches(llmResp.toolCalls.map { it.name })
-                for (batch in batches) {
-                    ctx.checkpoint()
-                    val batchStartStep = toolStep
-                    val results: List<Pair<String, Boolean>> =
-                        if (batch.size > 1) {
-                            val permits = Semaphore(MAX_PARALLEL_READ_TOOLS)
-                            coroutineScope {
-                                batch
-                                    .mapIndexed { offset, index ->
-                                        async(Dispatchers.IO) {
-                                            permits.withPermit {
-                                                val tc = llmResp.toolCalls[index]
-                                                executeToolGuarded(
-                                                    tools,
-                                                    mmu,
-                                                    readSearchCounts,
-                                                    gradleGuard,
-                                                    tc.name.trim(),
-                                                    tc.args,
-                                                    readOnly = spec.readOnly,
-                                                    readDeduplicator = readDeduplicator,
-                                                    currentToolStep = batchStartStep + 1 + offset,
-                                                    telemetry = telemetry,
-                                                    readSearchLock = readSearchLock,
-                                                )
-                                            }
-                                        }
-                                    }.awaitAll()
-                            }
-                        } else {
-                            val tc = llmResp.toolCalls[batch.first()]
-                            listOf(
-                                executeToolGuarded(
-                                    tools,
-                                    mmu,
-                                    readSearchCounts,
-                                    gradleGuard,
-                                    tc.name.trim(),
-                                    tc.args,
-                                    readOnly = spec.readOnly,
-                                    readDeduplicator = readDeduplicator,
-                                    currentToolStep = batchStartStep + 1,
-                                    telemetry = telemetry,
-                                    readSearchLock = readSearchLock,
-                                ),
-                            )
-                        }
-                    for ((offset, index) in batch.withIndex()) {
-                        val tc = llmResp.toolCalls[index]
-                        val normName = tc.name.trim()
-                        val path = toolTarget(tc.args)
-                        val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
-                        val (out, didWrite) = results[offset]
-                        val safeOut = secretMasker.mask(out)
-                        toolStep = batchStartStep + offset + 1
-                        telemetry.recordStep()
-                        outputs += "[${tc.name}] $safeOut"
-                        val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                        if (isFileEdit) {
-                            gitErrorLoopDetector.reset()
-                        }
-                        if (isFileEdit && path.isNotBlank()) {
-                            touched += path
-                            handoffLedger.recordTouch(path, "$normName · tur #$turn")
-                        } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
-                            handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
-                        }
-                        recordToolWatchdogProgress(
-                            watchdog = watchdog,
-                            normName = normName,
-                            args = tc.args,
-                            displayArg = displayArg,
-                            safeOut = safeOut,
-                        )
-                        if (normName == "run_shell") {
-                            parseExitCode(safeOut)?.let { code ->
-                                gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
-                                    batchGitHint = hint
-                                }
-                            }
-                        }
-                        val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
-                        if (shellDecision.action.severity > batchShellDecision.action.severity) {
-                            batchShellDecision = shellDecision
-                        }
-                        history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
-                        // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
-                        workerMessages +=
-                            JSONObject()
-                                .put("role", "tool")
-                                .put("tool_call_id", tc.id)
-                                .put("content", safeOut)
-                        val toolPayload =
-                            JSONObject()
-                                .put("step", toolStep)
-                                .put("tool", tc.name)
-                                .put("path", path)
-                                .put("message", formatToolMessage(toolStep, normName, displayArg))
-                                .put("result", safeOut.take(500))
-                        if (normName == "run_shell") {
-                            toolPayload.put("command", formatShellPreview(displayArg))
-                        }
-                        ctx.emit("tool", toolPayload)
-                    }
-                }
-                if (touched.isNotEmpty()) {
-                    allTouchedFiles.addAll(touched)
-                    mmu.ledger.recordModifiedFiles(touched)
-                    bus.publishToHub(
-                        WheelNode.WORKER,
-                        SemanticWheelBus.HubArtifactKind.PATCH,
-                        "Tur #$turn yamaları",
-                        outputs.joinToString("\n").take(2_400),
-                        touched,
-                    )
-                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
-                }
-                mmu.evictEligibleToL2Async(history)
-                when (batchShellDecision.action) {
-                    RunShellLoopGuard.Action.HARD_STOP -> {
-                        ctx.emit(
-                            "loop_breaker",
-                            JSONObject()
-                                .put("tool", "run_shell")
-                                .put("count", batchShellDecision.count)
-                                .put("hardStop", true)
-                                .put("message", batchShellDecision.message),
-                        )
-                        throw StopException(batchShellDecision.message)
-                    }
-
-                    RunShellLoopGuard.Action.STEER -> {
-                        ctx.emit(
-                            "loop_breaker",
-                            JSONObject()
-                                .put("tool", "run_shell")
-                                .put("count", batchShellDecision.count)
-                                .put("hardStop", false)
-                                .put("message", batchShellDecision.message),
-                        )
-                        workerMessages +=
-                            JSONObject()
-                                .put("role", "user")
-                                .put("content", batchShellDecision.message)
-                        hasBackpressure = true
-                    }
-
-                    RunShellLoopGuard.Action.NONE -> {
-                        hasBackpressure = false
-                    }
-                }
-                if (batchGitHint != null) {
-                    ctx.emit(
-                        "loop_breaker",
-                        JSONObject()
-                            .put("tool", "run_shell")
-                            .put("gitExitCode", batchGitHint!!.exitCode)
-                            .put("count", batchGitHint!!.count)
-                            .put("hardStop", false)
-                            .put("message", batchGitHint!!.message),
-                    )
-                    workerMessages +=
-                        JSONObject()
-                            .put("role", "user")
-                            .put("content", batchGitHint!!.message)
-                    hasBackpressure = true
-                }
+                handleNativeToolCalls(llmResp, workerMessages, outputs, touched)
                 return TurnResult.NEXT
             }
 
@@ -1946,74 +1622,7 @@ class VpsWheelJobRunner(
                     selfReview = it.take(2_000)
                     workerSummaries += it
                 }
-            var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
-            var legacyGitHint: GitErrorLoopDetector.RecoveryHint? = null
-            for (action in reply.actions) {
-                ctx.checkpoint()
-                val tool = action.optString("tool")
-                val normName = tool.trim()
-                val path = toolTarget(action)
-                val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
-                val nextToolStep = toolStep + 1
-                val (out, didWrite) =
-                    executeToolGuarded(
-                        tools,
-                        mmu,
-                        readSearchCounts,
-                        gradleGuard,
-                        normName,
-                        action,
-                        readOnly = spec.readOnly,
-                        readDeduplicator = readDeduplicator,
-                        currentToolStep = nextToolStep,
-                        telemetry = telemetry,
-                        readSearchLock = readSearchLock,
-                    )
-                val safeOut = secretMasker.mask(out)
-                toolStep = nextToolStep
-                telemetry.recordStep()
-                outputs += "[$tool] $safeOut"
-                val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                if (isFileEdit) {
-                    gitErrorLoopDetector.reset()
-                }
-                if (isFileEdit && path.isNotBlank()) {
-                    touched += path
-                    handoffLedger.recordTouch(path, "$normName · tur #$turn")
-                } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
-                    handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
-                }
-                recordToolWatchdogProgress(
-                    watchdog = watchdog,
-                    normName = normName,
-                    args = action,
-                    displayArg = displayArg,
-                    safeOut = safeOut,
-                )
-                if (normName == "run_shell") {
-                    parseExitCode(safeOut)?.let { code ->
-                        gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
-                            legacyGitHint = hint
-                        }
-                    }
-                }
-                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
-                if (shellDecision.action.severity > legacyShellDecision.action.severity) {
-                    legacyShellDecision = shellDecision
-                }
-                history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, safeOut)
-                val toolPayload =
-                    JSONObject()
-                        .put("step", toolStep)
-                        .put("tool", tool)
-                        .put("path", path)
-                        .put("message", formatToolMessage(toolStep, normName, displayArg))
-                        .put("result", safeOut.take(500))
-                if (normName == "run_shell") {
-                    toolPayload.put("command", formatShellPreview(displayArg))
-                }
-                ctx.emit("tool", toolPayload)
-            }
+            val (legacyShellDecision, legacyGitHint) = runLegacyActions(reply, workerMessages, outputs, touched)
             if (touched.isNotEmpty()) {
                 allTouchedFiles.addAll(touched)
                 mmu.ledger.recordModifiedFiles(touched)
@@ -2132,6 +1741,91 @@ class VpsWheelJobRunner(
                 return TurnResult.STOP_DELIVERY
             }
 
+            return finalVerify(workerMessages)
+        }
+
+        /** Legacy JSON-protocol actions (no native tool_calls): runs them and reports the loop-guard state. */
+        private suspend fun runLegacyActions(
+            reply: WorkerReply,
+            workerMessages: AppendOnlyTail,
+            outputs: ArrayList<String>,
+            touched: ArrayList<String>,
+        ): Pair<RunShellLoopGuard.Decision, GitErrorLoopDetector.RecoveryHint?> {
+            var legacyShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+            var legacyGitHint: GitErrorLoopDetector.RecoveryHint? = null
+            for (action in reply.actions) {
+                ctx.checkpoint()
+                val tool = action.optString("tool")
+                val normName = tool.trim()
+                val path = toolTarget(action)
+                val displayArg = toolDisplayArg(normName, action, tools, sensitiveValues)
+                val nextToolStep = toolStep + 1
+                val (out, didWrite) =
+                    executeToolGuarded(
+                        tools,
+                        mmu,
+                        readSearchCounts,
+                        gradleGuard,
+                        normName,
+                        action,
+                        readOnly = spec.readOnly,
+                        readDeduplicator = readDeduplicator,
+                        currentToolStep = nextToolStep,
+                        telemetry = telemetry,
+                        readSearchLock = readSearchLock,
+                    )
+                val safeOut = secretMasker.mask(out)
+                toolStep = nextToolStep
+                telemetry.recordStep()
+                outputs += "[$tool] $safeOut"
+                val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                if (isFileEdit) {
+                    gitErrorLoopDetector.reset()
+                }
+                if (isFileEdit && path.isNotBlank()) {
+                    touched += path
+                    handoffLedger.recordTouch(path, "$normName · tur #$turn")
+                } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                    handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
+                }
+                recordToolWatchdogProgress(
+                    watchdog = watchdog,
+                    normName = normName,
+                    args = action,
+                    displayArg = displayArg,
+                    safeOut = safeOut,
+                )
+                if (normName == "run_shell") {
+                    parseExitCode(safeOut)?.let { code ->
+                        gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
+                            legacyGitHint = hint
+                        }
+                    }
+                }
+                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                if (shellDecision.action.severity > legacyShellDecision.action.severity) {
+                    legacyShellDecision = shellDecision
+                }
+                history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, safeOut)
+                val toolPayload =
+                    JSONObject()
+                        .put("step", toolStep)
+                        .put("tool", tool)
+                        .put("path", path)
+                        .put("message", formatToolMessage(toolStep, normName, displayArg))
+                        .put("result", safeOut.take(500))
+                if (normName == "run_shell") {
+                    toolPayload.put("command", formatShellPreview(displayArg))
+                }
+                ctx.emit("tool", toolPayload)
+            }
+            return legacyShellDecision to legacyGitHint
+        }
+
+        /** Blind auditor: final Gradle verification of the turn's work, repairs, then verified state. */
+        private suspend fun finalVerify(
+            workerMessages: AppendOnlyTail,
+        ): TurnResult {
             // ---- Kör Denetçi: Gradle doğrulaması ----
             // Default task ise final kapsam etkilenen modüllerden çözülür; özel
             // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
@@ -2383,6 +2077,369 @@ class VpsWheelJobRunner(
                 gateBlockFeedback = null
             }
             return TurnResult.NEXT
+        }
+
+        /** Native `tool_calls` turn: runs each call through the guards, records outputs and touched files. */
+        private suspend fun handleNativeToolCalls(
+            llmResp: LlmResponse,
+            workerMessages: AppendOnlyTail,
+            outputs: ArrayList<String>,
+            touched: ArrayList<String>,
+        ) {
+            usedNativeToolCalls = true
+            var batchShellDecision = RunShellLoopGuard.Decision(RunShellLoopGuard.Action.NONE, 0)
+            var batchGitHint: GitErrorLoopDetector.RecoveryHint? = null
+            // Ardışık saf salt-okunur bloklar sınırlı paralel koşar; mutating/shell/Gradle çağrıları
+            // her zaman tekil ve sıralı kalır. Yanıt sırası özgün toolCalls sırasıyla birebir korunur.
+            val batches = partitionToolCallBatches(llmResp.toolCalls.map { it.name })
+            for (batch in batches) {
+                ctx.checkpoint()
+                val batchStartStep = toolStep
+                val results: List<Pair<String, Boolean>> =
+                    if (batch.size > 1) {
+                        val permits = Semaphore(MAX_PARALLEL_READ_TOOLS)
+                        coroutineScope {
+                            batch
+                                .mapIndexed { offset, index ->
+                                    async(Dispatchers.IO) {
+                                        permits.withPermit {
+                                            val tc = llmResp.toolCalls[index]
+                                            executeToolGuarded(
+                                                tools,
+                                                mmu,
+                                                readSearchCounts,
+                                                gradleGuard,
+                                                tc.name.trim(),
+                                                tc.args,
+                                                readOnly = spec.readOnly,
+                                                readDeduplicator = readDeduplicator,
+                                                currentToolStep = batchStartStep + 1 + offset,
+                                                telemetry = telemetry,
+                                                readSearchLock = readSearchLock,
+                                            )
+                                        }
+                                    }
+                                }.awaitAll()
+                        }
+                    } else {
+                        val tc = llmResp.toolCalls[batch.first()]
+                        listOf(
+                            executeToolGuarded(
+                                tools,
+                                mmu,
+                                readSearchCounts,
+                                gradleGuard,
+                                tc.name.trim(),
+                                tc.args,
+                                readOnly = spec.readOnly,
+                                readDeduplicator = readDeduplicator,
+                                currentToolStep = batchStartStep + 1,
+                                telemetry = telemetry,
+                                readSearchLock = readSearchLock,
+                            ),
+                        )
+                    }
+                for ((offset, index) in batch.withIndex()) {
+                    val tc = llmResp.toolCalls[index]
+                    val normName = tc.name.trim()
+                    val path = toolTarget(tc.args)
+                    val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
+                    val (out, didWrite) = results[offset]
+                    val safeOut = secretMasker.mask(out)
+                    toolStep = batchStartStep + offset + 1
+                    telemetry.recordStep()
+                    outputs += "[${tc.name}] $safeOut"
+                    val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                    if (isFileEdit) {
+                        gitErrorLoopDetector.reset()
+                    }
+                    if (isFileEdit && path.isNotBlank()) {
+                        touched += path
+                        handoffLedger.recordTouch(path, "$normName · tur #$turn")
+                    } else if (safeOut.startsWith("ARAÇ HATASI") && normName in FILE_EDIT_TOOLS) {
+                        handoffLedger.recordFailedEdit("$normName $path: ${safeOut.take(160)}")
+                    }
+                    recordToolWatchdogProgress(
+                        watchdog = watchdog,
+                        normName = normName,
+                        args = tc.args,
+                        displayArg = displayArg,
+                        safeOut = safeOut,
+                    )
+                    if (normName == "run_shell") {
+                        parseExitCode(safeOut)?.let { code ->
+                            gitErrorLoopDetector.recordShellOutcome(displayArg, code, safeOut)?.let { hint ->
+                                batchGitHint = hint
+                            }
+                        }
+                    }
+                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                    if (shellDecision.action.severity > batchShellDecision.action.severity) {
+                        batchShellDecision = shellDecision
+                    }
+                    history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
+                    // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
+                    workerMessages +=
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", tc.id)
+                            .put("content", safeOut)
+                    val toolPayload =
+                        JSONObject()
+                            .put("step", toolStep)
+                            .put("tool", tc.name)
+                            .put("path", path)
+                            .put("message", formatToolMessage(toolStep, normName, displayArg))
+                            .put("result", safeOut.take(500))
+                    if (normName == "run_shell") {
+                        toolPayload.put("command", formatShellPreview(displayArg))
+                    }
+                    ctx.emit("tool", toolPayload)
+                }
+            }
+            if (touched.isNotEmpty()) {
+                allTouchedFiles.addAll(touched)
+                mmu.ledger.recordModifiedFiles(touched)
+                bus.publishToHub(
+                    WheelNode.WORKER,
+                    SemanticWheelBus.HubArtifactKind.PATCH,
+                    "Tur #$turn yamaları",
+                    outputs.joinToString("\n").take(2_400),
+                    touched,
+                )
+                watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
+            }
+            mmu.evictEligibleToL2Async(history)
+            when (batchShellDecision.action) {
+                RunShellLoopGuard.Action.HARD_STOP -> {
+                    ctx.emit(
+                        "loop_breaker",
+                        JSONObject()
+                            .put("tool", "run_shell")
+                            .put("count", batchShellDecision.count)
+                            .put("hardStop", true)
+                            .put("message", batchShellDecision.message),
+                    )
+                    throw StopException(batchShellDecision.message)
+                }
+
+                RunShellLoopGuard.Action.STEER -> {
+                    ctx.emit(
+                        "loop_breaker",
+                        JSONObject()
+                            .put("tool", "run_shell")
+                            .put("count", batchShellDecision.count)
+                            .put("hardStop", false)
+                            .put("message", batchShellDecision.message),
+                    )
+                    workerMessages +=
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", batchShellDecision.message)
+                    hasBackpressure = true
+                }
+
+                RunShellLoopGuard.Action.NONE -> {
+                    hasBackpressure = false
+                }
+            }
+            if (batchGitHint != null) {
+                ctx.emit(
+                    "loop_breaker",
+                    JSONObject()
+                        .put("tool", "run_shell")
+                        .put("gitExitCode", batchGitHint!!.exitCode)
+                        .put("count", batchGitHint!!.count)
+                        .put("hardStop", false)
+                        .put("message", batchGitHint!!.message),
+                )
+                workerMessages +=
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", batchGitHint!!.message)
+                hasBackpressure = true
+            }
+        }
+
+        /**
+         * Free tier mode: before this turn, move to the next available free endpoint (waiting out cooldowns), and
+         * on a provider change strip provider-specific keys and inject a handoff packet. Returns the call context.
+         */
+        private suspend fun rotateFreeTier(
+            activeFreeRouter: FreeTierPoolRouter,
+            workerMessages: AppendOnlyTail,
+        ): FreeTierCallContext? {
+            var freeTierCtx: FreeTierCallContext? = null
+            var sel = activeFreeRouter.select()
+            var cooldownWaitedMs = 0L
+            while (sel == null && cooldownWaitedMs <= FREE_POOL_MAX_COOLDOWN_WAIT_MS) {
+                val waitMs =
+                    (activeFreeRouter.waitMsUntilNextAvailable() ?: 0L)
+                        .coerceIn(1L, FREE_POOL_COOLDOWN_CAP_MS)
+                cooldownWaitedMs += waitMs
+                watchdog.recordProgress(
+                    ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
+                    "free_pool_cooldown_wait",
+                )
+                ctx.emit(
+                    "free_tier_cooldown_wait",
+                    JSONObject()
+                        .put("waitMs", waitMs)
+                        .put("message", "Free Tier havuzu cooldown'da; ${waitMs}ms bekleniyor"),
+                )
+                delay(waitMs)
+                sel = activeFreeRouter.select()
+            }
+            if (sel != null && sel.endpoint.id != freeActiveEndpointId) {
+                val fromProvider = roles.outer.provider
+                val to = sel.endpoint
+                roles =
+                    roles.copy(
+                        outer = to.toFreeBinding("worker"),
+                        inner = to.toFreeBinding("planner"),
+                        architect = to.toFreeBinding("architect"),
+                    )
+                freeActiveEndpointId = to.id
+                ctx.emit(
+                    "free_tier_rotate",
+                    JSONObject()
+                        .put("active", to.id)
+                        .put("activeLabel", to.label)
+                        .put("provider", to.provider)
+                        .put("model", to.model)
+                        .put("switchedFrom", sel.switchedFromId ?: JSONObject.NULL)
+                        .put("reason", sel.switchReason ?: "")
+                        .put("rotationCount", activeFreeRouter.status().rotationCount)
+                        .put("message", "Free Tier rotasyon · ${to.label} (${sel.switchReason})"),
+                )
+                if (!to.provider.equals(fromProvider, ignoreCase = true)) {
+                    val stripped = stripProviderSpecificMessageKeys(workerMessages.toList())
+                    val diffStat =
+                        runCatching {
+                            tools.runCommand(listOf("git", "diff", "--stat")).output
+                        }.getOrDefault("")
+                    val remaining =
+                        checklistGate
+                            .evaluate(
+                                workerSummaries.joinToString("\n"),
+                                allTouchedFiles,
+                            ).missingItems
+                            .map { "#${it.number} ${it.title}" }
+                    val packet =
+                        ModelHandoffPacket.create(
+                            goal = spec.prompt.take(1_200),
+                            lockedConstraints =
+                                listOf(
+                                    "allowAutoMerge=false",
+                                    "hedef yalnızca ${spec.newBranch}",
+                                    "Free Tier: yalnızca ücretsiz uçlar",
+                                ),
+                            verifiedFacts =
+                                buildList {
+                                    if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
+                                    if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
+                                    if (gradleSummary.isNotBlank()) add("Son doğrulama: ${gradleSummary.take(300)}")
+                                },
+                            openFailures =
+                                if (gradleSummary.isNotBlank()) {
+                                    listOf(
+                                        com.suarez.coder.handoff
+                                            .OpenFailure("verification", gradleSummary.take(300)),
+                                    )
+                                } else {
+                                    emptyList()
+                                },
+                            nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
+                            sensitiveValues = sensitiveValues,
+                        )
+                    emitHandoff(fromProvider, to.provider, packet)
+                    // Append-only: strip edilmiş kopya + handoff yeni mesajlar olarak eklenir (önek baytları korunur).
+                    workerMessages.appendTurnTail(
+                        JSONObject()
+                            .put("role", "system")
+                            .put("content", freeTierHandoffSystemPrefix(to)),
+                    )
+                    workerMessages.appendTurnTail(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", HandoffRenderer.render(packet)),
+                    )
+                    @Suppress("UNUSED_EXPRESSION")
+                    stripped
+                }
+            }
+            freeTierCtx =
+                FreeTierCallContext(
+                    router = activeFreeRouter,
+                    activeEndpointId = freeActiveEndpointId!!,
+                    activeProvider = roles.outer.provider,
+                    onRotate = { ep, reason ->
+                        roles =
+                            roles.copy(
+                                outer = ep.toFreeBinding("worker"),
+                                inner = ep.toFreeBinding("planner"),
+                                architect = ep.toFreeBinding("architect"),
+                            )
+                        freeActiveEndpointId = ep.id
+                        ctx.emit(
+                            "free_tier_rotate",
+                            JSONObject()
+                                .put("active", ep.id)
+                                .put("activeLabel", ep.label)
+                                .put("provider", ep.provider)
+                                .put("model", ep.model)
+                                .put("reason", reason)
+                                .put("rotationCount", activeFreeRouter.status().rotationCount)
+                                .put("message", "Free Tier rotasyon · ${ep.label} ($reason)"),
+                        )
+                    },
+                    buildHandoffMessages = { fromProvider, to ->
+                        val diffStat =
+                            runCatching {
+                                tools.runCommand(listOf("git", "diff", "--stat")).output
+                            }.getOrDefault("")
+                        val remaining =
+                            checklistGate
+                                .evaluate(
+                                    workerSummaries.joinToString("\n"),
+                                    allTouchedFiles,
+                                ).missingItems
+                                .map { "#${it.number} ${it.title}" }
+                        val packet =
+                            ModelHandoffPacket.create(
+                                goal = spec.prompt.take(1_200),
+                                lockedConstraints =
+                                    listOf(
+                                        "allowAutoMerge=false",
+                                        "hedef yalnızca ${spec.newBranch}",
+                                        "Free Tier: yalnızca ücretsiz uçlar",
+                                    ),
+                                verifiedFacts =
+                                    buildList {
+                                        if (diffStat.isNotBlank()) add("git diff --stat: ${diffStat.take(600)}")
+                                        if (remaining.isNotEmpty()) add("Kalan checklist: ${remaining.joinToString(", ")}")
+                                    },
+                                openFailures =
+                                    if (gradleSummary.isNotBlank()) {
+                                        listOf(
+                                            com.suarez.coder.handoff
+                                                .OpenFailure("verification", gradleSummary.take(300)),
+                                        )
+                                    } else {
+                                        emptyList()
+                                    },
+                                nextAction = "Aynı worktree'den devam et; kalan maddeleri uygula ve run_gradle ile doğrula.",
+                                sensitiveValues = sensitiveValues,
+                            )
+                        emitHandoff(fromProvider, to.provider, packet)
+                        stripProviderSpecificMessageKeys(workerMessages.toList()) +
+                            listOf(
+                                JSONObject().put("role", "system").put("content", freeTierHandoffSystemPrefix(to)),
+                                JSONObject().put("role", "user").put("content", HandoffRenderer.render(packet)),
+                            )
+                    },
+                )
+            return freeTierCtx
         }
 
         /** Opt-in safe auto-merge (5 gates) and the optional post-merge release. Off by default. */
