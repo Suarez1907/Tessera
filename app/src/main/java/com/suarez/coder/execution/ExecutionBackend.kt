@@ -221,6 +221,7 @@ class HotSandboxBackend(
     private val postWakeHealthBackoffMs: Long = POST_WAKE_HEALTH_BACKOFF_MS,
     private val onUrlUpdated: (String) -> Unit = {},
     private val onProgress: (String) -> Unit = {},
+    private val artifactFetcher: SandboxBytesFetcher = defaultSandboxBytesFetcher(),
 ) : ExecutionBackend {
     override val id = "sandbox"
     private var activeBaseUrl: String = baseUrl
@@ -785,6 +786,17 @@ class HotSandboxBackend(
         )
     }
 
+    /**
+     * Bir görsel QA artefaktının gerçek baytlarını indirir (`GET /v1/jobs/{id}/artifacts/{name}`).
+     * Yalnızca sandbox'ın kendi göreli yolları kabul edilir; token başka bir hosta gitmez.
+     */
+    suspend fun fetchArtifactBytes(artifactPath: String, maxBytes: Int = MAX_ARTIFACT_BYTES): ByteArray? {
+        val path = artifactPath.trim()
+        if (!path.startsWith("/v1/jobs/") || path.contains("..") || path.contains("://")) return null
+        return runCatching { artifactFetcher.fetch(endpoint(path), token, SHORT_TIMEOUT_MS * 5, maxBytes) }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
     /** GitHub Webhook tarafından VPS'e bırakılan arka plan olaylarını çeker (`GET /v1/events`). */
     suspend fun fetchWebhookEvents(limit: Int = 20): List<String> {
         if (!health().ok) return emptyList()
@@ -1099,6 +1111,7 @@ class HotSandboxBackend(
         const val HEALTH_TIMEOUT_MS = 5_000L
         const val RESOLVER_HEALTH_TIMEOUT_MS = 3_000L
         const val SHORT_TIMEOUT_MS = 4_000L
+        const val MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
         const val LSP_TIMEOUT_MS = 45_000L
         const val APK_TIMEOUT_MS = 240_000L
         const val JOB_TIMEOUT_MS = 360_000L
@@ -1125,6 +1138,36 @@ class HotSandboxBackend(
 }
 
 /** App transport. Redirects stay off; the health call uses the 2 second budget. */
+fun interface SandboxBytesFetcher {
+    suspend fun fetch(url: String, token: String, timeoutMs: Long, maxBytes: Int): ByteArray?
+}
+
+/** İkili artefakt indirme: yönlendirme izlenmez, boyut sınırı aşılırsa null döner. */
+fun defaultSandboxBytesFetcher(): SandboxBytesFetcher = SandboxBytesFetcher { url, token, timeoutMs, maxBytes ->
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val client = Http.client.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(false).followSslRedirects(false).build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return@use null
+            val body = r.body ?: return@use null
+            if (body.contentLength() > maxBytes) return@use null
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (out.size() + n > maxBytes) return@use null
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        }
+    }
+}
+
 fun defaultSandboxHttp(): SandboxHttp = SandboxHttp { method, url, token, body, timeoutMs ->
     val client = Http.client.newBuilder()
         .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)

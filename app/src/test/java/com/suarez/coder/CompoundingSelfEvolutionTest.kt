@@ -321,7 +321,23 @@ class CompoundingSelfEvolutionTest {
             gate = gate,
             scopedRuleStore = ruleStore,
         )
-        assertTrue(opt.winners.isNotEmpty())
+        // Gerçek değerlendirici yoksa formül "kazananı" canlıya uygulanmaz; yalnızca SİMÜLASYON diye kaydedilir.
+        assertTrue(opt.winners.isEmpty())
+        assertTrue(opt.appliedSummary.isNotEmpty())
+        assertTrue(opt.appliedSummary.all { it.startsWith("SİMÜLASYON") })
+        assertEquals(ConfidenceGatedRouter.DEFAULT_FAST_CHEAP_MAX, ConfidenceGatedRouter.activeThresholds.fastCheapMax)
+
+        // Ölçülmüş değerlendirici verildiğinde kazanan gerçekten uygulanır.
+        val measured = TrajectoryGuidedOptimizer.optimizeWithGate(
+            repo = "Suarez1907/coder",
+            trajectories = trajectories,
+            suite = suite,
+            gate = ParetoEvolutionGate(File(dir, "pareto-measured.json")),
+            scopedRuleStore = ruleStore,
+            evaluator = { _, sc -> GoldenEvalSuite.ScenarioOutcome(sc.id, passed = true, costUsd = 0.01, turns = 1) },
+        )
+        assertTrue(measured.winners.isNotEmpty())
+        assertTrue(measured.appliedSummary.none { it.startsWith("SİMÜLASYON") })
         assertTrue(ConfidenceGatedRouter.activeThresholds.fastCheapMax < ConfidenceGatedRouter.DEFAULT_FAST_CHEAP_MAX)
         assertTrue(SmartToolOutputCompressor.activeLineThreshold < SmartToolOutputCompressor.LINE_THRESHOLD)
 

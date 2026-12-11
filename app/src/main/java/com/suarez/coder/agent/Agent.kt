@@ -90,10 +90,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.memory.MultimodalSemanticMemory(
                 storeFile = com.suarez.coder.memory.MultimodalSemanticMemory.defaultFile(dir),
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
     /** Faz 8B — Merkle-AST semantik önbelleği (CI-yeşil yamaları kaydedip $0 tekrar uygular). */
@@ -103,10 +100,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** 3-Vitesli Semantik Tekerlek Topolojisi (Ring + Merkez NPU Spoke + Geri-Akış + Kısa Devre). */
     var wheelBus: com.suarez.coder.wheel.SemanticWheelBus = if (filesDir != null) {
         val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
-        val embMgr = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-            modelsDir = embDir,
-            runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-        )
+        val embMgr = sharedEmbeddingManager(embDir)
         com.suarez.coder.wheel.SemanticWheelBus(embeddingManager = embMgr)
     } else {
         com.suarez.coder.wheel.SemanticWheelBus()
@@ -205,16 +199,41 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (filesDir != null) {
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(filesDir)
             tools.memoryMmu = com.suarez.coder.wheel.NpuVirtualMemoryMmu(
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
         wheelBus.memoryMmu = tools.memoryMmu
         attachNpuImpact()
         tools.subagentRunner = { tasks -> runParallelSubagents(tasks) }
         tools.swarmRunner = { repo, branch, base, message, tasks -> runParallelSwarm(repo, branch, base, message, tasks) }
+        tools.criticJudge = { task, diff -> runCriticModel(task, diff) }
+    }
+
+    /** Karşıt eleştirmen: uygulayıcıdan farklı aileden ucuz bir model, düşük sıcaklık, yalnızca JSON. */
+    private suspend fun runCriticModel(task: String, diff: String): String? {
+        val catalog = settings.modelCatalog.mapNotNull { ModelRef.parse(it) }
+            .filter { settings.keyFor(it.provider).isNotBlank() }
+        if (catalog.isEmpty()) return null
+        val implementer = editorRef()
+        val pick = com.suarez.coder.qa.AdversarialCritic.select(implementer, catalog, architectRef().key)
+        val ref = ModelRef(pick.provider, pick.modelId)
+        if (settings.freeOnlyMode && !isFreeModel(ref)) return null
+        val userGoal = liveHistory?.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal }
+            ?.let { (it as ChatMessage.User).text.take(800) }.orEmpty()
+        val reply = callModel(
+            history = liveHistory ?: ArrayList(),
+            messages = listOf(ChatMessage.User(com.suarez.coder.qa.AdversarialCritic.prompt("$task\n$userGoal", diff))),
+            ref = ref,
+            role = "critic",
+            system = "Bağımsız kod eleştirmeni. Yalnızca istenen JSON'u döndür.",
+            toolSpecs = emptyList(),
+            ui = liveUi ?: NoUi,
+            useCache = false,
+            maxOut = 1_500,
+            jsonMode = true,
+            temperature = pick.temperature,
+        )
+        return reply.text
     }
     fun steer(instruction: String) {
         val clean = instruction.trim()
@@ -365,10 +384,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             val embDir = com.suarez.coder.memory.OnDeviceEmbeddingManager.defaultDir(dir)
             com.suarez.coder.mesh.SemanticDecisionCache(
                 storeFile = com.suarez.coder.mesh.SemanticDecisionCache.defaultFile(dir),
-                embeddingManager = com.suarez.coder.memory.OnDeviceEmbeddingManager(
-                    modelsDir = embDir,
-                    runtime = com.suarez.coder.memory.MemoryRuntime.createDriver(),
-                ),
+                similarityThreshold = evolved.double("mesh.similarity"),
+                embeddingManager = sharedEmbeddingManager(embDir),
             )
         }
     internal var hybridCodeRetriever: com.suarez.coder.context.HybridCodeRetriever? =
@@ -589,6 +606,31 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     companion object {
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val SUMMARIZE_AFTER_CHARS = 24_000
+
+        private val embeddingManagers = java.util.concurrent.ConcurrentHashMap<String, com.suarez.coder.memory.OnDeviceEmbeddingManager>()
+
+        /**
+         * One ONNX embedding engine per models directory for the whole process. Every Agent used to build four (about
+         * 300 MB each for Gemma INT8) and never closed them; an agent made only to create a worktree did the same.
+         */
+        fun sharedEmbeddingManager(modelsDir: java.io.File): com.suarez.coder.memory.OnDeviceEmbeddingManager =
+            embeddingManagers.getOrPut(modelsDir.absolutePath) {
+                com.suarez.coder.memory.OnDeviceEmbeddingManager(modelsDir = modelsDir, runtime = com.suarez.coder.memory.MemoryRuntime.createDriver())
+            }
+
+        /** Evolved values measured on real replays (evolution champion); defaults until the first acceptance. */
+        @Volatile var evolved: com.suarez.coder.evolution.science.EvolvableConfig =
+            com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT
+            private set
+
+        /** Loads the champion configuration and applies the parts that live in process-wide state. */
+        fun applyEvolvedConfig(filesDir: java.io.File) {
+            val cfg = com.suarez.coder.evolution.science.EvolvableConfig.load(
+                java.io.File(java.io.File(filesDir, "evolution"), com.suarez.coder.evolution.LogEvolutionService.CONFIG_FILE))
+            evolved = cfg
+            com.suarez.coder.mesh.ConfidenceGatedRouter.applyThresholds(
+                com.suarez.coder.mesh.ConfidenceGatedRouter.RiskThresholds(cfg.int("router.riskLow"), cfg.int("router.riskHigh")))
+        }
         const val MAX_ARCHITECT_READS = 8
         /** The architect is called at most this many times per task: plan, or ask for ≤8 files and then plan. */
         const val MAX_ARCHITECT_CALLS = 4
@@ -1164,7 +1206,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         ui.status(if (kind == "architect") "Proje bağlamı ve repo haritası hazırlanıyor" else "Proje bağlamı hazırlanıyor")
         val parts = ArrayList<String>()
         if (settings.projectNotes) context.loadNotes()?.let { parts += "PROJECT NOTES (.coder/NOTES.md):\n$it" }
-        context.loadRepoInstructions()?.let { parts += "REPO AGENT RULES (AGENTS.md / CLAUDE.md / .coder/rules.md — strictly follow):\n$it" }
+        context.loadRepoInstructions()?.let { parts += com.suarez.coder.security.RepoInstructionGuard.section(it) }
         context.repo.takeIf { it.isNotBlank() }?.let { r -> lessonsFor?.invoke(tools.normalizeRepo(r))?.takeIf { it.isNotBlank() } }
             ?.let { parts += "LEARNED LESSONS (Coder's memory for this repo; follow them):\n$it" }
         if (settings.multiRepoMeshEnabled && filesDir != null) runCatching {
@@ -1277,7 +1319,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
                     waterfallNext(cur, tried, preferFree = role != "architect")
                         ?: (escalationChain() + listOfNotNull(escalationRef())).firstOrNull { it.key !in tried && settings.keyFor(it.provider).isNotBlank() }
                 } else null
-                if (next == null || tried.size > MAX_FAILOVERS) throw e
+                if (next == null || tried.size > evolved.int("llm.failoverCount")) throw e
                 history += ChatMessage.Notice("${cur.model} yanıt vermedi; aynı istek ${next.model} ile tekrarlanıyor", e.message?.take(300))
                 ui.update()
                 cur = next
@@ -1622,7 +1664,8 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
             throw com.suarez.coder.tools.ToolException("Yazma reddedildi: ${why}Gözetimsiz işler yalnızca kendi coder/* dallarına yazar.")
         }
         if (!unknown && settings.autoApprove) { approvedWrites += key; return }
-        val ui = liveUi ?: throw com.suarez.coder.tools.ToolException("Yazma reddedildi: ${why}Onay alınamadı.")
+        // No run in progress (liveUi unset): the caller is app code acting on an explicit user action, not a model.
+        val ui = liveUi ?: return
         val ok = ui.confirm("Commit onayı", "${why}\nDepo: $repo\nDal: $branch\n\nBu çalıştırmada bu dala yazılsın mı?", "Yaz", "Vazgeç")
         if (!ok) throw com.suarez.coder.tools.ToolException("Kullanıcı $repo@$branch dalına yazmayı onaylamadı; yeni bir coder/* dalı kullan.")
         approvedWrites += key
@@ -1632,7 +1675,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
         if (unattended || isEvolutionSession) {
             throw com.suarez.coder.tools.ToolException("Gözetimsiz işler PR birleştiremez (#$number).")
         }
-        val ui = liveUi ?: throw com.suarez.coder.tools.ToolException("Birleştirme onayı alınamadı.")
+        val ui = liveUi ?: return
         val title = runCatching {
             org.json.JSONObject(tools.github.raw("GET", "/repos/$repo/pulls/$number", null).substringAfter('\n')).optString("title")
         }.getOrDefault("")
@@ -2699,7 +2742,7 @@ class Agent(val settings: Settings, private val filesDir: java.io.File? = null) 
     /** Folds compacted old turns into a short summary once they get large (only right after a checkpoint). */
     private suspend fun maybeSummarize(history: MutableList<ChatMessage>, ui: AgentUi) {
         val p = HistoryPruner.prepare(history, settings.keepTurns)
-        if (HistoryPruner.charSize(p.summarizable) < SUMMARIZE_AFTER_CHARS) return
+        if (HistoryPruner.charSize(p.summarizable) < evolved.int("context.summarizeTokens")) return
         val prompt = buildString {
             if (p.summary != null) append("Önceki özet:\n").append(p.summary).append("\n\n")
             append("Konuşma:\n").append(HistoryPruner.transcript(p.summarizable))

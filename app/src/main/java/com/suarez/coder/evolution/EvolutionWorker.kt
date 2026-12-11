@@ -104,3 +104,40 @@ class WeeklyWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
     }
 }
+
+
+/**
+ * Measured evolution in the background: while charging on Wi-Fi, runs rounds of VPS replays until the day's
+ * measured-evolution budget is used (at most [MAX_ROUNDS] per run). Does nothing without a VPS or a budget.
+ */
+class LogEvolutionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val settings = com.suarez.coder.data.Settings(applicationContext)
+        if (!settings.evoEnabled || settings.logEvoDailyBudgetUsd <= 0.0) return Result.success()
+        val svc = LogEvolutionService(java.io.File(applicationContext.filesDir, "evolution"), settings)
+        if (!svc.vpsReady()) return Result.success()
+        runCatching { setForeground(WeeklyWorker.foreground(applicationContext, "Tessera ölçülen evrim turu çalıştırıyor")) }
+        repeat(MAX_ROUNDS) {
+            val before = svc.curve.points().size
+            val text = runCatching { svc.runRound() }.getOrElse { return Result.retry() }
+            com.suarez.coder.agent.Agent.applyEvolvedConfig(applicationContext.filesDir)
+            if (svc.curve.points().size == before) return Result.success() // budget or data exhausted: stop for today
+            runCatching { setForeground(WeeklyWorker.foreground(applicationContext, text)) }
+        }
+        return Result.success()
+    }
+
+    companion object {
+        const val MAX_ROUNDS = 6
+        private const val NAME = "tessera-log-evolution"
+
+        fun schedule(context: Context) {
+            val req = androidx.work.PeriodicWorkRequestBuilder<LogEvolutionWorker>(12, TimeUnit.HOURS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED)
+                    .setRequiresCharging(true).setRequiresBatteryNotLow(true).build())
+                .setInitialDelay(2, TimeUnit.HOURS)
+                .build()
+            runCatching { WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, androidx.work.ExistingPeriodicWorkPolicy.KEEP, req) }
+        }
+    }
+}

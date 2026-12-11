@@ -71,8 +71,15 @@ class ReadmeScreenshotsCaptureTest {
             ?: cwd
     }
 
-    private fun out(name: String): String =
-        File(repoRoot(), "docs/screenshots/$name").apply { parentFile?.mkdirs() }.absolutePath
+    /**
+     * The README images change only when asked (`./gradlew :app:testDebugUnitTest -PupdateReadmeShots`); a normal
+     * test run writes to build/ and never dirties the working tree.
+     */
+    private fun out(name: String): String {
+        val dir = if (System.getProperty("tessera.updateReadmeShots") == "true") File(repoRoot(), "docs/screenshots")
+        else File(repoRoot(), "app/build/readme-screenshots")
+        return File(dir, name).apply { parentFile?.mkdirs() }.absolutePath
+    }
 
     /** `private set` olan Compose delegated state'leri test tarafında demo değerle doldurur. */
     private fun setVmState(vm: ChatViewModel, name: String, value: Any?) {

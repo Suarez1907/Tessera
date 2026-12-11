@@ -200,7 +200,8 @@ class VpsEnvTokenAndWarmGradleTest {
                     "push",
                     "https://github.com/Suarez1907/coder.git",
                     "HEAD:refs/heads/fix/vps-runner-env-github-token-and-warm-gradle",
-                    "--force",
+                    // Runner-owned fix/ branch: overwritten only with a lease on what the remote had.
+                    "--force-with-lease=refs/heads/fix/vps-runner-env-github-token-and-warm-gradle:",
                 ),
                 pushCmd,
             )

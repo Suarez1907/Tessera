@@ -137,7 +137,11 @@ class BotRunnerPool(
     }
 
     /** Claim and start as many missions as slots and repo locks allow. */
+    @Volatile private var orphansRecovered = false
+
     suspend fun drain() = drainMutex.withLock {
+        // Missions left RUNNING by a dead process (crash, force stop) go back to the queue once per pool.
+        if (!orphansRecovered) { orphansRecovered = true; runCatching { queueStore.requeueOrphans(setOf(ownerId)) } }
         while (true) {
             val limit = maxConcurrent().coerceIn(1, 8)
             val mission = queueStore.claimParallel(ownerId, limit, ::keyOf) ?: break
@@ -256,9 +260,8 @@ class BotRunnerPool(
                     val spentTurnUsd = delta.filterIsInstance<ChatMessage.UsageRecord>().sumOf { it.actualUsd ?: 0.0 }
                     val spentTurnTokens = delta.filterIsInstance<ChatMessage.UsageRecord>()
                         .sumOf { (it.usage.input + it.usage.output + it.usage.thoughts).toLong() }
-                    if (spentTurnTokens > 0L || spentTurnUsd > 0.0) {
-                        walletGuard?.recordSpend(safe, spentTurnTokens, spentTurnUsd)
-                    }
+                    // Spending is recorded once, by the worker that knows the real price (AgentBotWorker: local runs and
+                    // VPS jobs). Recording it here as well counted every turn twice and tripped daily limits at half.
                     val breakerDecision = runwayBreaker.observeTurn(
                         newPassingTests = passingTests,
                         resolvedErrors = resolvedErrors,

@@ -284,14 +284,20 @@ class MemoryConsolidator(
         return MultimodalSemanticMemory.MemoryScope.REPO_LOCAL
     }
 
+    /**
+     * Whole-word / extension matching: substring tests made "ci" match "decision", "r8" match any hash and
+     * "git" match "digit", so nearly every lesson became UNIVERSAL and leaked into unrelated repositories.
+     */
     private fun detectTechTags(text: String, files: List<String>): List<String> {
         val blob = (text + " " + files.joinToString(" ")).lowercase()
+        fun word(vararg w: String) = w.any { Regex("(?<![a-z0-9])" + Regex.escape(it) + "(?![a-z0-9])").containsMatchIn(blob) }
+        fun ext(vararg e: String) = e.any { Regex("\\." + Regex.escape(it) + "\\b").containsMatchIn(blob) }
         return buildList {
-            if ("kotlin" in blob || "compose" in blob || ".kt" in blob || "coroutine" in blob) add("android-kotlin")
-            if ("gradle" in blob || "proguard" in blob || "r8" in blob || "android" in blob) add("android-gradle")
-            if ("python" in blob || ".py" in blob || "pytest" in blob || "fastapi" in blob) add("python")
-            if ("godot" in blob || "gdscript" in blob || ".gd" in blob || ".tscn" in blob) add("godot")
-            if ("git" in blob || "ci" in blob || "workflow" in blob || "yaml" in blob) add("ci-git")
+            if (word("kotlin", "compose", "coroutine", "coroutines") || ext("kt", "kts")) add("android-kotlin")
+            if (word("gradle", "proguard", "r8", "android") || ext("gradle")) add("android-gradle")
+            if (word("python", "pytest", "fastapi") || ext("py")) add("python")
+            if (word("godot", "gdscript") || ext("gd", "tscn")) add("godot")
+            if (word("git", "ci", "workflow", "workflows", "github actions") || ext("yml", "yaml")) add("ci-git")
         }.distinct()
     }
 

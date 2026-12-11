@@ -234,6 +234,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Uygulama arka plana geçince bekleyen sohbet kayıtları hemen yazılır (süreç öldürülse de kaybolmaz). */
+    override fun onStop() {
+        super.onStop()
+        vm.flushPendingSaves()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleInstallIntent(intent)

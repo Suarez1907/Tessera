@@ -66,27 +66,24 @@ fun Modifier.streamingTypeReveal(
 ): Modifier {
     val p = progress.coerceIn(0f, 1f)
     val shader = remember { StreamingTypeReveal.runtimeShader() }
-    val effect = remember(shader) {
-        if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching {
-                RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-            }.getOrNull()
-        } else {
-            null
-        }
+    // RenderEffect oluşturulduğu anda shader'ın kopyasını alır; uniform'lar sonradan değişse de efekt
+    // değişmez. Bu yüzden efekt her ilerleme değerinde (grafik katmanında) yeniden oluşturulur.
+    val canEffect = remember(shader) {
+        shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { RenderEffect.createRuntimeShaderEffect(shader, "content") }.isSuccess
     }
 
     if (p >= 1f) {
         return this
     }
 
-    if (shader != null && effect != null) {
+    if (shader != null && canEffect) {
         return this.then(
             Modifier.graphicsLayer {
                 shader.setFloatUniform("uResolution", size.width, size.height)
                 shader.setFloatUniform("uProgress", p)
                 shader.setFloatUniform("uGlow", glow.red, glow.green, glow.blue)
-                renderEffect = effect
+                renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
             }
         )
     }

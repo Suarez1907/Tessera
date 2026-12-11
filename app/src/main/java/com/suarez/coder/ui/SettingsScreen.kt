@@ -87,6 +87,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -170,6 +172,12 @@ fun SettingsScreen(
     embeddedInDock: Boolean = false,
     onBack: () -> Unit,
 ) {
+    // API keys are on these pages: keep them out of screenshots, screen recording and the recent-apps thumbnail.
+    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    androidx.compose.runtime.DisposableEffect(activity) {
+        activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    }
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     val isDark = LocalIsDark.current
     val vScroll = rememberScrollState()
@@ -2508,6 +2516,13 @@ private fun TextSetting(
     var saved by remember(initial) { mutableStateOf(initial) }
     var justSaved by remember { mutableStateOf(false) }
     var show by remember { mutableStateOf(false) }
+    // Sayfadan 700 ms dolmadan çıkılırsa son yazılan değer kaybolmasın.
+    val latestText by rememberUpdatedState(text)
+    val latestSaved by rememberUpdatedState(saved)
+    val latestOnSave by rememberUpdatedState(onSave)
+    DisposableEffect(Unit) {
+        onDispose { if (latestText != latestSaved) latestOnSave(latestText) }
+    }
     LaunchedEffect(text) {
         if (text == saved) return@LaunchedEffect
         delay(700)
@@ -2607,7 +2622,7 @@ private fun McpPage(vm: ChatViewModel) {
         OutlinedTextField(auth, {
             auth = it
         }, label = { Text("Yetki başlığı") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
-        SwitchSetting("Salt okunur", "Yazma araçları çalışmaz", readOnly) { readOnly = it }
+        SwitchSetting("Salt okunur", "Yazma araçları ajana hiç verilmez", readOnly) { readOnly = it }
         OutlinedButton(onClick = {
             if (name.isBlank() || url.isBlank()) return@OutlinedButton
             val next =
@@ -2622,7 +2637,14 @@ private fun McpPage(vm: ChatViewModel) {
             auth = ""
             version++
             vm.refreshSettings()
+            vm.discoverMcpTools()
         }) { Text("Sunucu ekle") }
+        if (servers.isNotEmpty()) {
+            OutlinedButton(onClick = { vm.discoverMcpTools() }) { Text("Araçları keşfet") }
+            val toolCount = remember(version, s.mcpTools) { com.suarez.coder.mcp.McpRegistry.toolsFromJson(s.mcpTools).size }
+            Text("Kayıtlı araç: $toolCount", style = Mono.tiny, color = coder.muted)
+            vm.mcpDiscoveryStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
+        }
         servers.forEach { server ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -2656,8 +2678,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                s.tier0ModelPath = uri.toString()
-                vm.refreshSettings()
+                vm.importTier0Model(uri)
             }
         }
     val pickEmbeddingModel =
@@ -3001,6 +3022,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
         )
         Text(vm.tier0Status(), style = Mono.tiny, color = coder.muted)
         Text(s.tier0ModelPath.ifBlank { "Model seçilmedi" }, style = Mono.tiny, color = coder.muted, maxLines = 2)
+        vm.tier0ImportNotice?.let { Text(it, style = Mono.tiny, color = coder.muted, maxLines = 2) }
         OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Model dosyası seç") }
         TextButton(onClick = {
             s.tier0ModelPath = ""

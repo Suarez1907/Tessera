@@ -62,6 +62,14 @@ class Settings(
         get() = str("gemini_key")
         set(v) = put("gemini_key", v.trim())
 
+    /**
+     * Daily USD for measured evolution rounds (VPS replays with real model calls). 0 = off: nothing is spent until
+     * the user sets an amount; the evolution card shows what one round costs.
+     */
+    var logEvoDailyBudgetUsd: Double
+        get() = str("log_evo_budget", "0").toDoubleOrNull()?.coerceIn(0.0, 50.0) ?: 0.0
+        set(v) = put("log_evo_budget", v.coerceIn(0.0, 50.0).toString())
+
     var deepseekKey: String
         get() = str("deepseek_key")
         set(v) = put("deepseek_key", v.trim())

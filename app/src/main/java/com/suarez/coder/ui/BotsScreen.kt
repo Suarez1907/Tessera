@@ -79,6 +79,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -491,7 +492,7 @@ fun BotsScreen(
                             activeMissions = activeMissions,
                             bots = bots,
                             qualityMode = telemetryState.qualityMode,
-                            pulseSec = telemetryState.frameTimeSec.toFloat(),
+                            pulseSec = { telemetryState.frameTimeSec.toFloat() },
                             clockRunning = telemetryState.clockRunning,
                         )
                     }
@@ -1539,16 +1540,18 @@ private fun ParallelSlotsTelemetryStrip(
     activeMissions: List<BotMission>,
     bots: List<BotProfile>,
     qualityMode: AgslQualityMode,
-    pulseSec: Float,
+    pulseSec: () -> Float,
     clockRunning: Boolean,
 ) {
     val isDark = LocalIsDark.current
-    val pulseAlpha =
+    // Nabız yalnızca grafik katmanında okunur (kare başına yeniden oluşturma yok).
+    val pulseAlpha: () -> Float = {
         if (clockRunning) {
-            (0.50f + 0.50f * kotlin.math.sin(pulseSec * 4.2f)).coerceIn(0.45f, 1f)
+            (0.50f + 0.50f * kotlin.math.sin(pulseSec() * 4.2f)).coerceIn(0.45f, 1f)
         } else {
             1f
         }
+    }
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1635,7 +1638,7 @@ private fun ParallelSlotsTelemetryStrip(
                                 Box(
                                     Modifier
                                         .size(8.dp)
-                                        .alpha(if (slotAura != AuraState.IDLE) pulseAlpha else 1f)
+                                        .graphicsLayer { alpha = if (slotAura != AuraState.IDLE) pulseAlpha() else 1f }
                                         .clip(CircleShape)
                                         .background(
                                             if (slotAura == AuraState.IDLE) {

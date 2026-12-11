@@ -178,7 +178,7 @@ fun CockpitScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             TesseraScreenHeader(
                 title = "Kokpit",
-                subtitle = "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fps.toInt()} FPS · ${telemetryState.phase}",
+                subtitle = "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fpsDisplay} FPS · ${telemetryState.phase}",
                 vm = vm,
                 telemetry = telemetryState,
                 leading = {

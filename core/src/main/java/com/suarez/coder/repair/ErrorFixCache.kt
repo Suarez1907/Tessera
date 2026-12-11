@@ -48,7 +48,12 @@ class ErrorFixCache {
             .replace(Regex(""":\d+(?::\d+)?"""), ":<L>")
             .replace(Regex("""\s+"""), " ")
             .lowercase()
-            .take(200)
+            // The distinguishing part of a Gradle failure is the error lines, not its fixed preamble: hash the lines
+            // that carry an error (e:, error:, FAILED, Exception) and only fall back to the whole text without them.
+            .let { t ->
+                val errs = Regex("""(?:^|\s)(?:e: |error: |\w+(?:exception|error)\b|[\w.]+ failed)[^.]{0,240}""").findAll(t).map { it.value.trim() }.toList()
+                if (errs.isNotEmpty()) errs.joinToString(" | ").take(2_000) else t.take(2_000)
+            }
         return MessageDigest.getInstance("SHA-256").digest(norm.toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
     }
 

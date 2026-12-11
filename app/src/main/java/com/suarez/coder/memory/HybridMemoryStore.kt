@@ -258,10 +258,27 @@ class HybridMemoryStore(
             .take(24)
             .toSet()
 
+    /**
+     * [dir] is a directory (filesDir/memory, shared with the other memory stores) and the rows live in memory.json
+     * inside it. Older versions wrote the rows to the directory path itself; once another store had created the
+     * directory every save failed silently and repo memory was lost on restart. A legacy file is migrated once.
+     */
+    private fun storeFile(): File? {
+        val d = dir ?: return null
+        if (d.isFile) {
+            val legacy = File(d.parentFile, d.name + ".legacy.json")
+            if (d.renameTo(legacy)) {
+                d.mkdirs()
+                runCatching { legacy.copyTo(fileIn(d), overwrite = false) }
+            }
+        }
+        return fileIn(d)
+    }
+
     private fun load() {
         if (loaded) return
         loaded = true
-        val f = dir ?: return
+        val f = storeFile() ?: return
         val text = runCatching { if (f.isFile) f.readText() else "" }.getOrDefault("")
         if (text.isBlank()) return
         val arr = runCatching { JSONObject(text).optJSONArray("e") }.getOrNull() ?: return
@@ -273,7 +290,7 @@ class HybridMemoryStore(
     }
 
     private fun save() {
-        val f = dir ?: return
+        val f = storeFile() ?: return
         runCatching {
             f.parentFile?.mkdirs()
             val arr = JSONArray()

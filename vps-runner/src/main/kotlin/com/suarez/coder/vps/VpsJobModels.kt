@@ -150,15 +150,23 @@ data class VpsJobSpec(
     val autoRelease: Boolean = false,
     /** İstenen release etiketi; boşsa `computeNextPatchTag` ile üretilir. */
     val releaseTag: String = "",
+    /**
+     * Evolution replay: the task runs exactly like a real job, but on [evalBaseSha] (detached), with no rebase, no
+     * push, no PR, no CI wait and no merge; at the end [evalVerifyCommand] decides pass/fail ("eval_result" event).
+     * This is the real measurement the self-improvement layer scores candidates with.
+     */
+    val evalOnly: Boolean = false,
+    val evalBaseSha: String = "",
+    val evalVerifyCommand: String = "",
 ) {
     val blockMain: Boolean get() = true
 
-    fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly
+    fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly && !evalOnly
 
     /** Auto-merge yalnızca salt-okunur olmayan işlerde etkin olabilir. */
-    fun effectiveAllowAutoMerge(): Boolean = allowAutoMerge && !readOnly
+    fun effectiveAllowAutoMerge(): Boolean = allowAutoMerge && !readOnly && !evalOnly
 
-    fun effectiveWaitForCi(): Boolean = (waitForCi || effectiveAllowAutoMerge()) && !readOnly
+    fun effectiveWaitForCi(): Boolean = (waitForCi || effectiveAllowAutoMerge()) && !readOnly && !evalOnly
 
     fun clampedCriticReviewCycles(): Int = maxCriticReviewCycles.coerceIn(0, MAX_CRITIC_REVIEW_CYCLES)
 
@@ -319,6 +327,9 @@ data class VpsJobSpec(
                     o.optBoolean("autoRelease", false) ||
                         redLines.optBoolean("autoRelease", false),
                 releaseTag = o.optString("releaseTag").trim(),
+                evalOnly = o.optBoolean("evalOnly", false),
+                evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
+                evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
             )
         }
 

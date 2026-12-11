@@ -240,6 +240,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             }
         }
         vm.evoPending?.let { PendingPrCard(vm, it) }
+        EvoCard { LogEvolutionCard(vm, Mono2.strong, Mono2.weak, Mono2.line) }
         ManagerSection(vm)
 
         EvoCard {

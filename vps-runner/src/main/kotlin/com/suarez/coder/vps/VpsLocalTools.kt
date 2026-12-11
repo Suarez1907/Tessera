@@ -897,6 +897,12 @@ class VpsLocalTools(
         return GradleResult(result.exitCode, result.output)
     }
 
+    /** Evolution replay: moves the prepared worktree to an exact commit (detached), so a scenario starts where it did. */
+    fun checkoutDetached(sha: String): CommandResult {
+        require(Regex("^[0-9a-fA-F]{7,40}$").matches(sha)) { "Geçersiz commit: $sha" }
+        return commandRunner.run(listOf("git", "checkout", "--detach", "--force", sha), root)
+    }
+
     /**
      * `bash -lc` strictly inside the job worktree. Catastrophic host-escape commands are rejected
      * before the process starts. Stdout/stderr is secret-redacted and capped (head + tail).
@@ -1750,14 +1756,16 @@ class VpsLocalTools(
         // then only with a lease; on any other branch (develop, release/x, gh-pages...) the push must fast-forward.
         val pushFlag: String? =
             if (forceWithLease || isForceWithLeaseAllowed(newBranch, baseBranch, branchPrefix)) {
-                val expectedSha =
+                // Lease = "overwrite only if the remote is still where we saw it". If the remote cannot be read, push
+                // without any force (fails safely on a non-fast-forward) instead of forcing blind.
+                runCatching {
                     resolveRemoteBranchSha(
                         pushTarget = pushTarget,
                         branch = newBranch,
                         effectiveToken = effectiveToken,
                         gitEnvironment = gitEnvironment,
                     )
-                "--force-with-lease=refs/heads/$newBranch:$expectedSha"
+                }.getOrNull()?.let { expectedSha -> "--force-with-lease=refs/heads/$newBranch:$expectedSha" }
             } else {
                 null
             }

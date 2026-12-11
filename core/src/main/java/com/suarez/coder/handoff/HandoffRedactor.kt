@@ -64,10 +64,10 @@ object HandoffRedactor {
         out = PRIVATE_KEY_BLOCK.replace(out, MASK)
         out = PRIVATE_KEY_HEADER.replace(out, MASK)
         for (pattern in TOKEN_PATTERNS) out = pattern.replace(out, MASK)
-        // The shared detector covers the shapes this list does not (JWT, Slack, Stripe, URL credentials...).
-        out = com.suarez.coder.security.SecretDetector.mask(out).replace("***REDACTED PRIVATE KEY***", MASK).replace("***REDACTED***", MASK)
         out = BEARER.replace(out, "Bearer $MASK")
         out = ASSIGNMENT.replace(out) { m -> m.groupValues[1] + m.groupValues[2] + MASK }
+        // Last: the shared detector covers the shapes this list does not (JWT, Slack, Stripe, URL credentials...).
+        out = com.suarez.coder.security.SecretDetector.mask(out).replace("***REDACTED PRIVATE KEY***", MASK).replace("***REDACTED***", MASK)
         return out
     }
 

@@ -4,8 +4,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.googlefonts.Font
-import androidx.compose.ui.text.googlefonts.GoogleFont
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.unit.sp
 import com.suarez.coder.R
 
@@ -15,28 +14,21 @@ import com.suarez.coder.R
  * - JetBrains Mono strictly for code blocks, diffs, and `tnum` tabular numeric metrics
  */
 object TesseraFonts {
-    private val provider = GoogleFont.Provider(
-        providerAuthority = "com.google.android.gms.fonts",
-        providerPackage = "com.google.android.gms",
-        certificates = R.array.com_google_android_gms_fonts_certs,
-    )
-
-    private val jakartaGoogle = GoogleFont("Plus Jakarta Sans")
-    private val jetbrainsGoogle = GoogleFont("JetBrains Mono")
-
+    // Fontlar APK'ya gömülü (SIL Open Font License, bkz. assets/licenses/OFL-*.txt). Eskiden Google Play Services
+    // indirilebilir fontları kullanılıyordu; sertifika dizisi geçersiz olduğu için sistem fontuna düşülüyordu.
     val Display: FontFamily = FontFamily(
-        Font(googleFont = jakartaGoogle, fontProvider = provider, weight = FontWeight.Normal),
-        Font(googleFont = jakartaGoogle, fontProvider = provider, weight = FontWeight.Medium),
-        Font(googleFont = jakartaGoogle, fontProvider = provider, weight = FontWeight.SemiBold),
-        Font(googleFont = jakartaGoogle, fontProvider = provider, weight = FontWeight.Bold),
+        Font(R.font.plus_jakarta_sans_400, FontWeight.Normal),
+        Font(R.font.plus_jakarta_sans_500, FontWeight.Medium),
+        Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+        Font(R.font.plus_jakarta_sans_700, FontWeight.Bold),
     )
 
     val Body: FontFamily = Display
 
     val Mono: FontFamily = FontFamily(
-        Font(googleFont = jetbrainsGoogle, fontProvider = provider, weight = FontWeight.Normal),
-        Font(googleFont = jetbrainsGoogle, fontProvider = provider, weight = FontWeight.Medium),
-        Font(googleFont = jetbrainsGoogle, fontProvider = provider, weight = FontWeight.SemiBold),
+        Font(R.font.jetbrains_mono_400, FontWeight.Normal),
+        Font(R.font.jetbrains_mono_500, FontWeight.Medium),
+        Font(R.font.jetbrains_mono_600, FontWeight.SemiBold),
     )
 }
 

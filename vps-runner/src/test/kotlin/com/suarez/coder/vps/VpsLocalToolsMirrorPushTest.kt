@@ -52,7 +52,7 @@ class VpsLocalToolsMirrorPushTest {
         assertTrue("unset-all, push'tan ÖNCE çalışmalı", unsetIdx < pushIdx)
         assertEquals(listOf("git", "config", "--unset-all", "remote.origin.mirror"), log[unsetIdx])
         assertEquals(
-            listOf("git", "push", "origin", "HEAD:refs/heads/fix/proactive-landmine-hardening", "--force"),
+            listOf("git", "push", "origin", "HEAD:refs/heads/fix/proactive-landmine-hardening", "--force-with-lease=refs/heads/fix/proactive-landmine-hardening:"),
             log[pushIdx],
         )
     }

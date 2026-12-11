@@ -712,6 +712,22 @@ class GitHub(private val token: () -> String) {
         return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { "${it.optString("filename")} +${it.optInt("additions")} −${it.optInt("deletions")}" } }
     }
 
+    /** Unified-diff text of a pull request built from the files API (`patch` fields), capped at [maxChars]. */
+    suspend fun pullRequestPatch(repo: String, number: Int, maxChars: Int = 40_000): String {
+        val r = call("GET", "/repos/$repo/pulls/$number/files?per_page=100")
+        if (r.code !in 200..299) return ""
+        val arr = runCatching { JSONArray(r.body) }.getOrNull() ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until arr.length()) {
+            val f = arr.optJSONObject(i) ?: continue
+            val name = f.optString("filename")
+            sb.append("--- a/").append(name).append('\n').append("+++ b/").append(name).append('\n')
+            sb.append(f.optString("patch")).append('\n')
+            if (sb.length >= maxChars) break
+        }
+        return sb.toString().take(maxChars)
+    }
+
     /** Starts a workflow_dispatch run; [workflow] is the file name (e.g. android.yml) or id. */
     suspend fun dispatchWorkflow(repo: String, workflow: String, ref: String?, inputs: JSONObject?): String {
         checkWrite(repo, null)

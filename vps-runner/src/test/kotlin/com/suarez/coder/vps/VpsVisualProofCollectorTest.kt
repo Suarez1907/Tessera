@@ -40,6 +40,15 @@ class VpsVisualProofCollectorTest {
         assertEquals(1.0, report.pixelDiff!!.diffRatio, 1e-12)
         assertTrue(report.artifacts.all { it.sha256.length == 64 })
         assertTrue(report.artifacts.all { it.widthPx == 4 })
+        assertTrue(report.passed)
+    }
+
+    @Test fun emptyOrBrokenProofDoesNotPass() {
+        val root = tmp.newFolder()
+        assertFalse(VpsVisualProofCollector.collect(root).passed)
+        val dir = File(root, VpsVisualProofCollector.REL_DIR).apply { mkdirs() }
+        File(dir, "after.png").writeBytes(ByteArray(64) { 7 })
+        assertFalse(VpsVisualProofCollector.collect(root).passed)
     }
 
     @Test fun transcriptRedactedViaCollector() {

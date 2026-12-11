@@ -83,6 +83,11 @@ class ShaderTelemetryState(initial: AgslQualityMode = AgslQualityMode.FULL_120HZ
     var frameTimeSec by mutableDoubleStateOf(0.0)
     var fps by mutableFloatStateOf(0f)
 
+    /** Ekranda gösterilecek FPS: saniyede en fazla iki kez değişir, metin kare başına yeniden oluşturulmaz. */
+    var fpsDisplay by mutableIntStateOf(0)
+        private set
+    private var lastFpsPublishSec = 0.0
+
     val clockRunning: Boolean
         get() = ClockPolicy.shouldRun(qualityMode, resumed, powerSave, animatorScale, phase)
 
@@ -114,12 +119,17 @@ class ShaderTelemetryState(initial: AgslQualityMode = AgslQualityMode.FULL_120HZ
     fun advance(deltaMs: Long) {
         if (!clockRunning) {
             fps = 0f
+            fpsDisplay = 0
             return
         }
         if (deltaMs <= 0L) return
         frameTimeSec += deltaMs / 1000.0
         val instant = 1000f / deltaMs.toFloat()
         fps = if (fps <= 0f) instant else fps + (instant - fps) * 0.2f
+        if (frameTimeSec - lastFpsPublishSec >= 0.5) {
+            lastFpsPublishSec = frameTimeSec
+            fpsDisplay = fps.toInt()
+        }
     }
 }
 

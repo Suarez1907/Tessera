@@ -112,8 +112,9 @@ fun Modifier.tesseraSpatialCanvas(
     if (isDark) {
         return this.obsidianNebula(telemetry, scrollOffset = scrollOffset, aura = aura)
     }
-    val breathPhase = if (telemetry.clockRunning) telemetry.frameTimeSec.toFloat() else 0f
+    // Saat yalnızca çizim önbelleğinde okunur: kare başına ekran yeniden oluşturulmaz, sadece yeniden çizilir.
     return this.drawWithCache {
+        val breathPhase = if (telemetry.clockRunning) telemetry.frameTimeSec.toFloat() else 0f
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
         val driftX = if (telemetry.clockRunning) sin(breathPhase * 0.45f) * w * 0.04f else 0f
@@ -519,7 +520,7 @@ fun TesseraLiveStatusPill(
                 ThreeBarWaveEqualizer(
                     active = isWorking,
                     animate = isWorking && telemetry.clockRunning,
-                    timeSec = telemetry.frameTimeSec.toFloat(),
+                    timeSec = { telemetry.frameTimeSec.toFloat() },
                     color = accent,
                 )
                 Surface(
@@ -655,16 +656,17 @@ fun TesseraLiveStatusPill(
 private fun ThreeBarWaveEqualizer(
     active: Boolean,
     animate: Boolean,
-    timeSec: Float,
+    timeSec: () -> Float,
     color: Color,
 ) {
     Canvas(modifier = Modifier.size(width = 13.dp, height = 11.dp)) {
+        val t = if (animate) timeSec() else 0f
         val barWidth = 2.4.dp.toPx()
         val gap = (size.width - barWidth * 3f) / 2f
         val baseFracs = if (active) floatArrayOf(0.55f, 0.95f, 0.65f) else floatArrayOf(0.38f, 0.58f, 0.38f)
         for (i in 0 until 3) {
             val frac = if (animate) {
-                (0.45f + 0.50f * (0.5f + 0.5f * sin(timeSec * 8f + i * 1.45f))).coerceIn(0.25f, 1f)
+                (0.45f + 0.50f * (0.5f + 0.5f * sin(t * 8f + i * 1.45f))).coerceIn(0.25f, 1f)
             } else {
                 baseFracs[i]
             }

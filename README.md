@@ -72,7 +72,7 @@ VPS_RUNNER_PORT=8788 SANDBOX_TOKEN='<set-a-token>' \
   ./vps-runner/build/install/vps-runner/bin/vps-runner
 ```
 
-`VPS_RUNNER_HOST` defaults to `0.0.0.0`. Leave `SANDBOX_TOKEN` unset only on a trusted local socket. The phone's VPS Persistent mode points at `http://<host>:8788`. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
+`VPS_RUNNER_HOST` defaults to `127.0.0.1`; put it behind the Caddy TLS proxy (`runner/boot_caddy_sync.sh` routes `/v2/*` to 8788) instead of exposing the port. `SANDBOX_TOKEN` is required: the runner refuses to start without a token of at least 32 characters (generate one with `openssl rand -hex 32`). The phone's VPS Persistent mode points at the `https://` proxy address. The runner refuses jobs whose base or head branch is `main`, opens draft PRs only, and wipes tokens from memory when a job finishes.
 
 ## Security
 

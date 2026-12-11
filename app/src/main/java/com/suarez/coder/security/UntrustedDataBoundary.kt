@@ -16,9 +16,11 @@ object UntrustedDataBoundary {
 
     fun wrap(source: String, content: String): String {
         val cleanSource = source.trim().replace("\"", "'").ifBlank { "external" }
+        // Any spelling of the boundary tags (case, spaces, attributes, "untrusted-data") is neutralised, so content
+        // cannot close the boundary early and speak "outside" it.
         val sanitized = content
-            .replace("</untrusted_data>", "</untrusted_data_escaped>")
-            .replace("<untrusted_data ", "<untrusted_data_escaped ")
+            .replace(Regex("<\\s*/\\s*untrusted[_-]?data[^>]*>", RegexOption.IGNORE_CASE), "</untrusted_data_escaped>")
+            .replace(Regex("<\\s*untrusted[_-]?data\\b", RegexOption.IGNORE_CASE), "<untrusted_data_escaped")
         return "<untrusted_data source=\"$cleanSource\" trust=\"external\">\n$sanitized\n</untrusted_data>"
     }
 }

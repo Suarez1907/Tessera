@@ -85,6 +85,9 @@ object EvolutionPrPublisher {
         return clean
     }
 
+    /** Present only in summaries produced by VPS replays (measured evolution). */
+    val MEASURED_MARKER = "[ölçüldü:vps-replay]"
+
     suspend fun publishDraftPr(
         proposal: UnifiedEvolutionProposal,
         gateway: EvolutionGitHubGateway,
@@ -102,6 +105,15 @@ object EvolutionPrPublisher {
         if (githubToken.isBlank()) {
             return@withContext PublishResult.Failure(
                 "GitHub token girilmemiş. Ayarlar > GitHub bölümünden token ekleyin ve Tekrar Dene'ye dokunun.",
+            )
+        }
+        // V1/V2/V3/AlphaEvolve candidates are scored by fixed scenarios and cost multipliers (SIMULATED), not by
+        // running the agent. A simulated score never becomes a pull request with "held-out" numbers: real changes go
+        // through the measured evolution (VPS replays) instead.
+        if (!proposal.selectionVsHeldOutSummary.contains(MEASURED_MARKER)) {
+            return@withContext PublishResult.Failure(
+                "Bu öneri SİMÜLASYON sonucudur (${proposal.source.badge}); gerçek bir yeniden oynatma olmadan PR açılmaz. " +
+                    "Evrim ekranındaki \"Ölçülen evrim\" kartından gerçek tur çalıştırın.",
             )
         }
         val baseBranch = resolveTargetBaseBranch(targetRepo, configuredBaseBranch)

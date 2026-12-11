@@ -170,6 +170,15 @@ jobs:
       - name: Run Android app unit tests
         run: ./gradlew :app:testDebugUnitTest --build-cache --parallel --no-daemon
 
+      # Android Lint bilgi amaçlı çalışır (derlemeyi durdurmaz); sonuç adım özetine yazılır.
+      - name: Android Lint (bilgi)
+        if: success()
+        continue-on-error: true
+        run: |
+          ./gradlew :app:lintDebug --build-cache --no-daemon || true
+          f=app/build/reports/lint-results-debug.txt
+          if [ -f "$f" ]; then { echo '### Android Lint'; echo '```'; tail -n 40 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+
       - name: Upload app test reports
         if: failure()
         uses: actions/upload-artifact@v4

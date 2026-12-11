@@ -13,6 +13,10 @@ import java.util.TimeZone
  * Her botun günlük token ve USD harcamasını takip eder; tavana ulaşınca botu duraklatıp
  * grup odasına satır içi `Limit Artır / Durdur` onay kartı düşürür (Qwen/OpenRouter kotasını korur).
  */
+
+/** Most a FREE_ONLY bot may spend per day when it was explicitly bound to a paid model. */
+const val FREE_ONLY_PAID_SAFETY_CAP_USD = 0.25
+
 class BotWalletGuard(
     private val file: File? = null,
     private val profileStore: BotProfileStore? = null,
@@ -37,6 +41,7 @@ class BotWalletGuard(
             .put("walletSpentToday", walletSpentToday)
 
         companion object {
+
             fun fromJson(obj: JSONObject): WalletEntry = WalletEntry(
                 botId = obj.optString("botId"),
                 dayKey = obj.optString("dayKey"),
@@ -106,9 +111,11 @@ class BotWalletGuard(
                 dailyUsdCap = entry.dailyUsdCap,
             )
         }
-        if (safe.workerModelPolicy != WorkerModelPolicy.FREE_ONLY &&
-            entry.dailyUsdCap > 0.0 &&
-            (entry.walletSpentToday >= entry.dailyUsdCap || projectedUsd > entry.dailyUsdCap)
+        // FREE_ONLY bots should cost nothing; if one is bound to a paid endpoint anyway (an explicit, locked choice),
+        // its real spending is still counted and stopped at a small safety cap instead of being unlimited.
+        val usdCap = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) FREE_ONLY_PAID_SAFETY_CAP_USD else entry.dailyUsdCap
+        if (usdCap > 0.0 &&
+            (entry.walletSpentToday >= usdCap || projectedUsd > usdCap)
         ) {
             return WalletVerdict(
                 allowed = false,
@@ -118,7 +125,7 @@ class BotWalletGuard(
                     "%s günlük dolar cüzdan tavanına ulaştı ($%.2f / $%.2f).",
                     safe.handle,
                     projectedUsd,
-                    entry.dailyUsdCap,
+                    usdCap,
                 ),
                 tokensSpentToday = entry.tokensSpentToday,
                 dailyTokenCap = entry.dailyTokenCap,
@@ -139,7 +146,7 @@ class BotWalletGuard(
     fun recordSpend(profile: BotProfile, tokens: Long, usd: Double): WalletEntry {
         val safe = profile.sanitized()
         val cur = stateFor(safe)
-        val effectiveUsd = if (safe.workerModelPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else usd.coerceAtLeast(0.0)
+        val effectiveUsd = usd.coerceAtLeast(0.0) // real money is counted whatever the policy says
         val updated = cur.copy(
             tokensSpentToday = cur.tokensSpentToday + tokens.coerceAtLeast(0L),
             walletSpentToday = cur.walletSpentToday + effectiveUsd,

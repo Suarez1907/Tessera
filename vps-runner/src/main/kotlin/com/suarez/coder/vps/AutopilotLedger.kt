@@ -206,11 +206,12 @@ class AutopilotLedger(
                 }
             }
         } catch (_: Throwable) {
-            // Corrupt persistence: fail safe to empty in-memory state.
+            // Corrupt persistence must not switch the stop button back to "running": fail CLOSED (paused) until a
+            // person resumes, and keep the damaged file for inspection.
             synchronized(lock) {
                 entries.clear()
-                paused = false
-                pauseReason = ""
+                paused = true
+                pauseReason = "Otopilot kaydı okunamadı; güvenlik için duraklatıldı (elle devam ettirin)."
             }
         }
     }

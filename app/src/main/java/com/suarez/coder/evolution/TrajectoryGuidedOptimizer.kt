@@ -177,7 +177,11 @@ object TrajectoryGuidedOptimizer {
                 }
             }
 
-            if (eval.verdict == ParetoEvolutionGate.Verdict.WINNER) {
+            // SIMULATED: without a real evaluator the "winner" comes from a fixed formula. It is recorded as a
+            // simulated result but never changes live settings (thresholds, compressor, rules).
+            if (eval.verdict == ParetoEvolutionGate.Verdict.WINNER && evaluator == null) {
+                applied += "SİMÜLASYON (canlıya uygulanmadı): ${cand.target} · ${cand.rationale.take(80)}"
+            } else if (eval.verdict == ParetoEvolutionGate.Verdict.WINNER) {
                 winners += eval
                 when (cand.target) {
                     TargetKind.ROUTER_THRESHOLDS -> cand.proposedThresholds?.let {

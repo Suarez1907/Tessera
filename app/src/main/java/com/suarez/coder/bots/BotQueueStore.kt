@@ -20,7 +20,30 @@ class BotQueueStore(private val file: File) {
                     arr.optJSONObject(i)?.let { add(BotMission.fromJson(it)) }
                 }
             }
-        }.getOrElse { emptyList() }
+        }.getOrElse {
+            // Unreadable ≠ empty: keep the file aside so the next write does not wipe every mission.
+            SharedFileStores.quarantine(file)
+            emptyList()
+        }
+    }
+
+    /**
+     * Missions left RUNNING by a process that died (crash, force stop, reboot) would hold their repo lock forever:
+     * at start they go back to the queue with a note. Owners still alive in this process are kept.
+     */
+    @Synchronized
+    fun requeueOrphans(liveOwners: Set<String> = emptySet()): Int {
+        val current = all().toMutableList()
+        var n = 0
+        for (i in current.indices) {
+            val m = current[i]
+            if (m.status == BotMissionStatus.RUNNING && (m.ownerId == null || m.ownerId !in liveOwners)) {
+                current[i] = m.copy(status = BotMissionStatus.QUEUED, ownerId = null, updatedAt = System.currentTimeMillis())
+                n++
+            }
+        }
+        if (n > 0) writeAll(current)
+        return n
     }
 
     @Synchronized

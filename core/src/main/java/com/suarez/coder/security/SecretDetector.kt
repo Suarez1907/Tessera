@@ -9,8 +9,8 @@ object SecretDetector {
     data class Kind(val name: String, val regex: Regex)
 
     val KINDS: List<Kind> = listOf(
-        Kind("google_api_key", Regex("AIza[0-9A-Za-z_\\-]{35}")),
-        Kind("github_token", Regex("\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}\\b")),
+        Kind("google_api_key", Regex("AIza[0-9A-Za-z_\\-]{20,}")),
+        Kind("github_token", Regex("\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,255}\\b")),
         Kind("github_pat", Regex("\\bgithub_pat_[A-Za-z0-9_]{22,255}\\b")),
         Kind("anthropic_key", Regex("\\bsk-ant-[A-Za-z0-9_\\-]{20,}")),
         Kind("openrouter_key", Regex("\\bsk-or-[A-Za-z0-9_\\-]{20,}")),

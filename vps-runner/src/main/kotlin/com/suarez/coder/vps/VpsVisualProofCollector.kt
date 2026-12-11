@@ -69,13 +69,20 @@ object VpsVisualProofCollector {
         if (artifacts.any { it.kind == VisualProofKind.BEFORE_SCREENSHOT }) assertions += "Before screenshot captured"
         if (artifacts.any { it.kind == VisualProofKind.AFTER_SCREENSHOT }) assertions += "After screenshot captured"
         if (diff != null) assertions += "Pixel diff computed"
+        // Kanıt yalnızca gerçekten varsa "geçti": en az bir okunabilir görüntü, tüm görüntüler
+        // çözülebilir PNG ve önce/sonra çifti varsa piksel farkı hesaplanmış, boyutlar tutarlı.
+        val decodable = artifacts.isNotEmpty() && artifacts.all { it.widthPx > 0 && it.heightPx > 0 }
+        val pairOk = (beforeBytes == null || afterBytes == null) || (diff != null && !diff.dimensionMismatch)
+        val passed = decodable && pairOk
+        if (!decodable) assertions += if (artifacts.isEmpty()) "No visual artifact found" else "Unreadable PNG artifact"
+        if (diff?.dimensionMismatch == true) assertions += "Before/after dimensions differ"
         val redactedTranscript = redact(voiceTranscript)
         return VisualProofReport(
             voiceTranscript = redactedTranscript,
             artifacts = artifacts,
             pixelDiff = diff,
             assertions = assertions,
-            passed = true,
+            passed = passed,
         )
     }
 

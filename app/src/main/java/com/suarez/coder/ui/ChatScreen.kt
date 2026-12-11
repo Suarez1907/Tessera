@@ -940,12 +940,6 @@ private fun ChatTopBar(
             isVps -> coder.cacheMid
             else -> coder.muted
         }
-    val ledPulse =
-        if (telemetry.clockRunning && vpsOk) {
-            (0.65f + 0.35f * kotlin.math.sin(telemetry.frameTimeSec * 3.5).toFloat()).coerceIn(0.60f, 1f)
-        } else {
-            1f
-        }
 
     Column(
         Modifier
@@ -1130,7 +1124,6 @@ private fun AutonomousNeuralFlowCard(
         }
     val stages = listOf("Plan", "İşçi", "Gate", "PR ✓")
     val animate = telemetry.clockRunning && telemetry.qualityMode != AgslQualityMode.POWER_SAVE_0FPS
-    val dashPhase = if (animate) (telemetry.frameTimeSec.toFloat() * 28f) else 0f
 
     TesseraDarkSapphireCard(showMosaicGrid = false) {
         Column(
@@ -1169,6 +1162,8 @@ private fun AutonomousNeuralFlowCard(
                             .padding(horizontal = 24.dp)
                             .height(14.dp),
                 ) {
+                    // Kesik çizgi fazı çizim aşamasında okunur; kart her karede yeniden oluşturulmaz.
+                    val dashPhase = if (animate) (telemetry.frameTimeSec.toFloat() * 28f) else 0f
                     val y = size.height * 0.5f
                     drawLine(
                         color = Color.White.copy(alpha = 0.25f),
