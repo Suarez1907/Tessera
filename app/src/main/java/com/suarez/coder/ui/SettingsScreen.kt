@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -337,6 +338,12 @@ private fun HomePage(
     s.storageWarning?.let { warning ->
         androidx.compose.material3.Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
+
+    SwitchSetting(
+        "Veri paylaşımı onayı",
+        "Mesajlar ve kod yalnızca ayarladığın yapay zeka servislerine, VPS'e ve GitHub'a gider (PRIVACY.md). Kapalıyken ilk mesajda tekrar sorulur.",
+        s.dataConsentAccepted,
+    ) { s.dataConsentAccepted = it }
 
     TesseraSurfaceCard {
         Column(
@@ -2470,11 +2477,15 @@ private fun SwitchSetting(
     onChange: (Boolean) -> Unit,
 ) {
     var value by remember(initial) { mutableStateOf(initial) }
+    // The whole row is one switch for TalkBack (role + checked state) with a 48dp touch target.
     Row(
-        Modifier.fillMaxWidth().clickable {
-            value = !value
-            onChange(value)
-        },
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = value, role = androidx.compose.ui.semantics.Role.Switch) {
+                value = it
+                onChange(it)
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

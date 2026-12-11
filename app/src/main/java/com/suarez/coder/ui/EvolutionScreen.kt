@@ -49,6 +49,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -132,6 +135,10 @@ private fun MonoChips(labels: List<String>, selected: Int, onSelect: (Int) -> Un
             val on = i == selected
             Surface(
                 onClick = { onSelect(i) },
+                modifier = Modifier.semantics {
+                    role = androidx.compose.ui.semantics.Role.Tab
+                    this.selected = on
+                },
                 shape = RoundedCornerShape(8.dp),
                 color = if (on) Mono2.strong else Color.Transparent,
                 border = BorderStroke(1.dp, if (on) Mono2.strong else Mono2.line),

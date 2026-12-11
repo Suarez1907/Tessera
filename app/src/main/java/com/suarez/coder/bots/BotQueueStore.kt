@@ -10,8 +10,29 @@ import java.io.File
  */
 class BotQueueStore(private val file: File) {
 
+    /**
+     * SQLite table next to the legacy JSON file (`<name>.db`). Writes are transactional; the old file is imported
+     * once and kept as `<name>.migrated`. Without SQLite (plain JVM tests) the JSON file is used as before.
+     */
+    private val table: com.suarez.coder.data.SqliteDocTable? by lazy {
+        com.suarez.coder.data.SqliteDocTable.open(File(file.parentFile, file.nameWithoutExtension + ".db"))?.also { t ->
+            if (t.count() == 0L && file.isFile && file.length() > 0L) {
+                val legacy = readFile()
+                if (legacy.isNotEmpty()) t.replaceAll(legacy.map { it.missionId to it.toJson().toString() })
+                file.renameTo(File(file.parentFile, file.name + ".migrated"))
+            }
+        }
+    }
+
     @Synchronized
     fun all(): List<BotMission> {
+        table?.let { t ->
+            return t.readAll().mapNotNull { runCatching { BotMission.fromJson(org.json.JSONObject(it)) }.getOrNull() }
+        }
+        return readFile()
+    }
+
+    private fun readFile(): List<BotMission> {
         if (!file.exists() || file.length() == 0L) return emptyList()
         return runCatching {
             val arr = JSONArray(file.readText())
@@ -171,6 +192,10 @@ class BotQueueStore(private val file: File) {
     }
 
     private fun writeAll(missions: List<BotMission>) {
+        table?.let { t ->
+            t.replaceAll(missions.map { it.missionId to it.toJson().toString() })
+            return
+        }
         file.parentFile?.mkdirs()
         val arr = JSONArray()
         missions.forEach { arr.put(it.toJson()) }
