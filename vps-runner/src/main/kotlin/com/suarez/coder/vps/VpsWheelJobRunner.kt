@@ -2343,383 +2343,12 @@ class VpsWheelJobRunner(
                             }
                         }
                     }
-                    // ---- Opt-in Safe Auto-Merge (5 kapı) + opsiyonel post-merge Release ----
-                    // Varsayılan (allowAutoMerge=false) iken bu blok hiç merge çağırmaz.
-                    if (spec.effectiveAllowAutoMerge()) {
-                        val mergeToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
-                        val gateReasons = ArrayList<String>()
-                        if (!spec.effectiveAllowAutoMerge()) gateReasons += "allowAutoMerge etkin değil"
-                        if (heldGradleExit != 0) gateReasons += "yerel Gradle geçmedi (exit=$heldGradleExit)"
-                        if (heldSecurityBlocked) gateReasons += "pre-PR Security & Lint Gate blocked"
-                        if (heldCriticBlocked) gateReasons += "çözülmemiş HIGH/CRITICAL Critic bulgusu var"
-                        if (heldCiStatus != VpsGitHubCiWatcher.STATUS_GREEN) {
-                            gateReasons += "GitHub CI GREEN değil (ciStatus=$heldCiStatus)"
-                        }
-                        if (heldPrNumber <= 0) gateReasons += "PR numarası bulunamadı"
-                        if (mergeToken.isBlank()) gateReasons += "githubToken yok"
-                        if (gateReasons.isEmpty()) {
-                            val mergeResult =
-                                tools.squashMergePullRequest(
-                                    repo = spec.repo,
-                                    prNumber = heldPrNumber,
-                                    commitTitle = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
-                                    githubToken = mergeToken,
-                                )
-                            heldMerged = mergeResult.merged
-                            heldMergeSha = mergeResult.sha
-                            ctx.emit(
-                                "auto_merge",
-                                JSONObject()
-                                    .put("merged", mergeResult.merged)
-                                    .put("prNumber", heldPrNumber)
-                                    .put("mergeSha", mergeResult.sha)
-                                    .put("httpCode", mergeResult.httpCode)
-                                    .put(
-                                        "reason",
-                                        if (mergeResult.merged) "5 kapı geçti; squash merge tamamlandı" else mergeResult.message,
-                                    ).put("message", "Auto-merge: ${if (mergeResult.merged) "merged" else "blocked"}"),
-                            )
-                            if (mergeResult.merged && spec.autoRelease && !spec.readOnly) {
-                                val releaseResult =
-                                    tools.publishGitHubRelease(
-                                        repo = spec.repo,
-                                        targetBranch = spec.baseBranch.ifBlank { "main" },
-                                        requestedTag = spec.releaseTag,
-                                        releaseName = spec.releaseTag,
-                                        body = "Tessera VPS auto-release · PR #$heldPrNumber · merge ${mergeResult.sha}",
-                                        githubToken = mergeToken,
-                                    )
-                                heldReleaseUrl = releaseResult.htmlUrl
-                                heldReleaseTag = releaseResult.tagName
-                                ctx.emit(
-                                    "release_published",
-                                    JSONObject()
-                                        .put("published", releaseResult.published)
-                                        .put("tagName", releaseResult.tagName)
-                                        .put("releaseTag", releaseResult.tagName)
-                                        .put("releaseUrl", releaseResult.htmlUrl)
-                                        .put("httpCode", releaseResult.httpCode)
-                                        .put("message", releaseResult.message)
-                                        .put("reason", releaseResult.message),
-                                )
-                            }
-                        } else {
-                            ctx.emit(
-                                "auto_merge",
-                                JSONObject()
-                                    .put("merged", false)
-                                    .put("prNumber", heldPrNumber)
-                                    .put("mergeSha", "")
-                                    .put("reason", gateReasons.joinToString("; "))
-                                    .put("message", "Auto-merge engellendi: ${gateReasons.joinToString("; ")}"),
-                            )
-                        }
-                    }
+                    autoMergeIfAllowed()
                     break@delivery
                 }
-                val stats = bus.stats()
-                val efforts = gearCtl.effortCounts()
-                val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
-                val completionFooter =
-                    formatTelemetryFooter(
-                        elapsedMs = elapsedMs,
-                        inputTokens = telemetry.inputTokens,
-                        outputTokens = telemetry.outputTokens,
-                        cachedTokens = telemetry.cachedTokens,
-                        estimatedUsd = telemetry.estimatedUsd,
-                    )
-                val telemetryLine =
-                    formatCompletionTelemetry(
-                        innerModel = roles.inner.model,
-                        innerTurns = telemetry.innerTurns,
-                        outerModel = roles.outer.model,
-                        outerTurns = telemetry.outerTurns,
-                        failureChords = stats.failureChordCount,
-                        elapsedMs = elapsedMs,
-                        inputTokens = telemetry.inputTokens,
-                        outputTokens = telemetry.outputTokens,
-                        cachedTokens = telemetry.cachedTokens,
-                        estimatedUsd = telemetry.estimatedUsd,
-                    )
-                val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
-                val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
-                val touchedForReport =
-                    (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct().sorted()
-                val newFilesForReport =
-                    runCatching {
-                        val r = tools.runCommand(listOf("git", "status", "--porcelain"))
-                        if (r.exitCode != 0) {
-                            emptyList()
-                        } else {
-                            r.output
-                                .lineSequence()
-                                .mapNotNull { line ->
-                                    if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
-                                }.toList()
-                        }
-                    }.getOrDefault(emptyList())
-                val workerFinalSummary =
-                    (listOf(selfReview) + workerSummaries.reversed()).firstOrNull { it.isNotBlank() }.orEmpty()
-                val whatWasDone =
-                    buildWhatWasDone(
-                        workerSummary = tools.redactSensitiveText(workerFinalSummary, sensitiveValues),
-                        touchedFiles = touchedForReport,
-                        newFiles = newFilesForReport,
-                        gradleSummary = gradleSummary,
-                        prUrl = heldPrUrl,
-                        readOnly = spec.readOnly,
-                    )
-                val modelBreakdownText = formatModelUsageBreakdown(telemetry.modelBreakdownSnapshot())
-                val summaryText =
-                    VpsGitHubCiWatcher.renderDeliverySummary(
-                        prUrl = heldPrUrl,
-                        branch = spec.newBranch,
-                        headSha = heldSha,
-                        ciStatus = heldCiStatus,
-                        localTest = gradleSummary,
-                        diffStat = diffStat,
-                        securityGate = heldSecurity,
-                        npuSavings = npuSavings,
-                        telemetry = telemetryLine,
-                        failingChecks = heldFailingChecks,
-                        stopNote = heldStopNote,
-                    ) + "\n\n" +
-                        whatWasDone +
-                        "\n\n## Model Kullanımı\n" +
-                        modelBreakdownText +
-                        "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
-                val failingArr = JSONArray()
-                heldFailingChecks.forEach { failingArr.put(it) }
-                ctx.emit(
-                    "delivery",
-                    JSONObject()
-                        .put(
-                            "message",
-                            if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı",
-                        ).put("prUrl", heldPrUrl ?: JSONObject.NULL)
-                        .put("ciStatus", heldCiStatus)
-                        .put("branch", spec.newBranch)
-                        .put("diffStat", diffStat)
-                        .put("npuSavings", npuSavings)
-                        .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
-                )
-                val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
-                val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
-                telemetryFlushed = true
-                runCatching {
-                    emitBenchmarkSummary(
-                        ctx = ctx,
-                        spec = spec,
-                        roles = roles,
-                        telemetry = telemetry,
-                        elapsedMs = elapsedMs,
-                        terminalType = "completed",
-                        prUrl = benchmarkPrUrl,
-                        rtkShellBytesSaved = tools.rtkShellBytesSaved,
-                    )
-                }
-                ctx.complete(
-                    "completed",
-                    JSONObject()
-                        .put("summary", summaryText)
-                        .put("whatWasDone", whatWasDone)
-                        .put("modelBreakdown", telemetry.modelBreakdownJson())
-                        .put("modelUsageText", modelBreakdownText)
-                        .put("telemetry", telemetryLine)
-                        .put("footer", completionFooter)
-                        .put("branch", spec.newBranch)
-                        .put("headSha", heldSha)
-                        .put("diffStat", diffStat)
-                        .put("localTest", gradleSummary)
-                        .put("securityGate", heldSecurity)
-                        .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000))
-                        .put(
-                            "visualProof",
-                            visualProofReport?.let { r ->
-                                JSONObject()
-                                    .put("artifactCount", r.artifacts.size)
-                                    .put("passed", r.passed)
-                                    .put("pixelDiffPct", r.pixelDiff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
-                                    .put("diffRatio", r.pixelDiff?.diffRatio ?: JSONObject.NULL)
-                                    .put("dimensionMismatch", r.pixelDiff?.dimensionMismatch ?: false)
-                            } ?: JSONObject.NULL,
-                        ).put("criticRepairCycles", criticRepairCycles)
-                        .put("ciStatus", heldCiStatus)
-                        .put("failingChecks", failingArr)
-                        .put("ciRepairCycles", ciRepairs)
-                        .put("rebaseAttempts", rebaseAttempts)
-                        .put("npuSavings", npuSavings)
-                        .put("durationMs", elapsedMs)
-                        .put("elapsedMs", elapsedMs)
-                        .put("prUrl", heldPrUrl ?: JSONObject.NULL)
-                        .put("draft", heldPrUrl != null && !heldMerged)
-                        .put("allowAutoMerge", spec.effectiveAllowAutoMerge())
-                        .put("merged", heldMerged)
-                        .put("mergeSha", heldMergeSha)
-                        .put("prNumber", heldPrNumber)
-                        .put("releaseUrl", heldReleaseUrl)
-                        .put("releaseTag", heldReleaseTag)
-                        .put("model", roles.outer.model.ifBlank { roles.inner.model })
-                        .put("inputTokens", telemetry.inputTokens)
-                        .put("outputTokens", telemetry.outputTokens)
-                        .put("cachedTokens", telemetry.cachedTokens)
-                        .put("estimatedUsd", telemetry.estimatedUsd)
-                        .put("rtkBytesSaved", rtkBytesSaved)
-                        .put("rtkTokensSaved", rtkTokensSaved)
-                        .put("readDedupeHits", telemetry.readDedupeHits)
-                        .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
-                        .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
-                        .put("stickyWarmHits", telemetry.stickyWarmHits)
-                        .put("maskedSecretsCount", secretMasker.maskedSecretCount())
-                        .put("graphIndexedFiles", telemetry.graphIndexedFiles)
-                        .put("graphNeighborhoodHits", telemetry.graphNeighborhoodHits)
-                        .put("proof", heldProof.ifBlank { "proof beklenmedi" })
-                        .put("failureChords", stats.failureChordCount)
-                        .put("backpressure", stats.backpressureCount)
-                        .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
-                        .put("spinBreaker", spinBreaker.toTelemetryJson())
-                        .put("recovery", recovery.report().take(1_500)),
-                )
-                cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
+                completeJob()
             } catch (t: Throwable) {
-                val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
-                val failureChords = runCatching { bus.stats().failureChordCount }.getOrDefault(0)
-                val telPayload =
-                    buildTelemetryPayload(
-                        telemetry = telemetry,
-                        roles = roles,
-                        failureChords = failureChords,
-                        elapsedMs = elapsedMs,
-                        rtkShellBytesSaved = tools.rtkShellBytesSaved,
-                        rtkShellTokensSaved = tools.rtkShellTokensSaved,
-                        maskedSecretsCount = secretMasker.maskedSecretCount(),
-                    )
-                if (t is CancellationException && t !is TimeoutCancellationException) {
-                    if (!telemetryFlushed) {
-                        runCatching { ctx.emit("telemetry", telPayload) }
-                        telemetryFlushed = true
-                    }
-                    throw t
-                }
-                val wipEligible =
-                    allowWipCheckpointOnStop && !spec.readOnly && !spec.evalOnly && (
-                        t is WatchdogStagnationException ||
-                            t is StopException ||
-                            t is TimeoutCancellationException ||
-                            t is StreamIdleTimeoutException
-                    )
-                val wip =
-                    if (wipEligible) {
-                        runCatching {
-                            tools.commitAndPushWipCheckpoint(
-                                newBranch = spec.newBranch,
-                                baseBranch = spec.baseBranch,
-                                repo = spec.repo,
-                                githubToken = spec.githubToken,
-                                branchPrefix = spec.branchPrefix,
-                                readOnly = spec.readOnly,
-                                pushToRemote = spec.pushWipCheckpoint,
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                if (wip?.committed == true) {
-                    val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
-                    runCatching {
-                        ctx.emit(
-                            "wip_checkpoint",
-                            JSONObject()
-                                .put("branch", wip.branch)
-                                .put("commitSha", wip.commitSha)
-                                .put("committed", true)
-                                .put("pushed", wip.pushed)
-                                .put("files", filesArr)
-                                .put(
-                                    "message",
-                                    if (wip.pushed) {
-                                        "WIP Checkpoint kaydedildi: ${wip.branch} (${wip.changedFiles.size} dosya)"
-                                    } else {
-                                        "Yerel WIP Checkpoint alındı: ${wip.branch} (${wip.changedFiles.size} dosya; uzak push opt-in kapalı)"
-                                    },
-                                ),
-                        )
-                    }
-                }
-                if (!telemetryFlushed) {
-                    runCatching { ctx.emit("telemetry", telPayload) }
-                    telemetryFlushed = true
-                }
-                val footer = telPayload.getString("footer")
-                val rawReason =
-                    tools.redactSensitiveText(
-                        t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
-                        sensitiveValues,
-                    )
-                val stopMsg =
-                    buildString {
-                        append(rawReason)
-                        if (wip?.committed == true) {
-                            val filePreview = wip.changedFiles.take(10).joinToString(", ")
-                            val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
-                            if (wip.pushed) {
-                                append(
-                                    "\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).",
-                                )
-                            } else {
-                                append(
-                                    "\nYerel WIP Checkpoint: dal '${wip.branch}' üzerine commit alındı (uzak push kapalı; ${wip.changedFiles.size} dosya: $filePreview$more).",
-                                )
-                            }
-                        }
-                        append("\n").append(footer)
-                    }
-                val terminalType = if (t is WatchdogStagnationException) "hard_stop" else "error"
-                val errorPayload =
-                    JSONObject()
-                        .put("message", stopMsg)
-                        .put("durationMs", elapsedMs)
-                        .put("elapsedMs", elapsedMs)
-                        .put("modelBreakdown", telemetry.modelBreakdownJson())
-                        .put("inputTokens", telemetry.inputTokens)
-                        .put("outputTokens", telemetry.outputTokens)
-                        .put("cachedTokens", telemetry.cachedTokens)
-                        .put("estimatedUsd", telemetry.estimatedUsd)
-                        .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved)
-                        .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved)
-                        .put("readDedupeHits", telemetry.readDedupeHits)
-                        .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
-                        .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
-                        .put("stickyWarmHits", telemetry.stickyWarmHits)
-                        .put("maskedSecretsCount", secretMasker.maskedSecretCount())
-                        .put("model", roles.outer.model.ifBlank { roles.inner.model })
-                        .put("footer", footer)
-                        .put("telemetry", telPayload.getString("telemetry"))
-                        .put("branch", spec.newBranch)
-                        .put("allowAutoMerge", false)
-                        .put("wipCheckpointCommitted", wip?.committed == true)
-                        .put("spinBreaker", spinBreaker.toTelemetryJson())
-                        .put("wipCheckpointPushed", wip?.pushed == true)
-                if (wip?.committed == true) {
-                    val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
-                    errorPayload.put("wipBranch", wip.branch)
-                    errorPayload.put("wipCommitSha", wip.commitSha)
-                    errorPayload.put("wipFiles", filesArr)
-                }
-                runCatching {
-                    emitBenchmarkSummary(
-                        ctx = ctx,
-                        spec = spec,
-                        roles = roles,
-                        telemetry = telemetry,
-                        elapsedMs = elapsedMs,
-                        terminalType = terminalType,
-                        prUrl = benchmarkPrUrl,
-                        rtkShellBytesSaved = tools.rtkShellBytesSaved,
-                    )
-                }
-                runCatching { ctx.complete(terminalType, errorPayload) }
-                throw t
+                failJob(t)
             } finally {
                 if (cleanCompletedWithDraftPr) {
                     runCatching { tools.cleanupJobWorktree(spec.repo) }
@@ -2738,6 +2367,392 @@ class VpsWheelJobRunner(
                 freeRouter?.wipeSecrets()
                 spec.wipeSecrets()
             }
+        }
+
+        /** Opt-in safe auto-merge (5 gates) and the optional post-merge release. Off by default. */
+        private suspend fun autoMergeIfAllowed() {
+        // ---- Opt-in Safe Auto-Merge (5 kapı) + opsiyonel post-merge Release ----
+        // Varsayılan (allowAutoMerge=false) iken bu blok hiç merge çağırmaz.
+        if (spec.effectiveAllowAutoMerge()) {
+            val mergeToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+            val gateReasons = ArrayList<String>()
+            if (!spec.effectiveAllowAutoMerge()) gateReasons += "allowAutoMerge etkin değil"
+            if (heldGradleExit != 0) gateReasons += "yerel Gradle geçmedi (exit=$heldGradleExit)"
+            if (heldSecurityBlocked) gateReasons += "pre-PR Security & Lint Gate blocked"
+            if (heldCriticBlocked) gateReasons += "çözülmemiş HIGH/CRITICAL Critic bulgusu var"
+            if (heldCiStatus != VpsGitHubCiWatcher.STATUS_GREEN) {
+                gateReasons += "GitHub CI GREEN değil (ciStatus=$heldCiStatus)"
+            }
+            if (heldPrNumber <= 0) gateReasons += "PR numarası bulunamadı"
+            if (mergeToken.isBlank()) gateReasons += "githubToken yok"
+            if (gateReasons.isEmpty()) {
+                val mergeResult =
+                    tools.squashMergePullRequest(
+                        repo = spec.repo,
+                        prNumber = heldPrNumber,
+                        commitTitle = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                        githubToken = mergeToken,
+                    )
+                heldMerged = mergeResult.merged
+                heldMergeSha = mergeResult.sha
+                ctx.emit(
+                    "auto_merge",
+                    JSONObject()
+                        .put("merged", mergeResult.merged)
+                        .put("prNumber", heldPrNumber)
+                        .put("mergeSha", mergeResult.sha)
+                        .put("httpCode", mergeResult.httpCode)
+                        .put(
+                            "reason",
+                            if (mergeResult.merged) "5 kapı geçti; squash merge tamamlandı" else mergeResult.message,
+                        ).put("message", "Auto-merge: ${if (mergeResult.merged) "merged" else "blocked"}"),
+                )
+                if (mergeResult.merged && spec.autoRelease && !spec.readOnly) {
+                    val releaseResult =
+                        tools.publishGitHubRelease(
+                            repo = spec.repo,
+                            targetBranch = spec.baseBranch.ifBlank { "main" },
+                            requestedTag = spec.releaseTag,
+                            releaseName = spec.releaseTag,
+                            body = "Tessera VPS auto-release · PR #$heldPrNumber · merge ${mergeResult.sha}",
+                            githubToken = mergeToken,
+                        )
+                    heldReleaseUrl = releaseResult.htmlUrl
+                    heldReleaseTag = releaseResult.tagName
+                    ctx.emit(
+                        "release_published",
+                        JSONObject()
+                            .put("published", releaseResult.published)
+                            .put("tagName", releaseResult.tagName)
+                            .put("releaseTag", releaseResult.tagName)
+                            .put("releaseUrl", releaseResult.htmlUrl)
+                            .put("httpCode", releaseResult.httpCode)
+                            .put("message", releaseResult.message)
+                            .put("reason", releaseResult.message),
+                    )
+                }
+            } else {
+                ctx.emit(
+                    "auto_merge",
+                    JSONObject()
+                        .put("merged", false)
+                        .put("prNumber", heldPrNumber)
+                        .put("mergeSha", "")
+                        .put("reason", gateReasons.joinToString("; "))
+                        .put("message", "Auto-merge engellendi: ${gateReasons.joinToString("; ")}"),
+                )
+            }
+        }
+        }
+
+        /** Final report: telemetry footer, summary, benchmark record, and the `complete` event. */
+        private suspend fun completeJob() {
+            val stats = bus.stats()
+            val efforts = gearCtl.effortCounts()
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            val completionFooter =
+                formatTelemetryFooter(
+                    elapsedMs = elapsedMs,
+                    inputTokens = telemetry.inputTokens,
+                    outputTokens = telemetry.outputTokens,
+                    cachedTokens = telemetry.cachedTokens,
+                    estimatedUsd = telemetry.estimatedUsd,
+                )
+            val telemetryLine =
+                formatCompletionTelemetry(
+                    innerModel = roles.inner.model,
+                    innerTurns = telemetry.innerTurns,
+                    outerModel = roles.outer.model,
+                    outerTurns = telemetry.outerTurns,
+                    failureChords = stats.failureChordCount,
+                    elapsedMs = elapsedMs,
+                    inputTokens = telemetry.inputTokens,
+                    outputTokens = telemetry.outputTokens,
+                    cachedTokens = telemetry.cachedTokens,
+                    estimatedUsd = telemetry.estimatedUsd,
+                )
+            val npuSavings = VpsGitHubCiWatcher.npuSavingsLine(spec.npuSemanticHints)
+            val diffStat = heldDiff.ifBlank { "(git diff --stat boş)" }
+            val touchedForReport =
+                (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct().sorted()
+            val newFilesForReport =
+                runCatching {
+                    val r = tools.runCommand(listOf("git", "status", "--porcelain"))
+                    if (r.exitCode != 0) {
+                        emptyList()
+                    } else {
+                        r.output
+                            .lineSequence()
+                            .mapNotNull { line ->
+                                if (line.startsWith("??") && line.length > 3) line.drop(3).trim().removeSurrounding("\"") else null
+                            }.toList()
+                    }
+                }.getOrDefault(emptyList())
+            val workerFinalSummary =
+                (listOf(selfReview) + workerSummaries.reversed()).firstOrNull { it.isNotBlank() }.orEmpty()
+            val whatWasDone =
+                buildWhatWasDone(
+                    workerSummary = tools.redactSensitiveText(workerFinalSummary, sensitiveValues),
+                    touchedFiles = touchedForReport,
+                    newFiles = newFilesForReport,
+                    gradleSummary = gradleSummary,
+                    prUrl = heldPrUrl,
+                    readOnly = spec.readOnly,
+                )
+            val modelBreakdownText = formatModelUsageBreakdown(telemetry.modelBreakdownSnapshot())
+            val summaryText =
+                VpsGitHubCiWatcher.renderDeliverySummary(
+                    prUrl = heldPrUrl,
+                    branch = spec.newBranch,
+                    headSha = heldSha,
+                    ciStatus = heldCiStatus,
+                    localTest = gradleSummary,
+                    diffStat = diffStat,
+                    securityGate = heldSecurity,
+                    npuSavings = npuSavings,
+                    telemetry = telemetryLine,
+                    failingChecks = heldFailingChecks,
+                    stopNote = heldStopNote,
+                ) + "\n\n" +
+                    whatWasDone +
+                    "\n\n## Model Kullanımı\n" +
+                    modelBreakdownText +
+                    "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
+            val failingArr = JSONArray()
+            heldFailingChecks.forEach { failingArr.put(it) }
+            ctx.emit(
+                "delivery",
+                JSONObject()
+                    .put(
+                        "message",
+                        if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı",
+                    ).put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("ciStatus", heldCiStatus)
+                    .put("branch", spec.newBranch)
+                    .put("diffStat", diffStat)
+                    .put("npuSavings", npuSavings)
+                    .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
+            )
+            val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
+            val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
+            telemetryFlushed = true
+            runCatching {
+                emitBenchmarkSummary(
+                    ctx = ctx,
+                    spec = spec,
+                    roles = roles,
+                    telemetry = telemetry,
+                    elapsedMs = elapsedMs,
+                    terminalType = "completed",
+                    prUrl = benchmarkPrUrl,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                )
+            }
+            ctx.complete(
+                "completed",
+                JSONObject()
+                    .put("summary", summaryText)
+                    .put("whatWasDone", whatWasDone)
+                    .put("modelBreakdown", telemetry.modelBreakdownJson())
+                    .put("modelUsageText", modelBreakdownText)
+                    .put("telemetry", telemetryLine)
+                    .put("footer", completionFooter)
+                    .put("branch", spec.newBranch)
+                    .put("headSha", heldSha)
+                    .put("diffStat", diffStat)
+                    .put("localTest", gradleSummary)
+                    .put("securityGate", heldSecurity)
+                    .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000))
+                    .put(
+                        "visualProof",
+                        visualProofReport?.let { r ->
+                            JSONObject()
+                                .put("artifactCount", r.artifacts.size)
+                                .put("passed", r.passed)
+                                .put("pixelDiffPct", r.pixelDiff?.let { it.diffRatio * 100.0 } ?: JSONObject.NULL)
+                                .put("diffRatio", r.pixelDiff?.diffRatio ?: JSONObject.NULL)
+                                .put("dimensionMismatch", r.pixelDiff?.dimensionMismatch ?: false)
+                        } ?: JSONObject.NULL,
+                    ).put("criticRepairCycles", criticRepairCycles)
+                    .put("ciStatus", heldCiStatus)
+                    .put("failingChecks", failingArr)
+                    .put("ciRepairCycles", ciRepairs)
+                    .put("rebaseAttempts", rebaseAttempts)
+                    .put("npuSavings", npuSavings)
+                    .put("durationMs", elapsedMs)
+                    .put("elapsedMs", elapsedMs)
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("draft", heldPrUrl != null && !heldMerged)
+                    .put("allowAutoMerge", spec.effectiveAllowAutoMerge())
+                    .put("merged", heldMerged)
+                    .put("mergeSha", heldMergeSha)
+                    .put("prNumber", heldPrNumber)
+                    .put("releaseUrl", heldReleaseUrl)
+                    .put("releaseTag", heldReleaseTag)
+                    .put("model", roles.outer.model.ifBlank { roles.inner.model })
+                    .put("inputTokens", telemetry.inputTokens)
+                    .put("outputTokens", telemetry.outputTokens)
+                    .put("cachedTokens", telemetry.cachedTokens)
+                    .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("rtkBytesSaved", rtkBytesSaved)
+                    .put("rtkTokensSaved", rtkTokensSaved)
+                    .put("readDedupeHits", telemetry.readDedupeHits)
+                    .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
+                    .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
+                    .put("stickyWarmHits", telemetry.stickyWarmHits)
+                    .put("maskedSecretsCount", secretMasker.maskedSecretCount())
+                    .put("graphIndexedFiles", telemetry.graphIndexedFiles)
+                    .put("graphNeighborhoodHits", telemetry.graphNeighborhoodHits)
+                    .put("proof", heldProof.ifBlank { "proof beklenmedi" })
+                    .put("failureChords", stats.failureChordCount)
+                    .put("backpressure", stats.backpressureCount)
+                    .put("effort", "LOW:${efforts.low} MED:${efforts.medium} HIGH:${efforts.high + efforts.xHigh}")
+                    .put("spinBreaker", spinBreaker.toTelemetryJson())
+                    .put("recovery", recovery.report().take(1_500)),
+            )
+            cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
+        }
+
+        /** Failure path: WIP checkpoint when allowed, stop/error event, then rethrows [t]. */
+        private suspend fun failJob(t: Throwable): Nothing {
+            val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
+            val failureChords = runCatching { bus.stats().failureChordCount }.getOrDefault(0)
+            val telPayload =
+                buildTelemetryPayload(
+                    telemetry = telemetry,
+                    roles = roles,
+                    failureChords = failureChords,
+                    elapsedMs = elapsedMs,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                    rtkShellTokensSaved = tools.rtkShellTokensSaved,
+                    maskedSecretsCount = secretMasker.maskedSecretCount(),
+                )
+            if (t is CancellationException && t !is TimeoutCancellationException) {
+                if (!telemetryFlushed) {
+                    runCatching { ctx.emit("telemetry", telPayload) }
+                    telemetryFlushed = true
+                }
+                throw t
+            }
+            val wipEligible =
+                allowWipCheckpointOnStop && !spec.readOnly && !spec.evalOnly && (
+                    t is WatchdogStagnationException ||
+                        t is StopException ||
+                        t is TimeoutCancellationException ||
+                        t is StreamIdleTimeoutException
+                )
+            val wip =
+                if (wipEligible) {
+                    runCatching {
+                        tools.commitAndPushWipCheckpoint(
+                            newBranch = spec.newBranch,
+                            baseBranch = spec.baseBranch,
+                            repo = spec.repo,
+                            githubToken = spec.githubToken,
+                            branchPrefix = spec.branchPrefix,
+                            readOnly = spec.readOnly,
+                            pushToRemote = spec.pushWipCheckpoint,
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            if (wip?.committed == true) {
+                val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
+                runCatching {
+                    ctx.emit(
+                        "wip_checkpoint",
+                        JSONObject()
+                            .put("branch", wip.branch)
+                            .put("commitSha", wip.commitSha)
+                            .put("committed", true)
+                            .put("pushed", wip.pushed)
+                            .put("files", filesArr)
+                            .put(
+                                "message",
+                                if (wip.pushed) {
+                                    "WIP Checkpoint kaydedildi: ${wip.branch} (${wip.changedFiles.size} dosya)"
+                                } else {
+                                    "Yerel WIP Checkpoint alındı: ${wip.branch} (${wip.changedFiles.size} dosya; uzak push opt-in kapalı)"
+                                },
+                            ),
+                    )
+                }
+            }
+            if (!telemetryFlushed) {
+                runCatching { ctx.emit("telemetry", telPayload) }
+                telemetryFlushed = true
+            }
+            val footer = telPayload.getString("footer")
+            val rawReason =
+                tools.redactSensitiveText(
+                    t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
+                    sensitiveValues,
+                )
+            val stopMsg =
+                buildString {
+                    append(rawReason)
+                    if (wip?.committed == true) {
+                        val filePreview = wip.changedFiles.take(10).joinToString(", ")
+                        val more = if (wip.changedFiles.size > 10) " (+${wip.changedFiles.size - 10} dosya daha)" else ""
+                        if (wip.pushed) {
+                            append(
+                                "\nWIP Checkpoint: dal '${wip.branch}' üzerine kaydedildi (${wip.changedFiles.size} dosya: $filePreview$more).",
+                            )
+                        } else {
+                            append(
+                                "\nYerel WIP Checkpoint: dal '${wip.branch}' üzerine commit alındı (uzak push kapalı; ${wip.changedFiles.size} dosya: $filePreview$more).",
+                            )
+                        }
+                    }
+                    append("\n").append(footer)
+                }
+            val terminalType = if (t is WatchdogStagnationException) "hard_stop" else "error"
+            val errorPayload =
+                JSONObject()
+                    .put("message", stopMsg)
+                    .put("durationMs", elapsedMs)
+                    .put("elapsedMs", elapsedMs)
+                    .put("modelBreakdown", telemetry.modelBreakdownJson())
+                    .put("inputTokens", telemetry.inputTokens)
+                    .put("outputTokens", telemetry.outputTokens)
+                    .put("cachedTokens", telemetry.cachedTokens)
+                    .put("estimatedUsd", telemetry.estimatedUsd)
+                    .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved)
+                    .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved)
+                    .put("readDedupeHits", telemetry.readDedupeHits)
+                    .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
+                    .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
+                    .put("stickyWarmHits", telemetry.stickyWarmHits)
+                    .put("maskedSecretsCount", secretMasker.maskedSecretCount())
+                    .put("model", roles.outer.model.ifBlank { roles.inner.model })
+                    .put("footer", footer)
+                    .put("telemetry", telPayload.getString("telemetry"))
+                    .put("branch", spec.newBranch)
+                    .put("allowAutoMerge", false)
+                    .put("wipCheckpointCommitted", wip?.committed == true)
+                    .put("spinBreaker", spinBreaker.toTelemetryJson())
+                    .put("wipCheckpointPushed", wip?.pushed == true)
+            if (wip?.committed == true) {
+                val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
+                errorPayload.put("wipBranch", wip.branch)
+                errorPayload.put("wipCommitSha", wip.commitSha)
+                errorPayload.put("wipFiles", filesArr)
+            }
+            runCatching {
+                emitBenchmarkSummary(
+                    ctx = ctx,
+                    spec = spec,
+                    roles = roles,
+                    telemetry = telemetry,
+                    elapsedMs = elapsedMs,
+                    terminalType = terminalType,
+                    prUrl = benchmarkPrUrl,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                )
+            }
+            runCatching { ctx.complete(terminalType, errorPayload) }
+            throw t
         }
     }
 
