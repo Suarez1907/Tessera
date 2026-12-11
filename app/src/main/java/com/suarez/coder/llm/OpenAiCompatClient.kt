@@ -61,9 +61,8 @@ class OpenAiCompatClient(
         fun isBedrockMantleEndpoint(baseUrl: String): Boolean =
             baseUrl.lowercase().contains("bedrock-mantle")
 
-        /** Retry-After in seconds (dates are ignored); capped so a run never stalls for long. */
-        fun retryAfterMs(header: String?): Long? =
-            header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { (it * 1000).coerceAtMost(MAX_RETRY_AFTER_MS) }
+        /** Retry-After (seconds or HTTP-date); capped so a run never stalls for long. */
+        fun retryAfterMs(header: String?): Long? = RetryPolicy.retryAfterMs(header, MAX_RETRY_AFTER_MS)
     }
 
     internal fun endpointUrl(path: String): String {

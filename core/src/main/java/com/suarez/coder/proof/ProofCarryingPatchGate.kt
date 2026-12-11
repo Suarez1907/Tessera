@@ -1,7 +1,6 @@
 package com.suarez.coder.proof
 
 import com.suarez.coder.harness.StagedTransaction
-import java.security.MessageDigest
 
 /**
  * Faz 7A — Kanıt Taşıyan Yama Kapısı (`ProofCarryingPatchGate`).
@@ -100,5 +99,5 @@ object ProofCarryingPatchGate {
     }
 
     private fun hashOf(seed: String): String =
-        MessageDigest.getInstance("SHA-256").digest(seed.toByteArray()).joinToString("") { "%02x".format(it) }.take(6)
+        com.suarez.coder.util.Sha256.hex(seed).take(6)
 }

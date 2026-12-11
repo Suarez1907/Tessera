@@ -4673,11 +4673,8 @@ class VpsWheelJobRunner(
             retryAfterHeader: String?,
         ): Long {
             val base = LLM_RETRY_BACKOFF_MS.getOrElse(attemptIndex) { LLM_RETRY_BACKOFF_MS.last() }
-            if (httpCode == 429 && !retryAfterHeader.isNullOrBlank()) {
-                val secs = retryAfterHeader.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-                if (secs != null) {
-                    return (secs * 1_000.0).toLong().coerceAtMost(LLM_RETRY_AFTER_CAP_MS)
-                }
+            if (httpCode == 429) {
+                com.suarez.coder.llm.RetryPolicy.retryAfterMs(retryAfterHeader, LLM_RETRY_AFTER_CAP_MS)?.let { return it }
             }
             return base
         }

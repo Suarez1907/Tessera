@@ -44,6 +44,7 @@ object Secrets {
             when {
                 keys.any { l.contains(it) } -> Finding(path, n, "senin API anahtarın / token'ın")
                 else -> PATTERNS.firstOrNull { it.second.containsMatchIn(l) }?.let { Finding(path, n, it.first) }
+                    ?: SecretDetector.find(l).firstOrNull()?.let { Finding(path, n, "kimlik bilgisi (${it.kind})") }
             }
         }.take(5)
     }

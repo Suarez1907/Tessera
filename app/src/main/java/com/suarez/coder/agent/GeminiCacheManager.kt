@@ -53,7 +53,7 @@ class GeminiCacheManager(private val settings: Settings) {
         md.update(model.toByteArray()); md.update(system.toByteArray())
         tools.forEach { md.update(it.name.toByteArray()); md.update(it.parameters.toString().toByteArray()) }
         prefix.forEach { m -> md.update((if (m is ChatMessage.User) "u:" + m.text else if (m is ChatMessage.Assistant) "a:" + m.text else "").toByteArray()) }
-        return md.digest().joinToString("") { "%02x".format(it) }.take(24)
+        return com.suarez.coder.util.Sha256.toHex(md.digest()).take(24)
     }
 
     fun describe(): String {

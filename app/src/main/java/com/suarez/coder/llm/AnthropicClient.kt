@@ -353,12 +353,8 @@ class AnthropicClient(
                                         val errText = resp.body?.string().orEmpty()
                                         val err = LlmException("Anthropic HTTP $code: ${errText.take(400)}")
                                         if ((code == 429 || code == 529 || code >= 500) && attempt < MAX_RETRIES) {
-                                            val retryAfterSec = resp.header("retry-after")?.toLongOrNull()
-                                            val waitMs = if (retryAfterSec != null && retryAfterSec > 0) {
-                                                min(retryAfterSec * 1000L, MAX_BACKOFF_MS)
-                                            } else {
-                                                min(BASE_BACKOFF_MS * (1L shl (attempt - 1)), MAX_BACKOFF_MS)
-                                            }
+                                            val waitMs = RetryPolicy.retryAfterMs(resp.header("retry-after"), MAX_BACKOFF_MS)?.takeIf { it > 0 }
+                                                ?: RetryPolicy.exponentialMs(attempt, BASE_BACKOFF_MS, MAX_BACKOFF_MS)
                                             if (cont.isActive) cont.resumeWithException(RetryResponseException(waitMs, err))
                                         } else {
                                             if (cont.isActive) cont.resumeWithException(err)
@@ -394,8 +390,7 @@ class AnthropicClient(
             } catch (e: IOException) {
                 lastError = LlmException("Anthropic network error: ${e.message}")
                 if (attempt >= MAX_RETRIES) throw lastError!!
-                val waitMs = min(BASE_BACKOFF_MS * (1L shl (attempt - 1)), MAX_BACKOFF_MS)
-                delay(waitMs)
+                delay(RetryPolicy.exponentialMs(attempt, BASE_BACKOFF_MS, MAX_BACKOFF_MS))
             }
         }
         throw lastError ?: LlmException("Anthropic request failed after $MAX_RETRIES attempts")

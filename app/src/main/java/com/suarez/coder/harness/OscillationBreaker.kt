@@ -1,6 +1,5 @@
 package com.suarez.coder.harness
 
-import java.security.MessageDigest
 
 /**
  * Detects an edit that returns to an earlier body of the same file (A -> B -> A).
@@ -39,8 +38,7 @@ class OscillationBreaker(private val threshold: Int = DEFAULT_THRESHOLD) {
         /** Stable within a run: trimmed lines, so a pure re-indent is not a new region. */
         fun fingerprint(content: String): String {
             val norm = content.replace("\r\n", "\n").lineSequence().map { it.trimEnd() }.joinToString("\n")
-            val dig = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
-            return dig.take(8).joinToString("") { "%02x".format(it) }
+            return com.suarez.coder.util.Sha256.hex(norm).take(16)
         }
     }
 }

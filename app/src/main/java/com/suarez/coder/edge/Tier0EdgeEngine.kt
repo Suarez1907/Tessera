@@ -116,8 +116,11 @@ class Tier0EdgeEngine(
         var out = text
         val hits = ArrayList<Pair<IntRange, String>>()
         PATTERNS.forEach { re -> re.findAll(text).forEach { hits += it.range to it.value } }
-        val ordered = hits.sortedBy { it.first.first }.fold(ArrayList<Pair<IntRange, String>>()) { acc, hit ->
-            if (acc.any { it.first.first <= hit.first.first && hit.first.last <= it.first.last }) return@fold acc
+        // The shared credential list catches shapes the local list lacks (AWS, OpenAI, Stripe, JWT, PEM variants).
+        com.suarez.coder.security.SecretDetector.find(text).forEach { hits += it.range to it.value }
+        val ordered = hits.sortedWith(compareBy<Pair<IntRange, String>> { it.first.first }.thenByDescending { it.first.last })
+            .fold(ArrayList<Pair<IntRange, String>>()) { acc, hit ->
+            if (acc.any { it.first.first <= hit.first.last && hit.first.first <= it.first.last }) return@fold acc
             val value = hit.second
             if (value.endsWith("@example.com", true) || value.endsWith("@test.com", true)) return@fold acc
             acc += hit

@@ -2,7 +2,6 @@ package com.suarez.coder.prompt
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.MessageDigest
 
 /**
  * Kanonik (bayt-kararlı) JSON serileştirme: nesne anahtarları özyinelemeli olarak alfabetik sıralanır,
@@ -27,8 +26,7 @@ object CanonicalJson {
     }
 
     fun sha256Hex(text: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return com.suarez.coder.util.Sha256.hex(text)
     }
 
     private fun writeValue(

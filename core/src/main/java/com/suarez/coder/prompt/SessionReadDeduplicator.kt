@@ -1,6 +1,5 @@
 package com.suarez.coder.prompt
 
-import java.security.MessageDigest
 
 /**
  * OpenHuman-style In-Session Read Deduplicator:
@@ -162,8 +161,7 @@ class SessionReadDeduplicator(
         private const val SHORT_HASH_LEN = 12
 
         fun sha256Hex(content: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }
+            return com.suarez.coder.util.Sha256.hex(content)
         }
     }
 }

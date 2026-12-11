@@ -3,7 +3,6 @@ package com.suarez.coder.evolution.science
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * A frozen real task that can be run again: the repository at the exact commit it started from, the request, the
@@ -88,7 +87,7 @@ data class ReplayScenario(
         }
 
         fun sha256(s: String): String =
-            MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+            com.suarez.coder.util.Sha256.hex(s)
     }
 }
 

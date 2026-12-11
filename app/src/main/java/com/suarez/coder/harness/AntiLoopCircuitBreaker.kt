@@ -1,6 +1,5 @@
 package com.suarez.coder.harness
 
-import java.security.MessageDigest
 
 /**
  * Tek kanonik deterministik anti-döngü devre kesicisi (\$0 maliyet):
@@ -101,8 +100,7 @@ class AntiLoopCircuitBreaker(
             .replace(Regex("\\b\\d+\\b"), "N")
             .replace(Regex("\\s+"), " ")
             .trim()
-        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }.take(12)
+        return com.suarez.coder.util.Sha256.hex(normalized).take(12)
     }
 
     fun observationCount(path: String, error: String?): Int = counts[key(path, error)] ?: 0

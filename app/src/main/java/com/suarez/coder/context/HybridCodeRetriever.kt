@@ -15,7 +15,6 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.util.Base64
 import kotlin.math.max
 
@@ -599,8 +598,7 @@ class HybridCodeRetriever(
         fun defaultFile(filesDir: File): File = File(File(filesDir, "memory"), DEFAULT_FILE_NAME)
 
         fun sha256Hex(text: String): String {
-            val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            return bytes.joinToString("") { "%02x".format(it) }
+            return com.suarez.coder.util.Sha256.hex(text)
         }
 
         fun formatStartingMapBlock(result: RetrievalResult): String {

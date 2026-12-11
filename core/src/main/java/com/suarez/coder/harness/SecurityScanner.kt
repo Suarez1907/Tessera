@@ -1,5 +1,6 @@
 package com.suarez.coder.harness
 
+import com.suarez.coder.security.SecretDetector
 import kotlin.math.log2
 
 /**
@@ -30,8 +31,10 @@ object SecurityScanner {
         val hits = ArrayList<Hit>()
         val added = addedLines(before, after)
         for ((n, line) in added) {
-            TOKEN.findAll(line).forEach { m ->
-                if (!isPlaceholder(m.value)) hits += Hit(path, n, "secret", "gizli anahtar kalıbı")
+            val local = TOKEN.findAll(line).map { it.value }.toList()
+            val shared = if (local.isEmpty()) SecretDetector.find(line).filter { it.kind != "private_key" }.map { it.value } else emptyList()
+            (local + shared).forEach { v ->
+                if (!isPlaceholder(v)) hits += Hit(path, n, "secret", "gizli anahtar kalıbı")
             }
             if (line.contains("-----BEGIN PRIVATE KEY-----") && !isPlaceholder(line) && !isFixture(path)) {
                 hits += Hit(path, n, "secret", "Özel anahtar bloğu.")

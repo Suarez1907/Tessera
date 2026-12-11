@@ -2,7 +2,6 @@ package com.suarez.coder.repair
 
 import com.suarez.coder.harness.PreFlightValidator
 import com.suarez.coder.harness.StagedTransaction
-import java.security.MessageDigest
 
 /**
  * Faz 9 — `$0` Hata-İmza Yama Hafızası (`ErrorFixCache`).
@@ -54,7 +53,7 @@ class ErrorFixCache {
                 val errs = Regex("""(?:^|\s)(?:e: |error: |\w+(?:exception|error)\b|[\w.]+ failed)[^.]{0,240}""").findAll(t).map { it.value.trim() }.toList()
                 if (errs.isNotEmpty()) errs.joinToString(" | ").take(2_000) else t.take(2_000)
             }
-        return MessageDigest.getInstance("SHA-256").digest(norm.toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
+        return com.suarez.coder.util.Sha256.hex(norm).take(16)
     }
 
     /** Records a CI-green reusable patch template (rejects patches > 15 lines). */
