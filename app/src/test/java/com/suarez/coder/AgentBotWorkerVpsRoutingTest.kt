@@ -88,7 +88,7 @@ class AgentBotWorkerVpsRoutingTest {
     }
 
     @Test
-    fun repoDefaultBranchOtherThanMainIsAcceptedButInvalidBaseIsNot() {
+    fun nonMainBaseFallsBackToTheLocalLoop() {
         val coder = BotProfileStore.defaultTemplates().first { it.handle == "@kodcu" }
         fun planFor(base: String) = BotVpsJobPlanner.plan(
             profile = coder,
@@ -99,14 +99,13 @@ class AgentBotWorkerVpsRoutingTest {
             architect = binding("architect", "architect-model", locked = true),
         )
 
-        val develop = planFor("develop")
-        assertTrue(develop.useVps)
-        assertEquals("develop", develop.request?.baseBranch)
-
-        val invalid = planFor("bad branch")
-        assertFalse(invalid.useVps)
-        assertEquals(null, invalid.request)
-        assertTrue(invalid.fallbackReason.orEmpty().contains("taban dalı"))
+        assertTrue(planFor("main").useVps)
+        for (base in listOf("develop", "master", "")) {
+            val plan = planFor(base)
+            assertFalse(plan.useVps)
+            assertEquals(null, plan.request)
+            assertTrue(plan.fallbackReason.orEmpty().contains("main"))
+        }
     }
 
     @Test
