@@ -325,11 +325,10 @@ abstract class OrchestratorBase(protected val agent: Agent, protected val hooks:
     }
 
     /**
-     * The branch a plan's work merges into: the plan's own base when set, else the repository's real GitHub
-     * default branch (repos whose default is `master`, `develop` or `trunk`), `main` only when both are unknown.
+     * The branch a plan's draft PR targets: the repository's real GitHub default branch (`master`, `trunk`, ...),
+     * `main` only when that lookup fails. [OrchestratorPlan.base] is the ref the work started from, not the target.
      */
     protected suspend fun baseBranchFor(plan: OrchestratorPlan): String {
-        com.suarez.coder.ui.VpsBaseBranchResolver.sanitize(plan.baseBranch)?.let { return it }
         val remote =
             try {
                 agent.tools.github.defaultBranch(plan.repo)

@@ -364,6 +364,24 @@ class CiRepairAndDraftPrTest {
     }
 
     @Test
+    fun ensureDraftPrTargetsTheRepositorysRealDefaultBranch() = runBlocking {
+        val savedApi = GitHub.API
+        val world = FakeWorld(defaultBranch = "master", files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
+        try {
+            GitHub.API = world.url()
+            GitHub.ReadCache.clear()
+            val probe = Probe(agent(world), hooks())
+            val created = probe.open(plan(world.repo, "feat/on-master", "master"), "özet")
+            assertEquals("https://github.com/${world.repo}/pull/1", created)
+            assertEquals("master", world.pulls[0].getJSONObject("base").getString("ref"))
+            assertEquals(0, world.merges)
+        } finally {
+            GitHub.API = savedApi
+            world.shutdown()
+        }
+    }
+
+    @Test
     fun ensureDraftPrDoesNotReuseWrongBaseAndFailsClosedForReadyMainPr() = runBlocking {
         val savedApi = GitHub.API
         val world = FakeWorld(files = mapOf("Foo.kt" to "package demo\nfun foo() = 1\n")).start()
