@@ -88,20 +88,25 @@ class AgentBotWorkerVpsRoutingTest {
     }
 
     @Test
-    fun nonMainBaseCannotProducePersistentVpsCodingRequest() {
+    fun repoDefaultBranchOtherThanMainIsAcceptedButInvalidBaseIsNot() {
         val coder = BotProfileStore.defaultTemplates().first { it.handle == "@kodcu" }
-        val plan = BotVpsJobPlanner.plan(
+        fun planFor(base: String) = BotVpsJobPlanner.plan(
             profile = coder,
             mission = BotMission(botId = coder.id, userIdea = "Fix safely", repo = "Suarez1907/Tessera"),
             vpsUrl = "http://127.0.0.1:8788",
-            baseBranch = "develop",
+            baseBranch = base,
             worker = binding("implementer", "worker-model", locked = false),
             architect = binding("architect", "architect-model", locked = true),
         )
 
-        assertFalse(plan.useVps)
-        assertEquals(null, plan.request)
-        assertTrue(plan.fallbackReason.orEmpty().contains("main"))
+        val develop = planFor("develop")
+        assertTrue(develop.useVps)
+        assertEquals("develop", develop.request?.baseBranch)
+
+        val invalid = planFor("bad branch")
+        assertFalse(invalid.useVps)
+        assertEquals(null, invalid.request)
+        assertTrue(invalid.fallbackReason.orEmpty().contains("taban dalı"))
     }
 
     @Test

@@ -4,7 +4,7 @@ package com.suarez.coder.ui
  * Picks the VPS job base branch. A configured context/default ref wins. Otherwise the repo's
  * real GitHub `default_branch` is used. `main` is only the last resort when that lookup is blank.
  */
-internal object VpsBaseBranchResolver {
+object VpsBaseBranchResolver {
     fun sanitize(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 && !it.any(Char::isWhitespace) }
 

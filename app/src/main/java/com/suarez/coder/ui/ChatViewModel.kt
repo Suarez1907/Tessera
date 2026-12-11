@@ -7355,6 +7355,9 @@ class ChatViewModel(
     /** Aktif repo (Autopilot kartı / CI heal hook'u için). */
     fun autopilotRepoNow(): String = repoNow().trim()
 
+    /** Autopilot heal target: the selected ref, else the repository's real default branch. */
+    suspend fun autopilotBaseBranch(repo: String): String = resolveVpsBaseBranch(agent, repo, settings.contextRef)
+
     /** VPS yapılandırılmış mı? (sandboxUrl dolu ve ZERO_VPS_ACTIONS değil). */
     fun isVpsConfiguredForAutopilot(): Boolean =
         settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()
@@ -7430,7 +7433,7 @@ class ChatViewModel(
             val request =
                 buildAutopilotHealRequest(
                     repo = repo,
-                    baseBranch = "main",
+                    baseBranch = autopilotBaseBranch(repo),
                     log = "",
                     commitSha = pr.headSha,
                     source = "PR_CHECK",

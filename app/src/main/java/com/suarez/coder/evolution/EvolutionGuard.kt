@@ -13,7 +13,16 @@ object EvolutionGuard {
     const val MAX_PR_FILES = 4
     const val CI_FIX_ROUNDS = 2
     const val COOLDOWN_MS = 30 * 60_000L
-    const val SELF_REPO = "Suarez1907/coder"
+    /** The app's own repository (renamed from Suarez1907/coder; GitHub redirects the old name). */
+    const val SELF_REPO = "Suarez1907/Tessera"
+    /** Every name the app's own repository has had; old traces and proposals still carry the previous one. */
+    val SELF_REPO_NAMES: Set<String> = setOf("suarez1907/tessera", "suarez1907/coder")
+
+    /** True for the app's own repository under any of its names (owner/name, case-insensitive). */
+    fun isSelfRepo(repo: String?): Boolean {
+        val r = repo?.trim()?.removePrefix("https://github.com/")?.removeSuffix(".git")?.trimEnd('/')?.lowercase()
+        return !r.isNullOrBlank() && r in SELF_REPO_NAMES
+    }
     const val BRANCH_PREFIX = "evo/"
     /** Kırmızı çizgi: hiçbir evrim adayı asla otomatik merge edilmez. */
     const val ALLOW_AUTO_MERGE = false

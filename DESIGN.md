@@ -1,6 +1,6 @@
 # DESIGN.md — Tessera Spatial (Özgün Pastel & Cam Mimarisi)
 
-Bu belge, **Tessera** (`Suarez1907/coder`) Android istemcisinin Jetpack Compose + mevcut AGSL / `RenderEffect` katmanları üzerine kurulu **Tessera Spatial — Özgün Pastel & Cam Mimarisi** tasarım dilini, görsel token'larını, bileşen kurallarını ve 5 ana ekran mimarisini tanımlar.
+Bu belge, **Tessera** (`Suarez1907/Tessera`) Android istemcisinin Jetpack Compose + mevcut AGSL / `RenderEffect` katmanları üzerine kurulu **Tessera Spatial — Özgün Pastel & Cam Mimarisi** tasarım dilini, görsel token'larını, bileşen kurallarını ve 5 ana ekran mimarisini tanımlar.
 
 ---
 

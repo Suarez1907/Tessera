@@ -100,11 +100,11 @@ class EvolutionAutoTriageAndPrTest {
                         val path = request.path.orEmpty()
                         val method = request.method.orEmpty()
                         return when {
-                            method == "GET" && path == "/repos/Suarez1907/coder/git/ref/heads/main" -> {
+                            method == "GET" && path == "/repos/Suarez1907/Tessera/git/ref/heads/main" -> {
                                 MockResponse().setResponseCode(200).setBody("""{"object":{"sha":"base123456"}}""")
                             }
 
-                            method == "GET" && path.startsWith("/repos/Suarez1907/coder/git/ref/heads/evo") -> {
+                            method == "GET" && path.startsWith("/repos/Suarez1907/Tessera/git/ref/heads/evo") -> {
                                 if (!branchCreated.get()) {
                                     MockResponse().setResponseCode(404).setBody("""{"message":"Not Found"}""")
                                 } else {
@@ -119,7 +119,7 @@ class EvolutionAutoTriageAndPrTest {
                                 )
                             }
 
-                            method == "POST" && path == "/repos/Suarez1907/coder/git/refs" -> {
+                            method == "POST" && path == "/repos/Suarez1907/Tessera/git/refs" -> {
                                 branchCreated.set(true)
                                 MockResponse()
                                     .setResponseCode(
@@ -127,27 +127,27 @@ class EvolutionAutoTriageAndPrTest {
                                     ).setBody("""{"ref":"refs/heads/evo/opt-output-compressor-145","object":{"sha":"base123456"}}""")
                             }
 
-                            method == "GET" && path.startsWith("/repos/Suarez1907/coder/git/commits/") -> {
+                            method == "GET" && path.startsWith("/repos/Suarez1907/Tessera/git/commits/") -> {
                                 MockResponse().setResponseCode(200).setBody("""{"sha":"head999888","tree":{"sha":"tree000"}}""")
                             }
 
-                            method == "POST" && path == "/repos/Suarez1907/coder/git/trees" -> {
+                            method == "POST" && path == "/repos/Suarez1907/Tessera/git/trees" -> {
                                 capturedTreePayload = JSONObject(request.body.readUtf8())
                                 MockResponse().setResponseCode(201).setBody("""{"sha":"newtree111"}""")
                             }
 
-                            method == "POST" && path == "/repos/Suarez1907/coder/git/commits" -> {
+                            method == "POST" && path == "/repos/Suarez1907/Tessera/git/commits" -> {
                                 MockResponse().setResponseCode(201).setBody("""{"sha":"newcommit222"}""")
                             }
 
-                            method == "PATCH" && path.startsWith("/repos/Suarez1907/coder/git/refs/heads/evo") -> {
+                            method == "PATCH" && path.startsWith("/repos/Suarez1907/Tessera/git/refs/heads/evo") -> {
                                 MockResponse().setResponseCode(200).setBody("""{"object":{"sha":"newcommit222"}}""")
                             }
 
-                            method == "POST" && path == "/repos/Suarez1907/coder/pulls" -> {
+                            method == "POST" && path == "/repos/Suarez1907/Tessera/pulls" -> {
                                 capturedPullPayload = JSONObject(request.body.readUtf8())
                                 MockResponse().setResponseCode(201).setBody(
-                                    """{"number":123,"html_url":"https://github.com/Suarez1907/coder/pull/123","draft":true}""",
+                                    """{"number":123,"html_url":"https://github.com/Suarez1907/Tessera/pull/123","draft":true}""",
                                 )
                             }
 
@@ -218,7 +218,7 @@ class EvolutionAutoTriageAndPrTest {
                 assertTrue("Expected PR publish success, got $result", result is EvolutionPrPublisher.PublishResult.Success)
                 val opened = (result as EvolutionPrPublisher.PublishResult.Success).openedPr
                 assertEquals(123, opened.prNumber)
-                assertEquals("https://github.com/Suarez1907/coder/pull/123", opened.prUrl)
+                assertEquals("https://github.com/Suarez1907/Tessera/pull/123", opened.prUrl)
                 assertEquals("main", opened.baseBranch)
                 assertEquals("evo/opt-output-compressor-145", opened.headBranch)
                 assertTrue(opened.draft)

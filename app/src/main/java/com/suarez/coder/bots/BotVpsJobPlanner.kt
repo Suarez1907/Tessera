@@ -84,10 +84,10 @@ object BotVpsJobPlanner {
                 branch = branch,
             )
         }
-        if (baseBranch != "main") {
+        if (com.suarez.coder.ui.VpsBaseBranchResolver.sanitize(baseBranch) == null) {
             return Plan(
                 useVps = false,
-                fallbackReason = "VPS coding jobs require the canonical main base branch.",
+                fallbackReason = "VPS kodlama işi için geçerli bir taban dalı yok.",
                 request = null,
                 branch = branch,
             )
