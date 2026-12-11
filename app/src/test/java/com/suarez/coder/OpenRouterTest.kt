@@ -188,7 +188,9 @@ class OpenRouterTest {
     @Test fun retryAfterParsing() {
         assertEquals(3000L, OpenAiCompatClient.retryAfterMs("3"))
         assertEquals(30_000L, OpenAiCompatClient.retryAfterMs("600"))
-        assertEquals(null, OpenAiCompatClient.retryAfterMs("Wed, 21 Oct 2026 07:28:00 GMT"))
+        // HTTP-date form: a date in the past means "retry now".
+        assertEquals(0L, OpenAiCompatClient.retryAfterMs("Wed, 21 Oct 2015 07:28:00 GMT"))
+        assertEquals(null, OpenAiCompatClient.retryAfterMs("soon"))
         assertTrue(OpenAiCompatClient.isTransient(529) && !OpenAiCompatClient.isTransient(400))
     }
 

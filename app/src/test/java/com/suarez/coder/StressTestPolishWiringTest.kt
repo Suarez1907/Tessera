@@ -24,7 +24,7 @@ class StressTestPolishWiringTest {
     fun `sse onReconnected status label and stale socket eviction are wired`() {
         val src = File(repoRoot(), "app/src/main/java/com/suarez/coder")
         val clientKt = File(src, "execution/PersistentVpsRunnerClient.kt").readText()
-        val chatVmKt = File(src, "ui/ChatViewModel.kt").readText()
+        val chatVmKt = (java.io.File(File(src, "ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
 
         assertTrue(clientKt.contains("onReconnected: (suspend (lastEventId: String?) -> Unit)? = null"))
         assertTrue(clientKt.contains("streamHttp.connectionPool.evictAll()"))
