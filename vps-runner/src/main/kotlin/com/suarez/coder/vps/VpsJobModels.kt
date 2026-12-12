@@ -165,7 +165,16 @@ data class VpsJobSpec(
     val evalFiles: Map<String, String> = emptyMap(),
     /** Tool-output turns kept as full text before paging to L2 (an evolvable knob; 3 is the historical default). */
     val l1RecentTurns: Int = DEFAULT_L1_RECENT_TURNS,
+    /**
+     * Cascade: consecutive failed verifications before the worker moves up to the next `escalation` binding
+     * (bindings with role "escalation", in the order given). Without escalation bindings nothing changes.
+     */
+    val cascadeAfterFailures: Int = DEFAULT_CASCADE_AFTER_FAILURES,
 ) {
+    /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
+    fun escalationTiers(): List<VpsModelBinding> =
+        bindings.filter { it.role.trim().equals("escalation", ignoreCase = true) && it.model.isNotBlank() }
+
     val blockMain: Boolean get() = true
 
     fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly && !evalOnly
@@ -339,6 +348,7 @@ data class VpsJobSpec(
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
                 l1RecentTurns = o.optInt("l1RecentTurns", DEFAULT_L1_RECENT_TURNS).coerceIn(MIN_L1_RECENT_TURNS, MAX_L1_RECENT_TURNS),
+                cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
             )
         }
 
@@ -456,6 +466,7 @@ data class VpsJobSpec(
         const val MIN_MUTATION_MAX_MUTANTS = 1
         const val MAX_MUTATION_MAX_MUTANTS = 12
         const val DEFAULT_MUTATION_MAX_MUTANTS = 6
+        const val DEFAULT_CASCADE_AFTER_FAILURES = 3
         const val DEFAULT_L1_RECENT_TURNS = 3
         const val MIN_L1_RECENT_TURNS = 2
         const val MAX_L1_RECENT_TURNS = 8

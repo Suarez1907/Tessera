@@ -1922,16 +1922,40 @@ class PersistentVpsRunnerClient(
                         locked = isLocked,
                     )
                 }
-            if (effectiveSingle == null) return payloads
+            val escalation = escalationBindings(settings)
+            if (effectiveSingle == null) return payloads + escalation
             val implementer =
                 payloads.firstOrNull { it.role == AgentRole.IMPLEMENTER.id }
                     ?: payloads.firstOrNull { it.role == AgentRole.AGENT.id }
-                    ?: return payloads
+                    ?: return payloads + escalation
             return if (payloads.any { it.role == "worker" }) {
-                payloads
+                payloads + escalation
             } else {
-                payloads + implementer.copy(role = "worker")
+                payloads + implementer.copy(role = "worker") + escalation
             }
         }
+
+        /**
+         * Cascade tiers for VPS jobs from the "Yükseltme modeli" setting: one or more `provider/model`, comma
+         * separated, cheapest first. The runner moves the worker up one tier after repeated failed verification.
+         */
+        fun escalationBindings(settings: Settings): List<ModelBindingPayload> =
+            escalationRefs(settings.escalationModel).map { ref ->
+                ModelBindingPayload(
+                    role = "escalation",
+                    provider = ref.provider.name,
+                    model = ref.model,
+                    baseUrl = settings.baseUrlFor(ref.provider),
+                    apiKey = settings.keyFor(ref.provider),
+                    locked = true,
+                )
+            }
+
+        fun escalationRefs(raw: String): List<ModelRef> =
+            if (raw.trim().equals("none", ignoreCase = true)) {
+                emptyList()
+            } else {
+                raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { ModelRef.parse(it) }.distinct()
+            }
     }
 }

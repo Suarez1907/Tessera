@@ -449,6 +449,36 @@ class VpsWheelJobRunner(
         }
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         var roles = resolveRoles(spec)
+        // Cascade: the worker starts on the cheapest model and moves up a tier when it keeps failing verification.
+        val escalationTiers = spec.escalationTiers()
+        var cascadeTier = 0
+
+        /** Moves the worker to the next escalation tier; false when there is none left. */
+        fun escalateWorker(reason: String, workerMessages: AppendOnlyTail): Boolean {
+            val next = escalationTiers.getOrNull(cascadeTier) ?: return false
+            val from = roles.outer.model
+            cascadeTier++
+            roles = roles.copy(outer = next.copy(role = "worker"))
+            ctx.emit(
+                "cascade_escalate",
+                JSONObject()
+                    .put("tier", cascadeTier)
+                    .put("tiers", escalationTiers.size)
+                    .put("from", from)
+                    .put("to", next.model)
+                    .put("reason", reason)
+                    .put("message", "Kademe $cascadeTier/${escalationTiers.size}: $from -> ${next.model} ($reason)"),
+            )
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put(
+                        "content",
+                        "[CASCADE] Önceki model takıldı ($reason). Daha güçlü bir modele geçildi: mevcut değişiklikleri " +
+                            "ve hata çıktısını yeniden değerlendir, kök nedeni düzelt.",
+                    )
+            return true
+        }
         var freeRouter: FreeTierPoolRouter? = null
         var freeActiveEndpointId: String? = null
         val backend = JvmCoreEmbeddingBackend()
@@ -1978,6 +2008,12 @@ class VpsWheelJobRunner(
             } else {
                 heldGradleExit = gradle.exitCode
                 gradleStreak++
+                if (gradleStreak >= spec.cascadeAfterFailures &&
+                    escalateWorker("$gradleStreak art arda doğrulama hatası", workerMessages)
+                ) {
+                    gradleStreak = 0
+                    spinBreaker.resetProgress()
+                }
                 // SpinBreaker: yalnızca dışsal sinyaller (imza + hata sayısı + tree hash).
                 val spinAction = evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
                 ctx.emit(
@@ -2032,10 +2068,16 @@ class VpsWheelJobRunner(
                     }
 
                     SpinAction.STOP_INCOMPLETE -> {
-                        throw StopException(
-                            "SpinBreaker STOP_INCOMPLETE: dışsal ilerleme olmadan aynı hata imzası tekrar etti. " +
-                                spinBreaker.toTelemetryJson(),
-                        )
+                        // Cascade first: a stronger model gets the same failure instead of the job stopping.
+                        if (escalateWorker("döngü kesici: aynı hata ilerlemesiz tekrar etti", workerMessages)) {
+                            spinBreaker.resetProgress()
+                            gradleStreak = 0
+                        } else {
+                            throw StopException(
+                                "SpinBreaker STOP_INCOMPLETE: dışsal ilerleme olmadan aynı hata imzası tekrar etti. " +
+                                    spinBreaker.toTelemetryJson(),
+                            )
+                        }
                     }
 
                     SpinAction.NONE -> {

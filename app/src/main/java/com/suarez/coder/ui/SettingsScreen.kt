@@ -1832,7 +1832,9 @@ private fun ArchitectPage(
             s.escalationModel,
             mono = true,
             placeholder = "boş = otomatik, none = kapalı",
-            info = "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model).",
+            info = "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model). " +
+                "VPS işlerinde kademeli yükseltme: virgülle birden çok model yazılabilir (ucuzdan pahalıya); işçi ucuz " +
+                "modelle başlar, doğrulama art arda düşerse sıradakine geçer. Telefondaki ajan ilkini kullanır.",
         ) { s.escalationModel = it }
     }
 

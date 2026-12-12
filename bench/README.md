@@ -85,3 +85,18 @@ A layer that costs more without solving more is a candidate to switch off by def
 
 The phone-side NPU hints cannot be measured here: the benchmark talks to the VPS directly, so jobs never carry them.
 They need an on-device A/B, which the app's Benchmark & A/B screen records.
+
+### Cascade (cheap model first, stronger model only when needed)
+
+Add `escalation` bindings to `TESSERA_MODEL_BINDINGS`, cheapest first. The worker starts on the `worker` model;
+after `cascadeAfterFailures` (default 3) failed verifications in a row, or when the spin breaker would stop the
+job, it moves up one tier. Without `escalation` bindings nothing changes.
+
+```json
+[{"role":"worker","provider":"openai","model":"CHEAP_MODEL","baseUrl":"...","apiKey":"..."},
+ {"role":"escalation","provider":"openai","model":"STRONG_MODEL","baseUrl":"...","apiKey":"..."}]
+```
+
+To test the review's main claim, run the cascade (`tessera` with these bindings) against a competitor that uses
+only the strong model, and compare solved / total and cost per solved task. In the app, the same tiers come from
+Settings > "Yükseltme modeli" (comma separated).
