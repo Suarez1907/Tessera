@@ -2514,9 +2514,25 @@ class VpsLocalTools(
             val destCanon = dest.canonicalFile
             if (destCanon != rootCanon && !destCanon.path.startsWith(rootCanon.path + File.separator)) continue
             dest.parentFile?.mkdirs()
-            dest.writeText(text.take(MAX_SCAN_CHARS))
+            dest.writeText(onlyLinesNewSinceHead(rel, text).take(MAX_SCAN_CHARS))
             copied++
         }
+    }
+
+    /**
+     * A file the job edited is scanned only for lines that are not already in the last commit. Scanning the whole
+     * file blocked a field run on an untouched line (`const SAVE_KEY = 'kayipKuleler.v2'`, a localStorage key name
+     * that the generic-api-key rule matches). Old lines become empty, so reported line numbers stay right; a file
+     * the commit does not have yet is scanned whole.
+     */
+    internal fun onlyLinesNewSinceHead(
+        rel: String,
+        text: String,
+    ): String {
+        val headText = gitCapture(listOf("git", "show", "HEAD:$rel"))
+        if (headText.isEmpty()) return text
+        val old = headText.lineSequence().toHashSet()
+        return text.lineSequence().joinToString("\n") { line -> if (line in old) "" else line }
     }
 
     private fun gitCapture(args: List<String>): String =

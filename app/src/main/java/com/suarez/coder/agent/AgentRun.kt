@@ -730,6 +730,7 @@ suspend fun Agent.agentLoop(
     // Yetki kurtarma: yazma niyetli görevde salt okunur yanıt gelirse oturumu bir kez READ_WRITE'a yükselt.
     var ro = readOnly
     var specs = toolSpecs
+    val registryToolsAtStart = (tools.specs + tools.readOnlySpecs).mapTo(HashSet()) { it.name }
     var upgrades = 0
     fun tryUpgrade(why: String): Boolean {
         if (!ro || !writeIntent) return false
@@ -881,7 +882,16 @@ suspend fun Agent.agentLoop(
         } else {
             anchored
         }
-        val stepSpecs = (if (settings.lazyToolSchemas && stopTool == null) tools.activeSpecs(!ro) else specs)
+        // Lazy schemas only narrow the list this loop was given; they never add tools it was not offered. Using the
+        // registry's full read-only list here leaked submit_plan (architect-only) into ordinary chats: the model called
+        // it and got "Bilinmeyen araç" ten times in a field run.
+        // Tools that appear later (an MCP server discovered mid-run) were never withheld, so they stay available.
+        val offered = specs.mapTo(HashSet()) { it.name }
+        val stepSpecs = (
+            if (settings.lazyToolSchemas && stopTool == null) {
+                tools.activeSpecs(!ro).filter { it.name in offered || it.name !in registryToolsAtStart }
+            } else specs
+        )
             .filter { it.name !in modeDeniedTools }
         wheelReadOnlyTurn = ro || (runCompletedFiles.isEmpty() && lastTurnWasReadOnlyOnly && consecutiveFailures == 0 && !wheelBackpressureActive && !wheelFirstCompileOrTestFail)
         wheelSingleFilePatchTurn = !wheelReadOnlyTurn && runCompletedFiles.size <= 1

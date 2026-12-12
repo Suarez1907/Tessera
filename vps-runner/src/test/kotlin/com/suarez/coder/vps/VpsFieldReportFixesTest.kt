@@ -78,4 +78,30 @@ class VpsFieldReportFixesTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun secret_scan_of_an_edited_file_sees_only_the_lines_the_job_added() {
+        val root = Files.createTempDirectory("scanscope").toFile()
+        fun git(vararg a: String) {
+            ProcessBuilder(listOf("git", *a)).directory(root).redirectErrorStream(true).start().apply {
+                inputStream.readBytes()
+                waitFor()
+            }
+        }
+        try {
+            git("init", "-q")
+            root.resolve("main.js").writeText("const SAVE_KEY = 'kayipKuleler.v2';\nlet a = 1;\n")
+            git("add", "-A")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "i")
+            val edited = "const SAVE_KEY = 'kayipKuleler.v2';\nlet a = 1;\nconst token = 'new-line';\n"
+            root.resolve("main.js").writeText(edited)
+
+            val scanned = VpsLocalTools(root).onlyLinesNewSinceHead("main.js", edited)
+
+            assertEquals(listOf("", "", "const token = 'new-line';", ""), scanned.lines())
+            assertEquals("a brand-new file is scanned whole", "x = 1\n", VpsLocalTools(root).onlyLinesNewSinceHead("new.js", "x = 1\n"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
