@@ -205,7 +205,7 @@ fun SkillsPage(vm: ChatViewModel) {
                                 val findings = remember(s) { if (s.origin != null) com.suarez.coder.skills.SkillSafety.scan(s) else emptyList() }
                                 if (findings.isNotEmpty()) Box(Modifier.clickable { warnings = s.name to findings }) { Tag("uyarı ${findings.size}") }
                             }
-                            Text("Ne işe yarar? ${ranked.summary}", style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.uif_ne_ise_yarar, ranked.summary), style = MaterialTheme.typography.bodySmall, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(s.statLine(), style = Mono.tiny, color = weak)
                             s.reviewNote?.let { Text(it, style = Mono.tiny, color = weak, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         }
@@ -236,7 +236,7 @@ fun SkillsPage(vm: ChatViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(i.tool.title, style = MaterialTheme.typography.bodyLarge, color = strong)
-                        Text(".github/workflows/${i.tool.file} · ${i.state.label}", style = Mono.tiny, color = weak)
+                        Text(stringResource(R.string.uif_github_workflows, i.tool.file, i.state.label), style = Mono.tiny, color = weak)
                     }
                     OutlinedButton(onClick = { vm.installCloudTool(i.tool) }, border = BorderStroke(1.dp, line),
                         enabled = i.state != CloudWorkflowTemplates.InstallState.CURRENT) {
@@ -270,7 +270,7 @@ fun SkillsPage(vm: ChatViewModel) {
     warnings?.let { (name, list) ->
         AlertDialog(
             onDismissRequest = { warnings = null },
-            title = { Text("/$name: güvenlik uyarıları") },
+            title = { Text(stringResource(R.string.uif_guvenlik_uyarilari, name)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.ui_bu_yetenek_ajana_talimat_olarak_verilir),
@@ -287,7 +287,7 @@ fun SkillsPage(vm: ChatViewModel) {
     deleting?.let { s ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("/${s.name} silinsin mi?") },
+            title = { Text(stringResource(R.string.uif_silinsin_mi, s.name)) },
             text = { Text(if (s.source == Skill.Source.BUILTIN) "Yerleşik yetenek silinir; kapatmak için anahtarı da kullanabilirsiniz." else "Genel yetenek silinir.") },
             confirmButton = { TextButton(onClick = { vm.deleteSkill(s.name); deleting = null }) { Text(stringResource(R.string.ui_sil)) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.ui_vazgec)) } },
@@ -383,7 +383,7 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     OutlinedButton(onClick = { vm.importSkills(candidates.filter { it.path in picked }) },
                         enabled = picked.isNotEmpty() && vm.importBusy == null, border = BorderStroke(1.dp, line),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text("Seçilenleri içe aktar (${picked.size})", color = strong)
+                        Text(stringResource(R.string.uif_secilenleri_ice_aktar, picked.size), color = strong)
                     }
                 }
             }
@@ -421,7 +421,7 @@ private fun CloudResultCard(vm: ChatViewModel, out: CloudToolRunner.Companion.Ou
     }
     val bitmap = bitmapState.value
     MonoCard {
-        Text("Bulut çıktısı · ${out.tool}", style = MaterialTheme.typography.titleSmall, color = strong)
+        Text(stringResource(R.string.uif_bulut_ciktisi, out.tool), style = MaterialTheme.typography.titleSmall, color = strong)
         if (!out.dir.isDirectory) {
             Text(stringResource(R.string.ui_ciktilar_artik_cihazda_yok), style = MaterialTheme.typography.bodySmall, color = weak)
             return@MonoCard
@@ -440,7 +440,7 @@ private fun CloudResultCard(vm: ChatViewModel, out: CloudToolRunner.Companion.Ou
         }
         assets.forEach { f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${f.name} · ${f.length() / 1024} KB", style = Mono.small, color = strong, modifier = Modifier.weight(1f),
+                Text(stringResource(R.string.uif_kb, f.name, f.length() / 1024), style = Mono.small, color = strong, modifier = Modifier.weight(1f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = { message = vm.saveAsset(f) }) { Text(stringResource(R.string.ui_indir), color = strong) }
                 IconButton(onClick = { message = vm.shareAsset(f) }) { Icon(Icons.Outlined.Share, "Paylaş", tint = weak) }

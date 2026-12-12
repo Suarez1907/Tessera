@@ -1,0 +1,14 @@
+{
+  "id": "core-bc540564f6",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "8699acb142ab379f724237d5796baac8e28afca5",
+  "fix_sha": "bc540564f6d35fd6fd04d27b4483e3d5855710b6",
+  "prompt": "Bileşik öz-gelişim: öğrenilen eksen seçimi, çaprazlama, yetenek defteri, ROI bütçesi\n\n- AxisBandit: açık eksenler arasında Thompson örneklemesi.\n- Crossover: farklı eksende kazanan şampiyonların değişiklikleri birleşir (her 3 turda bir).\n- CapabilityLedger + ExponentialFit: sınırsız, zorlukla ağırlıklı yetenek ölçüsü ve ikiye katlanma süresi.\n- CompoundingBudget: günlük tur sayısı dolar başına kazanca göre, günlük üst sınır içinde.\n- Ayar: log_evo_compounding (varsayılan açık); kartta \"Bileşik büyüme\" bölümü.\n\n Claude Opus 5.5 <noreply@anthropic.com>\n https://claude.ai/code/session_01P9Ly78tKSUoCMhShgFHNo3",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/evolution/science/CompoundingTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.evolution.science.CompoundingTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 258,
+  "validated": true
+}

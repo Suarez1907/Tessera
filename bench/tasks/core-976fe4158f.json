@@ -1,0 +1,15 @@
+{
+  "id": "core-976fe4158f",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "705ee77615d18453fadd7a9645bed79bf5486294",
+  "fix_sha": "976fe4158ff96d0b611c2b7797dbcfa7954c2a9b",
+  "prompt": "fix(app,core,vps): telemetry updates, pricing rates, bridge hardening, and atomic stores",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/cost/PricingTest.kt",
+    "core/src/test/java/com/suarez/coder/council/LiveCouncilOrchestratorTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.cost.PricingTest' --tests 'com.suarez.coder.council.LiveCouncilOrchestratorTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 17,
+  "validated": true
+}

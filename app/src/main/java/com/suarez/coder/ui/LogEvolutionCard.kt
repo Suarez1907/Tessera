@@ -89,7 +89,7 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
             Text(stringResource(R.string.ui_yukleniyor), style = MaterialTheme.typography.bodySmall, color = dim)
         } else {
             val accepted = v.points.count { it.accepted }
-            Text("Senaryo: ${v.scenarios} (taze ${v.fresh}) · Tur: ${v.points.size} · Kabul: $accepted · Açık eksenler: ${v.openAxes.joinToString()}",
+            Text(stringResource(R.string.uif_senaryo_taze_tur_kabul_acik_eksenler, v.scenarios, v.fresh, v.points.size, accepted, v.openAxes.joinToString()),
                 style = MaterialTheme.typography.bodySmall, color = ink)
             if (v.cumulative.size >= 2) {
                 CurveChart(v.cumulative, v.fit, ink, dim, line)

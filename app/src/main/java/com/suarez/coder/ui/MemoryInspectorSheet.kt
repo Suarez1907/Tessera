@@ -213,7 +213,7 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                         textStyle = mono(12), modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(summary, { summary = it }, label = { Text(stringResource(R.string.ui_ozet)) },
                         textStyle = mono(12), modifier = Modifier.fillMaxWidth())
-                    Text("En fazla ${MemoryEntry.MAX_SUMMARY} karakter; özet kısaltılır.",
+                    Text(stringResource(R.string.uif_en_fazla_karakter_ozet_kisaltilir, MemoryEntry.MAX_SUMMARY),
                         style = MaterialTheme.typography.bodySmall, color = memDim)
                 }
             },

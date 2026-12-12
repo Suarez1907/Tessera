@@ -1,0 +1,14 @@
+{
+  "id": "core-7548a37b04",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "cc459df97b1beff800b263e98ffd8a9619ee7430",
+  "fix_sha": "7548a37b045e1b408b5a955a5dd0122c7a59a923",
+  "prompt": "fix(pricing,vps,critic): dynamic OpenRouter pricing catalog, provider actualUsd, single-model VPS binding, and Critic 36-symbol cap",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/cost/PricingTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.cost.PricingTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 430,
+  "validated": true
+}

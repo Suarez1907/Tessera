@@ -1,0 +1,14 @@
+{
+  "id": "core-7279c6650b",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "f813b9774680a4465fe990070ee08bfd0ccf480a",
+  "fix_sha": "7279c6650b5ed011e361c5400ac533d090f99338",
+  "prompt": "fix(core,vps): guaranteed completion, RequirementChecklistGate, Watchdog & git staging hardening",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/agent/RequirementChecklistAndWatchdogTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.RequirementChecklistAndWatchdogTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 422,
+  "validated": true
+}

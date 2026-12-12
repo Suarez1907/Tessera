@@ -196,7 +196,7 @@ fun ManagerSection(vm: ChatViewModel) {
     if (vm.cacheRows.isNotEmpty()) Card {
         Heading("Önbellek isabeti (son 30 gün)")
         vm.cacheRows.take(8).forEach { c ->
-            Text("${c.role} · ${c.model}: ${com.suarez.coder.cost.ModelReport.pct(c.hitRate)} (${c.calls} çağrı)", style = MaterialTheme.typography.bodySmall, color = ink)
+            Text(stringResource(R.string.uif_cagri, c.role, c.model, com.suarez.coder.cost.ModelReport.pct(c.hitRate), c.calls), style = MaterialTheme.typography.bodySmall, color = ink)
             com.suarez.coder.cost.ModelReport.cacheHint(c)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = dim) }
         }
     }
@@ -319,7 +319,7 @@ private fun PoolRow(vm: ChatViewModel) {
     var open by remember { mutableStateOf(false) }
     val pool = vm.settings.modelPool
     Column(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 4.dp)) {
-        Text("Model havuzu (${pool.size})", style = MaterialTheme.typography.bodyLarge, color = ink)
+        Text(stringResource(R.string.uif_model_havuzu, pool.size), style = MaterialTheme.typography.bodyLarge, color = ink)
         Text(if (pool.size < 2) "En az 2 model seçin; yoksa senin sabit seçimin kullanılır." else pool.joinToString { it.substringAfter('/') },
             style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

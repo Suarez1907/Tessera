@@ -690,14 +690,14 @@ fun EvolutionDiffInspectDialog(
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Evrim Adayı #${proposal.indexNumber} · ${proposal.source.badge}") },
+        title = { Text(stringResource(R.string.uif_evrim_adayi, proposal.indexNumber, proposal.source.badge)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(proposal.summaryLine, style = Mono.small, fontWeight = FontWeight.SemiBold)
                 if (proposal.selectionVsHeldOutSummary.isNotBlank()) {
                     Text(proposal.selectionVsHeldOutSummary, style = Mono.tiny, color = TesseraSpatialPalette.PrimaryBlue)
                 }
-                Text("Dal: ${proposal.branchName}", style = Mono.tiny, color = coder.muted)
+                Text(stringResource(R.string.uif_dal_2, proposal.branchName), style = Mono.tiny, color = coder.muted)
                 Text(proposal.diffSummary, style = Mono.tiny)
                 proposal.judgeRecommendation?.let { judge ->
                     Text(
@@ -798,7 +798,7 @@ fun TransparentTasksAndDotsSection(
                             }
                             Text(cleanBotText(job.prompt), style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (job.lastSummary.isNotBlank()) {
-                                Text("Son çalışma: ${job.lastSummary}", style = Mono.micro, color = SapphirePalette.SapphireAccent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(R.string.uif_son_calisma, job.lastSummary), style = Mono.micro, color = SapphirePalette.SapphireAccent, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -862,7 +862,7 @@ fun TransparentTasksAndDotsSection(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Paylaşımlı Görev Panosu (${boardTasks.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(stringResource(R.string.uif_paylasimli_gorev_panosu, boardTasks.size), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = ink)
                 if (boardTasks.isEmpty()) {
                     Text(stringResource(R.string.ui_henuz_panoda_gorev_yok), style = Mono.tiny, color = dim)
                 } else {

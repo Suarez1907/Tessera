@@ -1317,14 +1317,14 @@ private fun BotEndpointBindingSheet(
         if (s.keyFor(selectedProvider).isBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
-                Text("${selectedProvider.label} API anahtarı Ayarlar'da girilmemiş.", style = Mono.tiny, color = coder.warn)
+                Text(stringResource(R.string.uif_api_anahtari_ayarlar_da_girilmemis, selectedProvider.label), style = Mono.tiny, color = coder.warn)
             }
         }
 
         OutlinedTextField(
             value = modelId,
             onValueChange = { modelId = it },
-            label = { Text("Model Kimliği (${selectedProvider.label})") },
+            label = { Text(stringResource(R.string.uif_model_kimligi, selectedProvider.label)) },
             singleLine = true,
             textStyle = Mono.small,
             modifier = Modifier.fillMaxWidth(),
@@ -1758,7 +1758,7 @@ private fun BotGroupRoomCard(
                 )
                 if (unreadMailCount > 0) {
                     TextButton(onClick = onMarkAllRead, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                        Text("Okundu ($unreadMailCount)", style = Mono.micro)
+                        Text(stringResource(R.string.uif_okundu, unreadMailCount), style = Mono.micro)
                     }
                 }
             }

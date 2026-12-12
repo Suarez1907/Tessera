@@ -1,0 +1,14 @@
+{
+  "id": "core-0b0fb6241d",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "918e7c9f348d466b336a913e3292646393716754",
+  "fix_sha": "0b0fb6241d87f79874c7a9c278af390c3695eb2f",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/agent/SpinBreakerDetectorTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.SpinBreakerDetectorTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 280,
+  "validated": true
+}

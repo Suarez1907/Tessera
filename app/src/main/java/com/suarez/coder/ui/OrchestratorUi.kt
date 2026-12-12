@@ -112,7 +112,7 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Orkestratör · ${plan.mode.label}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(R.string.uif_orkestrator, plan.mode.label), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${plan.repo}@${plan.branch} · $done/${plan.tasks.size} · ${plan.state.label}",
                             style = Mono.tiny, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -157,7 +157,7 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                         style = Mono.tiny, color = coder.muted)
                 }
                 if (plan.mode == OrchestratorMode.FULL_MULTI_AGENT && plan.reviewRound > 0) {
-                    Text("İnceleme turu: ${plan.reviewRound}/${vm.settings.orchMaxReviewRounds}", style = Mono.tiny, color = coder.muted)
+                    Text(stringResource(R.string.uif_inceleme_turu, plan.reviewRound, vm.settings.orchMaxReviewRounds), style = Mono.tiny, color = coder.muted)
                 }
                 val busy = vm.running
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

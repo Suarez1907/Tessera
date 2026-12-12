@@ -1,0 +1,14 @@
+{
+  "id": "core-9749a9cd74",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "7561a4a2820170b967ede8412cfe2c9e1fea939e",
+  "fix_sha": "9749a9cd746022f062654c9b5fa1d1fc26713c9a",
+  "prompt": "feat(omni): unified @tessera capability router with append-only routing metadata",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/omni/OmniCapabilityRouterTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.omni.OmniCapabilityRouterTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 925,
+  "validated": true
+}

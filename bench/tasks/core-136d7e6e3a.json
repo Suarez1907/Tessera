@@ -1,0 +1,14 @@
+{
+  "id": "core-136d7e6e3a",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "694f1fc99f550f82d6eb7734c5278c871a26ce59",
+  "fix_sha": "136d7e6e3a647b9f7f1c7b5d4a19015cdf71afff",
+  "prompt": "swarm(a): Reduce Gardener scanner false positives in :core",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/gardener/RedTeamStaticScannerTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.gardener.RedTeamStaticScannerTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 29,
+  "validated": true
+}

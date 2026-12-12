@@ -249,7 +249,7 @@ fun BotEditorSheet(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.ui_max_supervisor_turu), style = MaterialTheme.typography.labelMedium, color = dim)
-                Text("$maxTurns tur", style = Mono.small, color = ink)
+                Text(stringResource(R.string.uif_tur, maxTurns), style = Mono.small, color = ink)
             }
             Slider(
                 value = maxTurns.toFloat(),
@@ -279,7 +279,7 @@ fun BotEditorSheet(
         if (autoAskArchitect) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.ui_mimara_danisma_hata_esigi), style = MaterialTheme.typography.labelMedium, color = dim)
-                Text("$escalationFailures hata", style = Mono.small, color = ink)
+                Text(stringResource(R.string.uif_hata, escalationFailures), style = Mono.small, color = ink)
             }
             Slider(
                 value = escalationFailures.toFloat(),
@@ -292,7 +292,7 @@ fun BotEditorSheet(
         // CI Retry Limit
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(stringResource(R.string.ui_ci_tekrar_limiti), style = MaterialTheme.typography.labelMedium, color = dim)
-            Text("$maxCiRetries tekrar", style = Mono.small, color = ink)
+            Text(stringResource(R.string.uif_tekrar, maxCiRetries), style = Mono.small, color = ink)
         }
         Slider(
             value = maxCiRetries.toFloat(),
@@ -374,7 +374,7 @@ fun BotEditorSheet(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(stringResource(R.string.ui_maksimum_isci_turu), style = MaterialTheme.typography.labelMedium, color = dim)
-                Text("$maxWorkerTurns tur", style = Mono.small, color = ink)
+                Text(stringResource(R.string.uif_tur, maxWorkerTurns), style = Mono.small, color = ink)
             }
             Slider(
                 value = maxWorkerTurns.toFloat().coerceIn(20f, 200f),
@@ -427,7 +427,7 @@ fun BotEditorSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Kalıcı Bellek (${memoryFacts.size})", style = MaterialTheme.typography.labelLarge, color = ink)
+            Text(stringResource(R.string.uif_kalici_bellek, memoryFacts.size), style = MaterialTheme.typography.labelLarge, color = ink)
             if (memoryFacts.isNotEmpty()) {
                 TextButton(onClick = { memoryFacts = emptyList() }) {
                     Text(stringResource(R.string.ui_tumunu_sifirla), style = Mono.tiny, color = dim)

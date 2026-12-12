@@ -1,0 +1,14 @@
+{
+  "id": "core-4434bf3e8c",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "8f7585de3a1772324defdbacb1ce57e58b461518",
+  "fix_sha": "4434bf3e8c89e4c801e52eedb7e6f1390de90a4e",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/cost/FreeTierPoolRouterTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.cost.FreeTierPoolRouterTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 455,
+  "validated": true
+}
