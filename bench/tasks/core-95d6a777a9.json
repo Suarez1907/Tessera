@@ -1,0 +1,18 @@
+{
+  "id": "core-95d6a777a9",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "870dcad78ca040aa0222a15da40e0c28e68ba807",
+  "fix_sha": "95d6a777a984be8813b9bff6ea3c4eb70f90cd6d",
+  "prompt": "feat(benchmark): session benchmark ledger, A/B comparator and Kokpit export",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/benchmark/BenchmarkComparatorTest.kt",
+    "core/src/test/java/com/suarez/coder/benchmark/BenchmarkMarkdownExporterTest.kt",
+    "core/src/test/java/com/suarez/coder/benchmark/RtkOutputCompressorTest.kt",
+    "core/src/test/java/com/suarez/coder/benchmark/SessionBenchmarkRecordTest.kt",
+    "core/src/test/java/com/suarez/coder/benchmark/SessionReadDeduplicatorTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.benchmark.BenchmarkComparatorTest' --tests 'com.suarez.coder.benchmark.BenchmarkMarkdownExporterTest' --tests 'com.suarez.coder.benchmark.RtkOutputCompressorTest' --tests 'com.suarez.coder.benchmark.SessionBenchmarkRecordTest' --tests 'com.suarez.coder.benchmark.SessionReadDeduplicatorTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 652,
+  "validated": true
+}

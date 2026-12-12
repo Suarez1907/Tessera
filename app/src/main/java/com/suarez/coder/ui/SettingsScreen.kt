@@ -1577,7 +1577,7 @@ private fun RoleBindingAccordionCard(
                         onClick = { showModelPicker = true },
                         modifier = Modifier.testTag("role_model_picker_${role.name}"),
                     ) {
-                        Text("Katalogdan Model Seç (${availableModels.size})")
+                        Text(stringResource(R.string.uif_katalogdan_model_sec, availableModels.size))
                     }
                     if (hasExplicit) {
                         TextButton(
@@ -2539,7 +2539,7 @@ private fun McpPage(vm: ChatViewModel) {
         if (servers.isNotEmpty()) {
             OutlinedButton(onClick = { vm.discoverMcpTools() }) { Text(stringResource(R.string.ui_araclari_kesfet)) }
             val toolCount = remember(version, s.mcpTools) { com.suarez.coder.mcp.McpRegistry.toolsFromJson(s.mcpTools).size }
-            Text("Kayıtlı araç: $toolCount", style = Mono.tiny, color = coder.muted)
+            Text(stringResource(R.string.uif_kayitli_arac, toolCount), style = Mono.tiny, color = coder.muted)
             vm.mcpDiscoveryStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
         }
         servers.forEach { server ->
@@ -2650,7 +2650,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
             }) { Text(stringResource(R.string.ui_arastirma_skillerini_guncelle)) }
         }
         if (s.researchSkillsCount > 0) {
-            Text("İndeksli araştırma becerisi: ${s.researchSkillsCount} (lazy)", style = Mono.tiny, color = coder.muted)
+            Text(stringResource(R.string.uif_indeksli_arastirma_becerisi_lazy, s.researchSkillsCount), style = Mono.tiny, color = coder.muted)
         }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
     }

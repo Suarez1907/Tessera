@@ -95,7 +95,7 @@ fun ContextDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Seçili: ${selected.size}", style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.muted)
+                    Text(stringResource(R.string.uif_secili, selected.size), style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.muted)
                     val capMax = all.size.coerceAtLeast(1)
                     Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.06f))) {
                         Box(

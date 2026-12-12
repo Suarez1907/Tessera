@@ -42,7 +42,7 @@ DEFAULT_AGENTS = {
     "tessera": {"kind": "tessera_vps"},
     # Sanity agents for the harness itself: noop must solve nothing, oracle (the real fix) must solve everything.
     "noop": {"cmd": "true"},
-    "oracle": {"cmd": "git -C {repo} diff {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' | git apply --whitespace=nowarn"},
+    "oracle": {"cmd": "git -C {repo} diff --binary {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' ':(exclude)docs/*' | git apply --whitespace=nowarn"},
 }
 
 

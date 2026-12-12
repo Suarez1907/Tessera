@@ -1,0 +1,17 @@
+{
+  "id": "core-31109f50f8",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "6ee8e67a2cd40504b2e73662ebdabf076e421649",
+  "fix_sha": "31109f50f8831138727ea469ee790b8ea6d86258",
+  "prompt": "feat(vps): structured cross-model handoff packet (ModelHandoffPacket)\n\n:core handoff package: ModelHandoffPacket (goal/lockedConstraints/touchedFiles/\nverifiedFacts/openFailures/nextAction; canonical deterministic JSON + rendered\nsummary), HandoffRedactor (secret masking before budget/log), HandoffBudget\n(strict 6000-char cap, deterministic shrink), HandoffRenderer.\n\n:vps-runner HandoffLedger accumulates state across turns and blacklists failed\nedits; wired at Planner->Worker, Worker->Architect (FailureChord + watchdog),\nWorker->Adversarial Critic, and Critic->Worker repair so downstream models never\nre-discover known decisions or repeat failed edits. Each handoff also emits a\nredacted handoff SSE event.\n\nTests: core serialization/cap/redaction/determinism, ledger contract, end-to-end\nPlanner->Worker->Architect->Critic->repair propagation, :app smoke test.\nallowAutoMerge=false, applicationId and keystore unchanged.\n\nVerified: ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest (green).",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/handoff/HandoffBudgetTest.kt",
+    "core/src/test/java/com/suarez/coder/handoff/HandoffDeterminismTest.kt",
+    "core/src/test/java/com/suarez/coder/handoff/HandoffRedactorTest.kt",
+    "core/src/test/java/com/suarez/coder/handoff/ModelHandoffPacketTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.handoff.HandoffBudgetTest' --tests 'com.suarez.coder.handoff.HandoffDeterminismTest' --tests 'com.suarez.coder.handoff.HandoffRedactorTest' --tests 'com.suarez.coder.handoff.ModelHandoffPacketTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 368,
+  "validated": true
+}

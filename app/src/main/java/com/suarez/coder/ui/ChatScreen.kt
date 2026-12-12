@@ -1679,7 +1679,7 @@ private fun GlassApprovalCard(
             if (askingArchitect) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = gold)
-                    Text("Kilitli Mimar ($architectShort) inceliyor…", style = MaterialTheme.typography.bodySmall, color = gold)
+                    Text(stringResource(R.string.uif_kilitli_mimar_inceliyor, architectShort), style = MaterialTheme.typography.bodySmall, color = gold)
                 }
             } else if (!architectOpinion.isNullOrBlank()) {
                 Surface(
@@ -2386,7 +2386,7 @@ private fun ModelSelect(
         var q by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text("$label modeli") },
+            title = { Text(stringResource(R.string.uif_modeli, label)) },
             text = {
                 Column {
                     if (options.size > 12) {

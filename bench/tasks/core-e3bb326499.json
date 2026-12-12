@@ -1,0 +1,14 @@
+{
+  "id": "core-e3bb326499",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "95bf2342648a2547a99eb15a8ef7d0fa24ace50f",
+  "fix_sha": "e3bb326499d180dc381136a1fb3665a3e040ef5d",
+  "prompt": "fix: polish cockpit free-tier, IO dispatcher safety, checklist gate and unified chat attachments\n\n1. PersistentVpsRunnerClient: evictAll() and control() HTTP execution wrapped in withContext(Dispatchers.IO) so reconnect/pause/resume/cancel never throw NetworkOnMainThreadException.\n2. Cockpit Free Tier: FreeTierPoolStatus StateFlow in ChatViewModel updated from free_tier/free_tier_rotate SSE events (no apiKey stored/logged); FreeTierPoolCard with TesseraFacetSwitch bound to settings.freeTierModeEnabled, $0.00 badge, active provider pill and rotation summary.\n3. RequirementChecklistGate: numbered Markdown headings (### 1. / #### 2.) extracted alongside plain numbered lines; HEADING_OR_SECTION_REGEX no longer terminates numbered headings.\n4. Unified attachments/export across Chat, Konsey and Bots: photo limit raised to 10 (ImagePrep.MAX_IMAGES), general text/code/document picker (OpenMultipleDocuments) on all 3 surfaces, share-transcript-as-Markdown-file via FileProvider.\n5. Tests: IO dispatcher safety for control()/evictAll(), numbered heading extraction (#### 1.-4.), attachment limit (10) and transcript formatting helpers.\n\nDraft PR target: main. allowAutoMerge=false. applicationId, keystore, workflows and screenshots untouched.",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/agent/RequirementChecklistAndWatchdogTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.RequirementChecklistAndWatchdogTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 6,
+  "validated": true
+}

@@ -1,0 +1,14 @@
+{
+  "id": "core-c02a7d38c9",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "31b598125d8c9d4e21c493eb6ae78951fa1356aa",
+  "fix_sha": "c02a7d38c9300452348e14a3912a03412e8ba8b5",
+  "prompt": "feat(konsey): configurable 1-10 debate rounds, live +1 extension, and append-only KV-cache prefix",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/council/KonseyRoundsAndKvCacheTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.council.KonseyRoundsAndKvCacheTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 528,
+  "validated": true
+}

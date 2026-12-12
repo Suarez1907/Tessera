@@ -1,0 +1,15 @@
+{
+  "id": "core-6d6faae611",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "2e28e716ba3e6df2e7ca7038b5b139f3fa3095cf",
+  "fix_sha": "6d6faae611082cb7001ba4cf5e5383e87127398b",
+  "prompt": "fix(vps,core,app): harden VPS completion pipeline, ktlint auto-format, git guards, pricing & SSE reconnect UI",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/agent/GitErrorLoopDetectorTest.kt",
+    "core/src/test/java/com/suarez/coder/cost/PricingTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.GitErrorLoopDetectorTest' --tests 'com.suarez.coder.cost.PricingTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 135,
+  "validated": true
+}

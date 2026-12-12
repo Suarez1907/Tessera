@@ -42,7 +42,7 @@ fun TimelineDialog(spans: List<Span>, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (steps.isEmpty()) { Text(stringResource(R.string.ui_bu_sohbette_kayitli_adim_yok), color = coder.muted); return@Column }
-                run?.let { Text("${it.name} · toplam ${TimelineReport.secs(it.ms)}", style = MaterialTheme.typography.bodyMedium) }
+                run?.let { Text(stringResource(R.string.uif_toplam, it.name, TimelineReport.secs(it.ms)), style = MaterialTheme.typography.bodyMedium) }
                 totals.forEach { t ->
                     val share = run?.ms?.takeIf { it > 0 }?.let { " (%" + (t.ms * 100 / it) + ")" } ?: ""
                     Text("${Span.label(t.kind)}: ${TimelineReport.secs(t.ms)}$share · ${t.count} adım" +

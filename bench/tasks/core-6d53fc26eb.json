@@ -1,0 +1,14 @@
+{
+  "id": "core-6d53fc26eb",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "870dcad78ca040aa0222a15da40e0c28e68ba807",
+  "fix_sha": "6d53fc26eb465eaf2a2e0239f718815242abb024",
+  "prompt": "feat(kv-cache): deterministic immutable prefix + append-only tail for :vps-runner and :app\n\nRaise server-side KV-cache hit rate by eliminating mid-prefix cache-busting mutations:\n- Freeze job-start prefix once (JobStartSnapshot + ImmutablePrefix); sorted tool schemas\n  (name ASC) and canonical JSON body serialization (CanonicalJson).\n- Sort + dedup npuSemanticHints (path ASC, ranges by start) and INSTALLED_TOOLKIT_SUMMARY;\n  sort app installedToolkitNote tools ASC.\n- Enforce append-only worker transcript (AppendOnlyTail) with per-turn prefix invariance\n  verification and prefix/cache SSE telemetry; safe cached-token ratio reporting.\n- Add Turn 1/5/10 byte-for-byte prefix invariance tests (core, vps-runner, app).\n- LiveCouncilOrchestrator already compliant (static seat prefix, append-only history).\n\nallowAutoMerge=false, applicationId and keystore untouched. See PREFIX_AUDIT.md.",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/prompt/ImmutablePrefixContractTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.prompt.ImmutablePrefixContractTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 289,
+  "validated": true
+}

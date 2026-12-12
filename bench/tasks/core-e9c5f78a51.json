@@ -1,0 +1,14 @@
+{
+  "id": "core-e9c5f78a51",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "37e163197721f7d690bb188ae189f1d69bab5010",
+  "fix_sha": "e9c5f78a510c456c1884774b2b66c1b6d021838f",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/swarm/ParallelSwarmDagPlanTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.swarm.ParallelSwarmDagPlanTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 429,
+  "validated": true
+}

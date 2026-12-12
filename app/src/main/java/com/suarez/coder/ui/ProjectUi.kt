@@ -341,7 +341,7 @@ fun HistoryDrawer(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text(stringResource(R.string.ui_sohbet_silinsin_mi)) },
-            text = { Text("\"${s.title}\" ve ekran görüntüleri silinir. Harcaması maliyet panosunda kalır.") },
+            text = { Text(stringResource(R.string.uif_ve_ekran_goruntuleri_silinir_harcamasi_m, s.title)) },
             confirmButton = { TextButton(onClick = { vm.deleteSession(s.id); confirmDelete = null }) { Text(stringResource(R.string.ui_sil), color = coder.warn) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
@@ -673,7 +673,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
             list.take(40).forEach { r -> RepoRow(r, r.fullName == sel?.fullName) { selected = r } }
         }
         if (sel != null) {
-            Text("Dal · ${sel.fullName}", style = Mono.small, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(R.string.uif_dal, sel.fullName), style = Mono.small, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (branchLoading) RepoHint("Dallar yükleniyor…", true)
             branchError?.let { Text(it, style = Mono.tiny, color = coder.warn) }
             branches.chunked(3).forEach { row ->
@@ -888,7 +888,7 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
                     DashGroup("Aylar") {
                         d.byMonth.forEach { (m, usd) -> BarRow(m, usd, d.byMonth.maxOf { it.second }, rate, null) }
                     }
-                    Text("Tutarlar kayıt anındaki fiyatlarla hesaplanır; TL karşılığı Ayarlar'daki kurdan (1 USD = ₺$rate).",
+                    Text(stringResource(R.string.uif_tutarlar_kayit_anindaki_fiyatlarla_hesap, rate),
                         style = MaterialTheme.typography.bodySmall, color = coder.muted)
                 }
             }
