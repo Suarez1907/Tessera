@@ -36,8 +36,16 @@ DEFAULT_AGENTS = {
         "parse": "claude_json",
     },
     "codex": {
-        "cmd": "codex exec --full-auto --skip-git-repo-check --json ${BENCH_CODEX_MODEL:+-m $BENCH_CODEX_MODEL} \"$(cat {prompt_file})\"",
+        # --full-auto was removed from codex exec; the runner is a throwaway VM, like claude's skip-permissions.
+        "cmd": "codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check --json ${BENCH_CODEX_MODEL:+-m $BENCH_CODEX_MODEL} \"$(cat {prompt_file})\"",
         "parse": "codex_jsonl",
+        "price_env": "BENCH_CODEX_PRICE",
+    },
+    # Google's own coding agent (the scriptable sibling of Antigravity), on the Gemini API key.
+    "gemini-cli": {
+        "cmd": "gemini -p \"$(cat {prompt_file})\" --yolo --skip-trust -o json ${BENCH_GEMINI_MODEL:+-m $BENCH_GEMINI_MODEL}",
+        "parse": "gemini_json",
+        "price_env": "BENCH_GEMINI_PRICE",
     },
     "tessera": {"kind": "tessera_vps"},
     # A/B variant: same harness with the SpinBreaker allowed to hand off / stop instead of only logging.
@@ -99,7 +107,36 @@ def parse_codex_jsonl(stdout):
     return dict(input_tokens=inp or None, output_tokens=out or None, cached_tokens=cached or None)
 
 
-PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl}
+def parse_gemini_json(stdout):
+    """`gemini -o json`: {"response", "stats": {"models": {name: {"tokens": {prompt, candidates, cached}}}}}."""
+    try:
+        o = json.loads(stdout[stdout.rindex('\n{') + 1:] if '\n{' in stdout else stdout[stdout.index('{'):])
+    except Exception:
+        return {}
+    inp = out = cached = 0
+    for m in ((o.get('stats') or {}).get('models') or {}).values():
+        t = m.get('tokens') or {}
+        inp += t.get('prompt', 0) or 0
+        out += (t.get('candidates', 0) or 0) + (t.get('thoughts', 0) or 0)
+        cached += t.get('cached', 0) or 0
+    return dict(input_tokens=inp or None, output_tokens=out or None, cached_tokens=cached or None)
+
+
+def price_from_tokens(meta, env_name):
+    """Agents that report tokens but no USD: price them from "input,output,cached" USD per 1M tokens in env_name."""
+    raw = os.environ.get(env_name or '', '').strip()
+    if not raw or meta.get('cost_usd') is not None or not meta.get('input_tokens'):
+        return
+    try:
+        p_in, p_out, p_cached = (float(x) for x in raw.split(','))
+    except ValueError:
+        return
+    cached = meta.get('cached_tokens') or 0
+    fresh = max(0, meta['input_tokens'] - cached)
+    meta['cost_usd'] = round((fresh * p_in + cached * p_cached + (meta.get('output_tokens') or 0) * p_out) / 1e6, 6)
+
+
+PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, 'gemini_json': parse_gemini_json}
 
 
 def run_cli_agent(spec, task, d, timeout, repo='.'):
@@ -110,12 +147,13 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
            .replace('{repo}', shlex.quote(repo)).replace('{base_sha}', task['base_sha']).replace('{fix_sha}', task['fix_sha']))
     t0 = time.time()
     try:
-        r = subprocess.run(['bash', '-lc', cmd], cwd=d, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(['bash', '-lc', cmd], cwd=d, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
         rc, stdout, stderr = r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired as e:
         rc, stdout, stderr = 'timeout', (e.stdout or b'').decode(errors='ignore') if isinstance(e.stdout, bytes) else (e.stdout or ''), ''
     os.remove(pf) if os.path.exists(pf) else None
     meta = PARSERS.get(spec.get('parse'), lambda _: {})(stdout)
+    price_from_tokens(meta, spec.get('price_env'))
     meta.update(agent_exit=rc, seconds=round(time.time() - t0, 1), log_tail=(stdout + stderr)[-1500:])
     return meta
 
