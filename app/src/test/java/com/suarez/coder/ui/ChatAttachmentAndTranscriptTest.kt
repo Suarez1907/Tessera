@@ -82,7 +82,7 @@ class ChatAttachmentAndTranscriptTest {
         val konsey = File(root, "KonseyScreen.kt").readText()
         val bots = File(root, "BotsScreen.kt").readText()
         val attachments = File(root, "ChatAttachments.kt").readText()
-        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
+        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> (f.name.startsWith("ChatViewModel") || f.name.endsWith("Controller.kt")) && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
 
         // Ortak bileşen: 10 fotoğraf + OpenMultipleDocuments + FileProvider paylaşımı.
         assertTrue(attachments.contains("ChatAttachmentBar"))
@@ -121,7 +121,7 @@ class ChatAttachmentAndTranscriptTest {
         )
 
         val root = File(repoRoot(), "app/src/main/java/com/suarez/coder/ui")
-        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
+        val vm = (java.io.File(File(root, "ChatViewModel.kt").path).parentFile.listFiles { f -> (f.name.startsWith("ChatViewModel") || f.name.endsWith("Controller.kt")) && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         assertTrue(vm.contains("val freeTierPoolStatus: StateFlow<FreeTierPoolStatus>"))
         assertTrue(vm.contains("\"free_tier\", \"free_tier_rotate\""))
         assertTrue(vm.contains("fun applyFreeTierEvent("))

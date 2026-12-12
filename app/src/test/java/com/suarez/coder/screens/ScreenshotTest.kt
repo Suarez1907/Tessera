@@ -2,7 +2,6 @@ package com.suarez.coder.screens
 
 import com.suarez.coder.ui.editPlan
 import com.suarez.coder.ui.newChat
-import com.suarez.coder.ui.refreshEvolution
 import com.suarez.coder.ui.setOrchestratorMode
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider

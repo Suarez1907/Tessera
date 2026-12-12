@@ -131,7 +131,7 @@ class ProactiveRunnerHardeningTest {
         val root = repoRoot()
         val agentKt = (File(root, "app/src/main/java/com/suarez/coder/agent/Agent.kt").parentFile.listFiles { f -> f.name.startsWith("Agent") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val dagKt = File(root, "app/src/main/java/com/suarez/coder/orchestrator/ContractDagRunner.kt").readText()
-        val chatVmKt = (java.io.File(File(root, "app/src/main/java/com/suarez/coder/ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
+        val chatVmKt = (java.io.File(File(root, "app/src/main/java/com/suarez/coder/ui/ChatViewModel.kt").path).parentFile.listFiles { f -> (f.name.startsWith("ChatViewModel") || f.name.endsWith("Controller.kt")) && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val busKt = File(root, "core/src/main/java/com/suarez/coder/wheel/SemanticWheelBus.kt").readText()
         val mmuKt = File(root, "core/src/main/java/com/suarez/coder/wheel/NpuVirtualMemoryMmu.kt").readText()
         val editorKt = File(root, "app/src/main/java/com/suarez/coder/agent/ArchitectEditor.kt").readText()
