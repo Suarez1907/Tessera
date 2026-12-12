@@ -60,13 +60,24 @@ class LogEvolutionTest {
         assertFalse(fresh.any { it.id == "s99" })
     }
 
+    private val ALL_AXES = (1..AxisScheduler.LAST_AXIS).toList()
+
+    @Test fun unmeasuredParametersAreNeverMutatedAndTheirAxesStayClosed() {
+        val r = Random(9)
+        var c = EvolvableConfig.DEFAULT
+        repeat(300) { c = c.mutate(1 + it % AxisScheduler.LAST_AXIS, r, 0.5) }
+        assertTrue(c.diff(EvolvableConfig.DEFAULT).keys.all { EvolvableConfig.param(it).measured })
+        assertEquals(EvolvableConfig.MEASURED_AXES.first(), AxisScheduler(emptyList()).openAxes().single())
+        assertTrue(AxisScheduler(emptyList()).openAxes().all { it in EvolvableConfig.MEASURED_AXES })
+    }
+
     @Test fun configMutatesOnlyItsAxisInsideBounds() {
         val r = Random(4)
         var c = EvolvableConfig.DEFAULT
         repeat(200) {
-            val n = c.mutate(1, r, 0.5)
+            val n = c.mutate(5, r, 0.5)
             val changed = n.diff(c).keys
-            assertTrue(changed.all { EvolvableConfig.param(it).axis == 1 })
+            assertTrue(changed.all { EvolvableConfig.param(it).axis == 5 && EvolvableConfig.param(it).measured })
             EvolvableConfig.PARAMS.filter { it.type == EvolvableConfig.Type.INT }.forEach { p -> assertTrue(n.int(p.name) in p.min.toInt()..p.max.toInt()) }
             EvolvableConfig.PARAMS.filter { it.type == EvolvableConfig.Type.DOUBLE }.forEach { p -> assertTrue(n.double(p.name) in p.min..p.max) }
             c = n
@@ -113,16 +124,16 @@ class LogEvolutionTest {
     private fun point(r: Int, axis: Int, accepted: Boolean, gain: Double) = CurvePoint(r, r.toLong(), axis, 0.5, 0.01, 3.0, 50.0 + gain, accepted, gain)
 
     @Test fun axesOpenOneByOneWhenTheOpenOnesPlateau() {
-        assertEquals(listOf(1), AxisScheduler(emptyList()).openAxes())
+        assertEquals(listOf(1), AxisScheduler(emptyList(), ALL_AXES).openAxes())
         val small = (1..5).map { point(it, 1, true, 0.05) }
-        assertTrue(AxisScheduler(small).saturated(1))
-        assertEquals(listOf(1, 2), AxisScheduler(small).openAxes())
-        assertEquals(2, AxisScheduler(small).nextAxis())
+        assertTrue(AxisScheduler(small, ALL_AXES).saturated(1))
+        assertEquals(listOf(1, 2), AxisScheduler(small, ALL_AXES).openAxes())
+        assertEquals(2, AxisScheduler(small, ALL_AXES).nextAxis())
         val big = (1..5).map { point(it, 1, true, 2.0) }
-        assertEquals(listOf(1), AxisScheduler(big).openAxes())
+        assertEquals(listOf(1), AxisScheduler(big, ALL_AXES).openAxes())
         val misses = (1..AxisScheduler.MAX_MISSES).map { point(it, 1, false, 0.0) }
-        assertTrue(AxisScheduler(misses).saturated(1))
-        assertFalse(AxisScheduler(misses).plateau())
+        assertTrue(AxisScheduler(misses, ALL_AXES).saturated(1))
+        assertFalse(AxisScheduler(misses, ALL_AXES).plateau())
     }
 
     @Test fun logarithmicGrowthIsRecognisedAndAFlatLineIsNot() {
@@ -143,7 +154,7 @@ class LogEvolutionTest {
         assertNull(a.champion())
         val c1 = EvolvableConfig.DEFAULT.withId("c1")
         a.accept(ChampionArchive.Entry(c1, 1, 0.6, 60.0, 0.01), recentSuccess = 0.8)
-        val c2 = c1.mutate(1, Random(2)).withId("c2")
+        val c2 = c1.mutate(5, Random(2)).withId("c2")
         a.accept(ChampionArchive.Entry(c2, 1, 0.7, 70.0, 0.01), recentSuccess = 0.8)
         assertEquals("c2", a.champion()!!.config.id)
         assertTrue(a.entries().first { it.config.id == "c1" }.childGain > 0)
@@ -155,8 +166,8 @@ class LogEvolutionTest {
     }
 
     /**
-     * End to end with a deterministic fake world: the true pass probability peaks at mesh.similarity = 0.80 and
-     * riskLow = 25. Rounds must only ever accept real improvements, and the champion must get better.
+     * End to end with a deterministic fake world: the true pass probability peaks at spinBreakerThreshold = 5 and
+     * l1RecentTurns = 6 (both reach the replay, so evolution is allowed to move them). Rounds must only ever accept real improvements, and the champion must get better.
      */
     @Test fun roundsAcceptOnlyRealImprovementsAndTheChampionImproves() = runBlocking {
         val pool = ReplayScenarioPool(null)
@@ -164,7 +175,7 @@ class LogEvolutionTest {
         repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
         repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
         fun truth(c: EvolvableConfig): Double =
-            (0.92 - 4.0 * abs(c.double("mesh.similarity") - 0.80) - 0.02 * abs(c.int("router.riskLow") - 25)).coerceIn(0.05, 0.95)
+            (0.92 - 0.15 * abs(c.int("vps.spinBreakerThreshold") - 5) - 0.04 * abs(c.int("vps.l1RecentTurns") - 6)).coerceIn(0.05, 0.95)
         val executor = ScenarioExecutor { s, c, attempt ->
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < truth(c), 0.01, 3)
@@ -194,7 +205,7 @@ class LogEvolutionTest {
         var measuring = false
         val executor = ScenarioExecutor { s, c, attempt ->
             if (!measuring) seenInRounds += s.id
-            val good = c.double("mesh.similarity") in 0.75..0.85
+            val good = c.int("vps.spinBreakerThreshold") >= 4
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < (if (good) 0.9 else 0.4), 0.01, 3)
         }

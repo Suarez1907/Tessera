@@ -22,6 +22,12 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
         val max: Double = 1.0,
         val choices: List<String> = emptyList(),
         val description: String = "",
+        /**
+         * True when the parameter reaches the VPS replay that scores candidates. Only these are mutated: changing a
+         * value the measurement never sees would make every "gain" noise. The others keep their value (the phone
+         * agent may still read them) and come back into the search once they are wired to the replay.
+         */
+        val measured: Boolean = false,
     )
 
     fun int(name: String): Int = (values[name] as? Number)?.toInt() ?: (param(name).default as Number).toInt()
@@ -38,7 +44,7 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
      * range (choices switch, booleans flip with probability [scale]). Values always stay inside their range.
      */
     fun mutate(axis: Int, random: Random, scale: Double = 0.2, choicesFor: (Param) -> List<String> = { it.choices }): EvolvableConfig {
-        val params = PARAMS.filter { it.axis == axis && (it.type != Type.CHOICE || choicesFor(it).size > 1) }
+        val params = PARAMS.filter { it.measured && it.axis == axis && (it.type != Type.CHOICE || choicesFor(it).size > 1) }
         if (params.isEmpty()) return this
         val picked = params.shuffled(random).take(1 + random.nextInt(minOf(3, params.size)))
         val next = values.toMutableMap()
@@ -82,8 +88,8 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
             Param("context.summarizeTokens", 1, Type.INT, 24_000, 12_000.0, 48_000.0, description = "Geçmiş özetleme eşiği"),
             Param("llm.failoverCount", 1, Type.INT, 2, 0.0, 4.0, description = "Yedek modele geçiş sayısı"),
             // 2. Model routing (choices filled from the user's model catalog at run time)
-            Param("model.architect", 2, Type.CHOICE, "", description = "Mimar modeli"),
-            Param("model.editor", 2, Type.CHOICE, "", description = "Uygulayıcı modeli"),
+            Param("model.architect", 2, Type.CHOICE, "", description = "Mimar modeli", measured = true),
+            Param("model.editor", 2, Type.CHOICE, "", description = "Uygulayıcı modeli", measured = true),
             Param("model.verifier", 2, Type.CHOICE, "", description = "Doğrulayıcı modeli"),
             Param("router.cheapFirst", 2, Type.BOOL, true, description = "Önce ucuz modelle dene"),
             // 3. Prompts and rules (index of the prompt section variant; 0 = shipped text)
@@ -98,13 +104,19 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
             Param("wheel.gear2Files", 5, Type.INT, 3, 2.0, 8.0, description = "Vites 2 dosya eşiği"),
             Param("wheel.gear3Files", 5, Type.INT, 6, 4.0, 16.0, description = "Vites 3 dosya eşiği"),
             Param("npu.l1Entries", 5, Type.INT, 64, 16.0, 256.0, description = "L1 bellek boyutu"),
-            Param("swarm.maxBranches", 5, Type.INT, 2, 2.0, 3.0, description = "Paralel alt görev sayısı"),
+            Param("vps.spinBreakerEnforce", 5, Type.BOOL, false, description = "Döngü kesici müdahale etsin (yalnızca kayıt değil)", measured = true),
+            Param("vps.spinBreakerThreshold", 5, Type.INT, 3, 2.0, 6.0, description = "Döngü kesici: ilerlemesiz tur eşiği", measured = true),
+            Param("vps.l1RecentTurns", 5, Type.INT, 3, 2.0, 8.0, description = "Tam metin tutulan son tur sayısı (VPS)", measured = true),
+            Param("swarm.maxBranches", 5, Type.INT, 2, 2.0, 3.0, description = "Paralel alt görev sayısı", measured = true),
             // 6. Meta policy
             Param("meta.mutationScale", 6, Type.DOUBLE, 0.2, 0.05, 0.5, description = "Mutasyon büyüklüğü"),
             Param("meta.noveltyWeight", 6, Type.DOUBLE, 0.20, 0.05, 0.40, description = "Ebeveyn seçiminde yenilik ağırlığı"),
         )
 
         fun param(name: String): Param = PARAMS.first { it.name == name }
+
+        /** Axes that have at least one measured parameter, in opening order. */
+        val MEASURED_AXES: List<Int> get() = PARAMS.filter { it.measured }.map { it.axis }.distinct().sorted()
 
         val DEFAULT = EvolvableConfig(PARAMS.associate { it.name to it.default }, id = "default")
 

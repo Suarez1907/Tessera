@@ -76,7 +76,7 @@ object NoiseAwareComparison {
  * rejections in a row. A plateau also asks for harder scenarios. This widening search space is what keeps the
  * improvement curve logarithmic instead of flat.
  */
-class AxisScheduler(private val history: List<CurvePoint>) {
+class AxisScheduler(private val history: List<CurvePoint>, private val measuredAxes: List<Int> = EvolvableConfig.MEASURED_AXES) {
     fun saturated(axis: Int): Boolean {
         val onAxis = history.filter { it.axis == axis }
         if (onAxis.isEmpty()) return false
@@ -87,12 +87,18 @@ class AxisScheduler(private val history: List<CurvePoint>) {
         return accepted.takeLast(WINDOW).sumOf { it.gain } < MIN_GAIN
     }
 
-    /** Open axes: 1, plus each next one whose predecessors are all saturated. */
+    /**
+     * Open axes: the first axis that has a measured parameter, plus each next one whose predecessors are all
+     * saturated. Axes whose parameters do not reach the replay are skipped: a round there could only measure noise.
+     */
     fun openAxes(): List<Int> {
-        val open = mutableListOf(1)
-        for (a in 2..LAST_AXIS) if (open.all { saturated(it) }) open += a else break
+        val axes = axes()
+        val open = mutableListOf(axes.first())
+        for (a in axes.drop(1)) if (open.all { saturated(it) }) open += a else break
         return open
     }
+
+    private fun axes(): List<Int> = measuredAxes.ifEmpty { (1..LAST_AXIS).toList() }
 
     /** The axis for the next round: the least explored open axis that is not saturated (or the newest one). */
     fun nextAxis(): Int {
@@ -101,7 +107,7 @@ class AxisScheduler(private val history: List<CurvePoint>) {
     }
 
     /** All open axes saturated: time to escalate difficulty / add task kinds. */
-    fun plateau(): Boolean = openAxes().size == LAST_AXIS && openAxes().all { saturated(it) }
+    fun plateau(): Boolean = openAxes().size == axes().size && openAxes().all { saturated(it) }
 
     companion object {
         const val WINDOW = 5
@@ -338,7 +344,12 @@ class EvolutionRound(
                 "Gerçek görevler bittikçe büyür; tur için en az ${NoiseAwareComparison.MIN_SCENARIOS} seçim + ${NoiseAwareComparison.MIN_SCENARIOS / 2} taze gerekir.", 0.0)
         }
         val champion = archive.champion()?.config ?: EvolvableConfig.DEFAULT
-        val scheduler = AxisScheduler(curve.points())
+        // Only axes with something this device can actually vary (e.g. model choice needs two or more models).
+        val mutableAxes = EvolvableConfig.MEASURED_AXES.filter { a ->
+            EvolvableConfig.PARAMS.any { it.measured && it.axis == a && (it.type != EvolvableConfig.Type.CHOICE || choicesFor(it).size > 1) }
+        }
+        if (mutableAxes.isEmpty()) return Outcome(false, false, null, null, "Ölçülebilen ve değiştirilebilen parametre yok.", 0.0)
+        val scheduler = AxisScheduler(curve.points(), mutableAxes)
         val history = curve.points()
         val open = scheduler.openAxes()
         val axis = if (compounding) AxisBandit.pick(history, open, open.filter { scheduler.saturated(it) }.toSet(), random) else scheduler.nextAxis()

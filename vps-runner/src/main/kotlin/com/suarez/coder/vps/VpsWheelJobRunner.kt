@@ -1674,7 +1674,7 @@ class VpsWheelJobRunner(
                 )
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
             }
-            mmu.evictEligibleToL2Async(history)
+            mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
 
             if (legacyShellDecision.action == RunShellLoopGuard.Action.HARD_STOP) {
                 ctx.emit(
@@ -2248,7 +2248,7 @@ class VpsWheelJobRunner(
                 )
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
             }
-            mmu.evictEligibleToL2Async(history)
+            mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
             when (batchShellDecision.action) {
                 RunShellLoopGuard.Action.HARD_STOP -> {
                     ctx.emit(

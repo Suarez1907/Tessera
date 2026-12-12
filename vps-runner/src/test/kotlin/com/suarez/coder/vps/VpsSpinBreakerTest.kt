@@ -36,6 +36,13 @@ class VpsSpinBreakerTest {
     }
 
     @Test
+    fun `l1RecentTurns defaults to three and is clamped`() {
+        assertEquals(3, spec("""{"repo":"o/r","baseBranch":"main","prompt":"x"}""").l1RecentTurns)
+        assertEquals(8, spec("""{"repo":"o/r","baseBranch":"main","prompt":"x","l1RecentTurns":40}""").l1RecentTurns)
+        assertEquals(2, spec("""{"repo":"o/r","baseBranch":"main","prompt":"x","l1RecentTurns":0}""").l1RecentTurns)
+    }
+
+    @Test
     fun `parseFailingTests extracts failed test names`() {
         val out =
             """

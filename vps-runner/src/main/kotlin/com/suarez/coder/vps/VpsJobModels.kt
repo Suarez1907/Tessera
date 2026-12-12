@@ -163,6 +163,8 @@ data class VpsJobSpec(
      * whatever the agent left there. Lets an evaluation run hide the repository history and still verify.
      */
     val evalFiles: Map<String, String> = emptyMap(),
+    /** Tool-output turns kept as full text before paging to L2 (an evolvable knob; 3 is the historical default). */
+    val l1RecentTurns: Int = DEFAULT_L1_RECENT_TURNS,
 ) {
     val blockMain: Boolean get() = true
 
@@ -336,6 +338,7 @@ data class VpsJobSpec(
                 evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
+                l1RecentTurns = o.optInt("l1RecentTurns", DEFAULT_L1_RECENT_TURNS).coerceIn(MIN_L1_RECENT_TURNS, MAX_L1_RECENT_TURNS),
             )
         }
 
@@ -453,6 +456,9 @@ data class VpsJobSpec(
         const val MIN_MUTATION_MAX_MUTANTS = 1
         const val MAX_MUTATION_MAX_MUTANTS = 12
         const val DEFAULT_MUTATION_MAX_MUTANTS = 6
+        const val DEFAULT_L1_RECENT_TURNS = 3
+        const val MIN_L1_RECENT_TURNS = 2
+        const val MAX_L1_RECENT_TURNS = 8
         const val MIN_SPIN_BREAKER_THRESHOLD = 2
         const val MAX_SPIN_BREAKER_THRESHOLD = 6
         const val DEFAULT_SPIN_BREAKER_THRESHOLD = 3

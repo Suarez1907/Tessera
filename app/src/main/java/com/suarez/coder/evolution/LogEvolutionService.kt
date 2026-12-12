@@ -158,6 +158,9 @@ class LogEvolutionService(
                 parallelSwarmEnabled = config.int("swarm.maxBranches") > 2 && scenario.difficulty >= 3,
                 swarmMaxBranches = config.int("swarm.maxBranches"),
                 evalOnly = true, evalBaseSha = scenario.baseSha, evalVerifyCommand = scenario.verifyCommand,
+                spinBreakerEnforce = config.bool("vps.spinBreakerEnforce"),
+                spinBreakerThreshold = config.int("vps.spinBreakerThreshold"),
+                l1RecentTurns = config.int("vps.l1RecentTurns"),
             )
             val job = runCatching { client.createJob(req) }.getOrNull() ?: return null
             var passed: Boolean? = null
