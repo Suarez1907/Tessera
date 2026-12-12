@@ -54,7 +54,7 @@ comparison are priced alike (the runner's own table may not know every Bedrock o
 
 ## Reading the report (`report.py`)
 
-- Pass rate with a **Wilson 95% interval**. With 10–20 tasks the interval is wide; that is the honest answer.
+- Pass rate with a **Wilson 95% interval**. The set has 68 validated tasks (28 `core`, 40 `vps-runner`; difficulty 1/2/3: 16/23/29). With a `limit` of 10–20 the interval is wide; that is the honest answer.
 - **Cost per solved task** is the number that matters for "more efficient", not cost per attempt.
 - **Paired McNemar test** per pair of agents on shared tasks: `p < 0.05` means the difference is unlikely to be luck.
 

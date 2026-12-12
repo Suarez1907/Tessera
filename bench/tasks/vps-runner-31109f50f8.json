@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-31109f50f8",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "6ee8e67a2cd40504b2e73662ebdabf076e421649",
+  "fix_sha": "31109f50f8831138727ea469ee790b8ea6d86258",
+  "prompt": "feat(vps): structured cross-model handoff packet (ModelHandoffPacket)\n\n:core handoff package: ModelHandoffPacket (goal/lockedConstraints/touchedFiles/\nverifiedFacts/openFailures/nextAction; canonical deterministic JSON + rendered\nsummary), HandoffRedactor (secret masking before budget/log), HandoffBudget\n(strict 6000-char cap, deterministic shrink), HandoffRenderer.\n\n:vps-runner HandoffLedger accumulates state across turns and blacklists failed\nedits; wired at Planner->Worker, Worker->Architect (FailureChord + watchdog),\nWorker->Adversarial Critic, and Critic->Worker repair so downstream models never\nre-discover known decisions or repeat failed edits. Each handoff also emits a\nredacted handoff SSE event.\n\nTests: core serialization/cap/redaction/determinism, ledger contract, end-to-end\nPlanner->Worker->Architect->Critic->repair propagation, :app smoke test.\nallowAutoMerge=false, applicationId and keystore unchanged.\n\nVerified: ./gradlew :core:test :vps-runner:test :app:testDebugUnitTest (green).\n\nAfter your change these tests (hidden from you now) must pass:\n- HandoffLedgerTest: accumulatesTouchedFilesVerifiedFactsAndOpenFailures\n- HandoffLedgerTest: lastTouchSummaryWinsForSamePath\n- HandoffLedgerTest: clearOpenFailuresRemovesOnlyMatchingSource\n- HandoffLedgerTest: failedEditsAreBlacklistedAndSurfacedAsOpenFailures\n- HandoffLedgerTest: packetRedactsSensitiveValuesAndHonorsCap\n- HandoffLedgerTest: packetIsDeterministicForSameState\n- VpsWheelHandoffPropagationTest: setUp\n- VpsWheelHandoffPropagationTest: tearDown\n- VpsWheelHandoffPropagationTest: handoffPacket_propagates_planner_worker_architect_critic_and_repair\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/HandoffLedger.kt\nclass HandoffLedger(\n    private val goal: String,\n    private val lockedConstraints: List<String> = emptyList(),\n)\n    fun recordTouch(path: String, summary: String)\n    fun recordVerifiedFact(fact: String)\n    fun recordOpenFailure(source: String, exactLine: String)\n    fun clearOpenFailures(source: String)\n    fun recordFailedEdit(description: String)\n    fun isRepeatedFailedEdit(candidate: String): Boolean\n    fun packet(nextAction: String, sensitiveValues: Collection<String> = emptyList()): ModelHandoffPacket\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/HandoffLedgerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWheelHandoffPropagationTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.HandoffLedgerTest' --tests 'com.suarez.coder.vps.VpsWheelHandoffPropagationTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 183,
+  "validated": true
+}

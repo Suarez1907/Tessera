@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-1f7bdf55dc",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "f8d359ebdd9b56bd78ef77bf4437e5e9ae68a0a3",
+  "fix_sha": "1f7bdf55dc4e4e89e2acbccfb2e7ffeabf6c15b8",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `fix/swarm-merge-g\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsParallelSwarmTest: mergeSubBranchesPassesGitAuthorFlags\n- VpsParallelSwarmTest: mergeSubBranchesSucceedsInOrder\n- VpsParallelSwarmTest: nonConflictMergeFailureSurfacesErrorOutputInFallback",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsParallelSwarmTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsParallelSwarmTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 41,
+  "validated": true
+}

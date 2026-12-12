@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-df045914ff",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "2cf93be3355fb128c6e8545bc9c6e3ea9a393ce9",
+  "fix_sha": "df045914ffe07b3355bf0d19bebda7eace7be21c",
+  "prompt": "fix: include changed files in delivery summaries\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsGitHubCiWatcherTest: successful_delivery_summary_includes_pr_green_changed_files_and_npu_savings\n- VpsGitHubCiWatcherTest: poll_pending_den_success_e_gecer_ve_mesaj_akar",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsGitHubCiWatcherTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsGitHubCiWatcherTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 12,
+  "validated": true
+}

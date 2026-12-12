@@ -1,0 +1,17 @@
+{
+  "id": "vps-runner-2e61caf84b",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "2a62e36773e8adfa78b2c9bacb818d7b114c1cc5",
+  "fix_sha": "2e61caf84b3986ebb57b0e6f0a98819433d63a1c",
+  "prompt": "Give coding bots a full VPS shell toolset and persistent motor.\n\nCoding bots can run_shell, list files, apply atomic patches, and self-review diffs inside an isolated worktree, then open a Draft PR without auto-merge. ResearcherBot stays read-only, and the VPS prefix now advertises the host toolkit once so prompt caches stay stable.\n\n Suarez1907 <Suarez1907@users.noreply.github.com>\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsCodingToolsTest: runShell_executesNormalDevCommandInsideWorktree\n- VpsCodingToolsTest: runShell_enforcesTimeout\n- VpsCodingToolsTest: runShell_redactsConfiguredSecretsAndBearerTokens\n- VpsCodingToolsTest: runShell_rejectsOnlyCatastrophicCommands\n- VpsCodingToolsTest: capCombinedOutput_keepsHeadAndTailWithin16000\n- VpsCodingToolsTest: listFiles_skipsVcsAndBuildDirsAndHonorsGlob\n- VpsCodingToolsTest: file\n- VpsCodingToolsTest: applyPatch_appliesEveryHunkOrRollsBackOnMismatch\n- VpsCodingToolsTest: gitInspect_statusAndShowStatStayInsideWorktree\n- VpsCodingToolsTest: runShellAndApplyPatch_armGradleLoopGuard_mismatchDoesNot\n- VpsGradleErrorExtractionTest: capsAt35AndFallsBackToNonBlankLinesWhenNothingIsActionable\n- VpsGradleErrorExtractionTest: capsMeaningfulLinesAt6000Characters\n- VpsToolkitSummaryTest: installedToolkitSummary_isDeterministicAndPresentInWorkerSystem\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsLocalTools.kt\nclass VpsLocalTools(\n    val root: File,\n    private val commandRunner: CommandRunner = DefaultCommandRunner,\n    private val gradleRunner: ((String) -> GradleResult)? = null,\n    private val githubApiBase: String = \"https://api.github.com\",\n    private val httpClient: OkHttpClient = Http.client,\n    private val envProvider: (String) -> String? = System::getenv,\n    private val shellRunner: ShellRunner = DefaultShellRunner,\n)\n    data class PatchHunk(val oldBlock: String, val newBlock: String)\n    fun runShell(command: String, timeoutSec: Int = DEFAULT_SHELL_TIMEOUT_SEC): CommandResult\n    fun listFiles(path: String = \".\", glob: String = \"\", maxResults: Int = DEFAULT_LIST_MAX): String\n    fun applyPatch(path: String, patches: List<PatchHunk>): String\n    fun gitInspect(action: String, target: String = \"\"): String\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsToolkitProbe.kt\nobject VpsToolkitProbe\n    fun installedTools(lookup: (String) -> Boolean = ::onPath): List<String>\n    fun summaryFor(installed: List<String>): String\n    fun cachedSummary(): String\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsCodingToolsTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsGradleErrorExtractionTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsHttpServerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsToolkitSummaryTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsCodingToolsTest' --tests 'com.suarez.coder.vps.VpsGradleErrorExtractionTest' --tests 'com.suarez.coder.vps.VpsHttpServerTest' --tests 'com.suarez.coder.vps.VpsToolkitSummaryTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 687,
+  "validated": true
+}

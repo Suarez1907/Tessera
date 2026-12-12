@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-4434bf3e8c",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "8f7585de3a1772324defdbacb1ce57e58b461518",
+  "fix_sha": "4434bf3e8c89e4c801e52eedb7e6f1390de90a4e",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsJobModelsFreeTierTest: freeTierModeDefaultsOffForBackwardCompatibility\n- VpsJobModelsFreeTierTest: freeTierModeAndPoolAreParsed\n- VpsJobModelsFreeTierTest: malformedPoolStringYieldsEmptyList\n- VpsJobModelsFreeTierTest: wipeSecretsClearsPoolApiKeys\n- VpsJobModelsFreeTierTest: coreRouterHardExcludesPaidProvidersFromParsedPool\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\ndata class VpsFreePoolEndpoint(\n    val id: String,\n    val label: String = \"\",\n    val provider: String = \"\",\n    val model: String = \"\",\n    val baseUrl: String = \"\",\n    var apiKey: String = \"\",\n    val rpmLimit: Int = 15,\n    val tpmLimit: Int = 60_000,\n    val priority: Int = 0,\n    val enabled: Boolean = true,\n)\n    val freeTierMode: Boolean\n    val freeTierPool: List<VpsFreePoolEndpoint>\n    fun wipeSecrets()\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsJobModelsFreeTierTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsJobModelsFreeTierTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 542,
+  "validated": true
+}

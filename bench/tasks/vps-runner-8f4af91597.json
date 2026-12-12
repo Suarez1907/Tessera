@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-8f4af91597",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "698fbbc1c13f3ccfff90da06b083004efd349745",
+  "fix_sha": "8f4af915971223c9a356e8f015f4e95767031e1f",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/self-healing\n\nAfter your change these tests (hidden from you now) must pass:\n- AutopilotLedgerTest: pauseBlocksAdmissionAndResumeAllows\n- AutopilotLedgerTest: cooldownBlocksSameFingerprintWithinWindow\n- AutopilotLedgerTest: quotaBlocksBeyondMaxActivePerRepo\n- AutopilotLedgerTest: persistenceRoundTripAndCorruptFallback\n- AutopilotLedgerTest: snapshotCarriesRedLines\n- VpsAutopilotHealerTest: healableFailureStartsBoundedDraftJob\n- VpsAutopilotHealerTest: flakyAndUnknownNeverStartJob\n- VpsAutopilotHealerTest: pausedAndCooldownBlockBeforeJobStart\n- VpsAutopilotHealerTest: blankRepoInvalid\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/AutopilotLedger.kt\nclass AutopilotLedger(\n    private val persistenceFile: File? = null,\n    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,\n    private val maxActivePerRepo: Int = DEFAULT_MAX_ACTIVE_PER_REPO,\n    private val clock: () -> Long = System::currentTimeMillis,\n)\n    sealed class Admission\n    @Volatile var paused: Boolean\n    fun pause(reason: String = \"\")\n    fun resume()\n    fun tryAdmit(\n            repo: String,\n            fingerprint: String,\n            jobId: String,\n        ): Admission\n    fun snapshot(): JSONObject\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsAutopilotHealer.kt\nclass VpsAutopilotHealer(\n    private val registry: VpsJobRegistry,\n    private val ledger: AutopilotLedger,\n    private val ciWatcher: VpsGitHubCiWatcher = VpsGitHubCiWatcher(),\n    private val jobStarter: (VpsJobRegistry.Job) -> Unit = {},\n)\n    sealed class HealOutcome\n    suspend fun heal(\n            repo: String,\n            baseBranch: String = \"main\",\n            log: String = \"\",\n            commitSha: String = \"\",\n            githubToken: String = \"\",\n            source: AutopilotFailureSource = AutopilotFailureSource.CI_RUN,\n            maxHealAttempts: Int = DEFAULT_MAX_HEAL_ATTEMPTS,\n            bindings: List<VpsModelBinding> = emptyList(),\n            apiKey: String = \"\",\n            baseUrl: String = \"\",\n            model: String = \"\",\n        ): HealOutcome\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/AutopilotLedgerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsAutopilotHealerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.AutopilotLedgerTest' --tests 'com.suarez.coder.vps.VpsAutopilotHealerTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 592,
+  "validated": true
+}

@@ -1,0 +1,16 @@
+{
+  "id": "vps-runner-aa3bef3d52",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "28f435300a59332856b26e860e369218a75e53a4",
+  "fix_sha": "aa3bef3d52347f1f7caae19d108e0d90b59b5011",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `perf/rocket-speed\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsEnvTokenAndWarmGradleTest: commitPushAndDraftPr_env_fallback_ile_push_ve_draft_pr_acar_ve_hatalarda_maskeler\n- VpsRocketSpeedupTest: buildGradleCommand_parallel_added_once_and_noParallel_respected\n- VpsRocketSpeedupTest: filterDiffAddedLinesOnly_dropsRemovedSecret_keepsAddedSecretAndHeaders\n- VpsRocketSpeedupTest: materializeScan_removedSecretDiffDoesNotBlock_butTouchedFileSecretStillBlocks\n- VpsRocketSpeedupTest: securityGate_gitleaksAndKtlintRunConcurrently_andBlockIdentically\n- VpsRocketSpeedupTest: securityGate_ktlintWarnOnlyPreservedWhenGitleaksPassesConcurrently\n- VpsRocketSpeedupTest: securityGate_ktsFilesAreKtlintScoped\n- VpsRocketSpeedupTest: readOnlyBatching_boundIsFour_andMutatingIsBarrier\n- VpsWheelJobRunnerTest: rocket_readonly_batch_concurrent_order_and_mutating_barrier\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsLocalTools.kt\n        fun filterDiffAddedLinesOnly(diff: String): String\n    val out\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val path\n    const val MAX_PARALLEL_READ_TOOLS\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsEnvTokenAndWarmGradleTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsRocketSpeedupTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWheelJobRunnerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsEnvTokenAndWarmGradleTest' --tests 'com.suarez.coder.vps.VpsRocketSpeedupTest' --tests 'com.suarez.coder.vps.VpsWheelJobRunnerTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 309,
+  "validated": true
+}

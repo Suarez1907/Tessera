@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-73ee32d873",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "5d1835946da6cd274f2f02961a5fa9d46d59b27a",
+  "fix_sha": "73ee32d873a4d5e266203a72411d6d0a58a50829",
+  "prompt": "perf(vps,app,ci): parallel tools, Gradle cache, 3-surface chat files/10 photos & Critic base-file fix\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsParallelReadOnlyToolsTest: setUp\n- VpsParallelReadOnlyToolsTest: tearDown\n- VpsParallelReadOnlyToolsTest: partition_blocks_are_contiguous_and_writes_stay_sequential\n- VpsParallelReadOnlyToolsTest: mixed_turn_overlaps_reads_keeps_order_and_serializes_writes\n- VpsParallelReadOnlyToolsTest: parallel_read_dedup_has_no_lost_or_double_counts\n- VpsParallelReadOnlyToolsTest: readBatch\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val path\n    const val MAX_REPEAT_READ_SEARCH\n    fun partitionToolCallBatches(toolNames: List<String>): List<List<Int>>\n            var currentReadOnly\n    const val LOOP_BREAKER_WARNING\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsParallelReadOnlyToolsTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsParallelReadOnlyToolsTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 355,
+  "validated": true
+}

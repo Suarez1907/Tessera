@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-0b0fb6241d",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "918e7c9f348d466b336a913e3292646393716754",
+  "fix_sha": "0b0fb6241d87f79874c7a9c278af390c3695eb2f",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsSpinBreakerTest: defaults are shadow mode with clamped threshold\n- VpsSpinBreakerTest: enforce flag and clamps parse from json\n- VpsSpinBreakerTest: parseFailingTests extracts failed test names\n- VpsSpinBreakerTest: parseErrorCount reads gradle summary\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val spinBreakerEnforce: Boolean\n    val spinBreakerThreshold: Int\n    val spinBreakerMaxHandoffs: Int\n    val allowAutoMerge: Boolean get()\n    fun clampedSpinBreakerThreshold(): Int\n    fun clampedSpinBreakerMaxHandoffs(): Int\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val prefix\n    fun parseFailingTests(output: String): List<String>\n    fun parseErrorCount(output: String): Int?\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsSpinBreakerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsSpinBreakerTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 155,
+  "validated": true
+}

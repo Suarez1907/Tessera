@@ -1,0 +1,17 @@
+{
+  "id": "vps-runner-2cf93be335",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "c9de8ecbad8d747527b3a70dfb3449ef6aff214a",
+  "fix_sha": "2cf93be3355fb128c6e8545bc9c6e3ea9a393ce9",
+  "prompt": "feat: add hybrid VPS bridge and CI watchdog\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsHttpServerTest: health_ve_bearer_auth\n- VpsHttpServerTest: tool_shell_requires_auth_and_reuses_blocklist_redaction_and_output_cap\n- VpsHttpServerTest: tool_endpoints_refuse_shell_on_main_master_and_bound_body_size\n- VpsHttpServerTest: tool_routes_still_require_auth_when_legacy_token_is_empty\n- VpsHttpServerTest: verify_ui_and_security_gate_endpoints_return_structured_results\n- VpsHttpServerTest: failed_tool_worktree_setup_cleans_temporary_directory\n- VpsHttpServerTest: security_gate_http_scans_committed_changes_against_main\n- VpsSecurityLintGateTest: inconclusiveGitleaksOutputFailsClosed\n- VpsSecurityLintGateTest: placeholderFindingDoesNotBlock\n- VpsSecurityLintGateTest: ktlintChecksChangedKotlinFilesAndReturnsStructuredFailure\n- VpsSecurityLintGateTest: gateIncludesCommittedFilesComparedToMain\n- VpsSecurityLintGateTest: verifyWebUiRejectsEscapeAndNonLoopbackAndAcceptsWorktreeOrLocalhost\n- VpsWheelJobRunnerTest: isolatedToolMirrorKeepsGithubTokenOutOfRemoteUrlAndArguments\n- VpsWheelJobRunnerTest: worktree_uzak_pr_dali_yoksa_base_branch_secilir\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsLocalTools.kt\nclass VpsLocalTools(\n    val root: File,\n    private val commandRunner: CommandRunner = DefaultCommandRunner,\n    private val gradleRunner: ((String) -> GradleResult)? = null,\n    private val githubApiBase: String = \"https://api.github.com\",\n    private val httpClient: OkHttpClient = Http.client,\n    private val envProvider: (String) -> String? = System::getenv,\n    private val shellRunner: ShellRunner = DefaultShellRunner,\n    private val toolLookup: (String) -> Boolean = VpsToolkitProbe::onPath,\n)\n    fun prepareIsolatedToolWorktree(repo: String, branch: String, githubToken: String = \"\")\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsEnvTokenAndWarmGradleTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsHttpServerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsSecurityLintGateTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWheelJobRunnerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsEnvTokenAndWarmGradleTest' --tests 'com.suarez.coder.vps.VpsHttpServerTest' --tests 'com.suarez.coder.vps.VpsSecurityLintGateTest' --tests 'com.suarez.coder.vps.VpsWheelJobRunnerTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 410,
+  "validated": true
+}

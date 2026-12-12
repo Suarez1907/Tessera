@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-7279c6650b",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "f813b9774680a4465fe990070ee08bfd0ccf480a",
+  "fix_sha": "7279c6650b5ed011e361c5400ac533d090f99338",
+  "prompt": "fix(core,vps): guaranteed completion, RequirementChecklistGate, Watchdog & git staging hardening\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsAdversarialReviewerTest: enabled_review_without_independent_critic_binding_degrades_to_draft_pr_with_warning\n- VpsAdversarialReviewerTest: failed_diff_collection_degrades_to_draft_pr_with_warning_after_green_gates\n- VpsGuaranteedCompletionAndChecklistGateTest: setUp\n- VpsGuaranteedCompletionAndChecklistGateTest: tearDown\n- VpsGuaranteedCompletionAndChecklistGateTest: fix1_checklist_gate_nudges_missing_numbered_items_without_mutating_system_prefix_and_caps_at_two\n- VpsGuaranteedCompletionAndChecklistGateTest: fix2_watchdog_stays_healthy_across_long_verification_and_exploration_without_false_hard_stop\n- VpsGuaranteedCompletionAndChecklistGateTest: fix3_and_fix5_finalGate_ktlint_warn_only_degrades_while_gitleaks_still_blocks_and_critic_degrades\n- VpsGuaranteedCompletionAndChecklistGateTest: fix4_real_git_mirror_auto_prunes_stale_checked_out_worktree_before_fetch\n- VpsGuaranteedCompletionAndChecklistGateTest: fix6_real_git_handles_gitignore_gradle_and_skips_empty_local_only_commit\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val argsObj\n    val exit\n    val exit\n            var currentReadOnly\n    internal const val MAX_CHECKLIST_NUDGES\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsAdversarialReviewerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsGuaranteedCompletionAndChecklistGateTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsAdversarialReviewerTest' --tests 'com.suarez.coder.vps.VpsGuaranteedCompletionAndChecklistGateTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 329,
+  "validated": true
+}

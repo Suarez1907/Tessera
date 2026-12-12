@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-1e794b8886",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "f9a3063824a085b9e1d298cb3a1de2e87d7f05e0",
+  "fix_sha": "1e794b8886635953643dc08612e8b84ca3656fdc",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run\n\nAfter your change these tests (hidden from you now) must pass:\n- FreeTierRunnerWiringTest: rateLimitHeadersParsedCaseInsensitively\n- FreeTierRunnerWiringTest: providerSpecificKeysStrippedOnRotation\n- FreeTierRunnerWiringTest: handoffPrefixIsDeterministic\n- FreeTierRunnerWiringTest: cooldownWaitIsCapped\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n        val decision\n    val router: FreeTierPoolRouter,\n            var activeEndpointId: String,\n            var activeProvider: String,\n            val onRotate: (endpoint: FreePoolEndpoint, reason: String) -> Unit,\n            val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,\n        )\n            var currentReadOnly\n    const val FREE_POOL_COOLDOWN_CAP_MS\n    internal fun rateLimitSnapshotFromHeaders(headers: Map<String, String>): RateLimitSnapshot\n            val retryAfterSec\n    internal fun stripProviderSpecificMessageKeys(messages: List<JSONObject>): List<JSONObject>\n            val strip\n    val content\n    internal fun freeTierHandoffSystemPrefix(to: FreePoolEndpoint): String\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/FreeTierRunnerWiringTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.FreeTierRunnerWiringTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 353,
+  "validated": true
+}

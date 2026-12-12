@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-aa40a9a0a1",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "061a3cc9b34ad410b159e3d373427946677781dc",
+  "fix_sha": "aa40a9a0a1af752d5b4260fcdb413dc23532f897",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsJobModelsMutationTest: mutationDefaultsOffForBackwardCompatibility\n- VpsJobModelsMutationTest: mutationFieldsParsedAndClamped\n- VpsJobModelsMutationTest: mutationForcedOffForReadOnlyJobs\n- VpsMutationGateRunnerTest: runMutantRestoresFileAndClassifiesSurvived\n- VpsMutationGateRunnerTest: runMutantRestoresFileWhenTestRunnerThrows\n- VpsMutationGateRunnerTest: runProducesKillScoreReport\n- VpsMutationGateRunnerTest: runWithNoProductionChangesIsEmptyReport\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val mutationGateEnabled: Boolean\n    val mutationMaxMutants: Int\n    fun effectiveMutationGateEnabled(): Boolean\n    fun clampedMutationMaxMutants(): Int\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsMutationGateRunner.kt\nclass VpsMutationGateRunner(\n    private val tools: VpsLocalTools,\n    private val gradleTask: String = DEFAULT_GRADLE_TASK,\n    private val mutantTimeoutMs: Long = DEFAULT_MUTANT_TIMEOUT_MS,\n    private val clock: () -> Long = { System.currentTimeMillis() },\n    private val testRunner: (SyntheticMutant) -> MutantOutcome,\n)\n    fun run(\n            changedPaths: List<String>,\n            maxMutants: Int,\n            baseBranch: String = \"main\",\n        ): MutationKillReport\n    fun runMutant(mutant: SyntheticMutant): MutantOutcome\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsJobModelsMutationTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsMutationGateRunnerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsJobModelsMutationTest' --tests 'com.suarez.coder.vps.VpsMutationGateRunnerTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 271,
+  "validated": true
+}

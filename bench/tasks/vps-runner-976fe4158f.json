@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-976fe4158f",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "705ee77615d18453fadd7a9645bed79bf5486294",
+  "fix_sha": "976fe4158ff96d0b611c2b7797dbcfa7954c2a9b",
+  "prompt": "fix(app,core,vps): telemetry updates, pricing rates, bridge hardening, and atomic stores\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsHttpServerHardeningTest: tearDown\n- VpsHttpServerHardeningTest: postJobsRejectsPayloadOver4MbWith413\n- VpsHttpServerHardeningTest: postJobsRejectsDuplicateActiveRepoAndBranchWith409AndAllowsRestartAfterCompletion\n- VpsHttpServerHardeningTest: jobJson\n- VpsHttpServerHardeningTest: createJobErrorHandlerMasksAllBindingApiKeysAndGithubTokenEvenAfterWipe",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsHttpServerHardeningTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsHttpServerHardeningTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 58,
+  "validated": true
+}
