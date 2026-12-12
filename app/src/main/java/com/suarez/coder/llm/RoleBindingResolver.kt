@@ -112,15 +112,7 @@ object RoleBindingResolver {
         AgentRole.VERIFIER -> ModelRef.parse(settings.escalationModel.substringBefore(',').trim())
             ?: ModelRef.parse(settings.editorModel)
             ?: ModelRef(settings.provider, settings.currentModel)
-        AgentRole.EVOLUTION -> {
-            val choice = EvolutionModel.fromFields(
-                settings.architectModel,
-                settings.evoProvider,
-                settings.evoModel,
-                settings.evoGeminiModel,
-            )
-            ModelRef(EvolutionModel.toProvider(choice), choice.modelId)
-        }
+        AgentRole.EVOLUTION -> EvolutionModel.refOf(settings)
     }
 
     fun isLocked(settings: Settings, role: AgentRole, botBinding: RoleEndpointBinding? = null): Boolean {

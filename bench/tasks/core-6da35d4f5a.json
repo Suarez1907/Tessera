@@ -1,0 +1,14 @@
+{
+  "id": "core-6da35d4f5a",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "05be5133211b03b2a507121de669e3cf86955ce8",
+  "fix_sha": "6da35d4f5a890dbe287392269329a98d2ff9783a",
+  "prompt": "feat: NPU gerçek etki telemetrisi ve canlı tasarruf paneli\n\nCihaz-içi ön-getirme, L2 sayfalama ve epizodik hata eşleşmelerini\nölçer; NPU sekmesi, ayarlar ve sohbet özetinde tasarrufu gösterir.\n\n Suarez1907 <Suarez1907@users.noreply.github.com>\n\nAfter your change these tests (hidden from you now) must pass:\n- NpuImpactTelemetryTest: averagesStayZeroWhenThereAreNoSamples\n- NpuImpactTelemetryTest: accumulationCreditsPrefetchOnceAndSuppressesTurnsWhenCloudSearchRuns\n- NpuImpactTelemetryTest: persistenceRoundTripsCumulativeMetricsAndIgnoresCorruptOrInconsistentJson\n- NpuImpactTelemetryTest: kvCachePercentIgnoresCacheBookkeepingRowsAndZeroInput\n- NpuImpactTelemetryTest: l2PagingSavingsAreRecordedWithoutAnOpenRun\n- NpuImpactTelemetryTest: episodicVectorMatchIncrementsOnceAndOrthogonalVectorsDoNot\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/wheel/NpuImpactTelemetry.kt\nclass NpuImpactTelemetry(\n    storeFile: File? = null,\n)\n    fun beginRun()\n    fun recordTurn0PreFetch(\n            fileCount: Int,\n            lineRangeCount: Int = 0,\n            paths: List<String> = emptyList(),\n            latencyMs: Long = 0L,\n            recordLatencySample: Boolean = false,\n        )\n    fun recordOperationLatency(latencyMs: Long)\n    fun recordEmbeddings(count: Int)\n    fun recordL2Paging(savedChars: Int)\n    fun recordFailureChordEpisodicHit()\n    fun noteToolCall(name: String)\n    fun endRun(kvCachePercent: Int? = null): Seal\n    fun save()\n    fun snapshot(): Snapshot\n    fun liveSnapshot(): Snapshot\n```",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/wheel/NpuImpactTelemetryTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.wheel.NpuImpactTelemetryTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 630,
+  "validated": true
+}

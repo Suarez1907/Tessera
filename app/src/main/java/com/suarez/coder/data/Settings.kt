@@ -209,6 +209,9 @@ class Settings(
         get() = str("azure_ai_catalog").lines().filter { it.isNotBlank() }
         set(v) = put("azure_ai_catalog", v.distinct().joinToString("\n"))
 
+    /** Raw stored values, for the diagnostics bundle only (it drops and masks every credential before export). */
+    fun allForDiagnostics(): Map<String, *> = prefs.all
+
     fun keyFor(p: Provider): String =
         when (p) {
             Provider.GEMINI -> geminiKey
@@ -832,6 +835,14 @@ class Settings(
     var evoModel: String
         get() = str("evo_model", "nvidia/nemotron-3-ultra")
         set(v) = put("evo_model", v.trim().removePrefix("openrouter/").ifBlank { "nvidia/nemotron-3-ultra" })
+
+    /**
+     * Evolution model as `provider/model` for any provider with a key (Qwen, NVIDIA NIM, Bedrock, Azure, DeepSeek, …).
+     * Blank keeps the older OpenRouter / Gemini pair ([evoProvider], [evoModel], [evoGeminiModel]).
+     */
+    var evoModelRef: String
+        get() = str("evo_model_ref", "")
+        set(v) = put("evo_model_ref", v.trim())
 
     /** Gemini API model id used when [evoProvider] is GEMINI. Uses [geminiKey], not the architect model. */
     var evoGeminiModel: String

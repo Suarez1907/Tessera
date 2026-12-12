@@ -176,12 +176,6 @@ fun SettingsScreen(
     embeddedInDock: Boolean = false,
     onBack: () -> Unit,
 ) {
-    // API keys are on these pages: keep them out of screenshots, screen recording and the recent-apps thumbnail.
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
-    androidx.compose.runtime.DisposableEffect(activity) {
-        activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
-    }
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     val isDark = LocalIsDark.current
     val vScroll = rememberScrollState()

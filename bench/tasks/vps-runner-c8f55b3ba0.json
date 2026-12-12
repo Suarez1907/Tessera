@@ -1,0 +1,17 @@
+{
+  "id": "vps-runner-c8f55b3ba0",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "a9cfac4f14c9c22919129d367f1a0d3042f70d41",
+  "fix_sha": "c8f55b3ba0d47f5f2c83935201da9ba269ffa45c",
+  "prompt": "Logaritmik öz-gelişim, gerçek kapılar ve performans düzeltmeleri\n\n- Ölçülmüş evrim: core/evolution/science (senaryo havuzu, gürültüye duyarlı\n  karşılaştırma, eksen zamanlayıcı, log eğrisi, şampiyon arşivi) ve VPS\n  eval modu; LogEvolutionService/Worker ve Evrim ekranında eğri kartı.\n  Simüle sonuçlar canlıya uygulanmaz, PR açmaz.\n- Görsel QA gerçek PNG baytlarını karşılaştırır; VPS görsel kanıtı artık\n  koşulsuz geçmez; karşıt eleştirmen merge öncesi çalışır.\n- MCP araç keşfi bağlandı; salt-okunur sunucu yazma aracı bağlamaz.\n- Tier-0 model seçici dosyayı kopyalar; fontlar pakete gömüldü (OFL).\n- Kare başına yeniden oluşturma kaldırıldı; açılışta ücretli hakem yok;\n  hakem maliyeti gerçek; arka plana geçişte kayıtlar yazılır.\n- Güvenlik: RepoInstructionGuard, ortak SecretDetector, iptale duyarlı\n  hata yakalama, dosya mağazası karantinası, ONNX tek örnek.\n- CI: bilgi amaçlı Android Lint.\n\n Claude Opus 5.5 <noreply@anthropic.com>\n https://claude.ai/code/session_01P9Ly78tKSUoCMhShgFHNo3\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsVisualProofCollectorTest: emptyOrBrokenProofDoesNotPass\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val evalVerifyCommand: String\n    val blockMain: Boolean get()\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsEnvTokenAndWarmGradleTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsLocalToolsMirrorPushTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsVisualProofCollectorTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWheelJobRunnerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsEnvTokenAndWarmGradleTest' --tests 'com.suarez.coder.vps.VpsLocalToolsMirrorPushTest' --tests 'com.suarez.coder.vps.VpsVisualProofCollectorTest' --tests 'com.suarez.coder.vps.VpsWheelJobRunnerTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 70,
+  "validated": true
+}

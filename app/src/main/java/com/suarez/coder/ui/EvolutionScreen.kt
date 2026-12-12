@@ -1,5 +1,6 @@
 package com.suarez.coder.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
@@ -237,6 +238,34 @@ private fun SummaryTab(vm: ChatViewModel) {
             CardTitle("Özet")
             EvoKpiGrid(vm.evoSummary())
         }
+        EvoCard {
+            CardTitle("Tanılama paketi")
+            Text(
+                "Öz-gelişim, kıyaslama, oturum ve maliyet kayıtlarını tek ZIP dosyasında toplar ve paylaşır. API anahtarları, " +
+                    "token'lar ve parolalar pakete girmez. İnceleme için bu dosyayı gönderebilirsin.",
+                style = Mono.tiny, color = Mono2.weak,
+            )
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var status by remember { mutableStateOf("") }
+            var busy by remember { mutableStateOf(false) }
+            OutlinedButton(
+                onClick = {
+                    busy = true
+                    status = "Hazırlanıyor..."
+                    scope.launch {
+                        val r = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.buildDiagnosticsBundle() } }
+                        busy = false
+                        r.onSuccess {
+                            status = "${it.files} dosya, ${it.bytes / 1024} KB" + if (it.skipped > 0) " (${it.skipped} dosya boyut sınırından atlandı)" else ""
+                            runCatching { vm.shareDiagnosticsBundle(it) }.onFailure { e -> status = "Paylaşılamadı: ${e.message}" }
+                        }.onFailure { status = "Hazırlanamadı: ${it.message}" }
+                    }
+                },
+                enabled = !busy,
+                border = BorderStroke(1.dp, Mono2.line),
+            ) { Text("Paketi hazırla ve paylaş", color = Mono2.strong) }
+            if (status.isNotBlank()) Text(status, style = Mono.tiny, color = Mono2.weak)
+        }
         if (vm.evoActiveProposals.isNotEmpty()) {
             CardTitle("Evrim adayları")
             vm.evoActiveProposals.forEach { proposal ->
@@ -295,12 +324,52 @@ private fun SummaryTab(vm: ChatViewModel) {
             HorizontalDivider(color = Mono2.line)
             Text(stringResource(R.string.uif_mimar_kilitli, s.architectModel), style = Mono.tiny, color = Mono2.strong)
             Text(stringResource(R.string.ui_evrim_modeli_mimar_secimini_okumaz_ve_ya), style = Mono.tiny, color = Mono2.weak)
-            var provider by remember { mutableStateOf(s.evoProvider) }
-            MonoChips(listOf("OpenRouter", "Gemini"), if (provider == "GEMINI") 1 else 0) { i ->
-                provider = if (i == 1) "GEMINI" else "OPENROUTER"
-                s.evoProvider = provider
+            // Any provider with a key can run evolution; OpenRouter and Gemini keep their own fields.
+            val providers = com.suarez.coder.data.Provider.entries
+            var provider by remember {
+                mutableStateOf(com.suarez.coder.llm.ModelRef.parse(s.evoModelRef)?.provider?.name ?: s.evoProvider)
             }
-            if (provider == "GEMINI") {
+            MonoChips(providers.map { it.label }, providers.indexOfFirst { it.name == provider }) { i ->
+                val p = providers[i]
+                provider = p.name
+                when (p) {
+                    com.suarez.coder.data.Provider.GEMINI, com.suarez.coder.data.Provider.OPENROUTER -> {
+                        s.evoModelRef = ""
+                        s.evoProvider = p.name
+                    }
+                    else -> {
+                        val keep = com.suarez.coder.llm.ModelRef.parse(s.evoModelRef)?.takeIf { it.provider == p }
+                        val first = s.modelCatalog.firstOrNull { it.startsWith(p.name.lowercase() + "/") }
+                        s.evoModelRef = keep?.key ?: first.orEmpty()
+                    }
+                }
+            }
+            val other = providers.firstOrNull { it.name == provider }
+                ?.takeIf { it != com.suarez.coder.data.Provider.GEMINI && it != com.suarez.coder.data.Provider.OPENROUTER }
+            if (other != null) {
+                val prefix = other.name.lowercase() + "/"
+                var model by remember(other) { mutableStateOf(s.evoModelRef.removePrefix(prefix).takeIf { s.evoModelRef.startsWith(prefix) }.orEmpty()) }
+                OutlinedTextField(model, {
+                    model = it
+                    s.evoModelRef = if (it.isBlank()) "" else prefix + it.trim()
+                }, singleLine = true, textStyle = Mono.body, label = { Text("${other.label} modeli") }, modifier = Modifier.fillMaxWidth(),
+                    supportingText = {
+                        Text(
+                            when {
+                                s.keyFor(other).isBlank() -> "${other.label} anahtarı yok. Sağlayıcılar ekranındaki anahtar alanını doldurun."
+                                model.isBlank() -> "Model kimliğini yazın ya da aşağıdan seçin. Boş kalırsa önceki OpenRouter/Gemini seçimi kullanılır."
+                                else -> "Öz-gelişim bu modeli kullanır. Sohbet ve Mimar modelleri değişmez."
+                            },
+                        )
+                    })
+                val ids = s.modelCatalog.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.distinct()
+                if (ids.isNotEmpty()) {
+                    MonoChips(ids.take(12), ids.indexOf(model)) { i ->
+                        model = ids[i]
+                        s.evoModelRef = prefix + ids[i]
+                    }
+                }
+            } else if (provider == "GEMINI") {
                 var gemini by remember { mutableStateOf(s.evoGeminiModel) }
                 OutlinedTextField(gemini, {
                     gemini = it

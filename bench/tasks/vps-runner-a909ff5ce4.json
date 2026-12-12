@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-a909ff5ce4",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "449eb6a57d7b48d5a11a46c016f7c7959916873b",
+  "fix_sha": "a909ff5ce4d5c8d1513c08362166672d68bdf43d",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/gardener-pol\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsRepoGardenerHttpTest: runOnceSucceedsWhenWorkspacesRootDoesNotExistYet",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsRepoGardenerHttpTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsRepoGardenerHttpTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 3,
+  "validated": true
+}

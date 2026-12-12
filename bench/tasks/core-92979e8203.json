@@ -1,0 +1,15 @@
+{
+  "id": "core-92979e8203",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "fa811116f1a5f5b450dadb12485a2195a059974e",
+  "fix_sha": "92979e8203e7a17ffbd4c273973107f526394e14",
+  "prompt": "Duet incelemesi: bench istemleri, geçmiş gizleme, maliyet anlamlılığı, dondurulmuş set\n\n- branch-merge.yml kaldırıldı (oturum dalına sabit, contents: write).\n- Bench istemleri: gizli test adları ve testlerin çağırdığı arayüz (yalnızca\n  imzalar) eklendi; 8 görevin istemi 111 karakterde kesikti.\n- VPS değerlendirme modu çalışma klasörünü tek commit'lik bağımsız repoya\n  çevirir; gizli testler iş isteğiyle (evalFiles) gelir.\n- \"Daha ucuz\" kabulü: eşleştirilmiş maliyet farkı 2 standart hatanın altında olmalı.\n- FrozenBenchmark: evrimin hiç görmediği sabit set; her yeni şampiyon orada\n  ölçülür. Üstel eğri yalnızca çözülen iş/$ eğrisine uygulanır; birikimli defter\n  \"kapsam\" olarak kalır.\n\n Claude Opus 5.5 <noreply@anthropic.com>\n https://claude.ai/code/session_01P9Ly78tKSUoCMhShgFHNo3\n\nAfter your change these tests (hidden from you now) must pass:\n- CompoundingTest: growthIsClaimedOnFrozenEfficiencyNotOnTheCumulativeLedger\n- CompoundingTest: reportIsSerializable\n- LogEvolutionTest: aLowerAverageCostInsideTheNoiseIsNotCheaper\n- LogEvolutionTest: theFrozenSetIsNeverSelectedOnAndMeasuresEachNewChampion\n- LogEvolutionTest: noRoundWithoutEnoughRealScenarios\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/evolution/science/Compounding.kt\nobject Crossover\n    data class Point(val round: Int, val at: Long, val passRate: Double, val solved: Int, val n: Int, val costUsd: Double)\n    @Synchronized fun ids(): Set<String>\n    @Synchronized fun ensureFrozen(pool: List<ReplayScenario>): Set<String>\n    @Synchronized fun record(p: Point)\nobject ExponentialFit\n    fun ofEfficiency(points: List<FrozenBenchmark.Point>): Fit\nobject CompoundingReport\n    fun json(curve: List<CurvePoint>, ledger: List<CapabilityLedger.Point>, plan: CompoundingBudget.Plan?, axes: List<Int>,\n                 frozen: List<FrozenBenchmark.Point> = emptyList()): JSONObject\n```",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/evolution/science/CompoundingTest.kt",
+    "core/src/test/java/com/suarez/coder/evolution/science/LogEvolutionTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.evolution.science.CompoundingTest' --tests 'com.suarez.coder.evolution.science.LogEvolutionTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 130,
+  "validated": true
+}

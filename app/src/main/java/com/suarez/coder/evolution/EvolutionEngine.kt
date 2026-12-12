@@ -106,8 +106,7 @@ class EvolutionEngine(
         if (explicit != null && explicit.modelId.isNotBlank()) {
             return com.suarez.coder.llm.RoleBindingResolver.resolve(settings, com.suarez.coder.data.AgentRole.EVOLUTION)
         }
-        val choice = EvolutionModel.fromFields(settings.architectModel, settings.evoProvider, settings.evoModel, settings.evoGeminiModel)
-        val ref = ModelRef(EvolutionModel.toProvider(choice), choice.modelId)
+        val ref = EvolutionModel.refOf(settings)
         return com.suarez.coder.llm.RoleBindingResolver.ResolvedEndpoint(
             role = com.suarez.coder.data.AgentRole.EVOLUTION,
             ref = ref,

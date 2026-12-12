@@ -29,7 +29,7 @@ def fqcn(path, module):
 
 def candidates(repo, module, branch, limit):
     out = []
-    revs = sh(['git', 'log', branch, '--no-merges', '--format=%H', '-n', '2000'], repo).stdout.split()
+    revs = sh(['git', 'log', branch, '--no-merges', '--format=%H', '-n', '6000'], repo).stdout.split()
     for c in revs:
         # Only paths that exist after the commit (added or modified), so the hidden tests can be copied from it.
         files = sh(['git', 'diff-tree', '--no-commit-id', '--name-only', '--diff-filter=AM', '-r', c], repo).stdout.split()
@@ -247,10 +247,14 @@ def main():
         return
     os.makedirs(a.out, exist_ok=True)
     workroot = tempfile.mkdtemp(prefix='bench-mine-')
-    kept = 0
-    for c in candidates(repo, a.module, a.branch, a.max * 3):
+    # --max is the total for this module: tasks already in --out count, and their commits are not re-validated.
+    existing = {fn[:-5] for fn in os.listdir(a.out) if fn.endswith('.json')}
+    kept = sum(1 for t in existing if t.startswith(f"{a.module}-"))
+    for c in candidates(repo, a.module, a.branch, a.max * 4):
         if kept >= a.max:
             break
+        if f"{a.module}-{c['fix_sha'][:10]}" in existing:
+            continue
         cmd = verify_cmd(a.module, c['test_classes'])
         if not a.skip_validate:
           try:
