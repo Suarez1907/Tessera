@@ -507,6 +507,9 @@ class VpsWheelJobRunner(
         val tools =
             toolsFactory?.invoke(spec, workdir)
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+        /** Godot repositories: the headless checks from the repo's own CI, run as the local verifier (no Gradle wrapper). */
+        var godotPlan: GodotToolchain.Plan? = null
+        var godotSkipped = false
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
 
@@ -696,6 +699,7 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                setUpGodotIfNeeded()
 
                 val gear =
                     gearCtl.selectGear(
@@ -1265,7 +1269,7 @@ class VpsWheelJobRunner(
 
                     suspend fun invokeCriticOnce(binding: VpsModelBinding = criticBinding): VpsAdversarialReviewer.Result =
                         try {
-                            withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
+                            run {
                                 runAdversarialReview(
                                     reviewer = adversarialReviewer,
                                     tools = tools,
@@ -1946,11 +1950,70 @@ class VpsWheelJobRunner(
             return legacyShellDecision to legacyGitHint
         }
 
+        /**
+         * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
+         * once per VPS, and `godot` / `$GODOT_BIN` in `run_shell`. The CI's headless checks become the local verifier.
+         */
+        fun setUpGodotIfNeeded() {
+            if (tools.hasGradleWrapper()) return
+            val plan = runCatching { GodotToolchain.planFor(workdir) }.getOrNull() ?: return
+            godotPlan = plan
+            val first = plan.checks.first().engine
+            val bin =
+                GodotToolchain.ensureEngine(first, envProvider) { line ->
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "godot_install")
+                    ctx.emit("godot", JSONObject().put("message", line))
+                }
+            if (bin != null) {
+                tools.shellEnvironment = GodotToolchain.shellEnvironment(bin)
+                tools.godotVerifier = { runGodotChecks(plan) }
+            }
+            ctx.emit(
+                "godot",
+                JSONObject()
+                    .put("source", plan.source)
+                    .put("checks", plan.checks.size)
+                    .put("engine", first.tag)
+                    .put(
+                        "message",
+                        if (bin != null) {
+                            "Godot ${first.tag} hazır · ${plan.checks.size} kontrol yerelde çalışacak (${plan.source})"
+                        } else {
+                            "Godot kurulamadı; doğrulama CI'da kalacak"
+                        },
+                    ),
+            )
+            if (bin != null) {
+                handoffLedger.recordVerifiedFact(
+                    "Godot ${first.tag} kurulu: run_shell'de `godot` ya da \$GODOT_BIN; run_gradle bu repoda Godot kontrollerini koşar: " +
+                        plan.checks.joinToString("; ") { "(${it.workdir}) ${it.label}" }.take(600),
+                )
+            }
+        }
+
+        /** Godot checks as a Gradle-shaped result, so the repair / spin-breaker path stays one. */
+        fun runGodotChecks(plan: GodotToolchain.Plan): VpsLocalTools.GradleResult {
+            val r =
+                GodotToolchain.run(
+                    plan = plan,
+                    root = workdir,
+                    repoKey = spec.repo,
+                    envProvider = envProvider,
+                    onProgress = { line ->
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "godot")
+                        ctx.emit("godot", JSONObject().put("message", line))
+                    },
+                )
+            godotSkipped = r.skipped
+            return VpsLocalTools.GradleResult(r.exitCode, r.output)
+        }
+
         /** Blind auditor: final Gradle verification of the turn's work, repairs, then verified state. */
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
-            if (!tools.hasGradleWrapper()) {
+            val godot = if (tools.hasGradleWrapper()) null else godotPlan
+            if (!tools.hasGradleWrapper() && godot == null) {
                 ctx.emit(
                     "verify",
                     JSONObject()
@@ -1968,10 +2031,15 @@ class VpsWheelJobRunner(
             // Default task ise final kapsam etkilenen modüllerden çözülür; özel
             // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
             val finalGradleTask =
-                resolveFinalGradleTask(
-                    gradleTask,
-                    currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
-                )
+                if (godot != null) {
+                    "godot"
+                } else {
+                    resolveFinalGradleTask(
+                        gradleTask,
+                        currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                    )
+                }
+            val verifierName = if (godot != null) "Godot" else "Gradle"
             ctx.emit(
                 "verify",
                 JSONObject()
@@ -1980,7 +2048,7 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
-            val rawGradle = tools.runGradle(finalGradleTask)
+            val rawGradle = if (godot != null) runGodotChecks(godot) else tools.runGradle(finalGradleTask)
             val compressedGradle =
                 RtkOutputCompressor.compress(
                     raw = rawGradle.output,
@@ -1999,9 +2067,9 @@ class VpsWheelJobRunner(
                     .put(
                         "message",
                         if (gradle.exitCode == 0) {
-                            "Gradle geçti · $finalGradleTask"
+                            "$verifierName geçti · $finalGradleTask"
                         } else {
-                            "Gradle başarısız (exit=${gradle.exitCode})"
+                            "$verifierName başarısız (exit=${gradle.exitCode})"
                         },
                     ),
             )
@@ -2011,7 +2079,12 @@ class VpsWheelJobRunner(
                 evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.TEST_PASSED, finalGradleTask)
                 telemetry.recordGreenTest(turn)
-                val passedSummary = "Gradle doğrulaması geçti · $finalGradleTask · exit=0"
+                val passedSummary =
+                    if (godot != null && godotSkipped) {
+                        "SKIPPED — Godot içe aktarması bu işte bitmedi; kontroller çalıştırılmadı, doğrulama CI'da."
+                    } else {
+                        "$verifierName doğrulaması geçti · $finalGradleTask · exit=0"
+                    }
                 val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
                 val gate =
                     tools.runSecurityLintGate(
@@ -2064,7 +2137,7 @@ class VpsWheelJobRunner(
                 gateBlockFeedback = null
                 verified = true
                 gradleSummary = passedSummary
-                handoffLedger.recordVerifiedFact("Gradle geçti · $finalGradleTask · exit=0")
+                handoffLedger.recordVerifiedFact("$verifierName geçti · $finalGradleTask · exit=0")
                 handoffLedger.clearOpenFailures("gradle")
                 bus.markVerifierPassed()
                 bus.publishToHub(
@@ -3058,15 +3131,53 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry,
         handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
+        perCallTimeoutMs: Long = criticReviewTimeoutMs,
     ): VpsAdversarialReviewer.Result {
-        val context =
-            buildString {
-                handoff?.renderSummary()?.takeIf { it.isNotBlank() }?.let {
-                    appendLine(it)
-                    appendLine()
+        val contexts = reviewer.assembleContexts(tools, baseBranch, sensitiveValues)
+        if (contexts.size > 1) {
+            sse?.invoke(
+                "critic_review",
+                JSONObject()
+                    .put("status", "SPLIT")
+                    .put("parts", contexts.size)
+                    .put("message", "Değişiklik tek incelemeye sığmıyor; Critic ${contexts.size} parçada inceliyor."),
+            )
+        }
+        val summary = handoff?.renderSummary()?.takeIf { it.isNotBlank() }
+        val results =
+            contexts.mapIndexed { i, part ->
+                val context =
+                    buildString {
+                        summary?.let {
+                            appendLine(it)
+                            appendLine()
+                        }
+                        append(part)
+                    }
+                try {
+                    // Each part has the full critic budget: a split review must not time out because it has more calls.
+                    withTimeout(perCallTimeoutMs.coerceAtLeast(1L)) {
+                        criticCall(reviewer, tools, binding, sensitiveValues, watchdog, gearCtl, telemetry, context, sse)
+                    }
+                } catch (timeout: TimeoutCancellationException) {
+                    if (contexts.size == 1) throw timeout
+                    reviewer.parseResponse("").copy(warning = "zaman aşımı (parça ${i + 1})")
                 }
-                append(reviewer.assembleContext(tools, baseBranch, sensitiveValues))
             }
+        return reviewer.mergeResults(results)
+    }
+
+    private suspend fun criticCall(
+        reviewer: VpsAdversarialReviewer,
+        tools: VpsLocalTools,
+        binding: VpsModelBinding,
+        sensitiveValues: Collection<String>,
+        watchdog: ExecutionWatchdog,
+        gearCtl: WheelGearAndThinkingController,
+        telemetry: JobTelemetry,
+        context: String,
+        sse: ((String, JSONObject) -> Unit)?,
+    ): VpsAdversarialReviewer.Result {
         val decision =
             gearCtl.resolveTurnEffort(
                 WheelGearAndThinkingController.TurnEffortContext(
@@ -4226,6 +4337,17 @@ class VpsWheelJobRunner(
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
         }
         if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
+            tools.godotVerifier?.let { godot ->
+                if (!gradleGuard.shouldRun()) return gradleGuard.loopBreakerMessage() to false
+                val g = godot()
+                gradleGuard.recordResult(g)
+                return "exit=${g.exitCode}\n${RtkOutputCompressor.compress(
+                    raw = g.output,
+                    command = "godot --headless",
+                    exitCode = g.exitCode,
+                    config = RtkOutputCompressor.Config(onEmpty = ""),
+                ).output}" to false
+            }
             return (
                 "run_gradle kullanılamaz: bu repoda Gradle sarmalayıcısı (gradlew) yok. Repo'nun kendi test komutunu " +
                     "run_shell ile çalıştır (örn. package.json script'i, Godot --headless testleri ya da CI iş akışındaki komut)."
