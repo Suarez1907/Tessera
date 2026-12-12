@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-2168a903a6",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "a07093a55492dfabbd0b8c07c1c6ff0600538858",
+  "fix_sha": "2168a903a620982ac1fe3b06b96e7accfab870f2",
+  "prompt": "Kademeli yönlendirme: işçi ucuz modelle başlar, takılınca bir üst kademeye geçer\n\n- Koşucu: \"escalation\" rolündeki bağlamalar sırayla kademe. Art arda\n  cascadeAfterFailures (varsayılan 3) doğrulama hatası ya da döngü kesicinin\n  durduracağı noktada işçi bir üst modele geçiyor; iş durmuyor.\n  cascade_escalate olayı yayınlanıyor. Kademe yoksa davranış aynı.\n- SpinBreakerDetector.resetProgress: yeni model kendi eşiğini alıyor.\n- Uygulama: \"Yükseltme modeli\" ayarı virgülle birden çok model alıyor ve VPS\n  işlerine kademe olarak gidiyor; telefondaki ajan ilkini kullanıyor.\n- Bench README: kademeli kurulum ve asıl iddianın nasıl test edileceği.\n- İlk bağlam ölçüm testi: sistem istemi + araç şemaları ≈3.400 token, 5.000\n  sınırı.\n\n Claude Opus 5.5 <noreply@anthropic.com>\n https://claude.ai/code/session_01P9Ly78tKSUoCMhShgFHNo3\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsCascadeEscalationTest: setUp\n- VpsCascadeEscalationTest: tearDown\n- VpsCascadeEscalationTest: workerMovesUpATierAfterRepeatedFailuresAndTheStrongerModelFinishes\n- VpsCascadeEscalationTest: withoutEscalationBindingsNothingChanges\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val cascadeAfterFailures: Int\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsCascadeEscalationTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsCascadeEscalationTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 61,
+  "validated": true
+}

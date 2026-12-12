@@ -209,6 +209,9 @@ class Settings(
         get() = str("azure_ai_catalog").lines().filter { it.isNotBlank() }
         set(v) = put("azure_ai_catalog", v.distinct().joinToString("\n"))
 
+    /** Raw stored values, for the diagnostics bundle only (it drops and masks every credential before export). */
+    fun allForDiagnostics(): Map<String, *> = prefs.all
+
     fun keyFor(p: Provider): String =
         when (p) {
             Provider.GEMINI -> geminiKey

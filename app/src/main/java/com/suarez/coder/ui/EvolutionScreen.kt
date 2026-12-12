@@ -1,5 +1,6 @@
 package com.suarez.coder.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
@@ -236,6 +237,34 @@ private fun SummaryTab(vm: ChatViewModel) {
         EvoCard {
             CardTitle("Özet")
             EvoKpiGrid(vm.evoSummary())
+        }
+        EvoCard {
+            CardTitle("Tanılama paketi")
+            Text(
+                "Öz-gelişim, kıyaslama, oturum ve maliyet kayıtlarını tek ZIP dosyasında toplar ve paylaşır. API anahtarları, " +
+                    "token'lar ve parolalar pakete girmez. İnceleme için bu dosyayı gönderebilirsin.",
+                style = Mono.tiny, color = Mono2.weak,
+            )
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var status by remember { mutableStateOf("") }
+            var busy by remember { mutableStateOf(false) }
+            OutlinedButton(
+                onClick = {
+                    busy = true
+                    status = "Hazırlanıyor..."
+                    scope.launch {
+                        val r = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.buildDiagnosticsBundle() } }
+                        busy = false
+                        r.onSuccess {
+                            status = "${it.files} dosya, ${it.bytes / 1024} KB" + if (it.skipped > 0) " (${it.skipped} dosya boyut sınırından atlandı)" else ""
+                            runCatching { vm.shareDiagnosticsBundle(it) }.onFailure { e -> status = "Paylaşılamadı: ${e.message}" }
+                        }.onFailure { status = "Hazırlanamadı: ${it.message}" }
+                    }
+                },
+                enabled = !busy,
+                border = BorderStroke(1.dp, Mono2.line),
+            ) { Text("Paketi hazırla ve paylaş", color = Mono2.strong) }
+            if (status.isNotBlank()) Text(status, style = Mono.tiny, color = Mono2.weak)
         }
         if (vm.evoActiveProposals.isNotEmpty()) {
             CardTitle("Evrim adayları")
