@@ -1,6 +1,5 @@
 package com.suarez.coder.ui
 
-import com.suarez.coder.util.runCatchingCancellable
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -88,6 +87,7 @@ import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.tools.GitHub
 import com.suarez.coder.tools.ToolRegistry
+import com.suarez.coder.util.runCatchingCancellable
 import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -242,11 +242,13 @@ class ChatViewModel(
     val settings = Settings(app)
 
     // The evolution champion (values measured on real replays) before any agent is built.
-    @Suppress("unused") private val evolvedLoaded = runCatching { Agent.applyEvolvedConfig(app.filesDir) }
+    @Suppress("unused")
+    private val evolvedLoaded = runCatching { Agent.applyEvolvedConfig(app.filesDir) }
 
     /** Measured self-improvement: replay scenarios, champion archive, the curve. */
     val logEvolution by lazy {
-        com.suarez.coder.evolution.LogEvolutionService(java.io.File(app.filesDir, "evolution"), settings)
+        com.suarez.coder.evolution
+            .LogEvolutionService(java.io.File(app.filesDir, "evolution"), settings)
     }
     var logEvoStatus by mutableStateOf("")
     var logEvoBusy by mutableStateOf(false)
@@ -305,11 +307,21 @@ class ChatViewModel(
         com.suarez.coder.prefetch
             .SpeculativePrefetcher()
     val sharedTaskBoard =
-        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/taskboard.json")) { com.suarez.coder.bots.SharedTaskBoard(it) }
+        com.suarez.coder.bots.SharedFileStores
+            .get(File(app.filesDir, "bots/taskboard.json")) {
+                com.suarez.coder.bots
+                    .SharedTaskBoard(it)
+            }
     val botMailbox =
-        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/mailbox.json")) { com.suarez.coder.bots.DurableMailbox(it) }
+        com.suarez.coder.bots.SharedFileStores
+            .get(File(app.filesDir, "bots/mailbox.json")) {
+                com.suarez.coder.bots
+                    .DurableMailbox(it)
+            }
     val botProfileStore = BotProfileStore(File(app.filesDir, "bot_profiles.json"))
-    val botQueueStore = com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bot_queue.json"), ::BotQueueStore)
+    val botQueueStore =
+        com.suarez.coder.bots.SharedFileStores
+            .get(File(app.filesDir, "bot_queue.json"), ::BotQueueStore)
     val botWalletGuard =
         com.suarez.coder.bots
             .BotWalletGuard(File(app.filesDir, "bots/wallets.json"), profileStore = botProfileStore)
@@ -320,7 +332,10 @@ class ChatViewModel(
         com.suarez.coder.bots
             .ResearchSkillLoader(File(app.filesDir, "bots/research_skills"))
     val researchReportStore =
-        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/research_reports.json")) { com.suarez.coder.bots.ResearchReportStore(it) }
+        com.suarez.coder.bots.SharedFileStores.get(File(app.filesDir, "bots/research_reports.json")) {
+            com.suarez.coder.bots
+                .ResearchReportStore(it)
+        }
     val ongoingDotStore =
         com.suarez.coder.bots.OngoingDotScheduler
             .store(app)
@@ -335,21 +350,43 @@ class ChatViewModel(
     val openPrRadar get() = prRadar.openPrRadar
     val openPrRadarLoading get() = prRadar.openPrRadarLoading
     val openPrRadarMessage get() = prRadar.openPrRadarMessage
+
     fun refreshOpenPullRequestRadar() = prRadar.refresh()
+
     fun dispatchKodcuCiFix(pr: OpenPullRequestWithChecks) = prRadar.dispatchKodcuCiFix(pr)
+
     private fun prRadarHost(): PrRadarController.Host =
         object : PrRadarController.Host {
             override fun repo() = repoNow()
+
             override fun githubToken() = settings.githubToken
+
             override suspend fun listOpenPullRequests(repo: String) = agent.tools.github.listOpenPullRequestsWithChecks(repo, limit = 8)
+
             override val botProfileStore get() = this@ChatViewModel.botProfileStore
             override val botQueueStore get() = this@ChatViewModel.botQueueStore
             override val botMailbox get() = this@ChatViewModel.botMailbox
             override val botPool get() = this@ChatViewModel.botPool
-            override fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String, branch: String) {
-                this@ChatViewModel.createBotChatSession(linkedChatId = linkedChatId, userIdea = userIdea, brief = brief, repo = repo, branch = branch)
+
+            override fun createBotChatSession(
+                linkedChatId: String,
+                userIdea: String,
+                brief: String,
+                repo: String,
+                branch: String,
+            ) {
+                this@ChatViewModel.createBotChatSession(
+                    linkedChatId = linkedChatId,
+                    userIdea = userIdea,
+                    brief = brief,
+                    repo = repo,
+                    branch = branch,
+                )
             }
-            override fun bumpBots() { botsVersion++ }
+
+            override fun bumpBots() {
+                botsVersion++
+            }
         }
 
     /** Parallel bot pool; normal chat keeps running independently of it. */
@@ -448,6 +485,7 @@ class ChatViewModel(
 
     /** Self-evolution: state and actions live in [EvolutionController]; these keep the screen API unchanged. */
     val evolution by lazy { EvolutionController(evolutionHost()) }
+
     private fun evolutionHost(): EvolutionController.Host =
         object : EvolutionController.Host {
             override val scope get() = viewModelScope
@@ -458,112 +496,209 @@ class ChatViewModel(
             override val evoProposalStore get() = this@ChatViewModel.evoProposalStore
             override var botsVersion
                 get() = this@ChatViewModel.botsVersion
-                set(v) { this@ChatViewModel.botsVersion = v }
+                set(v) {
+                    this@ChatViewModel.botsVersion = v
+                }
+
             override fun refreshSettings() = this@ChatViewModel.refreshSettings()
-            override fun refreshSkills() { this@ChatViewModel.refreshSkills() }
+
+            override fun refreshSkills() {
+                this@ChatViewModel.refreshSkills()
+            }
         }
+
     fun refreshEvolution(autoJudge: Boolean = true) = evolution.refreshEvolution(autoJudge)
-    internal fun overlayProposalUiState(items: List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>, judgeCache: Map<String, com.suarez.coder.evolution.EvolutionProposalStore.JudgeRecommendation>) : List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal> = evolution.overlayProposalUiState(items, judgeCache)
-    internal fun hasConfiguredJudgeKey() : Boolean = evolution.hasConfiguredJudgeKey()
+
+    internal fun overlayProposalUiState(
+        items: List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>,
+        judgeCache: Map<String, com.suarez.coder.evolution.EvolutionProposalStore.JudgeRecommendation>,
+    ): List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal> =
+        evolution.overlayProposalUiState(items, judgeCache)
+
+    internal fun hasConfiguredJudgeKey(): Boolean = evolution.hasConfiguredJudgeKey()
+
     fun runEvolutionTriageJudgeNow(forceRejudge: Boolean = true) = evolution.runEvolutionTriageJudgeNow(forceRejudge)
+
     fun approveEvolutionCandidate(candidateId: String) = evolution.approveEvolutionCandidate(candidateId)
+
     fun rejectEvolutionCandidate(candidateId: String) = evolution.rejectEvolutionCandidate(candidateId)
-    internal fun findProposalById(candidateId: String) : com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? = evolution.findProposalById(candidateId)
-    internal fun loadUnifiedById(candidateId: String) : com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? = evolution.loadUnifiedById(candidateId)
-    fun evoToggleCompiledGuard(id: String, enabled: Boolean) = evolution.evoToggleCompiledGuard(id, enabled)
+
+    internal fun findProposalById(candidateId: String): com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? =
+        evolution.findProposalById(candidateId)
+
+    internal fun loadUnifiedById(candidateId: String): com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? =
+        evolution.loadUnifiedById(candidateId)
+
+    fun evoToggleCompiledGuard(
+        id: String,
+        enabled: Boolean,
+    ) = evolution.evoToggleCompiledGuard(id, enabled)
+
     fun evoApplyHarnessTune(id: String) = evolution.evoApplyHarnessTune(id)
+
     fun evoRunDeterministicNow() = evolution.evoRunDeterministicNow()
-    fun evoSummary() : Map<String, String> = evolution.evoSummary()
+
+    fun evoSummary(): Map<String, String> = evolution.evoSummary()
+
     fun evoRunNow() = evolution.evoRunNow()
+
     fun evoUndo(entry: EvolutionLogEntry) = evolution.evoUndo(entry)
-    suspend fun evoPrFiles() : List<String> = evolution.evoPrFiles()
+
+    suspend fun evoPrFiles(): List<String> = evolution.evoPrFiles()
+
     fun evoMerge() = evolution.evoMerge()
+
     fun evoReject() = evolution.evoReject()
+
     fun evoDismissCluster(key: String) = evolution.evoDismissCluster(key)
+
     fun evoArchiveRule(id: String) = evolution.evoArchiveRule(id)
+
     fun evoRestoreRule(id: String) = evolution.evoRestoreRule(id)
-    fun evoAddRule(globs: String, text: String) = evolution.evoAddRule(globs, text)
+
+    fun evoAddRule(
+        globs: String,
+        text: String,
+    ) = evolution.evoAddRule(globs, text)
+
     fun evoResetCtg() = evolution.evoResetCtg()
+
     fun evoPinImplementer(modelId: String) = evolution.evoPinImplementer(modelId)
+
     fun evoApproveSkill(name: String) = evolution.evoApproveSkill(name)
+
     fun evoResetAb() = evolution.evoResetAb()
+
     fun setAbEnabled(on: Boolean) = evolution.setAbEnabled(on)
+
     fun setSentinelEnabled(on: Boolean) = evolution.setSentinelEnabled(on)
+
     fun setSentinelHours(hours: Int) = evolution.setSentinelHours(hours)
+
     fun setSentinelRepos(text: String) = evolution.setSentinelRepos(text)
+
     fun setSentinelBudget(usd: Double) = evolution.setSentinelBudget(usd)
+
     fun setSentinelDraft(on: Boolean) = evolution.setSentinelDraft(on)
+
     fun evoDismiss() = evolution.evoDismiss()
+
     var evoPending
         get() = evolution.evoPending
-        set(v) { evolution.evoPending = v }
+        set(v) {
+            evolution.evoPending = v
+        }
     var evoParetoCandidates
         get() = evolution.evoParetoCandidates
-        set(v) { evolution.evoParetoCandidates = v }
+        set(v) {
+            evolution.evoParetoCandidates = v
+        }
     var evoMetaCandidates
         get() = evolution.evoMetaCandidates
-        set(v) { evolution.evoMetaCandidates = v }
+        set(v) {
+            evolution.evoMetaCandidates = v
+        }
     var evoAlphaRecords
         get() = evolution.evoAlphaRecords
-        set(v) { evolution.evoAlphaRecords = v }
+        set(v) {
+            evolution.evoAlphaRecords = v
+        }
     var evoActiveProposals
         get() = evolution.evoActiveProposals
-        set(v) { evolution.evoActiveProposals = v }
+        set(v) {
+            evolution.evoActiveProposals = v
+        }
     var evoAutoRejectedProposals
         get() = evolution.evoAutoRejectedProposals
-        set(v) { evolution.evoAutoRejectedProposals = v }
+        set(v) {
+            evolution.evoAutoRejectedProposals = v
+        }
     var evoOpenedPrs
         get() = evolution.evoOpenedPrs
-        set(v) { evolution.evoOpenedPrs = v }
+        set(v) {
+            evolution.evoOpenedPrs = v
+        }
     var evoJudgeBusy
         get() = evolution.evoJudgeBusy
-        set(v) { evolution.evoJudgeBusy = v }
+        set(v) {
+            evolution.evoJudgeBusy = v
+        }
     var evoJudgeNote
         get() = evolution.evoJudgeNote
-        set(v) { evolution.evoJudgeNote = v }
+        set(v) {
+            evolution.evoJudgeNote = v
+        }
     internal val proposalPrStates get() = evolution.proposalPrStates
     var evoClusters
         get() = evolution.evoClusters
-        set(v) { evolution.evoClusters = v }
+        set(v) {
+            evolution.evoClusters = v
+        }
     var evoRules
         get() = evolution.evoRules
-        set(v) { evolution.evoRules = v }
+        set(v) {
+            evolution.evoRules = v
+        }
     var evoCtg
         get() = evolution.evoCtg
-        set(v) { evolution.evoCtg = v }
+        set(v) {
+            evolution.evoCtg = v
+        }
     var evoGeneral
         get() = evolution.evoGeneral
-        set(v) { evolution.evoGeneral = v }
+        set(v) {
+            evolution.evoGeneral = v
+        }
     var evoAb
         get() = evolution.evoAb
-        set(v) { evolution.evoAb = v }
+        set(v) {
+            evolution.evoAb = v
+        }
     var evoSentinel
         get() = evolution.evoSentinel
-        set(v) { evolution.evoSentinel = v }
+        set(v) {
+            evolution.evoSentinel = v
+        }
     var evoGenomes
         get() = evolution.evoGenomes
-        set(v) { evolution.evoGenomes = v }
+        set(v) {
+            evolution.evoGenomes = v
+        }
     var evoCompiledGuards
         get() = evolution.evoCompiledGuards
-        set(v) { evolution.evoCompiledGuards = v }
+        set(v) {
+            evolution.evoCompiledGuards = v
+        }
     var evoHarnessTunes
         get() = evolution.evoHarnessTunes
-        set(v) { evolution.evoHarnessTunes = v }
+        set(v) {
+            evolution.evoHarnessTunes = v
+        }
     var evoReplayReport
         get() = evolution.evoReplayReport
-        set(v) { evolution.evoReplayReport = v }
+        set(v) {
+            evolution.evoReplayReport = v
+        }
     var evoLog
         get() = evolution.evoLog
-        set(v) { evolution.evoLog = v }
+        set(v) {
+            evolution.evoLog = v
+        }
     var evoStatus
         get() = evolution.evoStatus
-        set(v) { evolution.evoStatus = v }
+        set(v) {
+            evolution.evoStatus = v
+        }
     var evoBusy
         get() = evolution.evoBusy
-        set(v) { evolution.evoBusy = v }
+        set(v) {
+            evolution.evoBusy = v
+        }
     internal var evoSummaryCache
         get() = evolution.evoSummaryCache
-        set(v) { evolution.evoSummaryCache = v }
+        set(v) {
+            evolution.evoSummaryCache = v
+        }
 
     /** Last trace of this app run, so a corrective follow-up message or the thumbs can be attached to it. */
     internal var lastTraceId: String? = null
@@ -823,7 +958,11 @@ class ChatViewModel(
 
     internal fun prForSession(sid: String): Pair<String, Int>? = prBySession[sid]
 
-    internal fun notePrFromEvent(json: org.json.JSONObject?, sid: String = currentSessionId, repo: String = "") {
+    internal fun notePrFromEvent(
+        json: org.json.JSONObject?,
+        sid: String = currentSessionId,
+        repo: String = "",
+    ) {
         if (json == null) return
         var n = json.optInt("prNumber", 0)
         val url = json.optString("prUrl").trim()
@@ -832,8 +971,15 @@ class ChatViewModel(
             if (fromUrl > 0) n = fromUrl
         }
         if (n <= 0) return
-        val r = repo.ifBlank { Regex("github\\.com/([^/]+/[^/]+)/pull/").find(url)?.groupValues?.get(1).orEmpty() }
-            .ifBlank { if (sid == currentSessionId) activeSessionTarget.repo.trim() else "" }
+        val r =
+            repo
+                .ifBlank {
+                    Regex("github\\.com/([^/]+/[^/]+)/pull/")
+                        .find(url)
+                        ?.groupValues
+                        ?.get(1)
+                        .orEmpty()
+                }.ifBlank { if (sid == currentSessionId) activeSessionTarget.repo.trim() else "" }
         if (r.isNotBlank()) prBySession[sid] = r to n
         // The visible "last PR" only follows the session on screen.
         if (sid == currentSessionId) {
@@ -850,28 +996,64 @@ class ChatViewModel(
         val sid = currentSessionId
         viewModelScope.launch {
             val repo = activeSessionTarget.repo.trim()
-            val gh = com.suarez.coder.tools.GitHub { settings.githubToken }
+            val gh =
+                com.suarez.coder.tools
+                    .GitHub { settings.githubToken }
             when (cmd) {
                 is ChatDirectCommand.Merge -> {
                     val own = prBySession[sid]
                     val n = if (cmd.prNumber > 0) cmd.prNumber else own?.takeIf { it.first.equals(repo, true) }?.second ?: 0
                     if (repo.isBlank() || n <= 0) {
-                        messages += ChatMessage.Notice("Bu oturumda birleştirilecek PR yok; numarayı yazın (ör. \"#12 merge\").", isError = true)
+                        messages +=
+                            ChatMessage.Notice("Bu oturumda birleştirilecek PR yok; numarayı yazın (ör. \"#12 merge\").", isError = true)
                         return@launch
                     }
-                    val title = withContext(Dispatchers.IO) {
-                        runCatching { org.json.JSONObject(gh.raw("GET", "/repos/$repo/pulls/$n", null).substringAfter('\n')).optString("title") }.getOrDefault("")
+                    val title =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                org.json
+                                    .JSONObject(
+                                        gh.raw("GET", "/repos/$repo/pulls/$n", null).substringAfter('\n'),
+                                    ).optString("title")
+                            }.getOrDefault("")
+                        }
+                    val ok =
+                        ui.confirm(
+                            "PR birleştirilsin mi?",
+                            "Depo: $repo\nPR #$n" + (if (title.isNotBlank()) ": $title" else "") + "\n\nBu işlem geri alınamaz.",
+                            "Birleştir",
+                            "Vazgeç",
+                        )
+                    if (ok &&
+                        sid == currentSessionId
+                    ) {
+                        mergePrNow(n)
+                    } else if (!ok) {
+                        messages += ChatMessage.Notice("Birleştirme iptal edildi.")
                     }
-                    val ok = ui.confirm("PR birleştirilsin mi?",
-                        "Depo: $repo\nPR #$n" + (if (title.isNotBlank()) ": $title" else "") + "\n\nBu işlem geri alınamaz.", "Birleştir", "Vazgeç")
-                    if (ok && sid == currentSessionId) mergePrNow(n) else if (!ok) messages += ChatMessage.Notice("Birleştirme iptal edildi.")
                 }
+
                 is ChatDirectCommand.Release -> {
-                    if (repo.isBlank()) { messages += ChatMessage.Notice("Release için depo seçili değil.", isError = true); return@launch }
+                    if (repo.isBlank()) {
+                        messages += ChatMessage.Notice("Release için depo seçili değil.", isError = true)
+                        return@launch
+                    }
                     val target = withContext(Dispatchers.IO) { runCatching { gh.defaultBranch(repo) }.getOrDefault("main") }
-                    val ok = ui.confirm("Release yayınlansın mı?",
-                        "Depo: $repo\nDal: $target\nEtiket: ${cmd.tag.ifBlank { "(otomatik)" }}\n\nKullanıcılara yeni sürüm gider.", "Yayınla", "Vazgeç")
-                    if (ok && sid == currentSessionId) publishReleaseNow(cmd.tag, target) else if (!ok) messages += ChatMessage.Notice("Release iptal edildi.")
+                    val ok =
+                        ui.confirm(
+                            "Release yayınlansın mı?",
+                            "Depo: $repo\nDal: $target\nEtiket: ${cmd.tag.ifBlank { "(otomatik)" }}\n\nKullanıcılara yeni sürüm gider.",
+                            "Yayınla",
+                            "Vazgeç",
+                        )
+                    if (ok &&
+                        sid == currentSessionId
+                    ) {
+                        publishReleaseNow(cmd.tag, target)
+                    } else if (!ok) {
+                        messages +=
+                            ChatMessage.Notice("Release iptal edildi.")
+                    }
                 }
             }
             save(now = true)
@@ -1182,7 +1364,9 @@ class ChatViewModel(
     val gardenerNotice: String get() = gardener.notice
     var gardenerMode: String
         get() = gardener.mode
-        set(value) { gardener.mode = value }
+        set(value) {
+            gardener.mode = value
+        }
 
     /** Bu VPS işine ait kümülatif KV-cache sayaçları; yeni VPS işi başlarken sıfırlanır. */
     internal var vpsCacheInputTokens: Long = 0L
@@ -1299,7 +1483,9 @@ class ChatViewModel(
     val konseyRevisionTargetVerdictId: String? get() = konsey.konseyRevisionTargetVerdictId
     internal var konseyClientFactoryOverride: CouncilClientFactory?
         get() = konsey.konseyClientFactoryOverride
-        set(value) { konsey.konseyClientFactoryOverride = value }
+        set(value) {
+            konsey.konseyClientFactoryOverride = value
+        }
 
     /** Kümülatif NPU tasarruf kartı. Açık tur tahmini [NpuImpactTelemetry.Snapshot.liveInputTokensSaved] içindedir. */
     var npuImpact by mutableStateOf(NpuImpactTelemetry.Snapshot())
@@ -1378,6 +1564,37 @@ class ChatViewModel(
     internal val job: Job? get() = runs[currentSessionId]?.job
     internal val maxRuns = 3
 
+    /** Kalıcı FIFO bekleyen görev kuyruğu (kapasite doluyken ret yerine sıra). */
+    internal val pendingRunStore =
+        com.suarez.coder.data.PendingRunQueueStore(
+            java.io.File(app.filesDir, "pending_runs.json"),
+        )
+    var pendingRuns by mutableStateOf<List<com.suarez.coder.data.PendingRunRecord>>(emptyList())
+        internal set
+    internal val pendingRunBlocks =
+        java.util.concurrent.ConcurrentHashMap<
+            String,
+            suspend (
+                ChatSessionTarget,
+                MutableList<ChatMessage>,
+                AgentUi,
+            ) -> Unit,
+        >()
+    internal val pendingRunAgents = java.util.concurrent.ConcurrentHashMap<String, Agent>()
+    internal val pendingRunWork = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+
+    init {
+        viewModelScope.launch {
+            pendingRunStore.updates.collect { pendingRuns = it }
+        }
+    }
+
+    /** Bu sohbete ait bekleyen görevler (yalnızca gönderildiği sohbette gösterilir). */
+    val pendingRunsForCurrentSession: List<com.suarez.coder.data.PendingRunRecord>
+        get() = pendingRuns.filter { it.sessionId == currentSessionId }
+
+    fun pendingRunPosition(queueId: String): Int = pendingRunStore.positionOf(queueId)
+
     internal fun refreshBackground() {
         backgroundRuns = runs.keys.filter { it != currentSessionId }.toSet()
     }
@@ -1425,7 +1642,8 @@ class ChatViewModel(
             if (settings.evoEnabled) {
                 com.suarez.coder.evolution.WeeklyWorker
                     .schedule(app, settings.evoWifiOnly)
-                com.suarez.coder.evolution.LogEvolutionWorker.schedule(app)
+                com.suarez.coder.evolution.LogEvolutionWorker
+                    .schedule(app)
             }
             if (settings.sentinelEnabled) {
                 com.suarez.coder.evolution.RepoSentinelWorker
@@ -1521,6 +1739,7 @@ class ChatViewModel(
             triggerAutoNpuIndexIfNeeded()
             // Every chat still waiting for a VPS job, not just the latest: otherwise the other tasks never report back.
             reconnectAllPendingVpsJobs()
+            withContext(Dispatchers.Main) { drainPendingRuns() }
         }
         // refreshEvolution() yukarıdaki başlangıç işinde bir kez çalışır; ikinci çağrı kaldırıldı.
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".
@@ -1528,7 +1747,7 @@ class ChatViewModel(
     }
 
     /** Connects an agent to the app: memory, learned choices, plans, CI notifications, similar tasks. */
-    private fun wire(a: Agent): Agent {
+    internal fun wire(a: Agent): Agent {
         a.memoryStore =
             com.suarez.coder.memory.MemoryRuntime
                 .store(getApplication())
@@ -1931,14 +2150,6 @@ class ChatViewModel(
     var consentPendingText by mutableStateOf<String?>(null)
         internal set
 
-
-
-
-
-
-
-
-
     /** A document attached to the next message: read on the phone, or converted by markitdown in the cloud. */
     data class DocAttachment(
         val id: Long,
@@ -1951,77 +2162,15 @@ class ChatViewModel(
     val docs = mutableStateListOf<DocAttachment>()
     var docStatus by mutableStateOf<String?>(null)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     /** Puts the input box text through a cheap model that turns it into a precise request (shown for editing, not sent). */
     var enhancing by mutableStateOf(false)
         internal set
 
-
-
-
-
-
-
-
-
-
-
-
-
-
     /** MCP tool discovery (McpController). */
     val mcpDiscoveryStatus: String? get() = mcp.status
 
-
     /** Tier-0 local model import (EdgeModelController). */
     val tier0ImportNotice: String? get() = edgeModels.notice
-
-
-
-
-
-
-
 
     var hybridSearchTestResult by mutableStateOf("")
         internal set
@@ -2049,34 +2198,10 @@ class ChatViewModel(
         val wheelPrefixReusePercent: Int = 0,
     )
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     /** Repo paths for @-suggestions, loaded once per repo when the user types "@". */
     var repoPaths by mutableStateOf<List<String>>(emptyList())
         internal set
     internal var pathsRepo = ""
-
 
     // ---- Custom modes ----
 
@@ -2112,15 +2237,31 @@ class ChatViewModel(
     }
 
     fun loadStarred() = skillsCtl.loadStarred()
+
     fun scanForSkills(input: String) = skillsCtl.scanForSkills(input)
+
     fun clearCandidates() = skillsCtl.clearCandidates()
+
     fun importSkills(selected: List<com.suarez.coder.skills.SkillImporter.Candidate>) = skillsCtl.importSkills(selected)
+
     fun updateSkill(name: String) = skillsCtl.updateSkill(name)
+
     fun refreshSkills(fetchRepo: Boolean = false) = skillsCtl.refreshSkills(fetchRepo)
-    fun setSkillEnabled(name: String, on: Boolean) = skillsCtl.setSkillEnabled(name, on)
-    fun saveSkill(markdown: String, fallbackName: String): String? = skillsCtl.saveSkill(markdown, fallbackName)
+
+    fun setSkillEnabled(
+        name: String,
+        on: Boolean,
+    ) = skillsCtl.setSkillEnabled(name, on)
+
+    fun saveSkill(
+        markdown: String,
+        fallbackName: String,
+    ): String? = skillsCtl.saveSkill(markdown, fallbackName)
+
     fun deleteSkill(name: String) = skillsCtl.deleteSkill(name)
+
     fun refreshCloudTools() = skillsCtl.refreshCloudTools()
+
     fun installCloudTool(t: com.suarez.coder.cloudtools.CloudWorkflowTemplates.CloudTool) = skillsCtl.installCloudTool(t)
 
     /** "Revize Et": the rendered preview goes into the image attachments, ready for a short instruction. */
@@ -2490,7 +2631,9 @@ class ChatViewModel(
                             com.suarez.coder.agent.Agent(settings).apply {
                                 isEvolutionSession = true
                                 budgetDeferred = true
-                                val evoRef = com.suarez.coder.evolution.EvolutionModel.refOf(settings)
+                                val evoRef =
+                                    com.suarez.coder.evolution.EvolutionModel
+                                        .refOf(settings)
                                 if (settings.keyFor(evoRef.provider).isNotBlank()) modelOverride = evoRef
                             }
                         val silent =
@@ -2737,7 +2880,6 @@ class ChatViewModel(
         }
     }
 
-
     // Self-evolution state and actions: EvolutionController.kt
 
     internal fun sync(work: List<ChatMessage>) {
@@ -2808,29 +2950,6 @@ class ChatViewModel(
     // ---- Orchestrator ----
     // Functions of this section: ChatViewModelOrchestrator.kt
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     // ---- Project profiles ----
 
     fun activateProfile(id: String) {
@@ -2887,49 +3006,28 @@ class ChatViewModel(
     // ---- Cost dashboard ----
     // Functions of this section: ChatViewModelOps.kt
 
-
-
-
-
-
-
-
-
-
-
-
     data class DailyFinOpsPoint(
         val dayLabel: String,
         val costUsd: Double,
         val cacheHitRate: Float,
     )
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     // ---- Model catalog and connection tests (CatalogController) ----
     val catalogStatus: String? get() = catalog.status
+
     internal fun isRobolectricRuntime(): Boolean = "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
+
     suspend fun fetchModels(provider: Provider): List<String> = catalog.fetchModels(provider)
-    fun mergeCatalog(p: Provider, models: List<String>) = catalog.merge(p, models)
+
+    fun mergeCatalog(
+        p: Provider,
+        models: List<String>,
+    ) = catalog.merge(p, models)
+
     fun refreshCatalog(quiet: Boolean = false) = catalog.refresh(quiet)
+
     suspend fun testProviderConnection(provider: Provider): String = catalog.testProvider(provider)
+
     suspend fun testConnections(): String = catalog.testAll()
 
     suspend fun loadTree(
@@ -3136,42 +3234,80 @@ class ChatViewModel(
     fun flushSaves() = saver.flush()
 
     // ---- Pinned Live LLM Council ("Konsey") Actions (KonseyController) ----
+
     /** A function, not a property: init code builds [konsey] before this part of the file is initialized. */
     private fun konseyHost(): KonseyController.Host =
         object : KonseyController.Host {
             override fun repo() = repoNow()
+
             override fun pendingDocBlocks() = this@ChatViewModel.pendingDocBlocks()
+
             override fun clearPendingDocs() = this@ChatViewModel.clearPendingDocs()
+
             override fun modelOptions() = this@ChatViewModel.modelOptions()
+
             override val botRateLimiter get() = this@ChatViewModel.botRateLimiter
             override val ledger get() = this@ChatViewModel.ledger
             override val botQueueStore get() = this@ChatViewModel.botQueueStore
             override val botMailbox get() = this@ChatViewModel.botMailbox
             override val botProfileStore get() = this@ChatViewModel.botProfileStore
             override val botPool get() = this@ChatViewModel.botPool
-            override fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String, branch: String) =
-                this@ChatViewModel.createBotChatSession(linkedChatId = linkedChatId, userIdea = userIdea, brief = brief, repo = repo, branch = branch)
-            override fun bumpBots() { botsVersion++ }
+
+            override fun createBotChatSession(
+                linkedChatId: String,
+                userIdea: String,
+                brief: String,
+                repo: String,
+                branch: String,
+            ) = this@ChatViewModel.createBotChatSession(
+                linkedChatId = linkedChatId,
+                userIdea = userIdea,
+                brief = brief,
+                repo = repo,
+                branch = branch,
+            )
+
+            override fun bumpBots() {
+                botsVersion++
+            }
         }
 
     fun konseyModelOptions(): List<ModelRef> = konsey.konseyModelOptions()
+
     fun konseyProviderConfigured(provider: Provider): Boolean = konsey.konseyProviderConfigured(provider)
+
     fun konseyListPreview(): String = konsey.konseyListPreview()
+
     fun openKonsey() = konsey.openKonsey()
+
     fun closeKonsey() = konsey.closeKonsey()
+
     fun updateKonseyConfig(next: KonseyConfig) = konsey.updateKonseyConfig(next)
+
     fun resetKonseyConfigAutoSeed() = konsey.resetKonseyConfigAutoSeed()
+
     fun sendKonseyMessage(text: String) = konsey.sendKonseyMessage(text)
+
     fun toggleKonseyPause() = konsey.toggleKonseyPause()
+
     fun requestKonseyChairmanNow() = konsey.requestKonseyChairmanNow()
+
     fun extendKonseyByOneRound() = konsey.extendKonseyByOneRound()
+
     fun stopKonseyDebate() = konsey.stopKonseyDebate()
+
     fun clearKonseyAgenda() = konsey.clearKonseyAgenda()
+
     fun approveKonseyVerdict(verdictId: String): ChairmanVerdict? = konsey.approveKonseyVerdict(verdictId)
+
     fun startKonseyRevision(verdictId: String) = konsey.startKonseyRevision(verdictId)
+
     fun cancelKonseyRevision() = konsey.cancelKonseyRevision()
-    fun sendKonseyVerdictToKodcu(verdictId: String, onDispatched: ((BotMission) -> Unit)? = null) =
-        konsey.sendKonseyVerdictToKodcu(verdictId, onDispatched)
+
+    fun sendKonseyVerdictToKodcu(
+        verdictId: String,
+        onDispatched: ((BotMission) -> Unit)? = null,
+    ) = konsey.sendKonseyVerdictToKodcu(verdictId, onDispatched)
 
     /** Activity onStop: gecikmeli (debounce) kayıtları beklemeden diske yazar. */
     fun flushPendingSaves() {

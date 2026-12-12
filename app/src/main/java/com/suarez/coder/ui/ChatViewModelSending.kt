@@ -1,7 +1,5 @@
 package com.suarez.coder.ui
 
-import com.suarez.coder.agent.routerRef
-import com.suarez.coder.util.runCatchingCancellable
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -16,6 +14,7 @@ import com.suarez.coder.agent.AgentUi
 import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.agent.StopException
 import com.suarez.coder.agent.WatchdogStagnationException
+import com.suarez.coder.agent.routerRef
 import com.suarez.coder.apk.ApkDownloader
 import com.suarez.coder.apk.ApkTarget
 import com.suarez.coder.bots.AgentBotWorker
@@ -89,6 +88,7 @@ import com.suarez.coder.orchestrator.OrchestratorStore
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.tools.GitHub
 import com.suarez.coder.tools.ToolRegistry
+import com.suarez.coder.util.runCatchingCancellable
 import com.suarez.coder.wheel.NpuImpactTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -123,11 +123,13 @@ fun ChatViewModel.declineDataConsent() {
 }
 
 /** Where data goes, named for the consent dialog: configured providers plus the VPS and GitHub. */
-fun ChatViewModel.dataDestinations(): List<String> = buildList {
-    com.suarez.coder.data.Provider.entries.forEach { p -> if (settings.keyFor(p).isNotBlank()) add(p.label) }
-    if (settings.sandboxUrl.isNotBlank()) add("Kendi VPS'in (${settings.sandboxUrl.substringAfter("://").substringBefore('/')})")
-    if (settings.githubToken.isNotBlank()) add("GitHub")
-}
+fun ChatViewModel.dataDestinations(): List<String> =
+    buildList {
+        com.suarez.coder.data.Provider.entries
+            .forEach { p -> if (settings.keyFor(p).isNotBlank()) add(p.label) }
+        if (settings.sandboxUrl.isNotBlank()) add("Kendi VPS'in (${settings.sandboxUrl.substringAfter("://").substringBefore('/')})")
+        if (settings.githubToken.isNotBlank()) add("GitHub")
+    }
 
 fun ChatViewModel.send(text: String) {
     // First message: nothing leaves the device before the user has seen where it goes (Robolectric tests skip it).
@@ -608,10 +610,11 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
         // The measured champion: only values evolution moved off the default, so defaults never override settings.
         tuning =
             runCatching {
-                com.suarez.coder.evolution.science.EvolvableConfig.runnerFields(
-                    logEvolution.currentConfig(),
-                    onlyChangedFrom = com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT,
-                ).takeIf { it.length() > 0 }
+                com.suarez.coder.evolution.science.EvolvableConfig
+                    .runnerFields(
+                        logEvolution.currentConfig(),
+                        onlyChangedFrom = com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT,
+                    ).takeIf { it.length() > 0 }
             }.getOrNull(),
     )
 }
@@ -1524,7 +1527,10 @@ fun ChatViewModel.mergePrNow(prNumber: Int) {
 }
 
 /** Explicit release via VPS `/v2/releases/publish`; only after a verified merge. */
-fun ChatViewModel.publishReleaseNow(tag: String = "", targetBranch: String = "main") {
+fun ChatViewModel.publishReleaseNow(
+    tag: String = "",
+    targetBranch: String = "main",
+) {
     val repo = activeSessionTarget.repo.trim()
     val cleanTag = tag.trim()
     if (repo.isBlank() || settings.githubToken.isBlank()) {
@@ -1819,22 +1825,112 @@ internal fun ChatViewModel.launchRunForTest(block: suspend (MutableList<ChatMess
     launchRun { _, work, agentUi -> block(work, agentUi) }
 
 internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableList<ChatMessage>, AgentUi) -> Unit): Job? {
+    val sid = currentSessionId
+    val target = targetForSession(sid).copy()
     if (runs.size >= maxRuns) {
-        messages +=
-            ChatMessage.Notice(
-                "Aynı anda en fazla $maxRuns görev çalışabilir; arka plandakilerden biri bitince tekrar gönder.",
-                isError = true,
-            )
-        save()
-        return null
+        return enqueuePendingRun(sid, target, messages.toList(), block)
     }
+    return launchRunNow(sid, target, block)
+}
+
+internal fun ChatViewModel.enqueuePendingRun(
+    sid: String,
+    target: ChatSessionTarget,
+    workSnapshot: List<ChatMessage>,
+    block: suspend (ChatSessionTarget, MutableList<ChatMessage>, AgentUi) -> Unit,
+): Job? {
+    val prompt = (workSnapshot.lastOrNull { it is ChatMessage.User && !it.isHarnessInternal } as? ChatMessage.User)?.text.orEmpty()
+    val record =
+        com.suarez.coder.data.PendingRunRecord(
+            sessionId = sid,
+            repoId = target.repo,
+            branch = target.branch,
+            projectId = target.projectId,
+            prompt = prompt,
+            requestPayloadJson =
+                org.json
+                    .JSONObject()
+                    .put("prompt", prompt)
+                    .put("repo", target.repo)
+                    .put("branch", target.branch)
+                    .toString(),
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+    pendingRunBlocks[record.queueId] = block
+    pendingRunWork[record.queueId] = workSnapshot
+    pendingRunAgents[record.queueId] = agent
+    pendingRunStore.enqueue(record)
+    val pos = pendingRunStore.positionOf(record.queueId)
+    if (sid == currentSessionId) {
+        messages += ChatMessage.Notice("Sırada ($pos. sıra)")
+        save()
+    } else {
+        saveSession(sid, workSnapshot + ChatMessage.Notice("Sırada ($pos. sıra)"), now = true, target = target)
+    }
+    return null
+}
+
+fun ChatViewModel.cancelPendingRun(queueId: String) {
+    val record =
+        pendingRuns.firstOrNull { it.queueId == queueId } ?: pendingRunStore.snapshot().firstOrNull { it.queueId == queueId } ?: return
+    if (!pendingRunStore.cancel(queueId)) return
+    pendingRunBlocks.remove(queueId)
+    pendingRunWork.remove(queueId)
+    pendingRunAgents.remove(queueId)
+    val notice = ChatMessage.Notice("Sıradaki görev iptal edildi.")
+    if (record.sessionId == currentSessionId) {
+        messages += notice
+        save(now = true)
+    } else {
+        val loaded = runCatching { sessionStore.load(record.sessionId) }.getOrDefault(emptyList())
+        saveSession(
+            record.sessionId,
+            loaded + notice,
+            now = true,
+            target = ChatSessionTarget(record.repoId, record.branch, record.projectId),
+        )
+    }
+}
+
+internal fun ChatViewModel.drainPendingRuns() {
+    while (runs.size < maxRuns) {
+        val record = pendingRunStore.claimNext() ?: return
+        val block = pendingRunBlocks.remove(record.queueId)
+        val workSnapshot = pendingRunWork.remove(record.queueId)
+        val capturedAgent = pendingRunAgents.remove(record.queueId)
+        val target = ChatSessionTarget(record.repoId, record.branch, record.projectId)
+        sessionTargets[record.sessionId] = target
+        if (block == null) {
+            // Uygulama yeniden başlatıldı: kayıtlı prompt ile kendi oturumunda başlat.
+            val prompt =
+                record.prompt.ifBlank {
+                    runCatching { org.json.JSONObject(record.requestPayloadJson).optString("prompt") }.getOrDefault("")
+                }
+            if (prompt.isBlank()) continue
+            val a = capturedAgent ?: wire(Agent(settings, getApplication<Application>().filesDir))
+            val loaded = runCatching { sessionStore.load(record.sessionId) }.getOrDefault(emptyList())
+            val work = loaded.toMutableList()
+            if (work.none { it is ChatMessage.User && it.text == prompt }) work += ChatMessage.User(prompt)
+            pendingRunAgents[record.queueId] = a
+            launchRunNow(record.sessionId, target, { t, w, ui -> a.run(w, ui, null) }, agentOverride = a, workOverride = work)
+        } else {
+            launchRunNow(record.sessionId, target, block, agentOverride = capturedAgent, workOverride = workSnapshot?.toMutableList())
+        }
+    }
+}
+
+internal fun ChatViewModel.launchRunNow(
+    sid: String,
+    target: ChatSessionTarget,
+    block: suspend (ChatSessionTarget, MutableList<ChatMessage>, AgentUi) -> Unit,
+    agentOverride: Agent? = null,
+    workOverride: MutableList<ChatMessage>? = null,
+): Job? {
     running = true
     runError = null
     canRate = false
     lastRating = 0
-    val sid = currentSessionId
-    val a = agent
-    val target = targetForSession(sid).copy()
+    val a = agentOverride ?: agent
     configureAgentTarget(a, target)
     runCatching {
         val ab =
@@ -1847,7 +1943,13 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
             a.implementerTactic = null
         }
     }
-    val run = ChatViewModel.Run(sid, a, messages.toMutableList(), target)
+    val run =
+        ChatViewModel.Run(
+            sid,
+            a,
+            workOverride ?: if (sid == currentSessionId) messages.toMutableList() else sessionStore.load(sid).toMutableList(),
+            target,
+        )
     runs[sid] = run
     val baseRepo = a.tools.normalizeRepo(target.repo)
     if (baseRepo.isNotBlank() && settings.githubToken.isNotBlank()) {
@@ -1936,13 +2038,19 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
                     work
                         .drop(runStart)
                         .filterIsInstance<ChatMessage.Notice>()
-                        .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }
+                        .lastOrNull {
+                            com.suarez.coder.llm.NoticeCode
+                                .of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3
+                        }
                 val watchdogPlan = activePlan?.note?.takeIf { it.contains("Watchdog Durdurdu", ignoreCase = true) }
                 val hardStoppedNotice =
                     work
                         .drop(runStart)
                         .filterIsInstance<ChatMessage.Notice>()
-                        .lastOrNull { com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.HARD_STOP }
+                        .lastOrNull {
+                            com.suarez.coder.llm.NoticeCode
+                                .of(it) == com.suarez.coder.llm.NoticeCode.HARD_STOP
+                        }
                 val hardStoppedPlan = activePlan?.note?.takeIf { it.contains("HARD_STOP", ignoreCase = true) }
                 if (watchdogNotice != null || watchdogPlan != null) {
                     notifyOutcome = TaskNotificationOutcome.WATCHDOG_STAGNATION
@@ -1970,7 +2078,12 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
                     notifyDetail = if (answer.isBlank()) "Süre: $elapsedTr" else "Süre: $elapsedTr\n$answer"
                 }
             } catch (e: WatchdogStagnationException) {
-                if (work.drop(runStart).none { it is ChatMessage.Notice && com.suarez.coder.llm.NoticeCode.of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3 }) {
+                if (work.drop(runStart).none {
+                        it is ChatMessage.Notice &&
+                            com.suarez.coder.llm.NoticeCode
+                                .of(it) == com.suarez.coder.llm.NoticeCode.WATCHDOG_L3
+                    }
+                ) {
                     work +=
                         ChatMessage.Notice(
                             "🛑 Watchdog Seviye 3 (6 dk ilerlemesiz kesin durdurma)\n${e.summary3Lines}",
@@ -1987,17 +2100,42 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
                 work += ChatMessage.Notice("Durduruldu.", code = com.suarez.coder.llm.NoticeCode.STOPPED)
             } catch (e: StopException) {
                 val msg = e.message ?: "Durduruldu."
-                work += ChatMessage.Notice(
-                    msg,
-                    code = e.code ?: if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.STOPPED,
-                )
+                work +=
+                    ChatMessage.Notice(
+                        msg,
+                        code =
+                            e.code
+                                ?: if (msg.contains(
+                                        "HARD_STOP",
+                                        ignoreCase = true,
+                                    )
+                                ) {
+                                    com.suarez.coder.llm.NoticeCode.HARD_STOP
+                                } else {
+                                    com.suarez.coder.llm.NoticeCode.STOPPED
+                                },
+                    )
                 if (msg.contains("HARD_STOP", ignoreCase = true)) {
                     notifyOutcome = TaskNotificationOutcome.HARD_STOP
                     notifyDetail = msg
                 }
             } catch (e: Exception) {
                 val msg = e.message ?: e.toString()
-                work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
+                work +=
+                    ChatMessage.Notice(
+                        "Hata: $msg",
+                        isError = true,
+                        code =
+                            if (msg.contains(
+                                    "HARD_STOP",
+                                    ignoreCase = true,
+                                )
+                            ) {
+                                com.suarez.coder.llm.NoticeCode.HARD_STOP
+                            } else {
+                                com.suarez.coder.llm.NoticeCode.ERROR
+                            },
+                    )
                 // Sessiz yutma yok: görünür hata kartı + "Sıkıştır & Tekrar Dene" butonu.
                 if (sid == currentSessionId) runError = msg.take(300)
                 if (msg.contains("HARD_STOP", ignoreCase = true)) {
@@ -2007,7 +2145,21 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 val msg = t.message ?: t.toString()
-                work += ChatMessage.Notice("Hata: $msg", isError = true, code = if (msg.contains("HARD_STOP", ignoreCase = true)) com.suarez.coder.llm.NoticeCode.HARD_STOP else com.suarez.coder.llm.NoticeCode.ERROR)
+                work +=
+                    ChatMessage.Notice(
+                        "Hata: $msg",
+                        isError = true,
+                        code =
+                            if (msg.contains(
+                                    "HARD_STOP",
+                                    ignoreCase = true,
+                                )
+                            ) {
+                                com.suarez.coder.llm.NoticeCode.HARD_STOP
+                            } else {
+                                com.suarez.coder.llm.NoticeCode.ERROR
+                            },
+                    )
                 if (sid == currentSessionId) runError = msg.take(300)
                 if (msg.contains("HARD_STOP", ignoreCase = true)) {
                     notifyOutcome = TaskNotificationOutcome.HARD_STOP
@@ -2050,6 +2202,7 @@ internal fun ChatViewModel.launchRun(block: suspend (ChatSessionTarget, MutableL
                 }
                 runCatching { refreshBackground() }
                 runCatching { recordTrace(work, runStart, sid, a, run.base, target) }
+                runCatching { drainPendingRuns() }
                 if (sid == currentSessionId && activeSessionTarget != target) configureAgentTarget(a, activeSessionTarget)
             }
         }
@@ -2152,7 +2305,11 @@ fun ChatViewModel.rewindToTurn(turnIndex: Int) {
     if (plan.git.action == "create_branch" && !sha.isNullOrBlank() && plan.git.repo.isNotBlank()) {
         viewModelScope.launch {
             val r =
-                runCatchingCancellable { withContext(Dispatchers.IO) { agent.tools.github.createBranchAt(plan.git.repo, plan.git.branch, sha) } }
+                runCatchingCancellable {
+                    withContext(
+                        Dispatchers.IO,
+                    ) { agent.tools.github.createBranchAt(plan.git.repo, plan.git.branch, sha) }
+                }
             messages +=
                 ChatMessage.Notice(
                     r.fold({ "Geri alma dalı: ${plan.git.branch}" }, { "Dal oluşturulamadı: ${it.message?.take(160)}" }),
@@ -2694,7 +2851,9 @@ fun ChatViewModel.recordBenchmarkSummary(payload: org.json.JSONObject?) {
 }
 
 /** Harness v5: okunmuş yörünge telemetrisini Dispatchers.IO üzerinde Kokpit'e yükler. */
-fun ChatViewModel.loadHarnessTelemetry(onResult: ((com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary) -> Unit)? = null) {
+fun ChatViewModel.loadHarnessTelemetry(
+    onResult: ((com.suarez.coder.mesh.DeterministicTrajectoryRecorder.TelemetrySummary) -> Unit)? = null,
+) {
     viewModelScope.launch {
         val summary =
             withContext(Dispatchers.IO) {
