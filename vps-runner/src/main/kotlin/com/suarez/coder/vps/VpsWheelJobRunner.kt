@@ -10,6 +10,8 @@ import com.suarez.coder.agent.StreamIdleTimeoutException
 import com.suarez.coder.agent.WatchdogStagnationException
 import com.suarez.coder.benchmark.BenchmarkExecutionMode
 import com.suarez.coder.benchmark.BenchmarkOutcome
+import com.suarez.coder.benchmark.OutputTrimLedger
+import com.suarez.coder.benchmark.ReadDedupLedger
 import com.suarez.coder.benchmark.SessionBenchmarkRecord
 import com.suarez.coder.context.RepoKnowledgeGraph
 import com.suarez.coder.cost.FreePoolEndpoint
@@ -71,8 +73,6 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
-import com.suarez.coder.benchmark.OutputTrimLedger
-import com.suarez.coder.benchmark.ReadDedupLedger
 
 /**
  * Python `persistent_runner.py` servisinin yerini alan, `:core` üzerindeki TEK kod tabanlı
@@ -410,6 +410,7 @@ class VpsWheelJobRunner(
     }
 
     private enum class TurnResult { NEXT, STOP_DELIVERY }
+
     private enum class DeliveryStep { RETRY, STOP }
 
     /**
@@ -422,39 +423,49 @@ class VpsWheelJobRunner(
         val spec = ctx.spec
         val adversarialReviewer = VpsAdversarialReviewer()
         val effectiveGithubToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+
         init {
             if (spec.githubToken.isBlank() && effectiveGithubToken.isNotBlank()) {
                 spec.githubToken = effectiveGithubToken
             }
         }
+
         init {
             require(!spec.newBranch.equals("main", ignoreCase = true)) {
                 "KIRMIZI ÇİZGİ: main dalına iş koşulamaz"
             }
         }
+
         init {
             require(!spec.newBranch.equals("master", ignoreCase = true)) {
                 "KIRMIZI ÇİZGİ: master dalına iş koşulamaz"
             }
         }
+
         init {
             require(spec.baseBranch == "main") {
                 "KIRMIZI ÇİZGİ: VPS coding job yalnızca main tabanını kullanabilir (${spec.baseBranch})"
             }
         }
+
         init {
             require(!spec.newBranch.equals(spec.baseBranch, ignoreCase = true)) {
                 "KIRMIZI ÇİZGİ: hedef dal taban dalla aynı olamaz (${spec.baseBranch})"
             }
         }
+
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         var roles = resolveRoles(spec)
+
         // Cascade: the worker starts on the cheapest model and moves up a tier when it keeps failing verification.
         val escalationTiers = spec.escalationTiers()
         var cascadeTier = 0
 
         /** Moves the worker to the next escalation tier; false when there is none left. */
-        fun escalateWorker(reason: String, workerMessages: AppendOnlyTail): Boolean {
+        fun escalateWorker(
+            reason: String,
+            workerMessages: AppendOnlyTail,
+        ): Boolean {
             val next = escalationTiers.getOrNull(cascadeTier) ?: return false
             val from = roles.outer.model
             cascadeTier++
@@ -479,6 +490,7 @@ class VpsWheelJobRunner(
                     )
             return true
         }
+
         var freeRouter: FreeTierPoolRouter? = null
         var freeActiveEndpointId: String? = null
         val backend = JvmCoreEmbeddingBackend()
@@ -497,11 +509,13 @@ class VpsWheelJobRunner(
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
         val history = mutableListOf<ChatMessage>()
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
+
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
         val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
         val gitErrorLoopDetector = GitErrorLoopDetector()
+
         // SpinBreaker: iş-ömürlü, epoch/handoff ile sıfırlanmaz. Varsayılan Shadow (enforce=false).
         val spinBreaker =
             SpinBreakerDetector(
@@ -518,9 +532,11 @@ class VpsWheelJobRunner(
         val secretMasker = InMemorySecretMasker(knownSecrets = sensitiveValues)
         var allowWipCheckpointOnStop = true
         var telemetryFlushed = false
+
         // Benchmark kaydı için teslim edilen Draft PR adresi (catch bloğundan da görünür).
         var benchmarkPrUrl: String? = null
         var cleanCompletedWithDraftPr = false
+
         // Yapılandırılmış cross-model devir: tur boyunca biriken deterministik paket defteri.
         val handoffLedger =
             HandoffLedger(
@@ -533,7 +549,6 @@ class VpsWheelJobRunner(
                         if (spec.readOnly) add("readOnly=true: dosya yazma/commit/push yok")
                     },
             )
-
 
         // ---- Worker loop and delivery state ----
         var hasBackpressure = false
@@ -653,7 +668,13 @@ class VpsWheelJobRunner(
                 )
                 if (spec.evalOnly && spec.evalBaseSha.isNotBlank()) {
                     val co = tools.checkoutDetached(spec.evalBaseSha)
-                    if (co.exitCode != 0) throw IllegalStateException("Değerlendirme commit'i bulunamadı (${spec.evalBaseSha.take(12)}): ${co.output.take(200)}")
+                    if (co.exitCode !=
+                        0
+                    ) {
+                        throw IllegalStateException(
+                            "Değerlendirme commit'i bulunamadı (${spec.evalBaseSha.take(12)}): ${co.output.take(200)}",
+                        )
+                    }
                     // The answer is a later commit of the same repository: cut the history before the agent starts.
                     val iso = tools.isolateHistoryForEval()
                     if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
@@ -664,7 +685,16 @@ class VpsWheelJobRunner(
                         .put("path", workdir.absolutePath)
                         .put("baseBranch", spec.baseBranch)
                         .put("evalOnly", spec.evalOnly)
-                        .put("message", if (spec.evalOnly) "Değerlendirme worktree'si hazır · ${spec.evalBaseSha.take(12).ifBlank { spec.baseBranch }}" else "Worktree hazır · ${spec.baseBranch}"),
+                        .put(
+                            "message",
+                            if (spec.evalOnly) {
+                                "Değerlendirme worktree'si hazır · ${spec.evalBaseSha.take(
+                                    12,
+                                ).ifBlank { spec.baseBranch }}"
+                            } else {
+                                "Worktree hazır · ${spec.baseBranch}"
+                            },
+                        ),
                 )
 
                 val gear =
@@ -1073,9 +1103,13 @@ class VpsWheelJobRunner(
                     // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
                     // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
                     for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
-                    val verifyCmd = spec.evalVerifyCommand.ifBlank { "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q" }
-                    val verify = runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
-                        .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
+                    val verifyCmd =
+                        spec.evalVerifyCommand.ifBlank {
+                            "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
+                        }
+                    val verify =
+                        runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
+                            .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
                     ctx.emit(
                         "eval_result",
                         JSONObject()
@@ -1086,25 +1120,29 @@ class VpsWheelJobRunner(
                     )
                 }
                 val pushedUrl =
-                    if (spec.evalOnly) null else tools.commitPushAndDraftPr(
-                        message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
-                        newBranch = spec.newBranch,
-                        baseBranch = spec.baseBranch,
-                        repo = spec.repo,
-                        githubToken = spec.githubToken,
-                        proofSummary = proof.prSummary(),
-                        gradleSummary = gradleSummary,
-                        selfReview = selfReview,
-                        adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
-                        securityChecklist = finalGate.checklist,
-                        securityGate = finalGate,
-                        forceWithLease = forceWithLeasePush,
-                        branchPrefix = spec.branchPrefix,
-                        readOnly = spec.readOnly,
-                        mutationSummary = mutationSummary,
-                        visualProofMarkdown = visualProofMarkdown,
-                        draftPr = !spec.effectiveAllowAutoMerge(),
-                    )
+                    if (spec.evalOnly) {
+                        null
+                    } else {
+                        tools.commitPushAndDraftPr(
+                            message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                            newBranch = spec.newBranch,
+                            baseBranch = spec.baseBranch,
+                            repo = spec.repo,
+                            githubToken = spec.githubToken,
+                            proofSummary = proof.prSummary(),
+                            gradleSummary = gradleSummary,
+                            selfReview = selfReview,
+                            adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
+                            securityChecklist = finalGate.checklist,
+                            securityGate = finalGate,
+                            forceWithLease = forceWithLeasePush,
+                            branchPrefix = spec.branchPrefix,
+                            readOnly = spec.readOnly,
+                            mutationSummary = mutationSummary,
+                            visualProofMarkdown = visualProofMarkdown,
+                            draftPr = !spec.effectiveAllowAutoMerge(),
+                        )
+                    }
                 if (pushedUrl != null) {
                     heldPrUrl = pushedUrl
                     benchmarkPrUrl = pushedUrl
@@ -1898,9 +1936,7 @@ class VpsWheelJobRunner(
         }
 
         /** Blind auditor: final Gradle verification of the turn's work, repairs, then verified state. */
-        private suspend fun finalVerify(
-            workerMessages: AppendOnlyTail,
-        ): TurnResult {
+        private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
             if (!tools.hasGradleWrapper()) {
@@ -2547,78 +2583,78 @@ class VpsWheelJobRunner(
 
         /** Opt-in safe auto-merge (5 gates) and the optional post-merge release. Off by default. */
         private suspend fun autoMergeIfAllowed() {
-        // ---- Opt-in Safe Auto-Merge (5 kapı) + opsiyonel post-merge Release ----
-        // Varsayılan (allowAutoMerge=false) iken bu blok hiç merge çağırmaz.
-        if (spec.effectiveAllowAutoMerge()) {
-            val mergeToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
-            val gateReasons = ArrayList<String>()
-            if (!spec.effectiveAllowAutoMerge()) gateReasons += "allowAutoMerge etkin değil"
-            if (heldGradleExit != 0) gateReasons += "yerel Gradle geçmedi (exit=$heldGradleExit)"
-            if (heldSecurityBlocked) gateReasons += "pre-PR Security & Lint Gate blocked"
-            if (heldCriticBlocked) gateReasons += "çözülmemiş HIGH/CRITICAL Critic bulgusu var"
-            if (heldCiStatus != VpsGitHubCiWatcher.STATUS_GREEN) {
-                gateReasons += "GitHub CI GREEN değil (ciStatus=$heldCiStatus)"
-            }
-            if (heldPrNumber <= 0) gateReasons += "PR numarası bulunamadı"
-            if (mergeToken.isBlank()) gateReasons += "githubToken yok"
-            if (gateReasons.isEmpty()) {
-                val mergeResult =
-                    tools.squashMergePullRequest(
-                        repo = spec.repo,
-                        prNumber = heldPrNumber,
-                        commitTitle = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
-                        githubToken = mergeToken,
-                    )
-                heldMerged = mergeResult.merged
-                heldMergeSha = mergeResult.sha
-                ctx.emit(
-                    "auto_merge",
-                    JSONObject()
-                        .put("merged", mergeResult.merged)
-                        .put("prNumber", heldPrNumber)
-                        .put("mergeSha", mergeResult.sha)
-                        .put("httpCode", mergeResult.httpCode)
-                        .put(
-                            "reason",
-                            if (mergeResult.merged) "5 kapı geçti; squash merge tamamlandı" else mergeResult.message,
-                        ).put("message", "Auto-merge: ${if (mergeResult.merged) "merged" else "blocked"}"),
-                )
-                if (mergeResult.merged && spec.autoRelease && !spec.readOnly) {
-                    val releaseResult =
-                        tools.publishGitHubRelease(
+            // ---- Opt-in Safe Auto-Merge (5 kapı) + opsiyonel post-merge Release ----
+            // Varsayılan (allowAutoMerge=false) iken bu blok hiç merge çağırmaz.
+            if (spec.effectiveAllowAutoMerge()) {
+                val mergeToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+                val gateReasons = ArrayList<String>()
+                if (!spec.effectiveAllowAutoMerge()) gateReasons += "allowAutoMerge etkin değil"
+                if (heldGradleExit != 0) gateReasons += "yerel Gradle geçmedi (exit=$heldGradleExit)"
+                if (heldSecurityBlocked) gateReasons += "pre-PR Security & Lint Gate blocked"
+                if (heldCriticBlocked) gateReasons += "çözülmemiş HIGH/CRITICAL Critic bulgusu var"
+                if (heldCiStatus != VpsGitHubCiWatcher.STATUS_GREEN) {
+                    gateReasons += "GitHub CI GREEN değil (ciStatus=$heldCiStatus)"
+                }
+                if (heldPrNumber <= 0) gateReasons += "PR numarası bulunamadı"
+                if (mergeToken.isBlank()) gateReasons += "githubToken yok"
+                if (gateReasons.isEmpty()) {
+                    val mergeResult =
+                        tools.squashMergePullRequest(
                             repo = spec.repo,
-                            targetBranch = spec.baseBranch.ifBlank { "main" },
-                            requestedTag = spec.releaseTag,
-                            releaseName = spec.releaseTag,
-                            body = "Tessera VPS auto-release · PR #$heldPrNumber · merge ${mergeResult.sha}",
+                            prNumber = heldPrNumber,
+                            commitTitle = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
                             githubToken = mergeToken,
                         )
-                    heldReleaseUrl = releaseResult.htmlUrl
-                    heldReleaseTag = releaseResult.tagName
+                    heldMerged = mergeResult.merged
+                    heldMergeSha = mergeResult.sha
                     ctx.emit(
-                        "release_published",
+                        "auto_merge",
                         JSONObject()
-                            .put("published", releaseResult.published)
-                            .put("tagName", releaseResult.tagName)
-                            .put("releaseTag", releaseResult.tagName)
-                            .put("releaseUrl", releaseResult.htmlUrl)
-                            .put("httpCode", releaseResult.httpCode)
-                            .put("message", releaseResult.message)
-                            .put("reason", releaseResult.message),
+                            .put("merged", mergeResult.merged)
+                            .put("prNumber", heldPrNumber)
+                            .put("mergeSha", mergeResult.sha)
+                            .put("httpCode", mergeResult.httpCode)
+                            .put(
+                                "reason",
+                                if (mergeResult.merged) "5 kapı geçti; squash merge tamamlandı" else mergeResult.message,
+                            ).put("message", "Auto-merge: ${if (mergeResult.merged) "merged" else "blocked"}"),
+                    )
+                    if (mergeResult.merged && spec.autoRelease && !spec.readOnly) {
+                        val releaseResult =
+                            tools.publishGitHubRelease(
+                                repo = spec.repo,
+                                targetBranch = spec.baseBranch.ifBlank { "main" },
+                                requestedTag = spec.releaseTag,
+                                releaseName = spec.releaseTag,
+                                body = "Tessera VPS auto-release · PR #$heldPrNumber · merge ${mergeResult.sha}",
+                                githubToken = mergeToken,
+                            )
+                        heldReleaseUrl = releaseResult.htmlUrl
+                        heldReleaseTag = releaseResult.tagName
+                        ctx.emit(
+                            "release_published",
+                            JSONObject()
+                                .put("published", releaseResult.published)
+                                .put("tagName", releaseResult.tagName)
+                                .put("releaseTag", releaseResult.tagName)
+                                .put("releaseUrl", releaseResult.htmlUrl)
+                                .put("httpCode", releaseResult.httpCode)
+                                .put("message", releaseResult.message)
+                                .put("reason", releaseResult.message),
+                        )
+                    }
+                } else {
+                    ctx.emit(
+                        "auto_merge",
+                        JSONObject()
+                            .put("merged", false)
+                            .put("prNumber", heldPrNumber)
+                            .put("mergeSha", "")
+                            .put("reason", gateReasons.joinToString("; "))
+                            .put("message", "Auto-merge engellendi: ${gateReasons.joinToString("; ")}"),
                     )
                 }
-            } else {
-                ctx.emit(
-                    "auto_merge",
-                    JSONObject()
-                        .put("merged", false)
-                        .put("prNumber", heldPrNumber)
-                        .put("mergeSha", "")
-                        .put("reason", gateReasons.joinToString("; "))
-                        .put("message", "Auto-merge engellendi: ${gateReasons.joinToString("; ")}"),
-                )
             }
-        }
         }
 
         /** Final report: telemetry footer, summary, benchmark record, and the `complete` event. */
@@ -3300,7 +3336,6 @@ class VpsWheelJobRunner(
             }
         }
 
-
     internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String =
         buildString {
             appendLine("[SWARM v2 DOĞRULANMIŞ ENTEGRASYON ÖZETİ]")
@@ -3527,6 +3562,12 @@ class VpsWheelJobRunner(
             ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
             "swarm_${subCtx.subtask.id}_t${System.nanoTime()}",
         )
+        if (norm == "run_shell") {
+            val command = args.optString("command").ifBlank { args.optString("cmd") }
+            SwarmCommandGuard.blockedReason(command)?.let { reason ->
+                return ("ARAÇ ENGELLENDİ (run_shell): $reason. Komut çalıştırılmadı: ${command.take(200)}") to false
+            }
+        }
         if (norm in FILE_EDIT_TOOLS) {
             val targetPath = args.optString("path").trim()
             if (targetPath.isNotBlank()) {
@@ -3813,145 +3854,154 @@ class VpsWheelJobRunner(
         }
         // Akışsız derin çıkarım bayt üretmez. 60 sn stream idle bu çağrıları keser.
         val idleMs = if (binding.role == "architect") 300_000L else 180_000L
-        return awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
-            var currentRequest = buildRequest(body)
-            var transientRetries = 0
-            val strippedParams = HashSet<String>(2)
+        // Model başına eşzamanlılık sınırı: permit, watchdog/heartbeat kapsamı DIŞINDA alınır.
+        // Sırada beklemek ilerleme sayılmaz ama zaman aşımına da düşmez; watchdog yalnız
+        // permit alındıktan sonraki gerçek LLM çağrısını izler.
+        return LlmConcurrencyLimiter.shared.withPermit(activeBinding.baseUrl, activeBinding.model) {
+            awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
+                var currentRequest = buildRequest(body)
+                var transientRetries = 0
+                val strippedParams = HashSet<String>(2)
 
-            suspend fun tryScheduleTransientRetry(
-                httpCode: Int? = null,
-                retryAfterHeader: String? = null,
-                reason: String? = null,
-                message: String,
-            ): Boolean {
-                if (transientRetries >= LLM_RETRY_BACKOFF_MS.size) return false
-                val waitMs = resolveLlmRetryDelayMs(transientRetries, httpCode, retryAfterHeader)
-                transientRetries++
-                val payload =
-                    JSONObject()
-                        .put("role", binding.role)
-                        .put("attempt", transientRetries)
-                        .put("maxRetries", LLM_RETRY_BACKOFF_MS.size)
-                        .put("delayMs", waitMs)
-                        .put("message", "$message ($transientRetries/${LLM_RETRY_BACKOFF_MS.size}, ${waitMs}ms)...")
-                if (httpCode != null) payload.put("code", httpCode)
-                if (!reason.isNullOrBlank()) payload.put("reason", reason)
-                sse?.invoke("llm_retry", payload)
-                retrySleeper(waitMs)
-                return true
-            }
-
-            while (true) {
-                val res =
-                    try {
-                        watchdog.runWithIdleBreaker("llm:${binding.role}", idleTimeoutMs = idleMs, maxRetries = 0) { _, freshSocket, _ ->
-                            Http.executeWithRetry(
-                                request = currentRequest,
-                                client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient),
-                                backoffsMs = emptyList(),
-                            )
-                        }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (idle: StreamIdleTimeoutException) {
-                        if (freeTier != null) {
-                            freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
-                            if (tryFreeTierRotate("idle_timeout")) {
-                                currentRequest = buildRequest(body)
-                                continue
-                            }
-                        }
-                        if (tryScheduleTransientRetry(
-                                reason = "idle_timeout",
-                                message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor",
-                            )
-                        ) {
-                            continue
-                        }
-                        throw idle
-                    } catch (io: IOException) {
-                        if (freeTier != null && isTransientLlmIoException(io)) {
-                            freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
-                            if (tryFreeTierRotate(io.javaClass.simpleName)) {
-                                currentRequest = buildRequest(body)
-                                continue
-                            }
-                        }
-                        if (isTransientLlmIoException(io) &&
-                            tryScheduleTransientRetry(
-                                reason = io.javaClass.simpleName,
-                                message = "LLM ağ hatası (${binding.role}: ${io.javaClass.simpleName}); yeniden deneniyor",
-                            )
-                        ) {
-                            continue
-                        }
-                        throw io
-                    }
-
-                if (res.code == 400) {
-                    val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
-                    if (toStrip.isNotEmpty()) {
-                        toStrip.forEach { body.remove(it) }
-                        currentRequest = buildRequest(body)
-                        sse?.invoke(
-                            "llm_retry",
-                            JSONObject()
-                                .put("role", binding.role)
-                                .put("code", 400)
-                                .put("strippedParams", JSONArray(toStrip))
-                                .put(
-                                    "message",
-                                    "LLM HTTP 400 (${binding.role}): desteklenmeyen parametreler kaldırıldı " +
-                                        "(${toStrip.joinToString(", ")}); yeniden deneniyor...",
-                                ),
-                        )
-                        continue
-                    }
+                suspend fun tryScheduleTransientRetry(
+                    httpCode: Int? = null,
+                    retryAfterHeader: String? = null,
+                    reason: String? = null,
+                    message: String,
+                ): Boolean {
+                    if (transientRetries >= LLM_RETRY_BACKOFF_MS.size) return false
+                    val waitMs = resolveLlmRetryDelayMs(transientRetries, httpCode, retryAfterHeader)
+                    transientRetries++
+                    val payload =
+                        JSONObject()
+                            .put("role", binding.role)
+                            .put("attempt", transientRetries)
+                            .put("maxRetries", LLM_RETRY_BACKOFF_MS.size)
+                            .put("delayMs", waitMs)
+                            .put("message", "$message ($transientRetries/${LLM_RETRY_BACKOFF_MS.size}, ${waitMs}ms)...")
+                    if (httpCode != null) payload.put("code", httpCode)
+                    if (!reason.isNullOrBlank()) payload.put("reason", reason)
+                    sse?.invoke("llm_retry", payload)
+                    retrySleeper(waitMs)
+                    return true
                 }
 
-                if (res.code !in 200..299) {
-                    recordFreeResponse(res.code, res.rateLimitHeaders)
-                    if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
-                        if (tryFreeTierRotate("http_${res.code}")) {
+                while (true) {
+                    val res =
+                        try {
+                            watchdog.runWithIdleBreaker(
+                                "llm:${binding.role}",
+                                idleTimeoutMs = idleMs,
+                                maxRetries = 0,
+                            ) { _, freshSocket, _ ->
+                                Http.executeWithRetry(
+                                    request = currentRequest,
+                                    client = Http.streamClient(idleMs, freshSocket || transientRetries > 0, httpClient),
+                                    backoffsMs = emptyList(),
+                                )
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (idle: StreamIdleTimeoutException) {
+                            if (freeTier != null) {
+                                freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
+                                if (tryFreeTierRotate("idle_timeout")) {
+                                    currentRequest = buildRequest(body)
+                                    continue
+                                }
+                            }
+                            if (tryScheduleTransientRetry(
+                                    reason = "idle_timeout",
+                                    message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor",
+                                )
+                            ) {
+                                continue
+                            }
+                            throw idle
+                        } catch (io: IOException) {
+                            if (freeTier != null && isTransientLlmIoException(io)) {
+                                freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
+                                if (tryFreeTierRotate(io.javaClass.simpleName)) {
+                                    currentRequest = buildRequest(body)
+                                    continue
+                                }
+                            }
+                            if (isTransientLlmIoException(io) &&
+                                tryScheduleTransientRetry(
+                                    reason = io.javaClass.simpleName,
+                                    message = "LLM ağ hatası (${binding.role}: ${io.javaClass.simpleName}); yeniden deneniyor",
+                                )
+                            ) {
+                                continue
+                            }
+                            throw io
+                        }
+
+                    if (res.code == 400) {
+                        val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
+                        if (toStrip.isNotEmpty()) {
+                            toStrip.forEach { body.remove(it) }
                             currentRequest = buildRequest(body)
+                            sse?.invoke(
+                                "llm_retry",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", 400)
+                                    .put("strippedParams", JSONArray(toStrip))
+                                    .put(
+                                        "message",
+                                        "LLM HTTP 400 (${binding.role}): desteklenmeyen parametreler kaldırıldı " +
+                                            "(${toStrip.joinToString(", ")}); yeniden deneniyor...",
+                                    ),
+                            )
                             continue
                         }
                     }
-                    if (isTransientLlmHttpCode(res.code) &&
+
+                    if (res.code !in 200..299) {
+                        recordFreeResponse(res.code, res.rateLimitHeaders)
+                        if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
+                            if (tryFreeTierRotate("http_${res.code}")) {
+                                currentRequest = buildRequest(body)
+                                continue
+                            }
+                        }
+                        if (isTransientLlmHttpCode(res.code) &&
+                            tryScheduleTransientRetry(
+                                httpCode = res.code,
+                                retryAfterHeader = res.retryAfter,
+                                message = "LLM HTTP ${res.code} (${binding.role}); yeniden deneniyor",
+                            )
+                        ) {
+                            continue
+                        }
+                        throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
+                    }
+
+                    val parsed = parseLlmHttpBody(res.body, binding.role)
+                    if (parsed.response != null) {
+                        recordFreeResponse(
+                            res.code,
+                            res.rateLimitHeaders,
+                            tokensUsed = parsed.response.usage.input + parsed.response.usage.output,
+                        )
+                        return@awaitWithSseHeartbeat parsed.response
+                    }
+                    recordFreeResponse(res.code, res.rateLimitHeaders)
+                    if (parsed.retryable &&
                         tryScheduleTransientRetry(
                             httpCode = res.code,
-                            retryAfterHeader = res.retryAfter,
-                            message = "LLM HTTP ${res.code} (${binding.role}); yeniden deneniyor",
+                            reason = "empty_response",
+                            message = "LLM boş/eksik yanıt (${binding.role}); yeniden deneniyor",
                         )
                     ) {
                         continue
                     }
-                    throw IOException("LLM HTTP ${res.code} (${binding.role}): ${res.body.take(200)}")
+                    throw IOException(parsed.errorMessage)
                 }
-
-                val parsed = parseLlmHttpBody(res.body, binding.role)
-                if (parsed.response != null) {
-                    recordFreeResponse(
-                        res.code,
-                        res.rateLimitHeaders,
-                        tokensUsed = parsed.response.usage.input + parsed.response.usage.output,
-                    )
-                    return@awaitWithSseHeartbeat parsed.response
-                }
-                recordFreeResponse(res.code, res.rateLimitHeaders)
-                if (parsed.retryable &&
-                    tryScheduleTransientRetry(
-                        httpCode = res.code,
-                        reason = "empty_response",
-                        message = "LLM boş/eksik yanıt (${binding.role}); yeniden deneniyor",
-                    )
-                ) {
-                    continue
-                }
-                throw IOException(parsed.errorMessage)
+                @Suppress("UNREACHABLE_CODE")
+                error("unreachable")
             }
-            @Suppress("UNREACHABLE_CODE")
-            error("unreachable")
         }
     }
 
@@ -4124,8 +4174,10 @@ class VpsWheelJobRunner(
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
         }
         if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
-            return ("run_gradle kullanılamaz: bu repoda Gradle sarmalayıcısı (gradlew) yok. Repo'nun kendi test komutunu " +
-                "run_shell ile çalıştır (örn. package.json script'i, Godot --headless testleri ya da CI iş akışındaki komut).") to false
+            return (
+                "run_gradle kullanılamaz: bu repoda Gradle sarmalayıcısı (gradlew) yok. Repo'nun kendi test komutunu " +
+                    "run_shell ile çalıştır (örn. package.json script'i, Godot --headless testleri ya da CI iş akışındaki komut)."
+            ) to false
         }
         if (normTool == "run_gradle") {
             // Dosya değişmeden art arda 2. run_gradle: boşa Gradle koşusu yerine loop-breaker.
@@ -4827,7 +4879,9 @@ class VpsWheelJobRunner(
         ): Long {
             val base = LLM_RETRY_BACKOFF_MS.getOrElse(attemptIndex) { LLM_RETRY_BACKOFF_MS.last() }
             if (httpCode == 429) {
-                com.suarez.coder.llm.RetryPolicy.retryAfterMs(retryAfterHeader, LLM_RETRY_AFTER_CAP_MS)?.let { return it }
+                com.suarez.coder.llm.RetryPolicy
+                    .retryAfterMs(retryAfterHeader, LLM_RETRY_AFTER_CAP_MS)
+                    ?.let { return it }
             }
             return base
         }
@@ -5629,7 +5683,9 @@ class VpsWheelJobRunner(
  * to a single branch anyway. Such plans go straight to the single-branch worker.
  */
 internal fun serialChainReason(dagJson: String): String? {
-    val plan = com.suarez.coder.swarm.SwarmDagPlan.fromJsonOrNull(dagJson) ?: return null
+    val plan =
+        com.suarez.coder.swarm.SwarmDagPlan
+            .fromJsonOrNull(dagJson) ?: return null
     if (plan.subtasks.size < 2) return null
     val waves = plan.topologicalWaves()
     if (waves.isEmpty() || waves.any { it.size > 1 }) return null

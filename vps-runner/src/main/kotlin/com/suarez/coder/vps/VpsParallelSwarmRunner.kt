@@ -175,7 +175,10 @@ class VpsParallelSwarmRunner(
         ): List<String> = SwarmDagPlan.ownedPathViolations(changed, subtask).filterNot { claim(subtask.id, it) }
 
         fun claimedBy(subtaskId: String): List<String> =
-            claims.entries.filter { it.value == subtaskId }.map { it.key }.sorted()
+            claims.entries
+                .filter { it.value == subtaskId }
+                .map { it.key }
+                .sorted()
     }
 
     data class SwarmRunResult(
@@ -473,8 +476,14 @@ class VpsParallelSwarmRunner(
         }
 
         val orderedResults = ordered.mapNotNull { results[it.id] }
+        // rescuedBranches paralel merge sırasına göre eklenir; sonuçta DAG sırasına göre
+        // deterministik sıralanır (testler ve SSE tüketicileri kararlı sıra bekler).
         val rescuedSnapshot =
-            synchronized(rescuedLock) { rescuedBranches.toList() }
+            synchronized(rescuedLock) {
+                // Dal adı "<newBranch>-part-<index+1>"; index, ordered (topolojik) sıradaki konumdur.
+                fun branchOrder(branch: String): Int = branch.substringAfterLast("-part-", "").toIntOrNull()?.minus(1) ?: Int.MAX_VALUE
+                rescuedBranches.distinct().sortedBy { branchOrder(it) }
+            }
         val failedSnapshot =
             synchronized(failedLock) { failedIds.toList() }
         if (failureReason != null) {
@@ -757,7 +766,12 @@ class VpsParallelSwarmRunner(
                         .take(40)
                         .map { it.relativeTo(root).invariantSeparatorsPath }
                         .toList()
-                out.append("--- ").append(rel).append("/ (dizin): ").append(files.joinToString(", ")).append('\n')
+                out
+                    .append("--- ")
+                    .append(rel)
+                    .append("/ (dizin): ")
+                    .append(files.joinToString(", "))
+                    .append('\n')
             } else {
                 out.append("--- ").append(rel).append(" (henüz yok; oluşturulacak)\n")
             }

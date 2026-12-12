@@ -49,6 +49,13 @@ class VpsHttpServer(
 ) {
     val registry = VpsJobRegistry()
 
+    /** Ortak iş kuyruğu: POST /v2/jobs ve autopilot işleri aynı eşzamanlılık sınırına tabidir. */
+    val jobScheduler: VpsJobScheduler =
+        VpsJobScheduler(
+            maxConcurrent = VpsJobScheduler.resolveMaxConcurrentJobs(envProvider),
+            scope = scope,
+        )
+
     val autopilotLedger: AutopilotLedger =
         AutopilotLedger(
             persistenceFile = File(toolWorkspacesRoot, "autopilot-ledger.json"),
@@ -74,16 +81,22 @@ class VpsHttpServer(
 
     private val jobCreationLock = Any()
     private var server: HttpServer? = null
+
     // Bounded: a burst of requests (or a misbehaving client) cannot spawn unbounded threads on the VM.
     private val executor =
         // core == max (SSE streams hold a thread each; a ThreadPoolExecutor only grows past core when the queue is
         // full), idle threads time out.
-        java.util.concurrent.ThreadPoolExecutor(
-            MAX_HTTP_THREADS, MAX_HTTP_THREADS, 60L, java.util.concurrent.TimeUnit.SECONDS,
-            java.util.concurrent.LinkedBlockingQueue(256),
-            { r -> Thread(r, "vps-http").apply { isDaemon = false } },
-            java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
-        ).apply { allowCoreThreadTimeOut(true) }
+        java.util.concurrent
+            .ThreadPoolExecutor(
+                MAX_HTTP_THREADS,
+                MAX_HTTP_THREADS,
+                60L,
+                java.util.concurrent.TimeUnit.SECONDS,
+                java.util.concurrent.LinkedBlockingQueue(256),
+                { r -> Thread(r, "vps-http").apply { isDaemon = false } },
+                java.util.concurrent.ThreadPoolExecutor
+                    .AbortPolicy(),
+            ).apply { allowCoreThreadTimeOut(true) }
 
     /** Gerçekte bağlanılan port (port 0 istenmişse OS'un atadığı port). */
     val port: Int get() = server?.address?.port ?: requestedPort
@@ -596,7 +609,30 @@ class VpsHttpServer(
                 envProvider("GH_TOKEN")?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
             }
         job.coroutine =
-            scope.launch {
+            jobScheduler.submit(
+                id = jobId,
+                onQueued = { pos ->
+                    job.status = "queued"
+                    job.emit(
+                        "queued",
+                        JSONObject()
+                            .put("jobId", jobId)
+                            .put("queuePosition", pos)
+                            .put("message", "İş kuyrukta bekliyor (konum $pos)."),
+                    )
+                },
+                onPositionChanged = { pos ->
+                    if (!job.terminal) {
+                        job.emit(
+                            "queued",
+                            JSONObject()
+                                .put("jobId", jobId)
+                                .put("queuePosition", pos)
+                                .put("message", "İş kuyrukta bekliyor (konum $pos)."),
+                        )
+                    }
+                },
+            ) {
                 job.status = "running"
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
@@ -620,7 +656,30 @@ class VpsHttpServer(
     private fun launchAutopilotJob(job: VpsJobRegistry.Job) {
         val spec = job.spec
         job.coroutine =
-            scope.launch {
+            jobScheduler.submit(
+                id = job.id,
+                onQueued = { pos ->
+                    job.status = "queued"
+                    job.emit(
+                        "queued",
+                        JSONObject()
+                            .put("jobId", job.id)
+                            .put("queuePosition", pos)
+                            .put("message", "Autopilot işi kuyrukta bekliyor (konum $pos)."),
+                    )
+                },
+                onPositionChanged = { pos ->
+                    if (!job.terminal) {
+                        job.emit(
+                            "queued",
+                            JSONObject()
+                                .put("jobId", job.id)
+                                .put("queuePosition", pos)
+                                .put("message", "Autopilot işi kuyrukta bekliyor (konum $pos)."),
+                        )
+                    }
+                },
+            ) {
                 job.status = "running"
                 val ctx = VpsJobContext(job, registry)
                 try {
@@ -1008,6 +1067,10 @@ class VpsHttpServer(
         }
         val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
         val action = bodyObj.optString("action")
+        if (action.trim().lowercase() == "cancel") {
+            // Kuyruktaki iş hiç başlamadan kaldırılır; çalışan işin coroutine'i de iptal edilir.
+            jobScheduler.cancel(jobId)
+        }
         val outcome = registry.control(job, action)
         val code =
             when {
@@ -1051,8 +1114,10 @@ class VpsHttpServer(
 
     companion object {
         const val DEFAULT_PORT = 8788
+
         /** Loopback only: the public side is Caddy (TLS) in front of it. */
         const val DEFAULT_HOST = "127.0.0.1"
+
         /** Shortest accepted SANDBOX_TOKEN (32 random bytes hex-encode to 64 characters). */
         const val MIN_TOKEN_CHARS = 32
         const val MAX_HTTP_THREADS = 96
