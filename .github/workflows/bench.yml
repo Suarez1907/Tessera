@@ -42,13 +42,16 @@ jobs:
           case ",${{ inputs.agents }}," in *,claude-code,*) npm i -g @anthropic-ai/claude-code ;; esac
           case ",${{ inputs.agents }}," in *,codex,*) npm i -g @openai/codex ;; esac
           case ",${{ inputs.agents }}," in *,gemini-cli,*) npm i -g @google/gemini-cli ;; esac
-      - name: Point Codex at Azure OpenAI (when configured)
+      - name: Point Codex at Amazon Bedrock or Azure OpenAI (when configured)
         if: contains(inputs.agents, 'codex')
         env:
           AZURE_OPENAI_BASE_URL: ${{ secrets.AZURE_OPENAI_BASE_URL }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
         run: |
-          test -n "$AZURE_OPENAI_BASE_URL" || exit 0
           mkdir -p ~/.codex
+          # Codex's built-in Bedrock provider: Responses API on bedrock-mantle.<AWS_REGION>.api.aws, Bedrock API key.
+          if [ -n "$AWS_BEARER_TOKEN_BEDROCK" ]; then echo 'model_provider = "amazon-bedrock"' > ~/.codex/config.toml; exit 0; fi
+          test -n "$AZURE_OPENAI_BASE_URL" || exit 0
           {
             echo 'model_provider = "azure"'
             echo '[model_providers.azure]'
@@ -71,6 +74,9 @@ jobs:
           BENCH_GEMINI_MODEL: ${{ vars.BENCH_GEMINI_MODEL }}
           BENCH_GEMINI_PRICE: ${{ vars.BENCH_GEMINI_PRICE }}
           GEMINI_CLI_TRUST_WORKSPACE: "true"
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          BENCH_TESSERA_PRICE: ${{ vars.BENCH_TESSERA_PRICE }}
           TESSERA_VPS_URL: ${{ secrets.TESSERA_VPS_URL }}
           TESSERA_VPS_TOKEN: ${{ secrets.TESSERA_VPS_TOKEN }}
           TESSERA_MODEL_BINDINGS: ${{ secrets.TESSERA_MODEL_BINDINGS }}

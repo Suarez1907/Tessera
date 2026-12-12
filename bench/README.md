@@ -19,7 +19,7 @@ A candidate is kept only if the hidden tests **fail on the parent and pass on th
 | Agent | How | Cost source |
 | --- | --- | --- |
 | `claude-code` | `claude -p ... --output-format json` in a fresh workspace (needs a Claude model: Anthropic key, or Bedrock with Claude enabled) | `total_cost_usd` from its output |
-| `codex` | `codex exec --json` in a fresh workspace; on Azure OpenAI when `AZURE_OPENAI_BASE_URL` is set (Codex needs the Responses API, so Gemini/Qwen/NIM cannot drive it) | tokens, priced by `BENCH_CODEX_PRICE` |
+| `codex` | `codex exec --json` in a fresh workspace; on Amazon Bedrock when `AWS_BEARER_TOKEN_BEDROCK` is set, else on Azure OpenAI when `AZURE_OPENAI_BASE_URL` is set (Codex needs the Responses API, so Gemini/Qwen/NIM cannot drive it) | tokens, priced by `BENCH_CODEX_PRICE` |
 | `gemini-cli` | Google's Gemini CLI (`gemini -p ... --yolo -o json`), the scriptable sibling of Antigravity | tokens, priced by `BENCH_GEMINI_PRICE` |
 | `tessera` | Tessera VPS runner, evaluation mode (`evalOnly`: no push, no PR, no merge) | runner telemetry `estimatedUsd` |
 | `tessera-spin` | Same as `tessera`, with `spinBreakerEnforce: true` (A/B for the spin breaker; failed self-dev jobs ran a median of 131 steps vs 55 for successful ones) | same |
@@ -40,6 +40,8 @@ agent uses: the same Gemini model as `BENCH_GEMINI_MODEL` against `gemini-cli` (
 OpenAI-compatible endpoint), or the same Azure deployment against `codex`. A run with different models measures both.
 
 `*_PRICE` variables are `input,output,cached` USD per 1M tokens, for agents that report tokens but not money.
+`BENCH_TESSERA_PRICE` re-prices Tessera's token telemetry with the same list, so both sides of a same-model
+comparison are priced alike (the runner's own table may not know every Bedrock or Azure model).
 
 ## Reading the report (`report.py`)
 
@@ -54,7 +56,10 @@ OpenAI-compatible endpoint), or the same Azure deployment against `codex`. A run
     `[{"role":"worker","provider":"gemini","model":"...","baseUrl":"https://generativelanguage.googleapis.com/v1beta/openai","apiKey":"..."},
     {"role":"architect", ...same fields...}]`; roles are `worker` (writes code) and `architect` (plans and unblocks)).
   - `gemini-cli`: `GEMINI_API_KEY`; variables `BENCH_GEMINI_MODEL`, `BENCH_GEMINI_PRICE`.
-  - `codex`: `AZURE_OPENAI_BASE_URL` (`https://<resource>.openai.azure.com/openai/v1`), `AZURE_OPENAI_API_KEY`;
+  - `codex` on Bedrock: `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key); variables `AWS_REGION`,
+    `BENCH_CODEX_MODEL` (an `openai.*` model ID), `BENCH_CODEX_PRICE`. Tessera on the same model:
+    `"provider":"openai","baseUrl":"https://bedrock-mantle.<region>.api.aws/openai/v1","apiKey":"<Bedrock API key>"`.
+  - `codex` on Azure: `AZURE_OPENAI_BASE_URL` (`https://<resource>.openai.azure.com/openai/v1`), `AZURE_OPENAI_API_KEY`;
     variables `BENCH_CODEX_MODEL` (the deployment name), `BENCH_CODEX_PRICE`. Or `OPENAI_API_KEY` without Azure.
   - `claude-code`: `ANTHROPIC_API_KEY`; variable `BENCH_CLAUDE_MODEL`.
 
