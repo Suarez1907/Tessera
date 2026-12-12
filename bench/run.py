@@ -122,10 +122,11 @@ def parse_gemini_json(stdout):
     return dict(input_tokens=inp or None, output_tokens=out or None, cached_tokens=cached or None)
 
 
-def price_from_tokens(meta, env_name):
-    """Agents that report tokens but no USD: price them from "input,output,cached" USD per 1M tokens in env_name."""
+def price_from_tokens(meta, env_name, force=False):
+    """Price from "input,output,cached" USD per 1M tokens in env_name: for agents that report tokens but no USD,
+    or (force) to put every agent on the same price list when one model runs under several harnesses."""
     raw = os.environ.get(env_name or '', '').strip()
-    if not raw or meta.get('cost_usd') is not None or not meta.get('input_tokens'):
+    if not raw or (meta.get('cost_usd') is not None and not force) or not meta.get('input_tokens'):
         return
     try:
         p_in, p_out, p_cached = (float(x) for x in raw.split(','))
@@ -242,6 +243,8 @@ def main():
             try:
                 if spec.get('kind') == 'tessera_vps':
                     meta = run_tessera(t, a.timeout, spec.get('spec'))
+                    # Same price list as the rival on the same model, instead of the runner's own estimate.
+                    price_from_tokens(meta, 'BENCH_TESSERA_PRICE', force=True)
                     rec.update(meta, passed=bool(meta.get('passed_remote')))
                 else:
                     d = prepare_workspace(repo, t, root)
