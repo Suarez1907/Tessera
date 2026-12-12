@@ -52,6 +52,15 @@ object EvolutionModel {
     fun toProvider(choice: EvolutionChoice): Provider =
         if (choice.provider == EvolutionProvider.GEMINI) Provider.GEMINI else Provider.OPENROUTER
 
+    /** The evolution model for every caller: the any-provider setting first, else the OpenRouter / Gemini pair. */
+    fun refOf(settings: com.suarez.coder.data.Settings): com.suarez.coder.llm.ModelRef {
+        com.suarez.coder.llm.ModelRef.parse(settings.evoModelRef)?.let { return it }
+        val choice = fromFields(settings.architectModel, settings.evoProvider, settings.evoModel, settings.evoGeminiModel)
+        return com.suarez.coder.llm.ModelRef(toProvider(choice), choice.modelId)
+    }
+
+    fun providerEnumOf(p: Provider): EvolutionProvider = if (p == Provider.GEMINI) EvolutionProvider.GEMINI else EvolutionProvider.OPENROUTER
+
     fun budgetLeft(spent: Double, cap: Double) = (cap - spent).coerceAtLeast(0.0)
 
     fun canSpend(spent: Double, cap: Double) = cap > 0.0 && spent < cap - 1e-9

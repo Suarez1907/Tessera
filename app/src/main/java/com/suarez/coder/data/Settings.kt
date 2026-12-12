@@ -833,6 +833,14 @@ class Settings(
         get() = str("evo_model", "nvidia/nemotron-3-ultra")
         set(v) = put("evo_model", v.trim().removePrefix("openrouter/").ifBlank { "nvidia/nemotron-3-ultra" })
 
+    /**
+     * Evolution model as `provider/model` for any provider with a key (Qwen, NVIDIA NIM, Bedrock, Azure, DeepSeek, …).
+     * Blank keeps the older OpenRouter / Gemini pair ([evoProvider], [evoModel], [evoGeminiModel]).
+     */
+    var evoModelRef: String
+        get() = str("evo_model_ref", "")
+        set(v) = put("evo_model_ref", v.trim())
+
     /** Gemini API model id used when [evoProvider] is GEMINI. Uses [geminiKey], not the architect model. */
     var evoGeminiModel: String
         get() = str("evo_gemini_model", "gemini-2.5-flash")

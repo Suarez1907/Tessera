@@ -30,7 +30,8 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
         if (!RepoSentinel.canRun(config)) return Result.success()
         val gh = GitHub { settings.githubToken }
         val engine = RepoSentinelEngine(config)
-        val choice = EvolutionModel.fromFields(settings.architectModel, settings.evoProvider, settings.evoModel, settings.evoGeminiModel)
+        val evoRef = EvolutionModel.refOf(settings)
+        val choice = EvolutionModel.select(settings.architectModel, EvolutionModel.providerEnumOf(evoRef.provider), evoRef.model)
         val left = EvolutionModel.budgetLeft(spent, config.dailyBudgetUsd)
         val llm = evolutionCompleter(settings, choice)
         var spentNow = 0.0
@@ -131,9 +132,8 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
     }
 
     private fun evolutionCompleter(settings: Settings, choice: EvolutionChoice): EvolutionCompleter? {
-        val key = if (choice.provider == EvolutionProvider.GEMINI) settings.geminiKey else settings.openrouterKey
-        if (key.isBlank()) return null
-        val ref = com.suarez.coder.llm.ModelRef(EvolutionModel.toProvider(choice), choice.modelId)
+        val ref = EvolutionModel.refOf(settings)
+        if (settings.keyFor(ref.provider).isBlank()) return null
         val agent = com.suarez.coder.agent.Agent(settings).apply {
             isEvolutionSession = true
             modelOverride = ref
@@ -150,7 +150,7 @@ class RepoSentinelWorker(context: Context, params: WorkerParameters) : Coroutine
                     emptyList(), silent, useCache = false, maxOut = 2_500, thinking = "low")
             }.getOrNull() ?: return@EvolutionCompleter null
             val cost = local.filterIsInstance<com.suarez.coder.llm.ChatMessage.UsageRecord>().sumOf { agent.costOf(it) }
-            if (cost > maxUsd) null else EvolutionCompletion(reply.text, cost, choice.modelId, choice.provider)
+            if (cost > maxUsd) null else EvolutionCompletion(reply.text, cost, ref.model, EvolutionModel.providerEnumOf(ref.provider))
         }
     }
 

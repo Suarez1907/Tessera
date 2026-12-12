@@ -85,7 +85,7 @@ class CostController(
             val evo =
                 evoStore().log().filter { it.costUsd > 0 }.map {
                     com.suarez.coder.cost
-                        .LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", settings.evoModel, 0, 0, 0, it.costUsd)
+                        .LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", com.suarez.coder.evolution.EvolutionModel.refOf(settings).model, 0, 0, 0, it.costUsd)
                 }
             Ledger.aggregate(ledger().readAll() + evo)
         }
@@ -97,7 +97,7 @@ class CostController(
             val entries =
                 ledger().readAll() +
                     evoStore().log().filter { it.costUsd > 0 }.map {
-                        LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", settings.evoModel, 0, 0, 0, it.costUsd)
+                        LedgerEntry(it.at, "evolution", "(öz-gelişim)", "evolution", com.suarez.coder.evolution.EvolutionModel.refOf(settings).model, 0, 0, 0, it.costUsd)
                     }
             val cal =
                 java.util.Calendar.getInstance().apply {

@@ -2501,11 +2501,8 @@ class ChatViewModel(
                             com.suarez.coder.agent.Agent(settings).apply {
                                 isEvolutionSession = true
                                 budgetDeferred = true
-                                if (settings.openrouterKey.isNotBlank()) {
-                                    modelOverride =
-                                        com.suarez.coder.llm
-                                            .ModelRef(com.suarez.coder.data.Provider.OPENROUTER, settings.evoModel)
-                                }
+                                val evoRef = com.suarez.coder.evolution.EvolutionModel.refOf(settings)
+                                if (settings.keyFor(evoRef.provider).isNotBlank()) modelOverride = evoRef
                             }
                         val silent =
                             object : com.suarez.coder.agent.AgentUi {
