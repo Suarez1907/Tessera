@@ -47,7 +47,8 @@ other agent uses (for example the same Claude model as `BENCH_CLAUDE_MODEL`). A 
 
 - **GitHub:** Actions > Tessera Bench > Run workflow. Secrets: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   `TESSERA_VPS_URL`, `TESSERA_VPS_TOKEN`, `TESSERA_MODEL_BINDINGS` (JSON array, same shape the app sends:
-  `[{"role":"editor","provider":"...","model":"...","apiKey":"..."}]`). Optional variables: `BENCH_CLAUDE_MODEL`,
+  `[{"role":"worker","provider":"openrouter","model":"...","baseUrl":"https://openrouter.ai/api/v1","apiKey":"..."},
+  {"role":"architect", ...same fields...}]`; roles are `worker` (writes code) and `architect` (plans and unblocks)). Optional variables: `BENCH_CLAUDE_MODEL`,
   `BENCH_CODEX_MODEL`. The summary page shows the table; raw JSONL is an artifact.
 - **Local:** `python3 bench/run.py --agents claude-code --limit 3 --out /tmp/r.jsonl && python3 bench/report.py /tmp/r.jsonl`.
 
