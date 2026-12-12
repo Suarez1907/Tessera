@@ -148,6 +148,11 @@ class PersistentVpsRunnerClient(
         val evalOnly: Boolean = false,
         val evalBaseSha: String = "",
         val evalVerifyCommand: String = "",
+        /**
+         * Evolution configuration the runner applies (`EvolvableConfig.replayPayload`): the candidate in a replay,
+         * the champion in a real job. Null keeps the runner's built-in defaults (older behaviour).
+         */
+        val evolvableConfig: JSONObject? = null,
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -396,6 +401,7 @@ class PersistentVpsRunnerClient(
             if (req.evalBaseSha.isNotBlank()) payload.put("evalBaseSha", req.evalBaseSha.trim())
             if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
+        req.evolvableConfig?.let { payload.put("evolvableConfig", it) }
         return payload
     }
 
@@ -1870,6 +1876,28 @@ class PersistentVpsRunnerClient(
             }
 
         /** Aktif rol yönlendirmelerinden bellek içi model bağlamalarını toplar (diske yazmaz). */
+        /**
+         * The user's escalation model ("provider/model", Ayarlar) as a runner binding: the middle tier of the
+         * VPS cheap-first cascade, between the implementer and the architect. Null when unset, "none" or keyless.
+         */
+        fun escalationBinding(settings: Settings): ModelBindingPayload? {
+            // Free-only and Free Tier modes never add a paid tier (the runner also keeps the cascade off there).
+            if (settings.freeOnlyMode || settings.freeTierModeEnabled) return null
+            val raw = settings.escalationModel.trim()
+            if (raw.isBlank() || raw.equals("none", ignoreCase = true)) return null
+            val ref = ModelRef.parse(raw) ?: return null
+            val key = com.suarez.coder.llm.CredentialPoolManager.pickKey(ref.provider, settings.keyFor(ref.provider))
+            if (key.isBlank()) return null
+            return ModelBindingPayload(
+                role = "escalation",
+                provider = ref.provider.name,
+                model = ref.model,
+                baseUrl = settings.baseUrlFor(ref.provider),
+                apiKey = key,
+                locked = false,
+            )
+        }
+
         fun collectModelBindings(
             settings: Settings,
             singleModelOverride: ModelRef? = null,
@@ -1915,7 +1943,7 @@ class PersistentVpsRunnerClient(
                         locked = isLocked,
                     )
                 }
-            if (effectiveSingle == null) return payloads
+            if (effectiveSingle == null) return payloads + listOfNotNull(escalationBinding(settings))
             val implementer =
                 payloads.firstOrNull { it.role == AgentRole.IMPLEMENTER.id }
                     ?: payloads.firstOrNull { it.role == AgentRole.AGENT.id }

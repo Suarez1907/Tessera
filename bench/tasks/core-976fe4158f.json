@@ -11,5 +11,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.cost.PricingTest' --tests 'com.suarez.coder.council.LiveCouncilOrchestratorTest' --no-daemon -q",
   "difficulty": 1,
   "lines_changed": 17,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

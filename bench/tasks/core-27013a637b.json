@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "46008542f1feebc7f2ebb91dac01fb846660e5d6",
   "fix_sha": "27013a637b0ff0261cd9b29466e975b1720b137d",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/overnight-re",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch…",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/gardener/RedTeamStaticScannerTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.gardener.RedTeamStaticScannerTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 478,
-  "validated": true
+  "validated": true,
+  "prompt_complete": false,
+  "prompt_source": "cut_commit_subject"
 }

@@ -449,6 +449,7 @@ class VpsWheelJobRunner(
         }
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         var roles = resolveRoles(spec)
+        val cascade = buildCascade(spec, roles)
         var freeRouter: FreeTierPoolRouter? = null
         var freeActiveEndpointId: String? = null
         val backend = JvmCoreEmbeddingBackend()
@@ -636,7 +637,12 @@ class VpsWheelJobRunner(
 
                 val gear =
                     gearCtl.selectGear(
-                        WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = 0, requestText = spec.prompt),
+                        WheelGearAndThinkingController.GearSelectionInput(
+                            estimatedFileCount = 0,
+                            requestText = spec.prompt,
+                            gear2MinFiles = spec.gear2MinFiles,
+                            gear2MaxFiles = spec.gear2MaxFiles,
+                        ),
                     )
                 ctx.emit(
                     "gear",
@@ -1041,6 +1047,8 @@ class VpsWheelJobRunner(
                             .put("passed", verify.exitCode == 0)
                             .put("verifyExit", verify.exitCode)
                             .put("changedFiles", tools.changedPaths().size)
+                            .put("tuningId", spec.tuningId)
+                            .put("cascade", cascade.toJson { it.model })
                             .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
                     )
                 }
@@ -1959,6 +1967,7 @@ class VpsWheelJobRunner(
                 }
                 gateBlockFeedback = null
                 verified = true
+                cascade.onGreen()
                 gradleSummary = passedSummary
                 handoffLedger.recordVerifiedFact("Gradle geçti · $finalGradleTask · exit=0")
                 handoffLedger.clearOpenFailures("gradle")
@@ -1973,6 +1982,30 @@ class VpsWheelJobRunner(
             } else {
                 heldGradleExit = gradle.exitCode
                 gradleStreak++
+                // Cheap-first cascade: after N red verifications on one model, move the worker one tier up.
+                cascade.onRed("gradle exit=${gradle.exitCode}")?.let { step ->
+                    val fromModel = cascade.tiers[step.fromTier].model
+                    val toBinding = cascade.tiers[step.toTier]
+                    roles = roles.copy(outer = toBinding)
+                    handoffLedger.recordVerifiedFact("Kademe yükseltildi: $fromModel -> ${toBinding.model}")
+                    ctx.emit(
+                        "cascade",
+                        cascade
+                            .toJson { it.model }
+                            .put("from", fromModel)
+                            .put("to", toBinding.model)
+                            .put("afterReds", step.afterReds)
+                            .put("message", "Kademe · $fromModel -> ${toBinding.model} (${step.afterReds} kırmızı doğrulama)"),
+                    )
+                    workerMessages +=
+                        JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "content",
+                                "[CASCADE] Önceki model ${step.afterReds} doğrulamada kırmızı kaldı; işi daha güçlü model " +
+                                    "devraldı. Son hatayı baştan analiz et ve kök nedeni düzelt.",
+                            )
+                }
                 // SpinBreaker: yalnızca dışsal sinyaller (imza + hata sayısı + tree hash).
                 val spinAction = evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
                 ctx.emit(
@@ -2864,6 +2897,27 @@ class VpsWheelJobRunner(
     }
 
     // ---------------------------------------------------------------- rol çözümleme
+
+    /**
+     * Cheap-first ladder for the worker: the implementer binding first, then any `escalation` / `cascade` /
+     * `frontier` bindings in payload order, then the architect. Only bindings that can actually be called
+     * (model + baseUrl + apiKey) join after the first tier. Disabled unless the spec turns it on.
+     */
+    fun buildCascade(
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+    ): com.suarez.coder.cascade.CascadeLadder<VpsModelBinding> {
+        val stronger =
+            spec.bindings.filter {
+                it.role.trim().lowercase() in CASCADE_ROLES && reviewerBindingAvailable(it)
+            } + listOfNotNull(roles.architect.takeIf { reviewerBindingAvailable(it) })
+        return com.suarez.coder.cascade.CascadeLadder(
+            tiers = listOf(roles.outer) + stronger,
+            escalateAfterRed = spec.cascadeEscalateAfterRed,
+            enabled = spec.cascadeEnabled,
+            sameModel = { a, b -> sameModelBinding(a, b) },
+        )
+    }
 
     fun resolveRoles(spec: VpsJobSpec): ResolvedRoles {
         val byRole = LinkedHashMap<String, VpsModelBinding>()
@@ -4560,6 +4614,9 @@ class VpsWheelJobRunner(
         const val DEFAULT_GRADLE_TASK = "testDebugUnitTest"
 
         const val MAX_WORKER_TURNS = 140
+
+        /** Binding roles that join the cheap-first cascade as stronger tiers (payload order). */
+        val CASCADE_ROLES: Set<String> = setOf("escalation", "cascade", "frontier")
         const val MAX_SWARM_SUB_WORKER_TURNS = 28
         const val MAX_REPEAT_READ_SEARCH = 2
 

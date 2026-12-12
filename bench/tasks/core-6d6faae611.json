@@ -11,5 +11,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.GitErrorLoopDetectorTest' --tests 'com.suarez.coder.cost.PricingTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 135,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

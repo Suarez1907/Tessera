@@ -106,10 +106,11 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                 val last = v.capability.lastOrNull()
                 val fit = v.expFit
                 Text(
-                    if (last == null) "Yetenek defteri ilk turla başlar: çözülen her senaryo zorluğu ve nadirliğiyle ağırlıklandırılıp toplanır."
-                    else String.format(Locale.US, "Yetenek: %.1f (%d / %d senaryo çözüldü)", last.capability, last.solved, last.poolSize) +
-                        if (fit != null && fit.compounding) String.format(Locale.US, " · tur başına %%%.1f büyüme, %.1f turda ikiye katlanıyor (R² %.2f)", fit.b * 100, fit.doublingRounds, fit.r2)
-                        else " · üstel eğri henüz oturmadı (en az 5 tur, büyüme > 0, R² ≥ 0,7)",
+                    if (last == null) "Ölçüm defteri sabit deneme setiyle başlar: şampiyon hep aynı senaryolarda koşar, geçme oranı ve çözüm başına maliyet kaydedilir."
+                    else String.format(Locale.US, "Deneme seti: %%%.0f geçti (%d / %d)", last.capability, last.solved, last.poolSize) +
+                        (if (last.usdPerSolved.isFinite()) String.format(Locale.US, " · çözüm başına %.3f $", last.usdPerSolved) else "") +
+                        if (fit != null && fit.compounding) String.format(Locale.US, " · dolar başına çözüm tur başına %%%.1f artıyor, %.1f turda ikiye katlanıyor (R² %.2f)", fit.b * 100, fit.doublingRounds, fit.r2)
+                        else " · üstel eğri henüz oturmadı (en az 5 ölçüm, artış > 0, R² ≥ 0,7)",
                     style = MaterialTheme.typography.bodySmall, color = ink,
                 )
                 v.plan?.let { Text(it.reason, style = MaterialTheme.typography.bodySmall, color = dim) }

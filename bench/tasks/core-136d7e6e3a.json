@@ -10,5 +10,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.gardener.RedTeamStaticScannerTest' --no-daemon -q",
   "difficulty": 1,
   "lines_changed": 29,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

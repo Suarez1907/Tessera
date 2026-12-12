@@ -605,6 +605,13 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
         // autoRelease only fires when the prompt queue is drained.
         allowAutoMerge = false,
         autoRelease = settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty(),
+        // The measured champion: the runner applies only values evolution moved off the default, plus the
+        // cheap-first cascade (worker escalates to the architect model after repeated red verifications).
+        evolvableConfig =
+            runCatching {
+                com.suarez.coder.evolution.science.EvolvableConfig
+                    .replayPayload(logEvolution.currentConfig())
+            }.getOrNull(),
     )
 }
 

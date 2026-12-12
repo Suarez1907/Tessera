@@ -2,7 +2,25 @@
 
 This ledger records real production runs exported from Tessera's **Session Benchmark & Savings Ledger** (Cockpit → **Benchmark & A/B** → **Copy Markdown**). Output is deterministic (fixed column order, `Locale.ROOT`, LF line endings).
 
-## Verified 30-Job Summary (Dec 9–10, 2026)
+## What the 30-job record does and does not show
+
+- **Model:** not recorded. The ledger below has no model column, and this file does not say which model (or models)
+  the 30 jobs ran on, although `SessionBenchmarkRecord` has a `primaryModel` field. Treat the costs as tied to an
+  unknown model mix; they cannot be compared with another agent's costs on a named model.
+- **`PR_OPENED` is not "tests passed".** It means the runner pushed a branch and opened a draft PR. It does not mean
+  that hidden tests passed, that the PR was correct or that it was merged. The 80.0% figure below is a PR-opened rate,
+  not a success rate.
+- These are self-development jobs on different, uncontrolled prompts, with no other agent run on the same tasks, so
+  they measure cost and telemetry, not how often Tessera solves a task compared with another harness.
+
+For future records, a solved task is counted only as **verified = hidden tests passed**: the tests the original fix
+added, copied in after the agent stopped, pass. `bench/run.py` writes that as the `verified` field of every record (JSON
+lines under `bench/results/`), together with the model (`model`), the feature toggles (`config`, `toggles`) and how
+the workspace was isolated (`isolation`); `bench/report.py` gives the verified rate with a Wilson 95% interval, cost per
+solved task and a paired McNemar test. A ledger row that reports an outcome should add a `Verified` column with that
+meaning, and a `Model` column (from `primaryModel`).
+
+## 30-Job Telemetry Summary (Dec 9–10, 2026)
 
 All 30 consecutive `FULL_STACK_DAG_NPU` self-development runs executed against `Suarez1907/Tessera` (including all 6 failed runs in totals):
 

@@ -36,6 +36,8 @@ class LogEvolutionService(
     val archive = ChampionArchive(File(dir, "champion_archive.json"))
     val curve = EvolutionCurve(File(dir, "evolution_curve.jsonl"))
     val ledger = com.suarez.coder.evolution.science.CapabilityLedger(File(dir, "capability_ledger.json"))
+    /** Frozen scenarios the champion is re-measured on, so the ledger's curve compares like with like. */
+    val probe = com.suarez.coder.evolution.science.ProbeSet(File(dir, PROBE_FILE))
     private val configFile = File(dir, CONFIG_FILE)
     private val realTasksFile = File(dir, "real_task_outcomes.json")
 
@@ -117,7 +119,8 @@ class LogEvolutionService(
         // Sample as large as the budget allows: 2 configurations × 2 repeats per scenario, 2/3 selection, 1/3 held-out.
         val scenarios = (left / (2 * EvolutionRound.REPEATS * perRun)).toInt().coerceIn(12, 54)
         val round = EvolutionRound(pool, archive, curve, VpsReplayExecutor(), Random(System.nanoTime()), ::choicesFor,
-            compounding = settings.logEvoCompounding, ledger = if (settings.logEvoCompounding) ledger else null)
+            compounding = settings.logEvoCompounding, ledger = if (settings.logEvoCompounding) ledger else null,
+            probe = if (settings.logEvoCompounding) probe else null)
         val out = round.run(recentRealSuccess(), maxUsd = left, sampleSize = scenarios * 2 / 3)
         addSpend(out.spentUsd)
         if (out.accepted) out.candidate?.save(configFile)
@@ -157,6 +160,8 @@ class LogEvolutionService(
                 parallelSwarmEnabled = config.int("swarm.maxBranches") > 2 && scenario.difficulty >= 3,
                 swarmMaxBranches = config.int("swarm.maxBranches"),
                 evalOnly = true, evalBaseSha = scenario.baseSha, evalVerifyCommand = scenario.verifyCommand,
+                // The runner applies every REPLAY value, so this run measures exactly this configuration.
+                evolvableConfig = EvolvableConfig.replayPayload(config),
             )
             val job = runCatching { client.createJob(req) }.getOrNull() ?: return null
             var passed: Boolean? = null
@@ -177,6 +182,7 @@ class LogEvolutionService(
 
     companion object {
         const val CONFIG_FILE = "evolvable_config.json"
+        const val PROBE_FILE = "probe_set.json"
         const val DEFAULT_RUN_COST_USD = 0.03
 
         /** The build system's test command, offline first (the worktree has a warm Gradle cache on the VPS). */

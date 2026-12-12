@@ -17,9 +17,8 @@ import kotlin.random.Random
  *    walking the axes in a fixed order. This is the "improves its own improvement" step.
  *  - [Crossover]: two champions that won on different axes are combined, so independent gains add up instead of
  *    replacing each other.
- *  - [CapabilityLedger]: an unbounded measure (difficulty-weighted scenarios the champion solves, on a pool that keeps
- *    growing from real work). A 0-100 score can only flatten; this one can compound, and [ExponentialFit] says whether
- *    it does, with a doubling time.
+ *  - [ProbeSet] + [CapabilityLedger]: the champion measured on a frozen set it never trained on: pass rate (bounded,
+ *    logarithmic at best) and solved tasks per dollar (unbounded). [ExponentialFit] is applied only to the latter.
  *  - [CompoundingBudget]: rounds per day follow measured return per dollar; good rounds buy more rounds, always under
  *    the user's daily cap.
  *
@@ -100,59 +99,114 @@ object Crossover {
 }
 
 /**
- * Unbounded capability: after each round, the difficulty-weighted count of scenarios the champion passed in that
- * round, added to a running total of distinct solved scenarios. The pool grows with real work, so the total can keep
- * rising; whether it compounds is a measured question for [ExponentialFit].
+ * A frozen probe set: scenarios picked once from the 30% side that selection never sees, then never changed, never
+ * used for selection and never part of the fresh held-out slice. Every champion is measured on the same set, so the
+ * numbers on it are comparable across rounds. (The old capability ledger counted distinct solved scenarios in a pool
+ * that keeps growing, which rises even when nothing improves.)
+ */
+class ProbeSet(private val file: File?) {
+    private var mem: Set<String>? = null
+
+    @Synchronized fun ids(): Set<String> {
+        mem?.let { return it }
+        val f = file ?: return emptySet()
+        if (!f.isFile) return emptySet()
+        val a = runCatching { JSONObject(f.readText()).getJSONArray("ids") }.getOrNull() ?: return emptySet()
+        return (0 until a.length()).map { a.getString(it) }.toSet().also { mem = it }
+    }
+
+    /**
+     * Freezes the set the first time [candidates] (runnable, non-selection-side scenarios) has at least [MIN_SIZE]
+     * entries; afterwards always returns the same ids, whatever the pool does.
+     */
+    @Synchronized fun ensure(pool: ReplayScenarioPool, candidates: List<ReplayScenario>, size: Int = DEFAULT_SIZE): Set<String> {
+        val have = ids()
+        if (have.isNotEmpty()) return have
+        if (candidates.size < MIN_SIZE) return emptySet()
+        val picked = pool.stratifiedSample(minOf(size, candidates.size), candidates, seed = 7L).map { it.id }.toSet()
+        mem = picked
+        file?.let { f ->
+            f.parentFile?.mkdirs()
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(JSONObject().put("v", 1).put("frozenAt", System.currentTimeMillis()).put("ids", JSONArray(picked.toList())).toString())
+            if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
+        }
+        return picked
+    }
+
+    companion object {
+        const val MIN_SIZE = 12
+        const val DEFAULT_SIZE = 24
+    }
+}
+
+/**
+ * The honest progress record: the champion's pass rate and cost per SOLVED task on the frozen [ProbeSet].
+ *  - [Point.capability] is the pass rate in percent; it is bounded, so it can only grow logarithmically.
+ *  - [Point.solvedPerUsd] (solved tasks per dollar) is unbounded: cheaper models, better routing and caching keep
+ *    multiplying it. This is the only curve [ExponentialFit] is applied to: "compounding" means the cost of a solved
+ *    task keeps halving while the pass rate holds.
  */
 class CapabilityLedger(private val file: File?) {
-    data class Point(val round: Int, val at: Long, val capability: Double, val solved: Int, val poolSize: Int)
+    data class Point(
+        val round: Int,
+        val at: Long,
+        /** Pass rate on the probe set, 0-100. */
+        val capability: Double,
+        val solved: Int,
+        /** Probe scenarios that ran this time. */
+        val poolSize: Int,
+        val usdPerSolved: Double = Double.NaN,
+        val solvedPerUsd: Double = 0.0,
+        val championId: String = "",
+    )
 
     private val mem = ArrayList<Point>()
-    private val solvedMem = LinkedHashMap<String, Double>()
+
+    private fun pointsFile(f: File) = File(f.parentFile, f.name + ".points")
 
     @Synchronized fun points(): List<Point> {
         val f = file ?: return mem.toList()
-        val pf = File(f.parentFile, f.name + ".points")
+        val pf = pointsFile(f)
         if (!pf.isFile) return emptyList()
-        return pf.readLines().mapNotNull { l -> runCatching { JSONObject(l).let { Point(it.getInt("round"), it.getLong("at"), it.getDouble("capability"), it.getInt("solved"), it.getInt("pool")) } }.getOrNull() }
-    }
-
-    @Synchronized private fun solved(): MutableMap<String, Double> {
-        val f = file ?: return solvedMem
-        if (!f.isFile) return LinkedHashMap()
-        val o = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return LinkedHashMap()
-        return LinkedHashMap<String, Double>().also { m -> o.keys().forEach { k -> m[k] = o.getDouble(k) } }
-    }
-
-    /** Weight of a scenario: its difficulty (1-3) times how rare a pass is on it (harder-to-pass counts more). */
-    fun weight(difficulty: Int, historicalPassRate: Double): Double =
-        difficulty.coerceIn(1, 5) * (1.0 + (1.0 - historicalPassRate.coerceIn(0.0, 1.0)))
-
-    /**
-     * Records the scenarios the champion (or accepted candidate) passed this round. A scenario counts once, at its
-     * highest weight seen; the capability is the sum.
-     */
-    @Synchronized fun record(round: Int, passed: Map<String, Double>, poolSize: Int, now: Long = System.currentTimeMillis()): Point {
-        val s = solved()
-        for ((id, w) in passed) s[id] = max(s[id] ?: 0.0, w)
-        val p = Point(round, now, s.values.sum(), s.size, poolSize)
-        val f = file
-        if (f == null) {
-            solvedMem.clear(); solvedMem.putAll(s); mem += p
-        } else {
-            f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(JSONObject(s as Map<*, *>).toString())
-            if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
-            File(f.parentFile, f.name + ".points").appendText(
-                JSONObject().put("round", p.round).put("at", p.at).put("capability", p.capability).put("solved", p.solved).put("pool", p.poolSize).toString() + "\n",
-            )
+        return pf.readLines().mapNotNull { l ->
+            runCatching {
+                val o = JSONObject(l)
+                // Lines written before the probe set measured a growing pool, not capability: they are not comparable.
+                if (!o.optBoolean("probe")) return@runCatching null
+                Point(o.getInt("round"), o.getLong("at"), o.getDouble("capability"), o.getInt("solved"), o.getInt("pool"),
+                    o.optDouble("usdPerSolved", Double.NaN), o.optDouble("solvedPerUsd", 0.0), o.optString("champion"))
+            }.getOrNull()
         }
+    }
+
+    /** Records one measurement of [championId] on the probe set. */
+    @Synchronized fun record(round: Int, probeRuns: List<ScenarioRun>, championId: String, now: Long = System.currentTimeMillis()): Point {
+        val solved = probeRuns.count { it.passed }
+        val usd = probeRuns.sumOf { it.costUsd.coerceAtLeast(0.0) }
+        val p = Point(
+            round, now,
+            capability = if (probeRuns.isEmpty()) 0.0 else 100.0 * solved / probeRuns.size,
+            solved = solved, poolSize = probeRuns.size,
+            usdPerSolved = if (solved == 0) Double.NaN else usd / solved,
+            solvedPerUsd = if (usd <= 0.0) 0.0 else solved / usd,
+            championId = championId,
+        )
+        val f = file
+        if (f == null) { mem += p; return p }
+        f.parentFile?.mkdirs()
+        pointsFile(f).appendText(
+            JSONObject().put("probe", true).put("round", p.round).put("at", p.at).put("capability", p.capability).put("solved", p.solved)
+                .put("pool", p.poolSize).put("usdPerSolved", if (p.usdPerSolved.isNaN()) JSONObject.NULL else p.usdPerSolved)
+                .put("solvedPerUsd", p.solvedPerUsd).put("champion", p.championId).toString() + "\n",
+        )
         return p
     }
 
-    fun csv(): String = "round,date,capability,solved,pool\n" + points().joinToString("\n") {
-        "${it.round},${java.time.Instant.ofEpochMilli(it.at)},${"%.2f".format(java.util.Locale.US, it.capability)},${it.solved},${it.poolSize}"
+    fun csv(): String = "round,date,pass_pct,solved,probe_size,usd_per_solved,solved_per_usd\n" + points().joinToString("\n") {
+        listOf(it.round, java.time.Instant.ofEpochMilli(it.at), "%.2f".format(java.util.Locale.US, it.capability), it.solved, it.poolSize,
+            if (it.usdPerSolved.isNaN()) "" else "%.5f".format(java.util.Locale.US, it.usdPerSolved),
+            "%.3f".format(java.util.Locale.US, it.solvedPerUsd)).joinToString(",")
     }
 }
 
@@ -178,7 +232,8 @@ object ExponentialFit {
         return Fit(exp(lnA), b, if (ssTot == 0.0) 0.0 else 1 - ssRes / ssTot, pts.size)
     }
 
-    fun ofLedger(points: List<CapabilityLedger.Point>): Fit = fit(points.map { it.round.toDouble() to it.capability })
+    /** Fitted on solved tasks per dollar (unbounded), never on the bounded pass rate. */
+    fun ofLedger(points: List<CapabilityLedger.Point>): Fit = fit(points.map { it.round.toDouble() to it.solvedPerUsd })
 }
 
 /**
@@ -218,6 +273,8 @@ object CompoundingReport {
         val arms = AxisBandit.arms(curve, axes)
         return JSONObject()
             .put("capability", ledger.lastOrNull()?.capability ?: 0.0)
+            .put("usdPerSolved", ledger.lastOrNull()?.usdPerSolved?.takeIf { !it.isNaN() } ?: JSONObject.NULL)
+            .put("solvedPerUsd", ledger.lastOrNull()?.solvedPerUsd ?: 0.0)
             .put("solved", ledger.lastOrNull()?.solved ?: 0)
             .put("pool", ledger.lastOrNull()?.poolSize ?: 0)
             .put("compounding", fit.compounding)

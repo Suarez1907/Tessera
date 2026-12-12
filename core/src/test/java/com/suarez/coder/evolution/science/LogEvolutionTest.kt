@@ -95,6 +95,33 @@ class LogEvolutionTest {
         assertFalse(NoiseAwareComparison.compare(champ.entries.take(3).associate { it.toPair() }, clearly).better) // too few
     }
 
+    @Test fun cheaperOnlyCountsWhenTheCostDropIsBeyondNoise() {
+        val ids = (1..12).map { "s$it" }
+        val champ = ids.associateWith { runs(it, listOf(true, false), cost = 0.10) }
+        // Mean 15% cheaper, but driven by two lucky scenarios while the rest got pricier: noise, not a saving.
+        val noisy = ids.associateWith { id ->
+            val c = when (id) { "s1" -> 0.01; "s2" -> 0.01; else -> 0.1 + 0.0024 }
+            champ[id]!!.map { it.copy(costUsd = c) }
+        }
+        val r = NoiseAwareComparison.compare(champ, noisy)
+        assertFalse(r.cheaper)
+        val steady = ids.associateWith { id -> champ[id]!!.map { it.copy(costUsd = 0.07 + (id.drop(1).toInt() % 3) * 0.001) } }
+        assertTrue(NoiseAwareComparison.compare(champ, steady).cheaper)
+    }
+
+    @Test fun evolutionNeverMutatesWhatTheReplayCannotSee() {
+        val rnd = Random(5)
+        var cfg = EvolvableConfig.DEFAULT
+        repeat(400) { cfg = cfg.mutate(1 + it % 6, rnd, 0.3).withId("x$it") }
+        val phone = EvolvableConfig.PARAMS.filter { !it.searchable }.map { it.name }
+        assertTrue(phone.isNotEmpty())
+        phone.forEach { assertEquals(it, EvolvableConfig.DEFAULT.values[it], cfg.values[it]) }
+        assertTrue(EvolvableConfig.REPLAY_PARAMS.any { cfg.values[it] != EvolvableConfig.DEFAULT.values[it] })
+        val wire = EvolvableConfig.replayPayload(cfg).getJSONObject("values")
+        assertEquals(EvolvableConfig.REPLAY_PARAMS.toSet(), wire.keySet())
+        (1..6).forEach { assertTrue("axis $it has something to tune", it in EvolvableConfig.SEARCHABLE_AXES) }
+    }
+
     private fun point(r: Int, axis: Int, accepted: Boolean, gain: Double) = CurvePoint(r, r.toLong(), axis, 0.5, 0.01, 3.0, 50.0 + gain, accepted, gain)
 
     @Test fun axesOpenOneByOneWhenTheOpenOnesPlateau() {
@@ -140,8 +167,8 @@ class LogEvolutionTest {
     }
 
     /**
-     * End to end with a deterministic fake world: the true pass probability peaks at mesh.similarity = 0.80 and
-     * riskLow = 25. Rounds must only ever accept real improvements, and the champion must get better.
+     * End to end with a deterministic fake world: the true pass probability peaks at cascade.escalateAfterRed = 2 and
+     * budget.workerTurns = 60 (both reach the VPS replay). Rounds must only ever accept real improvements, and the champion must get better.
      */
     @Test fun roundsAcceptOnlyRealImprovementsAndTheChampionImproves() = runBlocking {
         val pool = ReplayScenarioPool(null)
@@ -149,7 +176,7 @@ class LogEvolutionTest {
         repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
         repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
         fun truth(c: EvolvableConfig): Double =
-            (0.92 - 4.0 * abs(c.double("mesh.similarity") - 0.80) - 0.02 * abs(c.int("router.riskLow") - 25)).coerceIn(0.05, 0.95)
+            (0.92 - 0.15 * abs(c.int("cascade.escalateAfterRed") - 2) - 0.004 * abs(c.int("budget.workerTurns") - 60)).coerceIn(0.05, 0.95)
         val executor = ScenarioExecutor { s, c, attempt ->
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < truth(c), 0.01, 3)

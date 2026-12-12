@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "698fbbc1c13f3ccfff90da06b083004efd349745",
   "fix_sha": "8f4af915971223c9a356e8f015f4e95767031e1f",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/self-healing",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch…",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/autopilot/AutopilotFailureClassifierTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.autopilot.AutopilotFailureClassifierTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 363,
-  "validated": true
+  "validated": true,
+  "prompt_complete": false,
+  "prompt_source": "cut_commit_subject"
 }

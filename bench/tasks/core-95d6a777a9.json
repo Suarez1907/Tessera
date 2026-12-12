@@ -14,5 +14,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.benchmark.BenchmarkComparatorTest' --tests 'com.suarez.coder.benchmark.BenchmarkMarkdownExporterTest' --tests 'com.suarez.coder.benchmark.RtkOutputCompressorTest' --tests 'com.suarez.coder.benchmark.SessionBenchmarkRecordTest' --tests 'com.suarez.coder.benchmark.SessionReadDeduplicatorTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 652,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

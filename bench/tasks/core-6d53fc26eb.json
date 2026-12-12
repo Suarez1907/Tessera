@@ -10,5 +10,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.prompt.ImmutablePrefixContractTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 289,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

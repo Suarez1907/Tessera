@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "061a3cc9b34ad410b159e3d373427946677781dc",
   "fix_sha": "aa40a9a0a1af752d5b4260fcdb413dc23532f897",
-  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server `:vps-run",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin/Android `:app`, JVM `:core`, Kotlin server…",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/mutation/DiffMutationPlannerTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.mutation.DiffMutationPlannerTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 310,
-  "validated": true
+  "validated": true,
+  "prompt_complete": false,
+  "prompt_source": "cut_commit_subject"
 }

@@ -10,5 +10,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.omni.OmniCapabilityRouterTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 925,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

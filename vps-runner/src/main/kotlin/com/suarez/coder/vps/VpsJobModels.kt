@@ -158,6 +158,18 @@ data class VpsJobSpec(
     val evalOnly: Boolean = false,
     val evalBaseSha: String = "",
     val evalVerifyCommand: String = "",
+    /**
+     * Cheap-first cascade: the worker starts on the implementer binding and, after [cascadeEscalateAfterRed] red
+     * verifications on one model, moves to the next stronger binding (`escalation` roles in order, then the
+     * architect). Off by default (older payloads unchanged); turned on by the evolution config's `router.cheapFirst`.
+     */
+    val cascadeEnabled: Boolean = false,
+    val cascadeEscalateAfterRed: Int = com.suarez.coder.cascade.CascadeLadder.DEFAULT_ESCALATE_AFTER_RED,
+    /** Wheel gear file thresholds (evolution `wheel.gear2Files` / `wheel.gear3Files`); defaults = shipped values. */
+    val gear2MinFiles: Int = com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MIN_FILES,
+    val gear2MaxFiles: Int = com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES,
+    /** Id of the evolution configuration applied to this job ("" = none), echoed in telemetry. */
+    val tuningId: String = "",
 ) {
     val blockMain: Boolean get() = true
 
@@ -211,6 +223,47 @@ data class VpsJobSpec(
                 }
             }
 
+        /**
+         * Applies the evolution configuration (`evolvableConfig` in the payload, see `EvolvableConfig.replayPayload`)
+         * to the spec. Every REPLAY-scope parameter is read here (model.editor / model.architect are resolved by the
+         * app into bindings before sending). In an evaluation replay every value applies, so the measured run really
+         * uses the candidate; in a real job only values evolution moved away from the default apply (it has evidence
+         * for those), so the user's own settings are not overridden by defaults. The cascade always follows
+         * `router.cheapFirst`.
+         */
+        fun applyTuning(spec: VpsJobSpec, raw: JSONObject?): VpsJobSpec {
+            if (raw == null) return spec
+            val cfg = com.suarez.coder.evolution.science.EvolvableConfig.fromJson(raw)
+            val def = com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT
+            fun moved(name: String) = spec.evalOnly || cfg.values[name] != def.values[name]
+            var out = spec.copy(tuningId = cfg.id.take(80))
+            out = out.copy(
+                cascadeEnabled = cfg.bool("router.cheapFirst") && !spec.readOnly && !spec.freeTierMode,
+                cascadeEscalateAfterRed = cfg.int("cascade.escalateAfterRed"),
+            )
+            if (moved("budget.workerTurns")) {
+                val t = cfg.int("budget.workerTurns")
+                out = out.copy(maxWorkerTurns = spec.maxWorkerTurns?.let { minOf(it, t) } ?: t)
+            }
+            if (moved("review.criticCycles")) {
+                val c = cfg.int("review.criticCycles").coerceIn(0, MAX_CRITIC_REVIEW_CYCLES)
+                out = out.copy(maxCriticReviewCycles = c, enableCriticReview = spec.enableCriticReview && c > 0)
+            }
+            if (moved("tools.spinBreakerEnforce")) out = out.copy(spinBreakerEnforce = cfg.bool("tools.spinBreakerEnforce"))
+            if (moved("tools.spinBreakerThreshold")) {
+                out = out.copy(spinBreakerThreshold = cfg.int("tools.spinBreakerThreshold").coerceIn(MIN_SPIN_BREAKER_THRESHOLD, MAX_SPIN_BREAKER_THRESHOLD))
+            }
+            if (moved("wheel.gear2Files") || moved("wheel.gear3Files")) {
+                val g2 = cfg.int("wheel.gear2Files")
+                out = out.copy(gear2MinFiles = g2, gear2MaxFiles = maxOf(g2, cfg.int("wheel.gear3Files")))
+            }
+            if (moved("swarm.maxBranches")) out = out.copy(swarmMaxBranches = cfg.int("swarm.maxBranches").coerceIn(MIN_SWARM_BRANCHES, MAX_SWARM_BRANCHES))
+            return out
+        }
+
+        /** Parameters the app resolves into bindings before sending (the runner sees their effect, not their name). */
+        val APP_RESOLVED_TUNING: Set<String> = setOf("model.editor", "model.architect")
+
         /** `modelBindings` hem JSONArray hem JSONObject (role -> binding) kabul edilir. */
         fun fromJson(
             o: JSONObject,
@@ -244,7 +297,7 @@ data class VpsJobSpec(
                     .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
             val budget = o.optDouble("maxBudgetUsd", 0.0)
-            return VpsJobSpec(
+            val parsed = VpsJobSpec(
                 repo = o.optString("repo").trim(),
                 baseBranch = base,
                 newBranch = newBr,
@@ -331,6 +384,7 @@ data class VpsJobSpec(
                 evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
             )
+            return applyTuning(parsed, o.optJSONObject("evolvableConfig"))
         }
 
         /** `freeTierPool` yalnızca JSONArray kabul edilir; bozuk/eksik veri boş liste sayılır (geriye uyumlu). */

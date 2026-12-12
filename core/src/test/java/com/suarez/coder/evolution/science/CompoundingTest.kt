@@ -60,17 +60,49 @@ class CompoundingTest {
     }
 
     @Test
-    fun ledgerCountsEachScenarioOnceAtItsBestWeight() {
+    fun ledgerRecordsPassRateAndCostPerSolvedOnTheProbe() {
         val l = CapabilityLedger(tmp.newFile("cap.json").also { it.delete() })
-        l.record(1, mapOf("s1" to 2.0, "s2" to 1.0), poolSize = 10)
-        val p = l.record(2, mapOf("s1" to 3.0, "s3" to 1.0), poolSize = 12)
-        assertEquals(5.0, p.capability, 1e-9)
-        assertEquals(3, p.solved)
-        assertEquals(2, l.points().size)
-        assertTrue(l.csv().lines().size == 3)
-        assertEquals(1.0, l.weight(1, 1.0), 1e-9)
-        assertEquals(6.0, l.weight(3, 0.0), 1e-9)
+        val runs = (1..10).map { ScenarioRun("s$it", it <= 6, 0.02, 3) }
+        val p = l.record(1, runs, "c1")
+        assertEquals(60.0, p.capability, 1e-9)
+        assertEquals(6, p.solved)
+        assertEquals(0.2 / 6, p.usdPerSolved, 1e-9)
+        assertEquals(30.0, p.solvedPerUsd, 1e-9)
+        assertEquals(1, l.points().size)
+        assertTrue(l.csv().lines().size == 2)
+        // Old-format lines (growing-pool counts) are ignored, not mixed into the curve.
+        java.io.File(tmp.root, "cap.json.points").appendText("{\"round\":0,\"at\":0,\"capability\":99,\"solved\":9,\"pool\":9}\n")
+        assertEquals(1, l.points().size)
     }
+
+    @Test
+    fun probeSetFreezesOnceAndNeverChanges() {
+        val pool = ReplayScenarioPool(null)
+        val f = tmp.newFile("probe.json").also { it.delete() }
+        val probe = ProbeSet(f)
+        val few = (1..5).map { sc(it) }
+        few.forEach { pool.add(it) }
+        assertTrue(probe.ensure(pool, few).isEmpty())
+        val many = (1..30).map { sc(it) }
+        many.forEach { pool.add(it) }
+        val frozen = probe.ensure(pool, many)
+        assertEquals(ProbeSet.DEFAULT_SIZE, frozen.size)
+        assertEquals(frozen, ProbeSet(f).ensure(pool, (31..60).map { sc(it) }))
+    }
+
+    @Test
+    fun compoundingIsJudgedOnSolvedPerDollarNotOnTheBoundedPassRate() {
+        val pts = (1..8).map { CapabilityLedger.Point(it, it.toLong(), 70.0, 7, 10, 0.1 / 2.0.pow(it / 4.0), 10 * 2.0.pow(it / 4.0)) }
+        val f = ExponentialFit.ofLedger(pts)
+        assertTrue(f.compounding)
+        assertEquals(4.0, f.doublingRounds, 1e-6)
+    }
+
+    private fun sc(i: Int) = ReplayScenario(
+        id = "p$i", repo = "o/r", baseSha = "a".repeat(40), prompt = "task $i", targetFiles = listOf("A$i.kt"),
+        verifyCommand = "./gradlew test", category = listOf("bugfix", "ui", "feature")[i % 3], difficulty = 1 + i % 3,
+        createdAt = 0L, sourceTaskId = "t$i",
+    )
 
     @Test
     fun exponentialFitFindsTheDoublingTime() {

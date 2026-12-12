@@ -1993,6 +1993,9 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
                     riskScore = assessedRisk.score,
                     requestText = request?.text.orEmpty(),
                     orchestratorMode = orchestratorMode(),
+                    // Same measured thresholds the VPS replay runs with (evolution's wheel.gear2Files / gear3Files).
+                    gear2MinFiles = evolved.int("wheel.gear2Files"),
+                    gear2MaxFiles = maxOf(evolved.int("wheel.gear2Files"), evolved.int("wheel.gear3Files")),
                 ),
             )
             val nextWheelNode = if (selectedGear == com.suarez.coder.wheel.WheelGear.GEAR_1_FAST) {

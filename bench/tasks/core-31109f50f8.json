@@ -13,5 +13,7 @@
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.handoff.HandoffBudgetTest' --tests 'com.suarez.coder.handoff.HandoffDeterminismTest' --tests 'com.suarez.coder.handoff.HandoffRedactorTest' --tests 'com.suarez.coder.handoff.ModelHandoffPacketTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 368,
-  "validated": true
+  "validated": true,
+  "prompt_complete": true,
+  "prompt_source": "commit_message"
 }

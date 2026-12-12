@@ -80,7 +80,10 @@ jobs:
           TESSERA_VPS_URL: ${{ secrets.TESSERA_VPS_URL }}
           TESSERA_VPS_TOKEN: ${{ secrets.TESSERA_VPS_TOKEN }}
           TESSERA_MODEL_BINDINGS: ${{ secrets.TESSERA_MODEL_BINDINGS }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A dedicated, otherwise empty repo, so Tessera cannot read the fix from later history. The workflow's own
+          # token cannot push to another repo: BENCH_SCRATCH_TOKEN is a token scoped to that one repo.
+          BENCH_SCRATCH_REPO: ${{ vars.BENCH_SCRATCH_REPO }}
+          GITHUB_TOKEN: ${{ secrets.BENCH_SCRATCH_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           python3 bench/run.py --agents "${{ inputs.agents }}" --limit "${{ inputs.limit }}" --timeout "${{ inputs.timeout }}" --out bench-results.jsonl
       - name: Report

@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "c4bfd79ce91940f45065642b74ca76ec6c298524",
   "fix_sha": "71e378686cdc4722d48280d8ebe9ee9c43d8243c",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/visual-proof",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch…",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/proof/VisualProofBundleTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.proof.VisualProofBundleTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 170,
-  "validated": true
+  "validated": true,
+  "prompt_complete": false,
+  "prompt_source": "cut_commit_subject"
 }

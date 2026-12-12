@@ -13,6 +13,16 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
 
     enum class Type { INT, DOUBLE, BOOL, CHOICE }
 
+    /**
+     * Where a parameter takes effect, which decides whether evolution may search it.
+     *  - [REPLAY]: the VPS replay job reads it (see `VpsJobSpec.applyTuning` in :vps-runner), so a measured
+     *    round really runs with the candidate value.
+     *  - [META]: evolution's own policy (mutation size, novelty); it changes how the search runs, not the agent.
+     *  - [PHONE]: only the phone agent reads it. A replay round cannot see its effect, so mutating it would turn
+     *    noise into "wins"; it stays out of the search until it is wired into the measured run.
+     */
+    enum class Scope { REPLAY, META, PHONE }
+
     data class Param(
         val name: String,
         val axis: Int,
@@ -22,7 +32,11 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
         val max: Double = 1.0,
         val choices: List<String> = emptyList(),
         val description: String = "",
-    )
+        val scope: Scope = Scope.PHONE,
+    ) {
+        /** Evolution may mutate it: its effect reaches the measured replay (or it is evolution's own policy). */
+        val searchable: Boolean get() = scope != Scope.PHONE
+    }
 
     fun int(name: String): Int = (values[name] as? Number)?.toInt() ?: (param(name).default as Number).toInt()
     fun double(name: String): Double = (values[name] as? Number)?.toDouble() ?: (param(name).default as Number).toDouble()
@@ -38,7 +52,7 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
      * range (choices switch, booleans flip with probability [scale]). Values always stay inside their range.
      */
     fun mutate(axis: Int, random: Random, scale: Double = 0.2, choicesFor: (Param) -> List<String> = { it.choices }): EvolvableConfig {
-        val params = PARAMS.filter { it.axis == axis && (it.type != Type.CHOICE || choicesFor(it).size > 1) }
+        val params = PARAMS.filter { it.axis == axis && it.searchable && (it.type != Type.CHOICE || choicesFor(it).size > 1) }
         if (params.isEmpty()) return this
         val picked = params.shuffled(random).take(1 + random.nextInt(minOf(3, params.size)))
         val next = values.toMutableMap()
@@ -81,28 +95,50 @@ data class EvolvableConfig(val values: Map<String, Any>, val id: String = "", va
             Param("router.riskHigh", 1, Type.INT, 70, 50.0, 90.0, description = "Mimar yolu alt risk sınırı"),
             Param("context.summarizeTokens", 1, Type.INT, 24_000, 12_000.0, 48_000.0, description = "Geçmiş özetleme eşiği"),
             Param("llm.failoverCount", 1, Type.INT, 2, 0.0, 4.0, description = "Yedek modele geçiş sayısı"),
+            Param("budget.workerTurns", 1, Type.INT, 140, 20.0, 140.0, description = "İşçi tur tavanı (VPS)", scope = Scope.REPLAY),
+            Param("cascade.escalateAfterRed", 1, Type.INT, 3, 1.0, 6.0, description = "Kaç kırmızı doğrulamadan sonra bir üst modele çıkılır", scope = Scope.REPLAY),
             // 2. Model routing (choices filled from the user's model catalog at run time)
-            Param("model.architect", 2, Type.CHOICE, "", description = "Mimar modeli"),
-            Param("model.editor", 2, Type.CHOICE, "", description = "Uygulayıcı modeli"),
+            Param("model.architect", 2, Type.CHOICE, "", description = "Mimar modeli", scope = Scope.REPLAY),
+            Param("model.editor", 2, Type.CHOICE, "", description = "Uygulayıcı modeli", scope = Scope.REPLAY),
             Param("model.verifier", 2, Type.CHOICE, "", description = "Doğrulayıcı modeli"),
-            Param("router.cheapFirst", 2, Type.BOOL, true, description = "Önce ucuz modelle dene"),
+            Param("router.cheapFirst", 2, Type.BOOL, true, description = "Önce ucuz modelle dene, testler kırmızı kalırsa üst modele çık (kademeli yönlendirme)", scope = Scope.REPLAY),
             // 3. Prompts and rules (index of the prompt section variant; 0 = shipped text)
             Param("prompt.executorVariant", 3, Type.INT, 0, 0.0, 4.0, description = "Uygulayıcı kural bölümü varyantı"),
             Param("prompt.workflowVariant", 3, Type.INT, 0, 0.0, 4.0, description = "İş akışı bölümü varyantı"),
             Param("rules.scopedMax", 3, Type.INT, 12, 4.0, 30.0, description = "İsteme eklenen kapsamlı kural sayısı"),
+            Param("review.criticCycles", 3, Type.INT, 2, 0.0, 3.0, description = "Bağımsız Critic onarım turu (0 = Critic kapalı)", scope = Scope.REPLAY),
             // 4. Tool choice and order
             Param("tools.parallelPrefetch", 4, Type.BOOL, true, description = "Ön adımları paralel başlat"),
             Param("tools.lazySchemas", 4, Type.BOOL, true, description = "Araç şemalarını gerektiğinde yükle"),
             Param("tools.readBatch", 4, Type.INT, 40, 10.0, 80.0, description = "Tek istekte okunan dosya sayısı"),
+            Param("tools.spinBreakerEnforce", 4, Type.BOOL, false, description = "Aynı hata döngüsünde mimara devret / durdur", scope = Scope.REPLAY),
+            Param("tools.spinBreakerThreshold", 4, Type.INT, 3, 2.0, 6.0, description = "SpinBreaker eşiği", scope = Scope.REPLAY),
             // 5. Wheel, NPU, swarm
-            Param("wheel.gear2Files", 5, Type.INT, 3, 2.0, 8.0, description = "Vites 2 dosya eşiği"),
-            Param("wheel.gear3Files", 5, Type.INT, 6, 4.0, 16.0, description = "Vites 3 dosya eşiği"),
+            Param("wheel.gear2Files", 5, Type.INT, 3, 2.0, 8.0, description = "Vites 2 dosya eşiği", scope = Scope.REPLAY),
+            Param("wheel.gear3Files", 5, Type.INT, 6, 4.0, 16.0, description = "Vites 3 dosya eşiği", scope = Scope.REPLAY),
             Param("npu.l1Entries", 5, Type.INT, 64, 16.0, 256.0, description = "L1 bellek boyutu"),
-            Param("swarm.maxBranches", 5, Type.INT, 2, 2.0, 3.0, description = "Paralel alt görev sayısı"),
+            Param("swarm.maxBranches", 5, Type.INT, 2, 2.0, 3.0, description = "Paralel alt görev sayısı", scope = Scope.REPLAY),
             // 6. Meta policy
-            Param("meta.mutationScale", 6, Type.DOUBLE, 0.2, 0.05, 0.5, description = "Mutasyon büyüklüğü"),
-            Param("meta.noveltyWeight", 6, Type.DOUBLE, 0.20, 0.05, 0.40, description = "Ebeveyn seçiminde yenilik ağırlığı"),
+            Param("meta.mutationScale", 6, Type.DOUBLE, 0.2, 0.05, 0.5, description = "Mutasyon büyüklüğü", scope = Scope.META),
+            Param("meta.noveltyWeight", 6, Type.DOUBLE, 0.20, 0.05, 0.40, description = "Ebeveyn seçiminde yenilik ağırlığı", scope = Scope.META),
         )
+
+        /** Axes that have at least one parameter evolution may search; the scheduler never opens an empty axis. */
+        val SEARCHABLE_AXES: Set<Int> = PARAMS.filter { it.searchable }.map { it.axis }.toSet()
+
+        /** Names the VPS replay must read; :vps-runner's tests fail if one of these is ignored there. */
+        val REPLAY_PARAMS: List<String> = PARAMS.filter { it.scope == Scope.REPLAY }.map { it.name }
+
+        /** Wire form for the VPS job (`evolvableConfig`): only what the runner reads, so the payload stays small. */
+        fun replayPayload(config: EvolvableConfig): JSONObject =
+            JSONObject().put("id", config.id).put("values", JSONObject(REPLAY_PARAMS.associateWith { n ->
+                when (param(n).type) {
+                    Type.INT -> config.int(n)
+                    Type.DOUBLE -> config.double(n)
+                    Type.BOOL -> config.bool(n)
+                    Type.CHOICE -> config.choice(n)
+                }
+            }))
 
         fun param(name: String): Param = PARAMS.first { it.name == name }
 

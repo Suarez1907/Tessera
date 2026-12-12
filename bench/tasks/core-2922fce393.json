@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "a6363d246fa4e7650ff556ed8bde407267b4ebcc",
   "fix_sha": "2922fce39315d31fe26a9149faf256b4792d57d7",
-  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of…",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/swarm/ParallelSwarmDagPlanTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.swarm.ParallelSwarmDagPlanTest' --no-daemon -q",
   "difficulty": 1,
   "lines_changed": 54,
-  "validated": true
+  "validated": true,
+  "prompt_complete": false,
+  "prompt_source": "cut_commit_subject"
 }

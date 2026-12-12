@@ -1,33 +1,56 @@
 name: Branch merge helper
 
+# Brings main into a branch the person names. It never pushes to main, never touches a protected branch and
+# never resolves a conflict on its own: a conflict aborts the merge, lists the files and fails the job.
 on:
   workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to update with main (not main itself)"
+        required: true
+        type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   merge:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - name: Check the branch name
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -eu
+          case "$BRANCH" in
+            ""|main|master|release*|refs/*|*..*|*" "*)
+              echo "::error::Bu iş akışı yalnızca bir özellik dalını günceller (verilen: '$BRANCH')."
+              exit 1 ;;
+          esac
+          if ! printf '%s' "$BRANCH" | grep -Eq '^[A-Za-z0-9._/-]{1,120}$'; then
+            echo "::error::Geçersiz dal adı."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
-          ref: ccr-cb1cf617-73w6ci
+          ref: ${{ inputs.branch }}
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: true
 
       - name: Merge main into branch
+        env:
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -eux
           git config user.name "coder-bot"
           git config user.email "coder-bot@users.noreply.github.com"
           git fetch origin main
-          # A conflict is never resolved silently (it used to take main's side and push): the merge is aborted,
-          # the conflicting files are listed and the job fails, so a person decides.
           if ! git merge --no-edit origin/main; then
             echo "## Birleştirme çakışması" >> "$GITHUB_STEP_SUMMARY"
             git diff --name-only --diff-filter=U | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
             git merge --abort
             exit 1
           fi
-          git push origin HEAD:ccr-cb1cf617-73w6ci
+          git push origin "HEAD:refs/heads/$BRANCH"

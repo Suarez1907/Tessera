@@ -52,13 +52,33 @@ object NoiseAwareComparison {
         val cCost = ids.flatMap { candidate[it]!! }.map { it.costUsd }.average()
         val hCost = ids.flatMap { champion[it]!! }.map { it.costUsd }.average()
         val tie = kotlin.math.abs(mean) <= 2 * se && mean >= -se
-        val cheaper = tie && hCost > 0 && cCost <= hCost * (1 - CHEAPER_BY)
+        // Cost is as noisy as pass/fail (one job can cost 5x another), so "cheaper" needs the same paired test:
+        // the per-scenario cost difference must be below zero by more than twice its standard error.
+        val costTest = pairedCostTest(champion, candidate, ids)
+        val cheaper = tie && hCost > 0 && cCost <= hCost * (1 - CHEAPER_BY) && costTest.significant
         val reason = when {
             better -> "Başarı +%.1f puan (±%.1f, 2·SH üstü)".format(mean * 100, 2 * se * 100)
             cheaper -> "Başarı aynı, maliyet %%%.0f düşük".format((1 - cCost / hCost) * 100)
             else -> "Fark gürültü içinde (%.1f ± %.1f puan)".format(mean * 100, 2 * se * 100)
         }
         return Result(mean, se, better, cheaper, reason)
+    }
+
+    data class CostTest(val meanDiffUsd: Double, val stdErrUsd: Double) {
+        /** Candidate is cheaper beyond noise (2 standard errors), or every scenario got cheaper by the same amount. */
+        val significant: Boolean get() = meanDiffUsd < 0 && (stdErrUsd == 0.0 || meanDiffUsd < -2 * stdErrUsd)
+    }
+
+    /** Paired per-scenario mean cost difference (candidate − champion) and its standard error. */
+    fun pairedCostTest(champion: Map<String, List<ScenarioRun>>, candidate: Map<String, List<ScenarioRun>>, ids: Collection<String>): CostTest {
+        val d = ids.mapNotNull { id ->
+            val c = candidate[id].orEmpty(); val h = champion[id].orEmpty()
+            if (c.isEmpty() || h.isEmpty()) null else c.map { it.costUsd }.average() - h.map { it.costUsd }.average()
+        }
+        if (d.isEmpty()) return CostTest(0.0, 0.0)
+        val mean = d.average()
+        val sd = sqrt(d.sumOf { (it - mean) * (it - mean) } / (d.size - 1).coerceAtLeast(1))
+        return CostTest(mean, sd / sqrt(d.size.toDouble()))
     }
 
     const val MIN_SCENARIOS = 8
@@ -85,7 +105,10 @@ class AxisScheduler(private val history: List<CurvePoint>) {
     /** Open axes: 1, plus each next one whose predecessors are all saturated. */
     fun openAxes(): List<Int> {
         val open = mutableListOf(1)
-        for (a in 2..LAST_AXIS) if (open.all { saturated(it) }) open += a else break
+        for (a in 2..LAST_AXIS) {
+            if (a !in EvolvableConfig.SEARCHABLE_AXES) continue // nothing measurable to tune there
+            if (open.all { saturated(it) }) open += a else break
+        }
         return open
     }
 
@@ -96,7 +119,8 @@ class AxisScheduler(private val history: List<CurvePoint>) {
     }
 
     /** All open axes saturated: time to escalate difficulty / add task kinds. */
-    fun plateau(): Boolean = openAxes().size == LAST_AXIS && openAxes().all { saturated(it) }
+    fun plateau(): Boolean =
+        openAxes().size == EvolvableConfig.SEARCHABLE_AXES.count { it in 1..LAST_AXIS } && openAxes().all { saturated(it) }
 
     companion object {
         const val WINDOW = 5
@@ -316,13 +340,16 @@ class EvolutionRound(
     /** Compounding mode: learned axis choice, crossover between champions, capability ledger (see Compounding.kt). */
     private val compounding: Boolean = false,
     private val ledger: CapabilityLedger? = null,
+    /** Frozen probe set the champion is measured on (with [ledger]); excluded from selection and held-out. */
+    private val probe: ProbeSet? = null,
 ) {
     data class Outcome(val ran: Boolean, val accepted: Boolean, val point: CurvePoint?, val candidate: EvolvableConfig?, val reason: String, val spentUsd: Double)
 
     suspend fun run(recentRealSuccess: Double, maxUsd: Double = 1.0, sampleSize: Int = 36, now: Long = System.currentTimeMillis()): Outcome {
         val all = pool.all().filter { it.runnable }
-        val heldOut = pool.freshHeldOut(now).filter { it.runnable }
-        val selectionPool = all.filter { it.id !in heldOut.map { h -> h.id }.toSet() && pool.isSelectionSide(it) }
+        val probeIds = probe?.ensure(pool, all.filter { !pool.isSelectionSide(it) && !it.usedForSelection }).orEmpty()
+        val heldOut = pool.freshHeldOut(now).filter { it.runnable && it.id !in probeIds }
+        val selectionPool = all.filter { it.id !in heldOut.map { h -> h.id }.toSet() && it.id !in probeIds && pool.isSelectionSide(it) }
         if (heldOut.size < NoiseAwareComparison.MIN_SCENARIOS / 2 || selectionPool.size < NoiseAwareComparison.MIN_SCENARIOS) {
             return Outcome(false, false, null, null, "Ölçüm seti henüz küçük: ${all.size} senaryo (${heldOut.size} taze). " +
                 "Gerçek görevler bittikçe büyür; tur için en az ${NoiseAwareComparison.MIN_SCENARIOS} seçim + ${NoiseAwareComparison.MIN_SCENARIOS / 2} taze gerekir.", 0.0)
@@ -385,16 +412,27 @@ class EvolutionRound(
             if (accepted) candScore else champScore, accepted, if (accepted) candScore - champScore else 0.0,
             "eksen $axis: " + candidate.diff(parent).keys.joinToString() + " · " + reason)
         curve.append(point)
-        ledger?.let { lg ->
-            val byId = all.associateBy { it.id }
-            val winner = if (accepted) candSel + candHeld else champSel + champHeld
-            val passed = winner.filterValues { runs -> runs.any { it.passed } }.keys.mapNotNull { id ->
-                byId[id]?.let { sc -> id to lg.weight(sc.difficulty, if (sc.outcomes.isEmpty()) 0.5 else sc.outcomes.count { it }.toDouble() / sc.outcomes.size) }
-            }.toMap()
-            lg.record(round, passed, all.size, now)
-        }
         if (accepted) {
             archive.accept(ChampionArchive.Entry(candidate, axis, mCandHeld.passRate, candScore, mCandHeld.avgCostUsd), recentRealSuccess)
+        }
+        // Probe the (possibly new) champion on the frozen set: on every acceptance, the first time, and every
+        // PROBE_EVERY rounds (model prices and providers drift even when the config does not). Own allowance, so a
+        // round that used its budget still gets measured; a partial probe is not recorded (not comparable).
+        val lg = ledger
+        if (lg != null && probeIds.isNotEmpty() && (accepted || lg.points().isEmpty() || round % PROBE_EVERY == 0)) {
+            val winner = if (accepted) candidate else champion
+            val byId = all.associateBy { it.id }
+            var probeSpent = 0.0
+            val probeRuns = ArrayList<ScenarioRun>()
+            for (id in probeIds.sorted()) {
+                val sc = byId[id] ?: continue
+                if (probeSpent >= maxUsd * PROBE_BUDGET_SHARE) break
+                val r = executor.run(sc, winner, attempt = 0) ?: continue
+                probeSpent += r.costUsd
+                probeRuns += r
+            }
+            spent += probeSpent
+            if (probeRuns.size >= (probeIds.size * 0.8).toInt().coerceAtLeast(1)) lg.record(round, probeRuns, winner.id.ifBlank { "default" }, now)
         }
         return Outcome(true, accepted, point, candidate, reason, spent)
     }
@@ -402,5 +440,7 @@ class EvolutionRound(
     companion object {
         const val REPEATS = 2
         const val CROSSOVER_EVERY = 3
+        const val PROBE_EVERY = 5
+        const val PROBE_BUDGET_SHARE = 0.5
     }
 }
