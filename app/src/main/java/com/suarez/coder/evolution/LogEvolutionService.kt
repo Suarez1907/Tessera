@@ -161,6 +161,8 @@ class LogEvolutionService(
                 spinBreakerEnforce = config.bool("vps.spinBreakerEnforce"),
                 spinBreakerThreshold = config.int("vps.spinBreakerThreshold"),
                 l1RecentTurns = config.int("vps.l1RecentTurns"),
+                // Every measured value as a job field, so the replay runs exactly this candidate.
+                tuning = EvolvableConfig.runnerFields(config),
             )
             val job = runCatching { client.createJob(req) }.getOrNull() ?: return null
             var passed: Boolean? = null

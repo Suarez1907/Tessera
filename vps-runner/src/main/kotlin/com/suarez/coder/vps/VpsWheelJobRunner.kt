@@ -669,7 +669,12 @@ class VpsWheelJobRunner(
 
                 val gear =
                     gearCtl.selectGear(
-                        WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = 0, requestText = spec.prompt),
+                        WheelGearAndThinkingController.GearSelectionInput(
+                            estimatedFileCount = 0,
+                            requestText = spec.prompt,
+                            gear2MinFiles = spec.gear2MinFiles,
+                            gear2MaxFiles = spec.gear2MaxFiles,
+                        ),
                     )
                 ctx.emit(
                     "gear",
