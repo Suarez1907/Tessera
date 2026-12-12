@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,7 +108,7 @@ internal fun KonseyConfigSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Konsey Kadrosu", style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(R.string.ui_konsey_kadrosu), style = MaterialTheme.typography.headlineSmall)
                 Text(
                     "2–6 üye + 1 Konsey Başkanı seçin (kilitli rol ayarlarına dokunmaz)",
                     style = MaterialTheme.typography.bodySmall,
@@ -125,7 +127,7 @@ internal fun KonseyConfigSheet(
             ) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Oto-Doldur", style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.ui_oto_doldur), style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -173,7 +175,7 @@ internal fun KonseyConfigSheet(
                                 },
                             )
                         }
-                        Text("Değiştir ▾", style = MaterialTheme.typography.labelMedium, color = TesseraSpatialPalette.PrimaryBlue)
+                        Text(stringResource(R.string.ui_degistir), style = MaterialTheme.typography.labelMedium, color = TesseraSpatialPalette.PrimaryBlue)
                     }
                 }
             }
@@ -331,7 +333,7 @@ internal fun KonseyConfigSheet(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Üye Ekle", style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.ui_uye_ekle), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -361,7 +363,7 @@ internal fun KonseyConfigSheet(
                 modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Vazgeç")
+                Text(stringResource(R.string.ui_vazgec))
             }
             Button(
                 onClick = {
@@ -378,7 +380,7 @@ internal fun KonseyConfigSheet(
                 modifier = Modifier.weight(1f).height(46.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Kaydet", fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.ui_kaydet), fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -512,7 +514,7 @@ private fun KonseySeatEditorCard(
                             color = if (providerReady) TesseraSpatialPalette.SuccessEmerald else coder.muted,
                         )
                     }
-                    Text("Model ▾", style = MaterialTheme.typography.labelMedium, color = TesseraSpatialPalette.PrimaryBlue)
+                    Text(stringResource(R.string.ui_model), style = MaterialTheme.typography.labelMedium, color = TesseraSpatialPalette.PrimaryBlue)
                 }
             }
 
@@ -523,7 +525,7 @@ private fun KonseySeatEditorCard(
                 OutlinedTextField(
                     value = seat.displayName,
                     onValueChange = { onUpdate(seat.copy(displayName = it)) },
-                    label = { Text("Görünen Ad") },
+                    label = { Text(stringResource(R.string.ui_gorunen_ad)) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
@@ -531,7 +533,7 @@ private fun KonseySeatEditorCard(
                 OutlinedTextField(
                     value = seat.lens,
                     onValueChange = { onUpdate(seat.copy(lens = it)) },
-                    label = { Text("Perspektif (Lens)") },
+                    label = { Text(stringResource(R.string.ui_perspektif_lens)) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
@@ -583,7 +585,7 @@ private fun KonseyModelPickerDialog(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    placeholder = { Text("Ara: ergo, qwen4, nemotron, gemini, bedrock…") },
+                    placeholder = { Text(stringResource(R.string.ui_ara_ergo_qwen4_nemotron_gemini_bedrock)) },
                     textStyle = Mono.small,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -625,6 +627,6 @@ private fun KonseyModelPickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Kapat") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_kapat)) } },
     )
 }

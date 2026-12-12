@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -368,7 +370,7 @@ private fun HomePage(
                         iconSize = 17.dp,
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text("Tessera", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text(stringResource(R.string.ui_tessera), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         Text(
                             if (s.architectMode) {
                                 "Mimar · ${shortModel(
@@ -445,7 +447,7 @@ private fun HomePage(
     TesseraSurfaceCard {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("AGSL Görsel Motor Kalitesi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(R.string.ui_agsl_gorsel_motor_kalitesi), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(agslQuality.label, style = SapphireType.numericStyle.copy(fontSize = 11.sp), color = TesseraSpatialPalette.SettingsFg)
             }
             ViewSelector(
@@ -698,7 +700,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.geminiKey = it
             vm.refreshSettings()
         }
-        TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text("Anahtar al: aistudio.google.com") }
+        TextButton(onClick = { uri.openUri("https://aistudio.google.com/app/apikey") }) { Text(stringResource(R.string.ui_anahtar_al_aistudio_google_com)) }
         key(modelVersion) {
             TextSetting("Model", s.geminiModel, mono = true) {
                 s.geminiModel = it.ifBlank { "gemini-2.5-pro" }
@@ -722,7 +724,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.deepseekKey = it
             vm.refreshSettings()
         }
-        TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text("Anahtar al: platform.deepseek.com") }
+        TextButton(onClick = { uri.openUri("https://platform.deepseek.com/api_keys") }) { Text(stringResource(R.string.ui_anahtar_al_platform_deepseek_com)) }
         key(modelVersion) {
             TextSetting("Model", s.deepseekModel, mono = true) {
                 s.deepseekModel = it.ifBlank { "deepseek-chat" }
@@ -753,7 +755,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.openrouterKey = it
             vm.refreshSettings()
         }
-        TextButton(onClick = { uri.openUri("https://openrouter.ai/settings/keys") }) { Text("Anahtar al: openrouter.ai") }
+        TextButton(onClick = { uri.openUri("https://openrouter.ai/settings/keys") }) { Text(stringResource(R.string.ui_anahtar_al_openrouter_ai)) }
         key(modelVersion) {
             TextSetting("Model", s.openrouterModel, mono = true, placeholder = "anthropic/claude-sonnet-4.5") {
                 s.openrouterModel = it.ifBlank { "deepseek/deepseek-chat" }
@@ -780,7 +782,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
             s.anthropicKey = it
             vm.refreshSettings()
         }
-        TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text("Anahtar al: console.anthropic.com") }
+        TextButton(onClick = { uri.openUri("https://console.anthropic.com/settings/keys") }) { Text(stringResource(R.string.ui_anahtar_al_console_anthropic_com)) }
         key(modelVersion) {
             TextSetting("Model", s.anthropicModel, mono = true, placeholder = "claude-sonnet-4-6") {
                 s.anthropicModel = it.ifBlank { "claude-sonnet-4-6" }
@@ -810,7 +812,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
         }
         TextButton(
             onClick = { uri.openUri("https://dashscope.console.aliyun.com/apiKey") },
-        ) { Text("Anahtar al: dashscope.console.aliyun.com") }
+        ) { Text(stringResource(R.string.ui_anahtar_al_dashscope_console_aliyun_com)) }
         key(modelVersion) {
             TextSetting("Model", s.qwenModel, mono = true, placeholder = "qwen3-coder-plus") {
                 s.qwenModel = it.ifBlank { "qwen3-coder-plus" }
@@ -849,10 +851,10 @@ private fun ProvidersPage(vm: ChatViewModel) {
         if (s.nvidiaNimKey.isNotBlank() && !NvidiaNimProvider.hasValidNvapiKey(s.nvidiaNimKey)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = coder.warn, modifier = Modifier.size(14.dp))
-                Text("NVIDIA NIM anahtarları genellikle 'nvapi-' ile başlar.", style = Mono.tiny, color = coder.warn)
+                Text(stringResource(R.string.ui_nvidia_nim_anahtarlari_genellikle_nvapi), style = Mono.tiny, color = coder.warn)
             }
         }
-        TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text("Anahtar al: build.nvidia.com") }
+        TextButton(onClick = { uri.openUri("https://build.nvidia.com/explore/discover") }) { Text(stringResource(R.string.ui_anahtar_al_build_nvidia_com)) }
         key(modelVersion) {
             TextSetting("Model", s.nvidiaNimModel, mono = true, placeholder = NvidiaNimProvider.DEFAULT_MODEL) {
                 s.nvidiaNimModel = it.ifBlank { NvidiaNimProvider.DEFAULT_MODEL }
@@ -955,7 +957,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
                 ping = "Test ediliyor…"
                 ping = vm.testConnections()
             }
-        }) { Text("Tüm bağlantıları test et") }
+        }) { Text(stringResource(R.string.ui_tum_baglantilari_test_et)) }
         if (ping.isNotBlank()) Text(ping, style = Mono.small)
     }
 }
@@ -1132,7 +1134,7 @@ private fun ModelPickerBottomSheet(
                     } else {
                         null
                     },
-                placeholder = { Text("Model ara (ör. claude, gemini-4-neon, gpt-5.4, deepseek)") },
+                placeholder = { Text(stringResource(R.string.ui_model_ara_or_claude_gemini_4_neon_gpt_5)) },
                 textStyle = Mono.small,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1252,10 +1254,10 @@ private fun ModelPickerBottomSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (supportsThinking) {
-                                            Text("Düşünme", style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                                            Text(stringResource(R.string.ui_dusunme), style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
                                         }
                                         if (isFree) {
-                                            Text("Ücretsiz", style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
+                                            Text(stringResource(R.string.ui_ucretsiz), style = Mono.micro, color = TesseraSpatialPalette.SuccessEmerald)
                                         }
                                     }
                                 }
@@ -1582,7 +1584,7 @@ private fun RoleBindingAccordionCard(
                             onClick = onReset,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Text("Varsayılana Sıfırla", style = Mono.micro, color = coder.muted)
+                            Text(stringResource(R.string.ui_varsayilana_sifirla), style = Mono.micro, color = coder.muted)
                         }
                     }
                 }
@@ -1593,7 +1595,7 @@ private fun RoleBindingAccordionCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Efor:", style = Mono.tiny, color = coder.muted)
+                    Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = coder.muted)
                     listOf(
                         "auto" to "Oto",
                         "minimal" to "minimal",
@@ -1652,7 +1654,7 @@ private fun ArchitectPage(
             color = TesseraSpatialPalette.PrimaryBlue,
         )
         OutlinedButton(onClick = { openPage(Page.ROLE_ROUTING) }) {
-            Text("Rol Yönlendirme Matrisini Aç")
+            Text(stringResource(R.string.ui_rol_yonlendirme_matrisini_ac))
         }
     }
 
@@ -1992,7 +1994,7 @@ private fun ArchitectPage(
                 overrideVer++
                 vm.refreshSettings()
             }) {
-                Text("Özel önayarları sıfırla")
+                Text(stringResource(R.string.ui_ozel_onayarlari_sifirla))
             }
         }
     }
@@ -2095,7 +2097,7 @@ private fun CachePage(vm: ChatViewModel) {
             OutlinedButton(
                 onClick = { scope.launch { cacheMsg = runCatching { vm.agent.clearCache() }.getOrElse { it.message ?: "Hata" } } },
             ) {
-                Text("Önbelleği Temizle")
+                Text(stringResource(R.string.ui_onbellegi_temizle))
             }
         }
         Text(cacheMsg, style = Mono.tiny, color = coder.muted)
@@ -2125,7 +2127,7 @@ private fun GitHubPage(vm: ChatViewModel) {
         )
         TextSetting("Token", s.githubToken, secret = true) { s.githubToken = it }
         TextButton(onClick = { uri.openUri("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Coder%20Android") }) {
-            Text("Token oluştur: github.com")
+            Text(stringResource(R.string.ui_token_olustur_github_com))
         }
         TextSetting("Varsayılan repo", s.defaultRepo, mono = true, placeholder = "sahip/isim") {
             s.defaultRepo = it
@@ -2243,7 +2245,7 @@ private fun TemplatesPage(vm: ChatViewModel) {
         key(version, i) {
             Group {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("/", style = Mono.body, color = coder.architect)
+                    Text(stringResource(R.string.ui_text_3), style = Mono.body, color = coder.architect)
                     Spacer(Modifier.width(4.dp))
                     Column(Modifier.weight(1f)) {
                         TextSetting("Ad", name, mono = true) { v ->
@@ -2254,7 +2256,7 @@ private fun TemplatesPage(vm: ChatViewModel) {
                     TextButton(onClick = {
                         save(list.filterIndexed { j, _ -> j != i })
                         version++
-                    }) { Text("Sil", color = coder.warn) }
+                    }) { Text(stringResource(R.string.ui_sil), color = coder.warn) }
                 }
                 TextSetting("Metin", text, singleLine = false) { v -> save(list.toMutableList().also { it[i] = it[i].first to v }) }
             }
@@ -2264,11 +2266,11 @@ private fun TemplatesPage(vm: ChatViewModel) {
         OutlinedButton(onClick = {
             save(list + ("yeni${list.size + 1}" to ""))
             version++
-        }) { Text("+ Şablon ekle") }
+        }) { Text(stringResource(R.string.ui_sablon_ekle)) }
         TextButton(onClick = {
             save(com.suarez.coder.data.Settings.DEFAULT_TEMPLATES)
             version++
-        }) { Text("Varsayılanlara dön") }
+        }) { Text(stringResource(R.string.ui_varsayilanlara_don)) }
     }
 }
 
@@ -2319,7 +2321,7 @@ private fun InfoButton(
             onDismissRequest = { open = false },
             title = { Text(title) },
             text = { Text(info, style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { TextButton(onClick = { open = false }) { Text("Tamam") } },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.ui_tamam)) } },
         )
     }
 }
@@ -2453,7 +2455,7 @@ private fun TextSetting(
             },
         supportingText =
             if (justSaved) {
-                { Text("✓ Kaydedildi", color = coder.cacheGood, style = MaterialTheme.typography.labelSmall) }
+                { Text(stringResource(R.string.ui_kaydedildi), color = coder.cacheGood, style = MaterialTheme.typography.labelSmall) }
             } else {
                 null
             },
@@ -2492,7 +2494,7 @@ private fun McpPage(vm: ChatViewModel) {
         Title("Context7", "Anahtar isteğe bağlıdır. Boşsa belge araması anahtarsız devam eder.")
         TextSetting("Context7 API anahtarı", s.context7Key, secret = true) { s.context7Key = it }
         TextSetting("llms.txt veya belge adresi", s.docsLlmsUrl, mono = true, placeholder = "https://...") { s.docsLlmsUrl = it }
-        OutlinedButton(onClick = { vm.clearDocsCache() }) { Text("Belge önbelleğini temizle") }
+        OutlinedButton(onClick = { vm.clearDocsCache() }) { Text(stringResource(R.string.ui_belge_onbellegini_temizle)) }
     }
     Group {
         Title(
@@ -2506,17 +2508,17 @@ private fun McpPage(vm: ChatViewModel) {
         OutlinedTextField(
             name,
             { name = it },
-            label = { Text("Ad") },
+            label = { Text(stringResource(R.string.ui_ad)) },
             singleLine = true,
             textStyle = Mono.body,
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(url, {
             url = it
-        }, label = { Text("Uç nokta") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
+        }, label = { Text(stringResource(R.string.ui_uc_nokta)) }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(auth, {
             auth = it
-        }, label = { Text("Yetki başlığı") }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
+        }, label = { Text(stringResource(R.string.ui_yetki_basligi)) }, singleLine = true, textStyle = Mono.body, modifier = Modifier.fillMaxWidth())
         SwitchSetting("Salt okunur", "Yazma araçları ajana hiç verilmez", readOnly) { readOnly = it }
         OutlinedButton(onClick = {
             if (name.isBlank() || url.isBlank()) return@OutlinedButton
@@ -2533,9 +2535,9 @@ private fun McpPage(vm: ChatViewModel) {
             version++
             vm.refreshSettings()
             vm.discoverMcpTools()
-        }) { Text("Sunucu ekle") }
+        }) { Text(stringResource(R.string.ui_sunucu_ekle)) }
         if (servers.isNotEmpty()) {
-            OutlinedButton(onClick = { vm.discoverMcpTools() }) { Text("Araçları keşfet") }
+            OutlinedButton(onClick = { vm.discoverMcpTools() }) { Text(stringResource(R.string.ui_araclari_kesfet)) }
             val toolCount = remember(version, s.mcpTools) { com.suarez.coder.mcp.McpRegistry.toolsFromJson(s.mcpTools).size }
             Text("Kayıtlı araç: $toolCount", style = Mono.tiny, color = coder.muted)
             vm.mcpDiscoveryStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
@@ -2556,7 +2558,7 @@ private fun McpPage(vm: ChatViewModel) {
                         com.suarez.coder.mcp.McpRegistry
                             .serversToJson(servers.filterNot { it.name == server.name })
                     version++
-                }) { Text("Sil") }
+                }) { Text(stringResource(R.string.ui_sil)) }
             }
         }
     }
@@ -2632,20 +2634,20 @@ private fun ExecutionPage(vm: ChatViewModel) {
                         ping = if (t.ok) "✓ Çevrimiçi · ${t.elapsedMs} ms" else "Erişilemedi · GitHub Actions"
                     }
                 }
-            }) { Text("Test & Telemetri") }
+            }) { Text(stringResource(R.string.ui_test_telemetri)) }
             OutlinedButton(onClick = {
                 ping = "Repo ısıtılıyor…"
                 vm.warmSandboxRepo { ping = it }
-            }) { Text("Repoyu Isıt") }
-            OutlinedButton(onClick = { vm.refreshWebhookEvents { ping = it } }) { Text("Webhook Olayları") }
+            }) { Text(stringResource(R.string.ui_repoyu_isit)) }
+            OutlinedButton(onClick = { vm.refreshWebhookEvents { ping = it } }) { Text(stringResource(R.string.ui_webhook_olaylari)) }
             OutlinedButton(onClick = {
                 ping = "Otonom teşhis başlatılıyor…"
                 vm.triggerAutofixNow { ping = it }
-            }) { Text("Otonom Teşhis") }
+            }) { Text(stringResource(R.string.ui_otonom_teshis)) }
             OutlinedButton(onClick = {
                 ping = "Araştırma skilleri senkronize ediliyor…"
                 vm.syncResearchSkills { ping = it }
-            }) { Text("Araştırma Skillerini Güncelle") }
+            }) { Text(stringResource(R.string.ui_arastirma_skillerini_guncelle)) }
         }
         if (s.researchSkillsCount > 0) {
             Text("İndeksli araştırma becerisi: ${s.researchSkillsCount} (lazy)", style = Mono.tiny, color = coder.muted)
@@ -2709,7 +2711,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
             }
         }
         OutlinedButton(onClick = { vm.triggerBriefingNotificationNow() }) {
-            Text("Brifing Bildirimini Şimdi Test Et")
+            Text(stringResource(R.string.ui_brifing_bildirimini_simdi_test_et))
         }
     }
 
@@ -2784,12 +2786,12 @@ private fun ExecutionPage(vm: ChatViewModel) {
             FilterChip(
                 selected = embState.targetVectorDim == com.suarez.coder.memory.OnDeviceEmbeddingManager.NATIVE_DIMS,
                 onClick = { vm.setEmbeddingTargetDim(com.suarez.coder.memory.OnDeviceEmbeddingManager.NATIVE_DIMS) },
-                label = { Text("Tam Kalite 768-dim", style = Mono.tiny) },
+                label = { Text(stringResource(R.string.ui_tam_kalite_768_dim), style = Mono.tiny) },
             )
             FilterChip(
                 selected = embState.targetVectorDim == com.suarez.coder.memory.OnDeviceEmbeddingManager.MATRYOSHKA_DIMS,
                 onClick = { vm.setEmbeddingTargetDim(com.suarez.coder.memory.OnDeviceEmbeddingManager.MATRYOSHKA_DIMS) },
-                label = { Text("Hafif 256-dim", style = Mono.tiny) },
+                label = { Text(stringResource(R.string.ui_hafif_256_dim), style = Mono.tiny) },
             )
         }
         Surface(
@@ -2918,11 +2920,11 @@ private fun ExecutionPage(vm: ChatViewModel) {
         Text(vm.tier0Status(), style = Mono.tiny, color = coder.muted)
         Text(s.tier0ModelPath.ifBlank { "Model seçilmedi" }, style = Mono.tiny, color = coder.muted, maxLines = 2)
         vm.tier0ImportNotice?.let { Text(it, style = Mono.tiny, color = coder.muted, maxLines = 2) }
-        OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Model dosyası seç") }
+        OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.ui_model_dosyasi_sec)) }
         TextButton(onClick = {
             s.tier0ModelPath = ""
             vm.refreshSettings()
-        }) { Text("Modeli kaldır") }
+        }) { Text(stringResource(R.string.ui_modeli_kaldir)) }
         SwitchSetting("Gizlilik maskeleme", "Buluta gitmeden [REDACTED_N]", s.tier0Redact) { s.tier0Redact = it }
         SwitchSetting("Sesli not düzeni", "Dağınık isteği maddeye çevirir", s.tier0Voice) { s.tier0Voice = it }
         SwitchSetting("Çevrimdışı ön-sınıflandırma", "Basit işi kuyruğa alır", s.tier0Classify) { s.tier0Classify = it }
@@ -3078,7 +3080,7 @@ private fun EmbeddingGemmaUnifiedCard(
             OutlinedTextField(
                 value = url,
                 onValueChange = onUrlChange,
-                label = { Text("Özel ONNX (.onnx) Model URL") },
+                label = { Text(stringResource(R.string.ui_ozel_onnx_onnx_model_url)) },
                 placeholder = {
                     Text(
                         com.suarez.coder.memory.OnDeviceEmbeddingManager.DEFAULT_MINILM_URL,
@@ -3104,7 +3106,7 @@ private fun EmbeddingGemmaUnifiedCard(
             ) {
                 if (unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
                     OutlinedButton(onClick = onCancel) {
-                        Text("İptal")
+                        Text(stringResource(R.string.ui_iptal))
                     }
                 } else {
                     OutlinedButton(onClick = onDownload) {
@@ -3117,13 +3119,13 @@ private fun EmbeddingGemmaUnifiedCard(
                         )
                     }
                     OutlinedButton(onClick = onPickLocalFile) {
-                        Text("Telefondan Dosya Seç")
+                        Text(stringResource(R.string.ui_telefondan_dosya_sec))
                     }
                 }
                 if (unifiedState.downloadedBytes > 0L ||
                     unifiedState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY
                 ) {
-                    TextButton(onClick = onDelete) { Text("Sil") }
+                    TextButton(onClick = onDelete) { Text(stringResource(R.string.ui_sil)) }
                 }
             }
         }
@@ -3242,7 +3244,7 @@ private fun EmbeddingGemmaVisionTowerCard(
             OutlinedTextField(
                 value = url,
                 onValueChange = onUrlChange,
-                label = { Text("Vision Tower (.onnx) URL") },
+                label = { Text(stringResource(R.string.ui_vision_tower_onnx_url)) },
                 singleLine = true,
                 textStyle = Mono.small,
                 shape = RoundedCornerShape(12.dp),
@@ -3259,7 +3261,7 @@ private fun EmbeddingGemmaVisionTowerCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
-                    OutlinedButton(onClick = onCancel) { Text("İptal") }
+                    OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.ui_iptal)) }
                 } else {
                     OutlinedButton(onClick = onDownload) {
                         Text(
@@ -3274,7 +3276,7 @@ private fun EmbeddingGemmaVisionTowerCard(
                 if (visionState.downloadedBytes > 0L ||
                     visionState.status == com.suarez.coder.memory.OnDeviceEmbeddingManager.DownloadStatus.READY
                 ) {
-                    TextButton(onClick = onDelete) { Text("Sil") }
+                    TextButton(onClick = onDelete) { Text(stringResource(R.string.ui_sil)) }
                 }
             }
         }
@@ -3303,19 +3305,19 @@ private fun ProviderActions(
         OutlinedButton(
             onClick = onPick,
             modifier = Modifier.testTag("provider_model_picker_${provider.name}"),
-        ) { Text("Model seç") }
+        ) { Text(stringResource(R.string.ui_model_sec)) }
         OutlinedButton(onClick = {
             scope.launch {
                 onStatus(fetchingLabel)
                 onStatus(runCatchingCancellable { "${onFetch()} $countLabel" }.getOrElse { it.message ?: "Hata" })
             }
-        }) { Text("Modelleri getir") }
+        }) { Text(stringResource(R.string.ui_modelleri_getir)) }
         OutlinedButton(onClick = {
             scope.launch {
                 ping = "Test ediliyor…"
                 ping = onTest()
             }
-        }) { Text("Bağlantıyı test et") }
+        }) { Text(stringResource(R.string.ui_baglantiyi_test_et)) }
     }
     if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
 }

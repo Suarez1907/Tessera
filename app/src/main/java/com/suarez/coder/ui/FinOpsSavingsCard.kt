@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,7 +44,7 @@ fun FinOpsSavingsCard(summary: FinOpsReport.Summary) {
                     boxSize = 30.dp,
                     iconSize = 16.dp,
                 )
-                Text("FinOps Tasarrufları", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(R.string.ui_finops_tasarruflari), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             }
             RowLine(Icons.Outlined.Analytics, TesseraTone.CHAT, "Turn-0 Paketleyici",
                 "${summary.turn0Runs} görev · ${summary.turn0SavedTurns} tur · ${Pricing.formatTokens(summary.turn0SavedTokens)}", money = false)

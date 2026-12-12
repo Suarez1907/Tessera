@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -126,12 +128,12 @@ fun SkillsPage(vm: ChatViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MonoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Yetenekler", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.ui_yetenekler), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong, modifier = Modifier.weight(1f))
                 IconButton(onClick = { vm.refreshSkills(fetchRepo = true) }) { Icon(Icons.Outlined.Refresh, "Yenile", tint = weak) }
                 IconButton(onClick = { importing = true }) { Icon(Icons.Outlined.Star, "GitHub'dan içe aktar", tint = strong) }
                 IconButton(onClick = { editing = NEW_SKILL to "" }) { Icon(Icons.Outlined.Add, "Yeni yetenek", tint = strong) }
             }
-            Text("Sistem talimatına yalnızca ad ve tek satır açıklama girer; tam talimat ajan load_skill çağırınca yüklenir. " +
+            Text(stringResource(R.string.ui_sistem_talimatina_yalnizca_ad_ve_tek_sat) +
                 "Repo yetenekleri .coder/skills/<ad>/SKILL.md yolundan okunur ve aynı addaki genel yeteneği ezer. Sohbette /ad ile çağrılır.",
                 style = MaterialTheme.typography.bodySmall, color = weak)
             if (vm.skills.isNotEmpty()) {
@@ -174,14 +176,14 @@ fun SkillsPage(vm: ChatViewModel) {
                     }
                 }
             }
-            if (visibleSkills.isEmpty()) Text("Yetenek yok.", style = MaterialTheme.typography.bodySmall, color = weak)
+            if (visibleSkills.isEmpty()) Text(stringResource(R.string.ui_yetenek_yok), style = MaterialTheme.typography.bodySmall, color = weak)
             visibleSkills.forEach { ranked ->
                 val s = ranked.skill
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("/" + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Text(stringResource(R.string.ui_text_3) + s.name, style = Mono.body, color = strong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, strong), color = Color.Transparent) {
                                     Text(
                                         "${ranked.score}/100",
@@ -224,12 +226,12 @@ fun SkillsPage(vm: ChatViewModel) {
         }
 
         MonoCard {
-            Text("Bulut araçları (GitHub Actions)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong)
+            Text(stringResource(R.string.ui_bulut_araclari_github_actions), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = strong)
             val repo = vm.settings.contextRepo.ifBlank { vm.settings.defaultRepo }
             Text(if (repo.isBlank()) "Önce bir repo seçin (profil veya Varsayılan repo)." else "Repo: $repo · ajan run_cloud_tool ile çalıştırır; workflow yoksa kendisi kurar.",
                 style = MaterialTheme.typography.bodySmall, color = weak)
             val installs = vm.cloudInstalls
-            if (installs == null && repo.isNotBlank()) Text("Kontrol ediliyor…", style = MaterialTheme.typography.bodySmall, color = weak)
+            if (installs == null && repo.isNotBlank()) Text(stringResource(R.string.ui_kontrol_ediliyor), style = MaterialTheme.typography.bodySmall, color = weak)
             installs?.forEach { i ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -252,7 +254,7 @@ fun SkillsPage(vm: ChatViewModel) {
         AlertDialog(
             onDismissRequest = { editing = null },
             icon = { Icon(Icons.Outlined.Create, null) },
-            title = { Text("SKILL.md") },
+            title = { Text(stringResource(R.string.ui_skill_md)) },
             text = {
                 Column {
                     OutlinedTextField(text, { text = it; error = null }, textStyle = Mono.small, minLines = 10,
@@ -260,8 +262,8 @@ fun SkillsPage(vm: ChatViewModel) {
                     error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
             },
-            confirmButton = { TextButton(onClick = { error = vm.saveSkill(text, fallback); if (error == null) editing = null }) { Text("Kaydet") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Vazgeç") } },
+            confirmButton = { TextButton(onClick = { error = vm.saveSkill(text, fallback); if (error == null) editing = null }) { Text(stringResource(R.string.ui_kaydet)) } },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
     if (importing) ImportDialog(vm) { importing = false; vm.clearCandidates() }
@@ -271,7 +273,7 @@ fun SkillsPage(vm: ChatViewModel) {
             title = { Text("/$name: güvenlik uyarıları") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Bu yetenek ajana talimat olarak verilir. Aşağıdaki satırları okuyup güveniyorsanız açın; değilse silin.",
+                    Text(stringResource(R.string.ui_bu_yetenek_ajana_talimat_olarak_verilir),
                         style = MaterialTheme.typography.bodySmall, color = weak)
                     list.forEach { f ->
                         Text("${f.file}${if (f.line > 0) ":" + f.line else ""} · ${f.reason}", style = Mono.small, color = strong)
@@ -279,7 +281,7 @@ fun SkillsPage(vm: ChatViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { warnings = null }) { Text("Kapat") } },
+            confirmButton = { TextButton(onClick = { warnings = null }) { Text(stringResource(R.string.ui_kapat)) } },
         )
     }
     deleting?.let { s ->
@@ -287,8 +289,8 @@ fun SkillsPage(vm: ChatViewModel) {
             onDismissRequest = { deleting = null },
             title = { Text("/${s.name} silinsin mi?") },
             text = { Text(if (s.source == Skill.Source.BUILTIN) "Yerleşik yetenek silinir; kapatmak için anahtarı da kullanabilirsiniz." else "Genel yetenek silinir.") },
-            confirmButton = { TextButton(onClick = { vm.deleteSkill(s.name); deleting = null }) { Text("Sil") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Vazgeç") } },
+            confirmButton = { TextButton(onClick = { vm.deleteSkill(s.name); deleting = null }) { Text(stringResource(R.string.ui_sil)) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 }
@@ -319,13 +321,13 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                 if (candidates == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(url, { url = it }, singleLine = true, textStyle = Mono.small, modifier = Modifier.weight(1f),
-                            label = { Text("GitHub adresi (repo, klasör veya SKILL.md)") })
+                            label = { Text(stringResource(R.string.ui_github_adresi_repo_klasor_veya_skill_md)) })
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = { vm.scanForSkills(url) }, enabled = url.isNotBlank() && vm.importBusy == null,
-                            border = BorderStroke(1.dp, line)) { Text("Tara", color = strong) }
+                            border = BorderStroke(1.dp, line)) { Text(stringResource(R.string.ui_tara), color = strong) }
                     }
                     Spacer(Modifier.size(12.dp))
-                    Text("Önerilen kaynaklar", style = MaterialTheme.typography.titleSmall, color = strong)
+                    Text(stringResource(R.string.ui_onerilen_kaynaklar), style = MaterialTheme.typography.titleSmall, color = strong)
                     SkillImporter.RECOMMENDED.forEach { r ->
                         Column(Modifier.fillMaxWidth().clickable(enabled = vm.importBusy == null) { vm.scanForSkills(r.repo) }.padding(vertical = 6.dp)) {
                             Text(r.repo, style = Mono.small, color = strong)
@@ -335,14 +337,14 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     Spacer(Modifier.size(8.dp))
                     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Yıldızlı repolar", style = MaterialTheme.typography.titleSmall, color = strong, modifier = Modifier.weight(1f))
+                        Text(stringResource(R.string.ui_yildizli_repolar), style = MaterialTheme.typography.titleSmall, color = strong, modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             val all = vm.starred.orEmpty()
                             clipboard.setText(androidx.compose.ui.text.AnnotatedString(all.joinToString("\n") { r ->
                                 r.fullName + if (r.description.isNotBlank()) " - " + r.description.take(120) else "" }))
-                        }, enabled = !vm.starred.isNullOrEmpty()) { Text("Listeyi kopyala", color = strong) }
+                        }, enabled = !vm.starred.isNullOrEmpty()) { Text(stringResource(R.string.ui_listeyi_kopyala), color = strong) }
                     }
-                    OutlinedTextField(filter, { filter = it }, singleLine = true, placeholder = { Text("Filtrele") },
+                    OutlinedTextField(filter, { filter = it }, singleLine = true, placeholder = { Text(stringResource(R.string.ui_filtrele)) },
                         textStyle = Mono.small, modifier = Modifier.fillMaxWidth())
                     val list = vm.starred.orEmpty().filter { filter.isBlank() || it.fullName.contains(filter, true) || it.description.contains(filter, true) }
                     LazyColumn(Modifier.weight(1f)) {
@@ -363,7 +365,7 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                                 Checkbox(checked = c.path in picked, onCheckedChange = { on -> picked = if (on) picked + c.path else picked - c.path },
                                     colors = CheckboxDefaults.colors(checkedColor = strong, checkmarkColor = MaterialTheme.colorScheme.surface, uncheckedColor = weak))
                                 Column(Modifier.weight(1f)) {
-                                    Text("/" + c.name, style = Mono.body, color = strong)
+                                    Text(stringResource(R.string.ui_text_3) + c.name, style = Mono.body, color = strong)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 3.dp)) {
                                         if (c.files.isNotEmpty()) Tag("${c.files.size} dosya")
                                         if (c.hasScripts) Tag("betik içerir")
@@ -376,7 +378,7 @@ private fun ImportDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                             HorizontalDivider(color = line)
                         }
                     }
-                    if (candidates.any { it.hasScripts }) Text("Betikli yetenekler bilgisayar varsayar; Coder betikleri gerekirse GitHub Actions'ta (toolbox) çalıştırır.",
+                    if (candidates.any { it.hasScripts }) Text(stringResource(R.string.ui_betikli_yetenekler_bilgisayar_varsayar_c),
                         style = MaterialTheme.typography.bodySmall, color = weak, modifier = Modifier.padding(vertical = 6.dp))
                     OutlinedButton(onClick = { vm.importSkills(candidates.filter { it.path in picked }) },
                         enabled = picked.isNotEmpty() && vm.importBusy == null, border = BorderStroke(1.dp, line),
@@ -421,7 +423,7 @@ private fun CloudResultCard(vm: ChatViewModel, out: CloudToolRunner.Companion.Ou
     MonoCard {
         Text("Bulut çıktısı · ${out.tool}", style = MaterialTheme.typography.titleSmall, color = strong)
         if (!out.dir.isDirectory) {
-            Text("Çıktılar artık cihazda yok.", style = MaterialTheme.typography.bodySmall, color = weak)
+            Text(stringResource(R.string.ui_ciktilar_artik_cihazda_yok), style = MaterialTheme.typography.bodySmall, color = weak)
             return@MonoCard
         }
         bitmap?.let {
@@ -433,18 +435,18 @@ private fun CloudResultCard(vm: ChatViewModel, out: CloudToolRunner.Companion.Ou
             OutlinedButton(onClick = { vm.attachPreview(preview); message = "Görsel mesaj kutusuna eklendi; isteğini yazıp gönder." },
                 border = BorderStroke(1.dp, line), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp), tint = strong); Spacer(Modifier.width(6.dp))
-                Text("Revize Et (Görseli Ekle)", color = strong)
+                Text(stringResource(R.string.ui_revize_et_gorseli_ekle), color = strong)
             }
         }
         assets.forEach { f ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${f.name} · ${f.length() / 1024} KB", style = Mono.small, color = strong, modifier = Modifier.weight(1f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                TextButton(onClick = { message = vm.saveAsset(f) }) { Text("İndir", color = strong) }
+                TextButton(onClick = { message = vm.saveAsset(f) }) { Text(stringResource(R.string.ui_indir), color = strong) }
                 IconButton(onClick = { message = vm.shareAsset(f) }) { Icon(Icons.Outlined.Share, "Paylaş", tint = weak) }
             }
         }
-        if (assets.isEmpty() && preview == null) Text("Çıktı dosyası yok.", style = MaterialTheme.typography.bodySmall, color = weak)
+        if (assets.isEmpty() && preview == null) Text(stringResource(R.string.ui_cikti_dosyasi_yok), style = MaterialTheme.typography.bodySmall, color = weak)
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = weak) }
     }
     if (full && bitmap != null) {

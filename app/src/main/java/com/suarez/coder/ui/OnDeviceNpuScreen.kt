@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -631,7 +633,7 @@ fun OnDeviceNpuScreen(
                                     modelUrl = it
                                     s.embeddingGemmaModelUrl = it
                                 },
-                                label = { Text("ONNX (.onnx) Model URL") },
+                                label = { Text(stringResource(R.string.ui_onnx_onnx_model_url)) },
                                 singleLine = true,
                                 textStyle = Mono.tiny,
                                 shape = RoundedCornerShape(14.dp),
@@ -650,7 +652,7 @@ fun OnDeviceNpuScreen(
                             ) {
                                 if (unified.status == OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
                                     OutlinedButton(onClick = { vm.cancelUnifiedEmbeddingDownload() }) {
-                                        Text("İptal")
+                                        Text(stringResource(R.string.ui_iptal))
                                     }
                                 } else {
                                     Button(
@@ -674,7 +676,7 @@ fun OnDeviceNpuScreen(
                                     OutlinedButton(onClick = { pickEmbeddingModel.launch(arrayOf("*/*")) }) {
                                         Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
-                                        Text("Telefondan Dosya Seç")
+                                        Text(stringResource(R.string.ui_telefondan_dosya_sec))
                                     }
                                 }
                                 if (unified.downloadedBytes > 0L ||
@@ -688,7 +690,7 @@ fun OnDeviceNpuScreen(
                                             tint = TesseraSpatialPalette.AlertCoral,
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Sil", color = TesseraSpatialPalette.AlertCoral)
+                                        Text(stringResource(R.string.ui_sil), color = TesseraSpatialPalette.AlertCoral)
                                     }
                                 }
                             }
@@ -850,7 +852,7 @@ fun OnDeviceNpuScreen(
                                     visionUrl = it
                                     s.embeddingGemmaVisionOnnxUrl = it
                                 },
-                                label = { Text("Vision Tower (.onnx) URL") },
+                                label = { Text(stringResource(R.string.ui_vision_tower_onnx_url)) },
                                 singleLine = true,
                                 textStyle = Mono.tiny,
                                 shape = RoundedCornerShape(14.dp),
@@ -869,7 +871,7 @@ fun OnDeviceNpuScreen(
                             ) {
                                 if (visionTower.status == OnDeviceEmbeddingManager.DownloadStatus.DOWNLOADING) {
                                     OutlinedButton(onClick = { vm.cancelVisionTowerDownload() }) {
-                                        Text("İptal")
+                                        Text(stringResource(R.string.ui_iptal))
                                     }
                                 } else {
                                     Button(
@@ -902,7 +904,7 @@ fun OnDeviceNpuScreen(
                                             tint = TesseraSpatialPalette.AlertCoral,
                                         )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Sil", color = TesseraSpatialPalette.AlertCoral)
+                                        Text(stringResource(R.string.ui_sil), color = TesseraSpatialPalette.AlertCoral)
                                     }
                                 }
                             }

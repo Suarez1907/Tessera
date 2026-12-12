@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -144,14 +146,14 @@ fun BenchmarkAbCard(vm: ChatViewModel) {
                     },
                     modifier = Modifier.testTag("benchmark-copy-markdown"),
                 ) {
-                    Text("Markdown Kopyala", color = TesseraSpatialPalette.CockpitFg)
+                    Text(stringResource(R.string.ui_markdown_kopyala), color = TesseraSpatialPalette.CockpitFg)
                 }
                 if (selected.isNotEmpty()) {
                     TextButton(onClick = {
                         selected = emptyList()
                         copied = false
                     }) {
-                        Text("Seçimi temizle", color = coder.muted)
+                        Text(stringResource(R.string.ui_secimi_temizle), color = coder.muted)
                     }
                 }
                 if (copied) {

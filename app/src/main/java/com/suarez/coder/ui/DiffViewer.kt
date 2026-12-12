@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -156,7 +158,7 @@ fun DiffViewer(files: List<DiffFile>, onDismiss: () -> Unit) {
                         Icon(Icons.Rounded.Difference, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Diff", style = MaterialTheme.typography.titleMedium, color = primaryInk)
+                            Text(stringResource(R.string.ui_diff), style = MaterialTheme.typography.titleMedium, color = primaryInk)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     "${files.size} dosya",
@@ -184,7 +186,7 @@ fun DiffViewer(files: List<DiffFile>, onDismiss: () -> Unit) {
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = SapphirePalette.SapphireAccent, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Kopyala", style = Mono.small, color = SapphirePalette.SapphireAccent)
+                            Text(stringResource(R.string.ui_kopyala), style = Mono.small, color = SapphirePalette.SapphireAccent)
                         }
                     }
                 }

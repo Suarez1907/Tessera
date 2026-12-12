@@ -2,6 +2,8 @@
 
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -304,7 +306,7 @@ fun RepoGardenerCard(
                         if (briefExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (briefExpanded) "Sabah raporunu gizle" else "Sabah raporunu aç",
                     )
-                    Text("Sabah Raporu")
+                    Text(stringResource(R.string.ui_sabah_raporu))
                 }
                 if (briefExpanded) {
                     FlowRow(
@@ -312,12 +314,12 @@ fun RepoGardenerCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         TextButton(onClick = { fullBriefVisible = true }) {
-                            Text("Tam Raporu Gör")
+                            Text(stringResource(R.string.ui_tam_raporu_gor))
                         }
                         TextButton(
                             onClick = { clipboard.setText(AnnotatedString(latest.morningBriefMarkdown)) },
                         ) {
-                            Text("Kopyala")
+                            Text(stringResource(R.string.ui_kopyala))
                         }
                     }
                     Text(
@@ -359,7 +361,7 @@ fun RepoGardenerCard(
     if (fullBriefVisible && latest != null) {
         AlertDialog(
             onDismissRequest = { fullBriefVisible = false },
-            title = { Text("Sabah Raporu") },
+            title = { Text(stringResource(R.string.ui_sabah_raporu)) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -377,14 +379,14 @@ fun RepoGardenerCard(
             },
             confirmButton = {
                 TextButton(onClick = { fullBriefVisible = false }) {
-                    Text("Kapat")
+                    Text(stringResource(R.string.ui_kapat))
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { clipboard.setText(AnnotatedString(latest.morningBriefMarkdown)) },
                 ) {
-                    Text("Kopyala")
+                    Text(stringResource(R.string.ui_kopyala))
                 }
             },
         )

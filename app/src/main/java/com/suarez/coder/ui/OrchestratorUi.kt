@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -161,22 +163,22 @@ fun PlanCard(vm: ChatViewModel, plan: OrchestratorPlan) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     when (plan.state) {
                         PlanState.AWAITING_APPROVAL -> {
-                            Button(onClick = { vm.startPlan() }, enabled = !busy) { Text("Planı Başlat") }
-                            OutlinedButton(onClick = { editing = true }, enabled = !busy) { Text("Düzenle") }
-                            TextButton(onClick = { vm.cancelPlan() }) { Text("İptal", color = coder.warn) }
+                            Button(onClick = { vm.startPlan() }, enabled = !busy) { Text(stringResource(R.string.ui_plani_baslat)) }
+                            OutlinedButton(onClick = { editing = true }, enabled = !busy) { Text(stringResource(R.string.ui_duzenle)) }
+                            TextButton(onClick = { vm.cancelPlan() }) { Text(stringResource(R.string.ui_iptal), color = coder.warn) }
                         }
                         PlanState.RUNNING -> {
                             OutlinedButton(onClick = { vm.pausePlan() }, enabled = !vm.pauseRequested) {
                                 Text(if (vm.pauseRequested) "Bu adımdan sonra duracak" else "Duraklat")
                             }
-                            TextButton(onClick = { vm.cancelPlan() }) { Text("İptal", color = coder.warn) }
+                            TextButton(onClick = { vm.cancelPlan() }) { Text(stringResource(R.string.ui_iptal), color = coder.warn) }
                         }
                         PlanState.PAUSED -> {
-                            Button(onClick = { vm.startPlan() }, enabled = !busy) { Text("Devam Et") }
-                            OutlinedButton(onClick = { editing = true }, enabled = !busy) { Text("Düzenle") }
-                            TextButton(onClick = { vm.cancelPlan() }) { Text("İptal", color = coder.warn) }
+                            Button(onClick = { vm.startPlan() }, enabled = !busy) { Text(stringResource(R.string.ui_devam_et)) }
+                            OutlinedButton(onClick = { editing = true }, enabled = !busy) { Text(stringResource(R.string.ui_duzenle)) }
+                            TextButton(onClick = { vm.cancelPlan() }) { Text(stringResource(R.string.ui_iptal), color = coder.warn) }
                         }
-                        else -> TextButton(onClick = { vm.dismissPlan() }) { Text("Kartı kapat") }
+                        else -> TextButton(onClick = { vm.dismissPlan() }) { Text(stringResource(R.string.ui_karti_kapat)) }
                     }
                 }
             }
@@ -226,7 +228,7 @@ private fun PlanEditor(plan: OrchestratorPlan, onSave: (OrchestratorPlan) -> Uni
     var tasks by remember { mutableStateOf(plan.tasks) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Planı düzenle") },
+        title = { Text(stringResource(R.string.ui_plani_duzenle)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 tasks.forEach { t ->
@@ -241,15 +243,15 @@ private fun PlanEditor(plan: OrchestratorPlan, onSave: (OrchestratorPlan) -> Uni
                         }
                         if (!locked && t.status != TaskStatus.SKIPPED) {
                             OutlinedTextField(t.description, { d -> tasks = tasks.map { if (it.id == t.id) it.copy(description = d) else it } },
-                                label = { Text("Açıklama") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                                label = { Text(stringResource(R.string.ui_aciklama)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
                 Spacer(Modifier.width(1.dp))
-                Text("Atlanan görevlere bağlı olanlar yine çalışır (atlanan görev bitmiş sayılır).", style = MaterialTheme.typography.bodySmall, color = coder.muted)
+                Text(stringResource(R.string.ui_atlanan_gorevlere_bagli_olanlar_yine_cal), style = MaterialTheme.typography.bodySmall, color = coder.muted)
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(plan.copy(tasks = tasks)) }) { Text("Kaydet") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Vazgeç") } },
+        confirmButton = { TextButton(onClick = { onSave(plan.copy(tasks = tasks)) }) { Text(stringResource(R.string.ui_kaydet)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }

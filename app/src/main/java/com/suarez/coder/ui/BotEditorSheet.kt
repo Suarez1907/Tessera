@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -121,15 +123,15 @@ fun BotEditorSheet(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Bot Adı") },
+                label = { Text(stringResource(R.string.ui_bot_adi)) },
                 singleLine = true,
                 modifier = Modifier.weight(1.4f),
             )
             OutlinedTextField(
                 value = handle,
                 onValueChange = { handle = it },
-                label = { Text("@Handle") },
-                placeholder = { Text("@kodcu", style = Mono.tiny) },
+                label = { Text(stringResource(R.string.ui_handle)) },
+                placeholder = { Text(stringResource(R.string.ui_kodcu), style = Mono.tiny) },
                 enabled = !initial.readOnly,
                 singleLine = true,
                 modifier = Modifier.weight(0.9f),
@@ -139,7 +141,7 @@ fun BotEditorSheet(
         OutlinedTextField(
             value = roleInstruction,
             onValueChange = { roleInstruction = it },
-            label = { Text("Rol Talimatı") },
+            label = { Text(stringResource(R.string.ui_rol_talimati)) },
             minLines = 2,
             maxLines = 4,
             modifier = Modifier.fillMaxWidth(),
@@ -149,16 +151,16 @@ fun BotEditorSheet(
             OutlinedTextField(
                 value = defaultRepo,
                 onValueChange = { defaultRepo = it },
-                label = { Text("Varsayılan Repo") },
-                placeholder = { Text("sahip/repo", style = Mono.tiny) },
+                label = { Text(stringResource(R.string.ui_varsayilan_repo)) },
+                placeholder = { Text(stringResource(R.string.ui_sahip_repo), style = Mono.tiny) },
                 singleLine = true,
                 modifier = Modifier.weight(1.4f),
             )
             OutlinedTextField(
                 value = branchPrefix,
                 onValueChange = { branchPrefix = it },
-                label = { Text("Dal Ön Eki") },
-                placeholder = { Text("bot/", style = Mono.tiny) },
+                label = { Text(stringResource(R.string.ui_dal_on_eki)) },
+                placeholder = { Text(stringResource(R.string.ui_bot), style = Mono.tiny) },
                 singleLine = true,
                 modifier = Modifier.weight(0.8f),
             )
@@ -167,12 +169,12 @@ fun BotEditorSheet(
         OutlinedTextField(
             value = supervisorModelId,
             onValueChange = { supervisorModelId = it },
-            label = { Text("Supervisor Modeli (boş = varsayılan)") },
+            label = { Text(stringResource(R.string.ui_supervisor_modeli_bos_varsayilan)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Text("Worker Model Politikası", style = MaterialTheme.typography.labelMedium, color = dim)
+        Text(stringResource(R.string.ui_worker_model_politikasi), style = MaterialTheme.typography.labelMedium, color = dim)
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             WorkerModelPolicy.entries.forEachIndexed { index, policy ->
                 SegmentedButton(
@@ -187,7 +189,7 @@ fun BotEditorSheet(
             }
         }
 
-        Text("Otonomi Seviyesi", style = MaterialTheme.typography.labelMedium, color = dim)
+        Text(stringResource(R.string.ui_otonomi_seviyesi), style = MaterialTheme.typography.labelMedium, color = dim)
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             AutonomyLevel.entries.forEachIndexed { index, level ->
                 SegmentedButton(
@@ -202,7 +204,7 @@ fun BotEditorSheet(
         // Budget slider
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Bütçe Tavanı", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_butce_tavani), style = MaterialTheme.typography.labelMedium, color = dim)
                 val shownBudget = if (workerPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else maxBudgetUsd
                 Text(
                     String.format(Locale.US, "$%.2f", shownBudget),
@@ -222,7 +224,7 @@ fun BotEditorSheet(
         // Daily Wallet Cap (Manus Cue)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Günlük Cüzdan Tavanı (USD / K Token)", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_gunluk_cuzdan_tavani_usd_k_token), style = MaterialTheme.typography.labelMedium, color = dim)
                 val shownDailyUsd = if (workerPolicy == WorkerModelPolicy.FREE_ONLY) 0.0 else dailyUsdCap
                 Text(
                     String.format(Locale.US, "$%.2f · %dK tok", shownDailyUsd, dailyTokenCap),
@@ -246,7 +248,7 @@ fun BotEditorSheet(
         // Max Supervisor Turns
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Max Supervisor Turu", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_max_supervisor_turu), style = MaterialTheme.typography.labelMedium, color = dim)
                 Text("$maxTurns tur", style = Mono.small, color = ink)
             }
             Slider(
@@ -263,8 +265,8 @@ fun BotEditorSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Kilitli Mimara Otomatik Danış", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Tasarım belirsizliği veya üst üste hata eşiğinde", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_kilitli_mimara_otomatik_danis), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_tasarim_belirsizligi_veya_ust_uste_hata), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = autoAskArchitect,
@@ -276,7 +278,7 @@ fun BotEditorSheet(
 
         if (autoAskArchitect) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Mimara Danışma Hata Eşiği", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_mimara_danisma_hata_esigi), style = MaterialTheme.typography.labelMedium, color = dim)
                 Text("$escalationFailures hata", style = Mono.small, color = ink)
             }
             Slider(
@@ -289,7 +291,7 @@ fun BotEditorSheet(
 
         // CI Retry Limit
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("CI Tekrar Limiti", style = MaterialTheme.typography.labelMedium, color = dim)
+            Text(stringResource(R.string.ui_ci_tekrar_limiti), style = MaterialTheme.typography.labelMedium, color = dim)
             Text("$maxCiRetries tekrar", style = Mono.small, color = ink)
         }
         Slider(
@@ -300,15 +302,15 @@ fun BotEditorSheet(
         )
 
         HorizontalDivider(color = rule)
-        Text("VPS Kalıcı Motor", style = MaterialTheme.typography.labelLarge, color = ink)
+        Text(stringResource(R.string.ui_vps_kalici_motor), style = MaterialTheme.typography.labelLarge, color = ink)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("VPS Persistent Motoru (Tam Shell + Worktree)", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Ekran kapalıyken izole worktree üzerinde koşar", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_vps_persistent_motoru_tam_shell_worktree), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_ekran_kapaliyken_izole_worktree_uzerinde), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = preferVpsPersistent && codingControlsEnabled,
@@ -324,8 +326,8 @@ fun BotEditorSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Sandbox Shell (run_shell)", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Worktree içinde bash; yıkıcı konak komutları engelli", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_sandbox_shell_run_shell), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_worktree_icinde_bash_yikici_konak_komutl), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = enableShellTool && codingControlsEnabled,
@@ -341,8 +343,8 @@ fun BotEditorSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Otomatik Rebase", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Push öncesi taban dalının üstüne rebase", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_otomatik_rebase), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_push_oncesi_taban_dalinin_ustune_rebase), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = autoRebase && codingControlsEnabled,
@@ -358,8 +360,8 @@ fun BotEditorSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("GitHub CI Yeşil Olana Kadar Takip Et", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Kırmızı CI en fazla 3 tur onarılır", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_github_ci_yesil_olana_kadar_takip_et), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_kirmizi_ci_en_fazla_3_tur_onarilir), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = waitForCi && codingControlsEnabled,
@@ -371,7 +373,7 @@ fun BotEditorSheet(
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Maksimum İşçi Turu", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_maksimum_isci_turu), style = MaterialTheme.typography.labelMedium, color = dim)
                 Text("$maxWorkerTurns tur", style = Mono.small, color = ink)
             }
             Slider(
@@ -383,7 +385,7 @@ fun BotEditorSheet(
         }
 
         // Skill Categories
-        Text("Öncelikli Skill Kategorileri", style = MaterialTheme.typography.labelMedium, color = dim)
+        Text(stringResource(R.string.ui_oncelikli_skill_kategorileri), style = MaterialTheme.typography.labelMedium, color = dim)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -407,8 +409,8 @@ fun BotEditorSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Yalnızca Final / Duraklatmada Bildir", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Ara adımlarda sessiz kal", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_yalnizca_final_duraklatmada_bildir), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_ara_adimlarda_sessiz_kal), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = notifyOnlyFinal,
@@ -428,12 +430,12 @@ fun BotEditorSheet(
             Text("Kalıcı Bellek (${memoryFacts.size})", style = MaterialTheme.typography.labelLarge, color = ink)
             if (memoryFacts.isNotEmpty()) {
                 TextButton(onClick = { memoryFacts = emptyList() }) {
-                    Text("Tümünü Sıfırla", style = Mono.tiny, color = dim)
+                    Text(stringResource(R.string.ui_tumunu_sifirla), style = Mono.tiny, color = dim)
                 }
             }
         }
         if (memoryFacts.isEmpty()) {
-            Text("Henüz kalıcı bellek notu yok.", style = Mono.tiny, color = dim)
+            Text(stringResource(R.string.ui_henuz_kalici_bellek_notu_yok), style = Mono.tiny, color = dim)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 memoryFacts.forEach { fact: BotMemoryFact ->
@@ -462,7 +464,7 @@ fun BotEditorSheet(
 
         // Immutable Safety Rules Badges (Read-only)
         HorizontalDivider(color = rule)
-        Text("Değiştirilemez Güvenlik Kuralları", style = MaterialTheme.typography.labelMedium, color = dim)
+        Text(stringResource(R.string.ui_degistirilemez_guvenlik_kurallari), style = MaterialTheme.typography.labelMedium, color = dim)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -487,12 +489,12 @@ fun BotEditorSheet(
                     onClick = onDelete,
                     border = BorderStroke(1.dp, rule),
                 ) {
-                    Text("Sil", color = dim)
+                    Text(stringResource(R.string.ui_sil), color = dim)
                 }
             }
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, rule)) {
-                Text("Vazgeç", color = ink)
+                Text(stringResource(R.string.ui_vazgec), color = ink)
             }
             Button(
                 onClick = {
@@ -529,7 +531,7 @@ fun BotEditorSheet(
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 ),
             ) {
-                Text("Kaydet")
+                Text(stringResource(R.string.ui_kaydet))
             }
         }
         Spacer(Modifier.height(16.dp))

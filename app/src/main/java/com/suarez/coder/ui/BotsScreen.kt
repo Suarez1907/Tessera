@@ -2,6 +2,8 @@
 
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -568,7 +570,7 @@ fun BotsScreen(
                                 OutlinedTextField(
                                     value = ideaText,
                                     onValueChange = { ideaText = it },
-                                    placeholder = { Text("Fikrini yaz (ör. ayarlara dışa aktarma ekle ve test et)") },
+                                    placeholder = { Text(stringResource(R.string.ui_fikrini_yaz_or_ayarlara_disa_aktarma_ekl)) },
                                     minLines = 2,
                                     maxLines = 4,
                                     modifier = Modifier.fillMaxWidth(),
@@ -666,7 +668,7 @@ fun BotsScreen(
                                     ) {
                                         Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Başlat")
+                                        Text(stringResource(R.string.ui_baslat))
                                     }
                                 }
                             }
@@ -942,7 +944,7 @@ fun BotsScreen(
     reassignMission?.let { mission ->
         AlertDialog(
             onDismissRequest = { reassignMission = null },
-            title = { Text("Görevi Yeniden Ata") },
+            title = { Text(stringResource(R.string.ui_gorevi_yeniden_ata)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     bots.forEach { bot ->
@@ -964,7 +966,7 @@ fun BotsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { reassignMission = null }) { Text("Kapat") }
+                TextButton(onClick = { reassignMission = null }) { Text(stringResource(R.string.ui_kapat)) }
             },
         )
     }
@@ -1107,7 +1109,7 @@ private fun BotProfileCard(
                                 tint = Color(0xFFFBBF24),
                                 modifier = Modifier.size(12.dp),
                             )
-                            Text("Ücretsiz Modda Paralı API", style = Mono.micro, color = Color(0xFFFBBF24))
+                            Text(stringResource(R.string.ui_ucretsiz_modda_parali_api), style = Mono.micro, color = Color(0xFFFBBF24))
                         }
                     }
                 }
@@ -1140,7 +1142,7 @@ private fun BotProfileCard(
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Omni Sohbet", style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
+                        Text(stringResource(R.string.ui_omni_sohbet), style = Mono.micro, color = TesseraSpatialPalette.PrimaryBlue)
                     }
                 }
                 OutlinedButton(
@@ -1155,7 +1157,7 @@ private fun BotProfileCard(
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("API / Model Kilitle", style = Mono.micro, color = SapphirePalette.SapphireAccent)
+                    Text(stringResource(R.string.ui_api_model_kilitle), style = Mono.micro, color = SapphirePalette.SapphireAccent)
                 }
                 OutlinedButton(
                     onClick = onEdit,
@@ -1164,7 +1166,7 @@ private fun BotProfileCard(
                 ) {
                     Icon(Icons.Outlined.Tune, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Ayarlar / Düzenle", style = Mono.micro, color = ink)
+                    Text(stringResource(R.string.ui_ayarlar_duzenle), style = Mono.micro, color = ink)
                 }
             }
         }
@@ -1214,7 +1216,7 @@ private fun BotEndpointBindingSheet(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
-                Text("API / Model Kilitle", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(stringResource(R.string.ui_api_model_kilitle), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = ink)
                 Text("${bot.name} (${bot.handle})", style = Mono.tiny, color = SapphirePalette.SapphireAccent)
             }
             IconButton(onClick = onDismiss) {
@@ -1280,7 +1282,7 @@ private fun BotEndpointBindingSheet(
             }
         }
 
-        Text("Sağlayıcı (API)", style = MaterialTheme.typography.labelMedium, color = dim)
+        Text(stringResource(R.string.ui_saglayici_api), style = MaterialTheme.typography.labelMedium, color = dim)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1332,7 +1334,7 @@ private fun BotEndpointBindingSheet(
             OutlinedTextField(
                 value = modelSearch,
                 onValueChange = { modelSearch = it },
-                placeholder = { Text("Katalogda model ara…") },
+                placeholder = { Text(stringResource(R.string.ui_katalogda_model_ara)) },
                 singleLine = true,
                 textStyle = Mono.tiny,
                 modifier = Modifier.fillMaxWidth(),
@@ -1372,8 +1374,8 @@ private fun BotEndpointBindingSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Bu API & Modeli Kilitle", style = MaterialTheme.typography.bodyMedium, color = ink)
-                Text("Kilitliyken yönlendirici veya rol varsayılanı bunu ezemez", style = Mono.tiny, color = dim)
+                Text(stringResource(R.string.ui_bu_api_modeli_kilitle), style = MaterialTheme.typography.bodyMedium, color = ink)
+                Text(stringResource(R.string.ui_kilitliyken_yonlendirici_veya_rol_varsay), style = Mono.tiny, color = dim)
             }
             TesseraFacetSwitch(
                 checked = locked,
@@ -1388,7 +1390,7 @@ private fun BotEndpointBindingSheet(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Efor:", style = Mono.tiny, color = dim)
+            Text(stringResource(R.string.ui_efor), style = Mono.tiny, color = dim)
             listOf("auto" to "Oto", "minimal" to "minimal", "low" to "low", "medium" to "medium", "high" to "high").forEach { (k, lbl) ->
                 FilterChip(
                     selected = effort == k,
@@ -1407,12 +1409,12 @@ private fun BotEndpointBindingSheet(
                     onClick = { onSave(null) },
                     border = BorderStroke(1.dp, rule),
                 ) {
-                    Text("Varsayılana Dön", style = Mono.micro, color = dim)
+                    Text(stringResource(R.string.ui_varsayilana_don), style = Mono.micro, color = dim)
                 }
             }
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, rule)) {
-                Text("Vazgeç", color = ink)
+                Text(stringResource(R.string.ui_vazgec), color = ink)
             }
             Button(
                 enabled = modelId.isNotBlank(),
@@ -1432,7 +1434,7 @@ private fun BotEndpointBindingSheet(
                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     ),
             ) {
-                Text("Kaydet")
+                Text(stringResource(R.string.ui_kaydet))
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -1558,7 +1560,7 @@ private fun ParallelSlotsTelemetryStrip(
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("5 Paralel Bot Telemetrisi", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(R.string.ui_t_5_paralel_bot_telemetrisi), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     "${activeMissions.count { it.status == BotMissionStatus.RUNNING }}/5 aktif",
                     style = SapphireType.numericStyle.copy(fontSize = 11.sp),
@@ -1859,7 +1861,7 @@ private fun BotGroupRoomCard(
                 OutlinedTextField(
                     value = mentionDraft,
                     onValueChange = { mentionDraft = it },
-                    placeholder = { Text("@arastirmaci son 30 günün Android AGSL yeniliklerini tara", style = Mono.micro) },
+                    placeholder = { Text(stringResource(R.string.ui_arastirmaci_son_30_gunun_android_agsl_ye), style = Mono.micro) },
                     singleLine = true,
                     textStyle = Mono.tiny,
                     modifier = Modifier.weight(1f),
@@ -1873,7 +1875,7 @@ private fun BotGroupRoomCard(
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text("Gönder", style = Mono.micro)
+                    Text(stringResource(R.string.ui_gonder), style = Mono.micro)
                 }
             }
 

@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -272,14 +274,14 @@ private fun SummaryTab(vm: ChatViewModel) {
             OutlinedTextField(sessions, {
                 sessions = it.filter { c -> c.isDigit() }.take(2)
                 sessions.toIntOrNull()?.let { n -> s.clusterMinSessions = n }
-            }, singleLine = true, textStyle = Mono.body, label = { Text("Self-PR küme eşiği (farklı seans)") }, modifier = Modifier.fillMaxWidth(),
+            }, singleLine = true, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_self_pr_kume_esigi_farkli_seans)) }, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             OutlinedTextField(floor, {
                 floor = it
                 it.replace(',', '.').toDoubleOrNull()?.let { v -> s.clusterMinCostUsd = v }
-            }, singleLine = true, textStyle = Mono.body, label = { Text("Self-PR küme eşiği (USD)") }, modifier = Modifier.fillMaxWidth(),
+            }, singleLine = true, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_self_pr_kume_esigi_usd)) }, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                supportingText = { Text("2 farklı seans, bu maliyet veya 3 başarısız tur. Tek seans PR açmaz.") })
+                supportingText = { Text(stringResource(R.string.ui_t_2_farkli_seans_bu_maliyet_veya_3_basaris)) })
             HorizontalDivider(color = Mono2.line)
             var ctx by remember { mutableStateOf(s.contextualRouting) }
             var pe by remember { mutableStateOf(s.promptEvolution) }
@@ -292,7 +294,7 @@ private fun SummaryTab(vm: ChatViewModel) {
             MonoSwitch("Güncellemeden sonra ölçüm", "Uygulama güncellenince sabit değerlendirme seti bir kez çalışır (haftalık sınav bütçesinden).", eu, enabled) { eu = it; s.evalOnUpdate = it }
             HorizontalDivider(color = Mono2.line)
             Text("Mimar (Kilitli): ${s.architectModel}", style = Mono.tiny, color = Mono2.strong)
-            Text("Evrim modeli Mimar seçimini okumaz ve yazmaz. Gemini, Sağlayıcılar'daki mevcut anahtarı kullanır.", style = Mono.tiny, color = Mono2.weak)
+            Text(stringResource(R.string.ui_evrim_modeli_mimar_secimini_okumaz_ve_ya), style = Mono.tiny, color = Mono2.weak)
             var provider by remember { mutableStateOf(s.evoProvider) }
             MonoChips(listOf("OpenRouter", "Gemini"), if (provider == "GEMINI") 1 else 0) { i ->
                 provider = if (i == 1) "GEMINI" else "OPENROUTER"
@@ -303,7 +305,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                 OutlinedTextField(gemini, {
                     gemini = it
                     s.evoGeminiModel = it.ifBlank { "gemini-2.5-flash" }
-                }, singleLine = true, textStyle = Mono.body, label = { Text("Gemini modeli") }, modifier = Modifier.fillMaxWidth(),
+                }, singleLine = true, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_gemini_modeli)) }, modifier = Modifier.fillMaxWidth(),
                     supportingText = {
                         Text(if (s.geminiKey.isBlank()) "Gemini anahtarı yok. Sağlayıcılar ekranındaki anahtar alanını doldurun."
                         else "Doğrudan Gemini API. Sohbet ve Mimar modellerinden ayrıdır.")
@@ -321,7 +323,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                 var query by remember { mutableStateOf("") }
                 val valid = known.isEmpty() || model.trim().removePrefix("openrouter/") in known
                 OutlinedTextField(model, { model = it; s.evoModel = it.ifBlank { "nvidia/nemotron-3-ultra" } }, singleLine = true, textStyle = Mono.body,
-                    label = { Text("OpenRouter modeli") }, modifier = Modifier.fillMaxWidth(), isError = !valid,
+                    label = { Text(stringResource(R.string.ui_openrouter_modeli)) }, modifier = Modifier.fillMaxWidth(), isError = !valid,
                     supportingText = {
                         Text(when {
                             !valid -> "Bu kimlik OpenRouter listesinde yok."
@@ -330,7 +332,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                         })
                     })
                 if (known.isNotEmpty()) {
-                    OutlinedTextField(query, { query = it }, singleLine = true, textStyle = Mono.small, label = { Text("Model ara") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(query, { query = it }, singleLine = true, textStyle = Mono.small, label = { Text(stringResource(R.string.ui_model_ara)) }, modifier = Modifier.fillMaxWidth())
                     val shown = (listOf("nvidia/nemotron-3-ultra").filter { it in known } + known.filter { query.isBlank() || it.contains(query, true) })
                         .distinct().take(12)
                     if (shown.isNotEmpty()) {
@@ -340,17 +342,17 @@ private fun SummaryTab(vm: ChatViewModel) {
                         }
                     }
                 }
-                if (s.openrouterKey.isBlank()) Text("OpenRouter anahtarı gerekli (Sağlayıcılar & API).", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+                if (s.openrouterKey.isBlank()) Text(stringResource(R.string.ui_openrouter_anahtari_gerekli_saglayicilar), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
             }
             var budget by remember { mutableStateOf(s.evoDailyBudget.toString()) }
             OutlinedTextField(budget, { budget = it; it.replace(',', '.').toDoubleOrNull()?.let { v -> s.evoDailyBudget = v } }, singleLine = true,
-                textStyle = Mono.body, label = { Text("Günlük evrim bütçesi (USD)") }, modifier = Modifier.fillMaxWidth(),
+                textStyle = Mono.body, label = { Text(stringResource(R.string.ui_gunluk_evrim_butcesi_usd)) }, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { vm.evoRunNow() }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, Mono2.line)) {
                     Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp), tint = Mono2.strong)
                     Spacer(Modifier.width(6.dp))
-                    Text("Son seansı şimdi değerlendir", color = Mono2.strong)
+                    Text(stringResource(R.string.ui_son_seansi_simdi_degerlendir), color = Mono2.strong)
                 }
             }
             vm.evoStatus?.let { Text(it, style = Mono.small, color = Mono2.weak) }
@@ -371,7 +373,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                 ah = it; s.adaptiveHarnessEnabled = it
             }
             OutlinedButton(onClick = { vm.evoRunDeterministicNow() }, border = BorderStroke(1.dp, Mono2.line)) {
-                Text("Ücretsiz Kural Üret & Geçmiş Seanslarda Test Et", color = Mono2.strong)
+                Text(stringResource(R.string.ui_ucretsiz_kural_uret_gecmis_seanslarda_te), color = Mono2.strong)
             }
             vm.evoReplayReport?.let { rep ->
                 Text(
@@ -415,7 +417,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(onClick = { vm.evoApplyHarnessTune(tp.id) }) {
-                            Text("Uygula", color = Mono2.strong)
+                            Text(stringResource(R.string.ui_uygula), color = Mono2.strong)
                         }
                     }
                 }
@@ -440,7 +442,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { vm.refreshEvolution() }) { Icon(Icons.Outlined.Refresh, "Yenile", tint = Mono2.weak) }
             }
-            if (vm.evoLog.isEmpty()) Text("Henüz kayıt yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+            if (vm.evoLog.isEmpty()) Text(stringResource(R.string.ui_henuz_kayit_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
             vm.evoLog.take(60).forEach { e -> LogRow(vm, e) }
         }
     }
@@ -463,11 +465,11 @@ private fun LogRow(vm: ChatViewModel, e: EvolutionLogEntry) {
             }
             Spacer(Modifier.width(8.dp))
             Text(fmt.format(Date(e.at)), style = Mono.tiny, color = Mono2.weak)
-            if (e.costUsd > 0) Text(" · " + Pricing.formatUsd(e.costUsd), style = Mono.tiny, color = Mono2.weak)
+            if (e.costUsd > 0) Text(stringResource(R.string.ui_text) + Pricing.formatUsd(e.costUsd), style = Mono.tiny, color = Mono2.weak)
             Spacer(Modifier.weight(1f))
             if (e.tier == EvoTier.ROUTING && e.undo != null && !e.undone) {
-                TextButton(onClick = { vm.evoUndo(e) }) { Text("Geri Al", color = Mono2.strong) }
-            } else if (e.undone) Text("geri alındı", style = Mono.tiny, color = Mono2.weak)
+                TextButton(onClick = { vm.evoUndo(e) }) { Text(stringResource(R.string.ui_geri_al), color = Mono2.strong) }
+            } else if (e.undone) Text(stringResource(R.string.ui_geri_alindi), style = Mono.tiny, color = Mono2.weak)
         }
         Text(e.summary, style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
         Spacer(Modifier.size(4.dp))
@@ -495,18 +497,18 @@ private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
                 }
                 Text("${p.files.size} dosya · CI ${if (p.ciPassed) "Geçti" else "Bilinmiyor"} · " + Pricing.formatUsd(p.costUsd),
                     style = Mono.small, color = Mono2.weak)
-                if (p.state == PrState.CONFLICT) Text("Merge çakışması: dal korunuyor; GitHub'da çözün veya reddedin.",
+                if (p.state == PrState.CONFLICT) Text(stringResource(R.string.ui_merge_cakismasi_dal_korunuyor_github_da),
                     style = MaterialTheme.typography.bodySmall, color = Mono2.strong)
                 Button(onClick = { confirmMerge = true }, enabled = !vm.evoBusy && p.state == PrState.PENDING, modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Mono2.strong, contentColor = MaterialTheme.colorScheme.surface)) {
-                    Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Merge Et & Release Yayınla")
+                    Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.ui_merge_et_release_yayinla))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { reviewing = true }, border = BorderStroke(1.dp, Mono2.line), modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = Mono2.strong); Spacer(Modifier.width(6.dp)); Text("İncele", color = Mono2.strong)
+                        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = Mono2.strong); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.ui_incele), color = Mono2.strong)
                     }
                     OutlinedButton(onClick = { confirmReject = true }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, Mono2.line), modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Outlined.Close, null, Modifier.size(18.dp), tint = Mono2.strong); Spacer(Modifier.width(6.dp)); Text("Reddet", color = Mono2.strong)
+                        Icon(Icons.Outlined.Close, null, Modifier.size(18.dp), tint = Mono2.strong); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.ui_reddet), color = Mono2.strong)
                     }
                 }
             }
@@ -515,7 +517,7 @@ private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
                 if (p.apkUrl != null) ApkActions(vm, p.apkUrl)
                 else Text(if (vm.evoBusy) "Release derlemesi bekleniyor." else "APK bağlantısı bulunamadı; Releases sayfasına bakın.",
                     style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
-                TextButton(onClick = { vm.evoDismiss() }, enabled = !vm.evoBusy) { Text("Kartı kapat", color = Mono2.strong) }
+                TextButton(onClick = { vm.evoDismiss() }, enabled = !vm.evoBusy) { Text(stringResource(R.string.ui_karti_kapat), color = Mono2.strong) }
             }
             PrState.REJECTED -> Unit
         }
@@ -525,19 +527,19 @@ private fun PendingPrCard(vm: ChatViewModel, p: PendingSelfPr) {
     if (confirmMerge) AlertDialog(
         onDismissRequest = { confirmMerge = false },
         icon = { Icon(Icons.Outlined.Info, null) },
-        title = { Text("Merge edilip release yayınlansın mı?") },
+        title = { Text(stringResource(R.string.ui_merge_edilip_release_yayinlansin_mi)) },
         text = { Text("PR #${p.number}: ${p.title}\n${p.files.size} dosya, dal ${p.branch}. CI: ${if (p.ciPassed) "geçti" else "doğrulanmadı"}.\n" +
             "Merge geri alınamaz; yeni APK tüm kurulumlara güncelleme olarak gider.") },
-        confirmButton = { TextButton(onClick = { confirmMerge = false; vm.evoMerge() }) { Text("Merge et") } },
-        dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text("Vazgeç") } },
+        confirmButton = { TextButton(onClick = { confirmMerge = false; vm.evoMerge() }) { Text(stringResource(R.string.ui_merge_et)) } },
+        dismissButton = { TextButton(onClick = { confirmMerge = false }) { Text(stringResource(R.string.ui_vazgec)) } },
     )
     if (confirmReject) AlertDialog(
         onDismissRequest = { confirmReject = false },
         icon = { Icon(Icons.Outlined.Info, null) },
-        title = { Text("PR reddedilsin mi?") },
+        title = { Text(stringResource(R.string.ui_pr_reddedilsin_mi)) },
         text = { Text("PR kapatılır, ${p.branch} dalı silinir ve bu konu tekrar önerilmez.") },
-        confirmButton = { TextButton(onClick = { confirmReject = false; vm.evoReject() }) { Text("Reddet") } },
-        dismissButton = { TextButton(onClick = { confirmReject = false }) { Text("Vazgeç") } },
+        confirmButton = { TextButton(onClick = { confirmReject = false; vm.evoReject() }) { Text(stringResource(R.string.ui_reddet)) } },
+        dismissButton = { TextButton(onClick = { confirmReject = false }) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }
 
@@ -552,23 +554,23 @@ private fun ReviewDialog(vm: ChatViewModel, p: PendingSelfPr, onDismiss: () -> U
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(p.title, style = MaterialTheme.typography.bodyLarge)
-                Text("Kök neden", style = MaterialTheme.typography.labelLarge, color = Mono2.weak)
+                Text(stringResource(R.string.ui_kok_neden), style = MaterialTheme.typography.labelLarge, color = Mono2.weak)
                 Text(p.rootCause, style = MaterialTheme.typography.bodySmall)
-                Text("Değişen dosyalar", style = MaterialTheme.typography.labelLarge, color = Mono2.weak)
+                Text(stringResource(R.string.ui_degisen_dosyalar), style = MaterialTheme.typography.labelLarge, color = Mono2.weak)
                 (files ?: p.files).forEach { Text(it, style = Mono.small) }
                 Text("Dal: ${p.branch}", style = Mono.tiny, color = Mono2.weak)
                 if (p.evalTotal > 0) Text("Golden Eval: ${p.evalPassed}/${p.evalTotal} (+${p.evalAdded} yeni vaka, ${p.evalRegressions} gerileme)", style = Mono.small)
             }
         },
-        confirmButton = { TextButton(onClick = { uri.openUri(p.url) }) { Text("GitHub'da aç") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Kapat") } },
+        confirmButton = { TextButton(onClick = { uri.openUri(p.url) }) { Text(stringResource(R.string.ui_github_da_ac_2)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_kapat)) } },
     )
 }
 
 @Composable
 private fun ClustersTab(vm: ChatViewModel) {
     if (vm.evoClusters.isEmpty()) {
-        Text("Henüz hata kümesi yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+        Text(stringResource(R.string.ui_henuz_hata_kumesi_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -597,10 +599,10 @@ private fun ClusterRow(vm: ChatViewModel, c: ErrorCluster) {
         }
         if (open) {
             c.sampleTraces.forEach { Text(it, style = Mono.tiny, color = Mono2.weak) }
-            if (c.sampleTraces.isEmpty()) Text("Örnek iz yok.", style = Mono.tiny, color = Mono2.weak)
+            if (c.sampleTraces.isEmpty()) Text(stringResource(R.string.ui_ornek_iz_yok), style = Mono.tiny, color = Mono2.weak)
         }
         if (c.status != ClusterStatus.DISMISSED) {
-            TextButton(onClick = { vm.evoDismissCluster(c.clusterKey) }) { Text("Yoksay", color = Mono2.strong) }
+            TextButton(onClick = { vm.evoDismissCluster(c.clusterKey) }) { Text(stringResource(R.string.ui_yoksay), color = Mono2.strong) }
         }
     }
 }
@@ -618,7 +620,7 @@ private fun MemoryTab(vm: ChatViewModel) {
             OutlinedButton(onClick = { adding = true }, border = BorderStroke(1.dp, Mono2.line)) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = Mono2.strong)
                 Spacer(Modifier.width(6.dp))
-                Text("Manuel kural", color = Mono2.strong)
+                Text(stringResource(R.string.ui_manuel_kural), color = Mono2.strong)
             }
         }
     }
@@ -639,7 +641,7 @@ private fun RuleRow(vm: ChatViewModel, rule: ScopedRule) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (rule.source == RuleSource.CI_VERIFIED) {
                 Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, Mono2.line), color = Color.Transparent) {
-                    Text("CI Doğrulandı", style = Mono.tiny, color = Mono2.strong, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    Text(stringResource(R.string.ui_ci_dogrulandi), style = Mono.tiny, color = Mono2.strong, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -656,15 +658,15 @@ private fun AddRuleDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Manuel kural") },
+        title = { Text(stringResource(R.string.ui_manuel_kural)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(globs, { globs = it }, singleLine = true, textStyle = Mono.body, label = { Text("Kapsam (glob)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(text, { text = it.take(220) }, textStyle = Mono.body, label = { Text("Kural (en fazla 220)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(globs, { globs = it }, singleLine = true, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_kapsam_glob)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(text, { text = it.take(220) }, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_kural_en_fazla_220)) }, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { if (text.trim().length >= 8) onAdd(globs, text.trim()) }) { Text("Ekle") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Vazgeç") } },
+        confirmButton = { TextButton(onClick = { if (text.trim().length >= 8) onAdd(globs, text.trim()) }) { Text(stringResource(R.string.ui_ekle)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }
 
@@ -677,17 +679,17 @@ private fun ModelsTab(vm: ChatViewModel) {
     Text("Mimar (Kilitli): ${s.architectModel}", style = Mono.small, color = Mono2.strong)
     val selected = domains[domain]
     val rows = vm.evoCtg.filter { selected == null || it.domain == selected }
-    if (rows.isEmpty()) Text("Bu alanda henüz uygulayıcı ölçümü yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+    if (rows.isEmpty()) Text(stringResource(R.string.ui_bu_alanda_henuz_uygulayici_olcumu_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
     rows.forEach { score -> CtgRow(vm, score) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { vm.evoResetCtg() }, border = BorderStroke(1.dp, Mono2.line)) {
             Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp), tint = Mono2.strong)
             Spacer(Modifier.width(6.dp))
-            Text("İstatistikleri sıfırla", color = Mono2.strong)
+            Text(stringResource(R.string.ui_istatistikleri_sifirla), color = Mono2.strong)
         }
     }
     if (s.pinnedImplementer.isNotBlank()) {
-        TextButton(onClick = { vm.evoPinImplementer(s.pinnedImplementer) }) { Text("Sabitlemeyi kaldır", color = Mono2.strong) }
+        TextButton(onClick = { vm.evoPinImplementer(s.pinnedImplementer) }) { Text(stringResource(R.string.ui_sabitlemeyi_kaldir), color = Mono2.strong) }
     }
 }
 
@@ -700,7 +702,7 @@ private fun CtgRow(vm: ChatViewModel, s: CostToGreenScorer.Score) {
             Text(s.modelId.substringAfter('/'), style = Mono.small, color = Mono2.strong, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (cooling) {
                 Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, Mono2.line), color = Color.Transparent) {
-                    Text("Soğutmada", style = Mono.tiny, color = Mono2.strong, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    Text(stringResource(R.string.ui_sogutmada), style = Mono.tiny, color = Mono2.strong, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                 }
             }
         }
@@ -726,21 +728,21 @@ private fun MotorTab(vm: ChatViewModel) {
     val drafts = vm.skills.filter { it.source == com.suarez.coder.skills.Skill.Source.AUTO_SYNTHESIZED && (it.status == com.suarez.coder.skills.Skill.Status.DRAFT || it.status == com.suarez.coder.skills.Skill.Status.REVIEW_REQUIRED) }
     EvoCard {
         CardTitle("Sentezlenen Skill Taslakları")
-        if (drafts.isEmpty()) Text("Taslak yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+        if (drafts.isEmpty()) Text(stringResource(R.string.ui_taslak_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
         drafts.forEach { skill ->
             Column {
                 Text("/${skill.name}", style = Mono.small, color = Mono2.strong)
                 Text(skill.description, style = Mono.tiny, color = Mono2.weak, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row {
-                    TextButton(onClick = { vm.evoApproveSkill(skill.name) }) { Text("Onayla", color = Mono2.strong) }
-                    TextButton(onClick = { vm.deleteSkill(skill.name); vm.refreshEvolution() }) { Text("Sil", color = Mono2.strong) }
+                    TextButton(onClick = { vm.evoApproveSkill(skill.name) }) { Text(stringResource(R.string.ui_onayla), color = Mono2.strong) }
+                    TextButton(onClick = { vm.deleteSkill(skill.name); vm.refreshEvolution() }) { Text(stringResource(R.string.ui_sil), color = Mono2.strong) }
                 }
             }
         }
     }
     EvoCard {
         CardTitle("Çapraz Repo Genel Kuralları")
-        if (vm.evoGeneral.isEmpty()) Text("Terfi eden genel kural yok.", style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
+        if (vm.evoGeneral.isEmpty()) Text(stringResource(R.string.ui_terfi_eden_genel_kural_yok), style = MaterialTheme.typography.bodySmall, color = Mono2.weak)
         vm.evoGeneral.forEach { rule ->
             Column {
                 Surface(shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, Mono2.line), color = Color.Transparent) {
@@ -752,17 +754,17 @@ private fun MotorTab(vm: ChatViewModel) {
     }
     EvoCard {
         CardTitle("Strateji A/B ve Gölge Simülasyon")
-        Text("Kapalı başlar. Açılınca varyant önce github_list_symbols zorunluluğu uygular. Mimar modeli değişmez.", style = Mono.tiny, color = Mono2.weak)
+        Text(stringResource(R.string.ui_kapali_baslar_acilinca_varyant_once_gith), style = Mono.tiny, color = Mono2.weak)
         MonoSwitch("Uygulayıcı A/B", "Kontrol %70, varyant %30. Oturum başında sabitlenir.", s.abEnabled) { vm.setAbEnabled(it) }
         val ab = vm.evoAb
-        if (ab == null) Text("Kayıt yok.", style = Mono.tiny, color = Mono2.weak)
+        if (ab == null) Text(stringResource(R.string.ui_kayit_yok), style = Mono.tiny, color = Mono2.weak)
         else {
             Text("Kontrol ${ab.controlN} görev · CTG ${fmt(ab.controlCtg)}", style = Mono.tiny, color = Mono2.strong)
             Text("Varyant ${ab.variantN} görev · CTG ${fmt(ab.variantCtg)}", style = Mono.tiny, color = Mono2.strong)
             if (ab.note.isNotBlank()) Text(ab.note, style = Mono.tiny, color = Mono2.weak)
         }
         Text("Mimar (Kilitli): ${s.architectModel}", style = Mono.tiny, color = Mono2.weak)
-        OutlinedButton(onClick = { vm.evoResetAb() }, border = BorderStroke(1.dp, Mono2.line)) { Text("Sıfırla", color = Mono2.strong) }
+        OutlinedButton(onClick = { vm.evoResetAb() }, border = BorderStroke(1.dp, Mono2.line)) { Text(stringResource(R.string.ui_sifirla), color = Mono2.strong) }
     }
     EvoCard {
         CardTitle("Proaktif Bekçi")
@@ -773,13 +775,13 @@ private fun MotorTab(vm: ChatViewModel) {
         MonoSwitch("Taslak düzeltme hazırla", "İzole sentinel dalında taslak PR. Merge edilmez.", s.sentinelDraft, s.sentinelEnabled) { vm.setSentinelDraft(it) }
         var repos by remember(s.sentinelRepos) { mutableStateOf(s.sentinelRepos) }
         var budget by remember(s.sentinelBudget) { mutableStateOf(s.sentinelBudget.toString()) }
-        OutlinedTextField(repos, { repos = it; vm.setSentinelRepos(it) }, textStyle = Mono.body, label = { Text("İzlenen repolar (en fazla 5)") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(repos, { repos = it; vm.setSentinelRepos(it) }, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_izlenen_repolar_en_fazla_5)) }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(budget, {
             budget = it
             it.replace(',', '.').toDoubleOrNull()?.let { v -> vm.setSentinelBudget(v) }
-        }, singleLine = true, textStyle = Mono.body, label = { Text("Günlük bütçe USD") }, modifier = Modifier.fillMaxWidth(),
+        }, singleLine = true, textStyle = Mono.body, label = { Text(stringResource(R.string.ui_gunluk_butce_usd)) }, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-        if (vm.evoSentinel.isEmpty()) Text("Bekçi raporu yok.", style = Mono.tiny, color = Mono2.weak)
+        if (vm.evoSentinel.isEmpty()) Text(stringResource(R.string.ui_bekci_raporu_yok), style = Mono.tiny, color = Mono2.weak)
         vm.evoSentinel.takeLast(5).asReversed().forEach { report ->
             Text(report.text, style = Mono.tiny, color = Mono2.strong)
         }

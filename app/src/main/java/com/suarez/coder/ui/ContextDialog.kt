@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,14 +65,14 @@ fun ContextDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
         SystemBarsEffect()
         Surface(Modifier.fillMaxSize().padding(12.dp), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Bağlam dosyaları", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.ui_baglam_dosyalari), style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Seçilen dosyalar her isteğe eklenir (Gemini'de önbelleğe alınır), model onları tekrar okumaz. " +
                         "Yalnızca üzerinde çalıştığın birkaç dosyayı seç. build, node_modules, lock, binary ve .gitignore dosyaları listelenmez.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(repo, { repo = it }, label = { Text("Repo (sahip/isim)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(ref, { ref = it }, label = { Text("Branch (boşsa varsayılan)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(repo, { repo = it }, label = { Text(stringResource(R.string.ui_repo_sahip_isim)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(ref, { ref = it }, label = { Text(stringResource(R.string.ui_branch_bossa_varsayilan)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = {
                         scope.launch {
@@ -81,13 +83,13 @@ fun ContextDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                                 "${list.size} dosya"
                             }.getOrElse { it.message ?: "Hata" }
                         }
-                    }) { Text("Dosyaları yükle") }
-                    TextButton(onClick = { selected.clear() }) { Text("Temizle") }
+                    }) { Text(stringResource(R.string.ui_dosyalari_yukle)) }
+                    TextButton(onClick = { selected.clear() }) { Text(stringResource(R.string.ui_temizle)) }
                     Text(status, style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedTextField(
                     query, { query = it },
-                    label = { Text("Ara") },
+                    label = { Text(stringResource(R.string.ui_ara)) },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp)) },
                     modifier = Modifier.fillMaxWidth(),
@@ -118,12 +120,12 @@ fun ContextDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
                     TextButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Vazgeç")
+                        Text(stringResource(R.string.ui_vazgec))
                     }
                     Button(onClick = { vm.saveContext(repo, ref, selected.toList()); onDismiss() }) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Kaydet")
+                        Text(stringResource(R.string.ui_kaydet))
                     }
                 }
             }

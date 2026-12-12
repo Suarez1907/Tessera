@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -78,13 +80,13 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Ölçülen evrim (logaritmik)", style = MaterialTheme.typography.titleSmall, color = ink)
-        Text("Her gerçek görev, tekrar koşturulabilir bir senaryoya dönüşür. Bir tur, şampiyon yapılandırmayı açık eksende değiştirir; " +
+        Text(stringResource(R.string.ui_olculen_evrim_logaritmik), style = MaterialTheme.typography.titleSmall, color = ink)
+        Text(stringResource(R.string.ui_her_gercek_gorev_tekrar_kosturulabilir_b) +
             "senaryolar VPS'te push/PR olmadan ikişer kez yeniden oynatılır; aday ancak gürültüyü aşan bir farkla ve taze görevlerde " +
             "kötüleşmeden kabul edilir. Eksenler, açık olanlar doyunca sırayla açılır.", style = MaterialTheme.typography.bodySmall, color = dim)
         val v = view
         if (v == null) {
-            Text("Yükleniyor…", style = MaterialTheme.typography.bodySmall, color = dim)
+            Text(stringResource(R.string.ui_yukleniyor), style = MaterialTheme.typography.bodySmall, color = dim)
         } else {
             val accepted = v.points.count { it.accepted }
             Text("Senaryo: ${v.scenarios} (taze ${v.fresh}) · Tur: ${v.points.size} · Kabul: $accepted · Açık eksenler: ${v.openAxes.joinToString()}",
@@ -96,11 +98,11 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                     style = MaterialTheme.typography.bodySmall, color = ink)
                 CostChart(v.points, dim, line)
             } else {
-                Text("İlk eğri, havuzda tekrar koşturulabilir senaryolar birikince çıkar (tur için en az 8 seçim + 4 taze senaryo).",
+                Text(stringResource(R.string.ui_ilk_egri_havuzda_tekrar_kosturulabilir_s),
                     style = MaterialTheme.typography.bodySmall, color = dim)
             }
             if (vm.settings.logEvoCompounding) {
-                Text("Bileşik büyüme", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_bilesik_buyume), style = MaterialTheme.typography.labelMedium, color = dim)
                 val last = v.capability.lastOrNull()
                 val fit = v.expFit
                 Text(
@@ -112,12 +114,12 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                 )
                 v.plan?.let { Text(it.reason, style = MaterialTheme.typography.bodySmall, color = dim) }
                 if (v.arms.any { it.accepts + it.rejects > 0 }) {
-                    Text("Eksen başarısı: " + v.arms.joinToString(" · ") { "${it.axis}: ${it.accepts}/${it.accepts + it.rejects}" },
+                    Text(stringResource(R.string.ui_eksen_basarisi) + v.arms.joinToString(" · ") { "${it.axis}: ${it.accepts}/${it.accepts + it.rejects}" },
                         style = MaterialTheme.typography.bodySmall, color = dim)
                 }
             }
             if (v.championDiff.isNotEmpty()) {
-                Text("Şampiyonun değiştirdikleri:", style = MaterialTheme.typography.labelMedium, color = dim)
+                Text(stringResource(R.string.ui_sampiyonun_degistirdikleri), style = MaterialTheme.typography.labelMedium, color = dim)
                 v.championDiff.forEach { (k, d) ->
                     val label = runCatching { EvolvableConfig.param(k).description }.getOrDefault(k)
                     Text("· $label: ${d.first} → ${d.second}", style = MaterialTheme.typography.bodySmall, color = ink)
@@ -128,14 +130,14 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                 budget,
                 { t -> budget = t; t.replace(',', '.').toDoubleOrNull()?.let { vm.settings.logEvoDailyBudgetUsd = it } ?: run { if (t.isBlank()) vm.settings.logEvoDailyBudgetUsd = 0.0 } },
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Ölçülen evrim günlük bütçesi (USD, 0 = kapalı)") },
+                label = { Text(stringResource(R.string.ui_olculen_evrim_gunluk_butcesi_usd_0_kapal)) },
                 supportingText = { Text(String.format(Locale.US, "Bir tur en az ≈ %.2f $ (2 yapılandırma × 2 tekrar × 12 senaryo). Bugün harcanan: %.2f $. " +
                     "Arka planda şarjda ve Wi-Fi'da, bütçe bitene kadar tur atılır.", v.minRoundCost, v.spentToday)) },
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { vm.runLogEvolutionRound() }, enabled = !vm.logEvoBusy) { Text(if (vm.logEvoBusy) "Tur sürüyor…" else "Şimdi tur çalıştır") }
-                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(v.csv)) }, enabled = v.points.isNotEmpty()) { Text("CSV'yi kopyala") }
+                OutlinedButton(onClick = { clipboard.setText(AnnotatedString(v.csv)) }, enabled = v.points.isNotEmpty()) { Text(stringResource(R.string.ui_csv_yi_kopyala)) }
             }
         }
         if (vm.logEvoStatus.isNotBlank()) Text(vm.logEvoStatus, style = MaterialTheme.typography.bodySmall, color = ink)
@@ -168,7 +170,7 @@ private fun CurveChart(cum: List<Pair<Int, Double>>, fit: EvolutionCurve.Fit, in
 private fun CostChart(points: List<CurvePoint>, dim: Color, line: Color) {
     if (points.size < 2) return
     val max = points.maxOf { it.avgCostUsd }.coerceAtLeast(1e-6)
-    Text("Görev başına maliyet (turlar boyunca, düşmesi beklenir)", style = MaterialTheme.typography.labelSmall, color = dim)
+    Text(stringResource(R.string.ui_gorev_basina_maliyet_turlar_boyunca_dusm), style = MaterialTheme.typography.labelSmall, color = dim)
     Canvas(Modifier.fillMaxWidth().height(60.dp).semantics { contentDescription = "Görev başına maliyet eğrisi" }) {
         val maxR = ln(points.maxOf { it.round }.toDouble().coerceAtLeast(2.0))
         val p = Path()
