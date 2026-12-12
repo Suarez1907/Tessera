@@ -60,7 +60,7 @@ class VpsLocalTools(
         val newBlock: String,
     )
 
-    class AdversarialDiffUnavailableException(
+    open class AdversarialDiffUnavailableException(
         message: String,
     ) : IOException(message)
 
@@ -164,7 +164,23 @@ class VpsLocalTools(
             workdir: File,
             timeoutSec: Int,
         ): CommandResult
+
+        /** [environment] adds to the (secret-stripped) process environment, e.g. the Godot engine on `PATH`. */
+        fun run(
+            command: String,
+            workdir: File,
+            timeoutSec: Int,
+            environment: Map<String, String>,
+        ): CommandResult = run(command, workdir, timeoutSec)
     }
+
+    /** Godot repositories: runs the repo's headless CI checks; `run_gradle` uses it when there is no Gradle wrapper. */
+    @Volatile
+    var godotVerifier: (() -> GradleResult)? = null
+
+    /** Extra `run_shell` environment for this worktree (set once a Godot engine is installed for it). */
+    @Volatile
+    var shellEnvironment: Map<String, String> = emptyMap()
 
     /** Commit öncesi SecretScanner / ProofCarryingPatchGate bu sahneyi doğrular. */
     val staged = StagedTransaction()
@@ -949,7 +965,12 @@ class VpsLocalTools(
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
-        val raw = shellRunner.run(cmd, root, timeout)
+        // Swarm sub-worktrees get no set-up step: an engine already installed for this repository is found here.
+        if (shellEnvironment.isEmpty() && cmd.contains("godot", ignoreCase = true)) {
+            GodotToolchain.installedShellEnvironment(root, envProvider)?.let { shellEnvironment = it }
+        }
+        val raw =
+            if (shellEnvironment.isEmpty()) shellRunner.run(cmd, root, timeout) else shellRunner.run(cmd, root, timeout, shellEnvironment)
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         val compressed =
@@ -1395,8 +1416,10 @@ class VpsLocalTools(
         val raw =
             buildString {
                 for ((label, args) in commands) {
+                    // The default runner keeps only the first 64k characters: a big diff reached the critic cut.
+                    val runner = if (commandRunner === DefaultCommandRunner) FullDiffCommandRunner else commandRunner
                     val result =
-                        runCatching { commandRunner.run(args, root) }
+                        runCatching { runner.run(args, root) }
                             .getOrElse { CommandResult(1, it.message.orEmpty()) }
                     if (result.exitCode != 0) failedCommands += "$label (exit=${result.exitCode})"
                     append("### ")
@@ -1412,7 +1435,14 @@ class VpsLocalTools(
                 "Required Critic diff collection failed: ${failedCommands.joinToString(", ")}",
             )
         }
-        return capCombinedOutput(redactSensitiveText(raw), maxChars = MAX_ADVERSARIAL_DIFF_CHARS)
+        // Never cut silently: a diff with its middle dropped looked complete to the critic. Up to the hard limit the
+        // reviewer splits it into parts; beyond it the review is reported incomplete.
+        if (raw.length > MAX_ADVERSARIAL_DIFF_CHARS) {
+            throw AdversarialDiffUnavailableException(
+                "Required Critic diff is ${raw.length} characters (limit $MAX_ADVERSARIAL_DIFF_CHARS); incomplete review blocked.",
+            )
+        }
+        return redactSensitiveText(raw)
     }
 
     /** Redacts environment credentials, configured binding keys, and common API-key patterns. */
@@ -2889,7 +2919,8 @@ class VpsLocalTools(
         const val DEFAULT_LIST_MAX = 200
         const val MAX_RG_SEARCH_HITS = 200
         const val RG_SEARCH_TRUNCATED_MARKER = "RG_SEARCH_TRUNCATED: more than 200 matches"
-        const val MAX_ADVERSARIAL_DIFF_CHARS = 48_000
+        /** Whole diff the critic may review (split into parts of one context each); bigger is "incomplete review". */
+        const val MAX_ADVERSARIAL_DIFF_CHARS = 400_000
         const val OUTPUT_CAP = 16_000
         const val OUTPUT_HEAD = 4_000
         const val OUTPUT_TAIL = 12_000
@@ -3932,18 +3963,50 @@ class VpsLocalTools(
 
         val DefaultCommandRunner: CommandRunner = createCommandRunner()
 
+        /** Like [DefaultCommandRunner] but keeps the whole output up to the critic's diff limit. */
+        private val FullDiffCommandRunner: CommandRunner = createCommandRunner(maxOutputChars = MAX_ADVERSARIAL_DIFF_CHARS + 1)
+
         /** `bash -lc` inside [workdir]. Kills the process tree when [timeoutSec] elapses (exit 124). */
-        val DefaultShellRunner =
-            ShellRunner { command, workdir, timeoutSec ->
-                val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
-                runProcessWithTimeout(
-                    args = listOf("bash", "-lc", command),
-                    workdir = workdir,
-                    environment = emptyMap(),
-                    timeoutMs = timeoutMs,
-                    timeoutLabel = "${timeoutSec}s",
-                    maxOutputChars = OUTPUT_CAP * 4,
-                )
+        val DefaultShellRunner: ShellRunner =
+            object : ShellRunner {
+                override fun run(
+                    command: String,
+                    workdir: File,
+                    timeoutSec: Int,
+                ): CommandResult = run(command, workdir, timeoutSec, emptyMap())
+
+                override fun run(
+                    command: String,
+                    workdir: File,
+                    timeoutSec: Int,
+                    environment: Map<String, String>,
+                ): CommandResult {
+                    val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
+                    return runProcessWithTimeout(
+                        args = listOf("bash", "-lc", command),
+                        workdir = workdir,
+                        environment = environment,
+                        timeoutMs = timeoutMs,
+                        timeoutLabel = "${timeoutSec}s",
+                        maxOutputChars = OUTPUT_CAP * 4,
+                    )
+                }
             }
+
+        /** Long-running tool processes (Godot import/tests): secret-stripped env plus [environment], tail-friendly cap. */
+        internal fun runWithTimeout(
+            args: List<String>,
+            workdir: File,
+            environment: Map<String, String>,
+            timeoutSec: Int,
+        ): CommandResult =
+            runProcessWithTimeout(
+                args = args,
+                workdir = workdir,
+                environment = environment,
+                timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L,
+                timeoutLabel = "${timeoutSec}s",
+                maxOutputChars = 400_000,
+            )
     }
 }

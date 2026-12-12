@@ -37,15 +37,17 @@ class VpsAdversarialReviewer(
         tools: VpsLocalTools,
         baseBranch: String,
         sensitiveValues: Collection<String> = emptyList(),
+        part: DiffPart? = null,
     ): String {
         val rawChangedPaths =
             tools
                 .adversarialChangedPaths(baseBranch)
                 .map { it.trim().removeSurrounding("\"") }
                 .filter { it.isNotBlank() }
+                .filter { part == null || VpsLocalTools.normalizeChangedPath(it) in part.files || it in part.files }
                 .distinct()
                 .sorted()
-        val diff = tools.adversarialDiff(baseBranch)
+        val diff = part?.diff ?: tools.adversarialDiff(baseBranch)
         val untrackedSet = runCatching { tools.untrackedPaths() }.getOrDefault(emptySet())
         val skippedWarnings = ArrayList<String>()
         val changedFiles = ArrayList<Pair<String, String>>(rawChangedPaths.size)
@@ -75,7 +77,7 @@ class VpsAdversarialReviewer(
             changedFiles += path to content
         }
         val changedPaths = changedFiles.map { it.first }
-        if (changedPaths.isEmpty() && skippedWarnings.isEmpty() && Regex("(?m)^diff --git ").containsMatchIn(diff)) {
+        if (part == null && changedPaths.isEmpty() && skippedWarnings.isEmpty() && Regex("(?m)^diff --git ").containsMatchIn(diff)) {
             throw VpsLocalTools.AdversarialDiffUnavailableException(
                 "Required Critic changed-file list is empty although the base diff contains changes.",
             )
@@ -166,6 +168,14 @@ class VpsAdversarialReviewer(
         ) {
             truncated = appendBounded(out, untrusted, max, sectionBudget) || truncated
         }
+        if (part != null) {
+            appendContext(
+                "## Review part ${part.index}/${part.total}\nThe change is too large for one review, so it is split. This part " +
+                    "covers only the diff below (all files changed: ${part.allFiles.joinToString(", ")}). Judge only this " +
+                    "part; other parts are reviewed separately. Do not report a finding just because code it relies on " +
+                    "is not shown here.\n\n",
+            )
+        }
         appendContext(
             "## Review target\nBase branch: $baseBranch\nChanged files: ${changedPaths.joinToString(", ").ifBlank { "(none detected)" }}\n",
         )
@@ -228,7 +238,7 @@ class VpsAdversarialReviewer(
         // Only a cut diff blocks the review: the critic must see every changed line. Full touched files and callers are
         // supporting context; in the field they pushed even 1-file changes past the cap and the critic never ran.
         if (diffTruncated) {
-            throw VpsLocalTools.AdversarialDiffUnavailableException(
+            throw DiffTooLargeException(
                 "Required Critic diff exceeds the configured $max-character cap; incomplete review blocked.",
             )
         }
@@ -245,6 +255,68 @@ class VpsAdversarialReviewer(
             )
         }
         return redacted
+    }
+
+    /** The diff alone does not fit one review: [assembleContexts] splits it. */
+    class DiffTooLargeException(
+        message: String,
+    ) : VpsLocalTools.AdversarialDiffUnavailableException(message)
+
+    /** One slice of a too-large diff: whole files where they fit, hunk groups (or line runs) of a bigger file. */
+    data class DiffPart(
+        val index: Int,
+        val total: Int,
+        val diff: String,
+        val files: Set<String>,
+        val allFiles: List<String>,
+    )
+
+    /**
+     * One context when the change fits; otherwise the diff is split into at most [MAX_REVIEW_PARTS] parts and each
+     * gets its own context (its files in full, callers, protection candidates). In the field large changes used to
+     * skip the critic entirely ("diff exceeds the cap"); now every changed line is still reviewed.
+     */
+    fun assembleContexts(
+        tools: VpsLocalTools,
+        baseBranch: String,
+        sensitiveValues: Collection<String> = emptyList(),
+    ): List<String> {
+        try {
+            return listOf(assembleContext(tools, baseBranch, sensitiveValues))
+        } catch (tooLarge: DiffTooLargeException) {
+            // fall through to the split review
+        }
+        val diff = tools.adversarialDiff(baseBranch)
+        val max = maxContextChars.coerceIn(1, MAX_CONTEXT_CHARS)
+        val parts = splitDiff(diff, partBudget(max))
+        if (parts.size > MAX_REVIEW_PARTS) {
+            throw VpsLocalTools.AdversarialDiffUnavailableException(
+                "Required Critic diff needs ${parts.size} review parts (limit $MAX_REVIEW_PARTS); incomplete review blocked.",
+            )
+        }
+        val allFiles = parts.flatMap { it.second }.distinct()
+        return parts.mapIndexed { i, (text, files) ->
+            assembleContext(
+                tools,
+                baseBranch,
+                sensitiveValues,
+                DiffPart(i + 1, parts.size, text, files.toSet(), allFiles),
+            )
+        }
+    }
+
+    /** Several part verdicts as one: any blocker wins, a part that could not be reviewed is never a PASS. */
+    fun mergeResults(results: List<Result>): Result {
+        if (results.size == 1) return results.single()
+        val findings = results.flatMap { it.findings }
+        val unavailable = results.withIndex().filter { it.value.verdict == Verdict.UNAVAILABLE }
+        val warning =
+            unavailable.joinToString("; ") { "parça ${it.index + 1}/${results.size}: ${it.value.warning}" }
+        return when {
+            results.any { it.verdict == Verdict.FIX_REQUIRED } -> Result(Verdict.FIX_REQUIRED, findings, warning)
+            unavailable.isNotEmpty() -> Result(Verdict.UNAVAILABLE, findings, warning)
+            else -> Result(Verdict.PASS, findings)
+        }
     }
 
     /** Untrusted/invalid model output becomes UNAVAILABLE instead of silently looking like PASS. */
@@ -453,6 +525,91 @@ class VpsAdversarialReviewer(
 
     companion object {
         const val MAX_CONTEXT_CHARS = 48_000
+
+        /** At most this many critic calls for one change; a bigger diff still blocks with "incomplete review". */
+        const val MAX_REVIEW_PARTS = 8
+
+        /** Diff characters per part: the rest of the context keeps the part's files, callers and notes. */
+        internal fun partBudget(max: Int): Int = (max * 11 / 20).coerceAtLeast(1)
+
+        private val DIFF_FILE_HEADER = Regex("""^diff --git a/(.+?) b/(.+)$""")
+
+        /**
+         * Packs `diff --git` sections greedily into parts of at most [budget] characters. A file whose diff is
+         * bigger is cut at hunk (`@@`) boundaries, each piece repeating the file header; a single oversized hunk is
+         * cut into line runs. Returns (part text, files in it).
+         */
+        internal fun splitDiff(
+            diff: String,
+            budget: Int,
+        ): List<Pair<String, List<String>>> {
+            val units = ArrayList<Pair<String, String>>()
+            val sections = ArrayList<MutableList<String>>()
+            for (line in diff.lines()) {
+                if (line.startsWith("diff --git ") || sections.isEmpty()) sections += ArrayList<String>()
+                sections.last() += line
+            }
+            for (section in sections) {
+                val text = section.joinToString("\n").trimEnd('\n') + "\n"
+                if (text.isBlank()) continue
+                val file = DIFF_FILE_HEADER.find(section.first())?.groupValues?.get(2) ?: "(diff)"
+                if (text.length <= budget) {
+                    units += file to text
+                    continue
+                }
+                val firstHunk = section.indexOfFirst { it.startsWith("@@") }.let { if (it < 0) section.size else it }
+                val header = section.take(firstHunk).joinToString("\n") + "\n"
+                val hunks = ArrayList<MutableList<String>>()
+                for (line in section.drop(firstHunk)) {
+                    if (line.startsWith("@@") || hunks.isEmpty()) hunks += ArrayList<String>()
+                    hunks.last() += line
+                }
+                val room = (budget - header.length - 64).coerceAtLeast(256)
+                val pieces = ArrayList<String>()
+                val cur = StringBuilder()
+                fun flush() {
+                    if (cur.isNotEmpty()) pieces += cur.toString()
+                    cur.clear()
+                }
+                for (hunk in hunks) {
+                    val hunkText = hunk.joinToString("\n") + "\n"
+                    if (hunkText.length <= room) {
+                        if (cur.length + hunkText.length > room) flush()
+                        cur.append(hunkText)
+                        continue
+                    }
+                    flush()
+                    val hunkHead = hunk.first()
+                    var run = StringBuilder(hunkHead).append('\n')
+                    for (line in hunk.drop(1)) {
+                        val l = if (line.length > room / 2) line.take(room / 2) + " […satır kısaltıldı]" else line
+                        if (run.length + l.length + 1 > room) {
+                            pieces += run.toString()
+                            run = StringBuilder("$hunkHead (devam)\n")
+                        }
+                        run.append(l).append('\n')
+                    }
+                    pieces += run.toString()
+                }
+                flush()
+                pieces.forEach { units += file to (header + it) }
+            }
+            val parts = ArrayList<Pair<String, List<String>>>()
+            val text = StringBuilder()
+            val files = LinkedHashSet<String>()
+            for ((file, unit) in units) {
+                if (text.isNotEmpty() && text.length + unit.length > budget) {
+                    parts += text.toString() to files.toList()
+                    text.clear()
+                    files.clear()
+                }
+                text.append(unit)
+                files += file
+            }
+            if (text.isNotEmpty()) parts += text.toString() to files.toList()
+            return parts
+        }
+
         private const val CONTEXT_NOTE_SLACK = 512
         const val MAX_SEARCH_TERMS = 36
         const val MAX_DIRECT_FILES = 12
