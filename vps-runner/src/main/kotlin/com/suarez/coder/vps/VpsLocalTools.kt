@@ -878,6 +878,9 @@ class VpsLocalTools(
         return "delete_file OK: $path"
     }
 
+    /** False for repositories without a Gradle wrapper (Godot, web, Python …): there is nothing to run `./gradlew` on. */
+    fun hasGradleWrapper(): Boolean = gradleRunner != null || File(root, "gradlew").isFile
+
     fun runGradle(
         task: String,
         extraArgs: List<String> = emptyList(),

@@ -4,6 +4,7 @@ import com.suarez.coder.ui.fetchApk
 import com.suarez.coder.ui.newChat
 import com.suarez.coder.ui.openBotChat
 import com.suarez.coder.ui.openSession
+import com.suarez.coder.ui.reconnectAllPendingVpsJobs
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -236,6 +237,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Back in the foreground: reattach to VPS jobs whose stream died while the app was in the background. */
+    override fun onStart() {
+        super.onStart()
+        vm.reconnectAllPendingVpsJobs()
     }
 
     /** Uygulama arka plana geçince bekleyen sohbet kayıtları hemen yazılır (süreç öldürülse de kaybolmaz). */

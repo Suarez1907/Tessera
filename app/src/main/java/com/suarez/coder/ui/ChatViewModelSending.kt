@@ -1099,9 +1099,17 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                // The runner no longer knows this job (restarted, cleaned up). Keeping the id would retry and add the
+                // same error on every launch, so the job is dropped and the chat says where to look for the result.
+                val gone = (e as? PersistentVpsRunnerClient.PersistentRunnerException)?.code == 404
+                if (gone) sessionStore.clearVpsJob(sid)
                 val errNotice =
                     ChatMessage.Notice(
-                        "VPS Persistent yeniden bağlanma hatası ($cleanJobId): ${e.message ?: e::class.java.simpleName}",
+                        if (gone) {
+                            "VPS bu işi artık tanımıyor ($cleanJobId). Sonucu GitHub'daki dal veya PR'dan kontrol et."
+                        } else {
+                            "VPS Persistent yeniden bağlanma hatası ($cleanJobId): ${e.message ?: e::class.java.simpleName}"
+                        },
                         isError = true,
                     )
                 work += errNotice
@@ -1132,6 +1140,27 @@ internal fun ChatViewModel.reconnectActiveVpsJob(
     lastVpsJobStreams[sid] = launched
     return launched
 }
+
+/**
+ * Reattaches to every VPS job a chat is still waiting for, not only the latest one. The job keeps running on the VPS
+ * when Android kills the app; its result (report, PR, notification) only arrives through this stream, which replays
+ * from the last seen event. Before, only one session was reattached on launch, so the other tasks never reported back.
+ * Called on launch and whenever the app returns to the foreground; an already running stream is left alone.
+ */
+fun ChatViewModel.reconnectAllPendingVpsJobs() {
+    if (settings.executionMode == ExecutionMode.ZERO_VPS_ACTIONS || settings.sandboxUrl.isBlank()) return
+    viewModelScope.launch(Dispatchers.IO) {
+        val pending = runCatching { sessionStore.list() }.getOrDefault(emptyList()).filter { !it.vpsJobId.isNullOrBlank() }
+        withContext(Dispatchers.Main.immediate) {
+            for (meta in pending.take(MAX_PARALLEL_RECONNECTS)) {
+                if (vpsJobStreams[meta.id]?.isActive == true) continue
+                reconnectActiveVpsJob(meta.id, meta.vpsJobId.orEmpty(), meta.lastVpsEventId)
+            }
+        }
+    }
+}
+
+private const val MAX_PARALLEL_RECONNECTS = 8
 
 internal fun ChatViewModel.extractVpsEventStep(evt: PersistentVpsRunnerClient.JobEvent): Int? {
     val j = evt.json

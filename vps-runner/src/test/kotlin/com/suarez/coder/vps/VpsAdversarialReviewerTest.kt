@@ -243,7 +243,7 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
-    fun rg_search_hit_limit_blocks_context_when_results_are_truncated() {
+    fun rg_search_hit_limit_keeps_the_review_and_says_the_search_was_capped() {
         val root = File(tempRoot, "truncated-rg").apply { mkdirs() }
         val tools = contextTools(
             root,
@@ -257,10 +257,10 @@ class VpsAdversarialReviewerTest {
         }
         assertTrue(tools.rgSearch("target").contains(VpsLocalTools.RG_SEARCH_TRUNCATED_MARKER))
 
-        val failure = runCatching { VpsAdversarialReviewer().assembleContext(tools, "main") }.exceptionOrNull()
+        val context = VpsAdversarialReviewer().assembleContext(tools, "main").toString()
 
-        assertTrue("expected truncated rg failure, got $failure", failure is VpsLocalTools.AdversarialDiffUnavailableException)
-        assertTrue("unexpected blocked reason: ${failure?.message}", failure?.message.orEmpty().contains("rg_search result cap"))
+        assertTrue(context, context.contains("Caller search capped for: target"))
+        assertTrue(context, context.contains("src/ManyCallSites.kt"))
     }
 
     @Test

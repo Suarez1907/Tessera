@@ -106,6 +106,9 @@ class VpsAdversarialReviewer(
         val searchTerms = allSearchTerms.take(MAX_SEARCH_TERMS)
 
         val directFileHits = LinkedHashMap<String, Pair<Int, Int>>()
+        // A very common name (clean, title, run …) can exceed the search cap. That used to cancel the whole review,
+        // so a real change shipped with no critic at all. The capped hits are still used and the reviewer is told.
+        val cappedTerms = ArrayList<String>()
         for (term in searchTerms) {
             val hits = try {
                 tools.rgSearch("\\b${Regex.escape(term)}\\b")
@@ -119,11 +122,7 @@ class VpsAdversarialReviewer(
                     "Required Critic caller search path is unavailable.",
                 )
             }
-            if (hits.contains(VpsLocalTools.RG_SEARCH_TRUNCATED_MARKER)) {
-                throw VpsLocalTools.AdversarialDiffUnavailableException(
-                    "Required Critic caller search exceeded the rg_search result cap; incomplete review blocked.",
-                )
-            }
+            if (hits.contains(VpsLocalTools.RG_SEARCH_TRUNCATED_MARKER)) cappedTerms += term
             for (line in hits.lineSequence()) {
                 val match = SEARCH_HIT.matchEntire(line) ?: continue
                 val path = match.groupValues[1].trim()
@@ -164,6 +163,12 @@ class VpsAdversarialReviewer(
         }
         if (allSearchTerms.size > MAX_SEARCH_TERMS) {
             appendContext("Call-chain symbols searched: ${searchTerms.size}/${allSearchTerms.size} (top $MAX_SEARCH_TERMS)\n")
+        }
+        if (cappedTerms.isNotEmpty()) {
+            appendContext(
+                "Caller search capped for: ${cappedTerms.joinToString(", ")} (more than ${VpsLocalTools.MAX_RG_SEARCH_HITS} hits; " +
+                    "only the first are shown). Treat their call sites as partially reviewed.\n",
+            )
         }
         if (directFileHits.size > MAX_DIRECT_FILES) {
             appendContext("Direct caller files included: ${directFiles.size}/${directFileHits.size} (top $MAX_DIRECT_FILES)\n")
