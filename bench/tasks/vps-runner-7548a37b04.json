@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-7548a37b04",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "cc459df97b1beff800b263e98ffd8a9619ee7430",
+  "fix_sha": "7548a37b045e1b408b5a955a5dd0122c7a59a923",
+  "prompt": "fix(pricing,vps,critic): dynamic OpenRouter pricing catalog, provider actualUsd, single-model VPS binding, and Critic 36-symbol cap\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsAdversarialReviewerTest: too_many_call_chain_symbols_deterministically_take_top_36_without_blocking\n- VpsAdversarialReviewerTest: too_many_direct_caller_files_deterministically_select_top_12_without_blocking\n- VpsAdversarialReviewerTest: more_than_36_symbols_reviews_cleanly_and_opens_draft_pr_without_blocking\n- VpsPricingTelemetryTest: setUp\n- VpsPricingTelemetryTest: tearDown\n- VpsPricingTelemetryTest: parseUsageJsonReadsProviderReportedCostAndTotalCost\n- VpsPricingTelemetryTest: jobTelemetryPrefersProviderReportedActualUsdOverTableEstimate\n- VpsPricingTelemetryTest: jobTelemetryComputesNormalizedBedrockPriceAndKeepsZeroCostExemptions\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val toolkit\n    fun parseUsageJson(u: JSONObject?): Usage\n            val actualUsd\n    fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean\n            val u\n    fun isZeroMarginalCostEndpoint(\n                baseUrl: String,\n                model: String,\n                provider: String = \"\",\n            ): Boolean\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsAdversarialReviewerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsPricingTelemetryTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsAdversarialReviewerTest' --tests 'com.suarez.coder.vps.VpsPricingTelemetryTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 145,
+  "validated": true
+}

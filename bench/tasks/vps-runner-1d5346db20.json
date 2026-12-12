@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-1d5346db20",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "12f51321e90f4098ad59a71ac6a4b4a35e84d4b4",
+  "fix_sha": "1d5346db20962a36debbe9a4785fe95e26d35479",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (Kotlin server `:vps-runner`) on top of latest `main` (which\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsSwarmV2ToolWorkersTest: threeParallelToolWorkersWriteCommitAndMergeCleanly\n- VpsSwarmV2ToolWorkersTest: inFlightOwnedPathsGuardBlocksOutOfScopeWriteAndWorkerRecovers\n- VpsSwarmV2ToolWorkersTest: resolveSwarmBranchBindingSpreadsAcrossThreeFreeEndpointsAndNeverPaid\n- VpsSwarmV2ToolWorkersTest: ep\n- VpsSwarmV2ToolWorkersTest: resolveSwarmBranchBindingNormalModeSpreadsWorkerBindings\n- VpsSwarmV2ToolWorkersTest: freeRouterWithNoAvailableEndpointNeverFallsBackToPaid\n- VpsSwarmV2ToolWorkersTest: integrationSummaryListsMergedBranchesFilesAndSummaries\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val summary\n    internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String\n    var binding\n            val assistantMsg\n    val summary\n            val r\n    internal fun executeSwarmSubTool(\n            subCtx: VpsParallelSwarmRunner.SubWorkerContext,\n            toolName: String,\n            args: JSONObject,\n            watchdog: ExecutionWatchdog? = null,\n        ): Pair<String, Boolean>\n            val targetPath\n    internal fun resolveSwarmBranchBinding(\n            branchIndex: Int,\n            spec: VpsJobSpec,\n            freeRouter: FreeTierPoolRouter?,\n            roles: ResolvedRoles? = null,\n        ): SwarmBranchBinding\n            val order\n    val ep\n            val sel\n    val ep\n            val outer\n    fun toJson(): JSONObject\n    val router: FreeTierPoolRouter,\n            var activeEndpointId: String,\n            var activeProvider: String,\n            val onRotate: (endpoint: FreePoolEndpoint, reason: String) -> Unit,\n            val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,\n        )\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsSwarmV2ToolWorkersTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsSwarmV2ToolWorkersTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 366,
+  "validated": true
+}

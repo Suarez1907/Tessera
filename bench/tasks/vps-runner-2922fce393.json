@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-2922fce393",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "a6363d246fa4e7650ff556ed8bde407267b4ebcc",
+  "fix_sha": "2922fce39315d31fe26a9149faf256b4792d57d7",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsParallelSwarmTest: waveOneWorktreeSeesWaveZeroMergedFile\n- VpsParallelSwarmTest: partialRescueMergesSucceededBranchWhenSiblingFails\n- VpsParallelSwarmTest: dagPlanJsonRoundTripThroughCoreParser\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n                val resp\n    val mergedBranches\n            val summary\n    val merged\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsParallelSwarmTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsParallelSwarmTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 239,
+  "validated": true
+}

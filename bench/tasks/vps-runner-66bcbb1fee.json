@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-66bcbb1fee",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "e4245eb5d1b942f450a522621d00dcac26fe4abf",
+  "fix_sha": "66bcbb1fee2ec7a469eb7cd43b1951d096b83b88",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `perf/targeted-gra\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsLocalToolsTest: resolveAffectedGradleTask_emptyReturnsDefault\n- VpsLocalToolsTest: resolveAffectedGradleTask_vpsRunnerOnly\n- VpsLocalToolsTest: resolveAffectedGradleTask_coreOnlyAndCorePlusVpsRunner\n- VpsLocalToolsTest: resolveAffectedGradleTask_appAndRootBuildIncludeAppTask\n- VpsLocalToolsTest: resolveAffectedGradleTask_unrelatedPathsFallBackToDefault\n- VpsLocalToolsTest: buildGradleCommand_multiTaskAndTestsFilter\n- VpsLocalToolsTest: buildGradleCommand_testsViaExtraArgsAndNoDaemonFiltered\n- VpsLocalToolsTest: buildGradleCommand_rejectsUnsafeTokens\n- VpsLocalToolsTest: resolveFinalGradleTask_onlyDefaultIsDynamic\n- VpsParallelSwarmTest: dynamicDag_cStartsBeforeSlowBSiblingFinishes\n- VpsParallelSwarmTest: dynamicDag_concurrentCompletionsSerializeMerges\n- VpsParallelSwarmTest: dynamicDag_partialRescueSkipsDependentOfFailed\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsLocalTools.kt\n        fun resolveAffectedGradleTask(\n            changedPaths: List<String>,\n            defaultTask: String = \"testDebugUnitTest\",\n        ): String\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val arr\n    internal fun resolveFinalGradleTask(\n            configuredTask: String,\n            changedPaths: List<String>,\n        ): String\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsLocalToolsTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsParallelSwarmTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsLocalToolsTest' --tests 'com.suarez.coder.vps.VpsParallelSwarmTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 453,
+  "validated": true
+}

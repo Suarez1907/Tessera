@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-f35233f70e",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "f0ddfc791f3f7876823642c22608f54ddc05a598",
+  "fix_sha": "f35233f70e5a30aadc898fcbab2ef5c878d87689",
+  "prompt": "Fix Gemini 4 VPS timeouts and add the open-source launch kit.\n\nGoogle's OpenAI-compatible chat endpoint rejects thinking_level, and non-streaming deep-reasoning calls were cut off at the 60s stream idle. Send reasoning_effort, wait longer, and emit SSE keepalives that chat does not render.\n\n Suarez1907 <Suarez1907@users.noreply.github.com>\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsWheelJobRunnerTest: gemini4_openai_compat_minimal_reasoning_effort_low_olur\n- VpsWheelJobRunnerTest: sse_heartbeat_cagri_bitince_ve_hata_sonrasi_durur\n- VpsWheelJobRunnerTest: llm_beklemesinde_sse_keepalive_yayilir_ve_is_bitince_susar",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWheelJobRunnerTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsWheelJobRunnerTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 124,
+  "validated": true
+}

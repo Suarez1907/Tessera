@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-c7b39ffc75",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "05be5133211b03b2a507121de669e3cf86955ce8",
+  "fix_sha": "c7b39ffc7576912036ceff0b7c4e155b2110b908",
+  "prompt": "feat: CI cerrahi onarım, taslak PR ve DAG KV öneki\n\nKırmızı CI artık sessizce DONE olmaz: en fazla iki cerrahi turdan sonra duraklar.\nYeşil bitiş taslak PR açar (allowAutoMerge=false). Hata özetleri gerçek test ve derleme satırlarını tutar.\n\n Suarez1907 <Suarez1907@users.noreply.github.com>\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsGradleErrorExtractionTest: prioritizesAssertionFailureAndCompilerLinesOverCleanup\n- VpsGradleErrorExtractionTest: capsAt25AndFallsBackToNonBlankLinesWhenNothingIsActionable",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsGradleErrorExtractionTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsGradleErrorExtractionTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 31,
+  "validated": true
+}

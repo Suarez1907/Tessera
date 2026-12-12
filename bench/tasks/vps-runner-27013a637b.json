@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-27013a637b",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "46008542f1feebc7f2ebb91dac01fb846660e5d6",
+  "fix_sha": "27013a637b0ff0261cd9b29466e975b1720b137d",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/overnight-re\n\nAfter your change these tests (hidden from you now) must pass:\n- GardenerLedgerTest: dedupSuppressesKnownFingerprints\n- GardenerLedgerTest: pauseResumeAndRedLines\n- GardenerLedgerTest: persistenceRoundTripAndCorruptFallback\n- GardenerLedgerTest: reportBoundsKeepLast20\n- VpsRepoGardenerHttpTest: statusRequiresAuthAndCarriesRedLines\n- VpsRepoGardenerHttpTest: pauseBlocksRunUnlessForced\n- VpsRepoGardenerHttpTest: invalidRepoAndModeRejected\n- VpsRepoGardenerHttpTest: reportsDefaultLimitAndEmpty\n- VpsRepoGardenerHttpTest: runnerPausedRejectionIsStructured\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/GardenerLedger.kt\nclass GardenerLedger(\n    private val persistenceFile: File? = null,\n    private val clock: () -> Long = System::currentTimeMillis,\n)\n    @Volatile var paused: Boolean\n    @Volatile var pauseReason: String\n    @Volatile var totalRuns: Int\n    @Volatile var lastRunAtMs: Long\n    fun pause(reason: String = \"\")\n    fun resume()\n    fun isPaused(): Boolean\n    fun isKnownFingerprint(fingerprint: String): Boolean\n    fun recordRun(report: GardenerRunReport): Pair<List<GardenerFinding>, Int>\n    fun recentReports(limit: Int): List<GardenerRunReport>\n    fun snapshot(): JSONObject\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsRepoGardenerRunner.kt\nclass VpsRepoGardenerRunner(\n    private val ledger: GardenerLedger,\n    private val workspacesRoot: File = File(\"/opt/workspaces/gardener\"),\n    private val scanner: RedTeamStaticScanner = RedTeamStaticScanner(),\n    private val clock: () -> Long = System::currentTimeMillis,\n    private val toolsFactory: (File) -> VpsLocalTools = { root ->\n        VpsLocalTools(root = root)\n    },\n)\n    sealed class Outcome\n    fun runOnce(\n            config: GardenerRunConfig,\n            githubToken: String = \"\",\n            force: Boolean = false,\n        ): Outcome\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/GardenerLedgerTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsRepoGardenerHttpTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.GardenerLedgerTest' --tests 'com.suarez.coder.vps.VpsRepoGardenerHttpTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 574,
+  "validated": true
+}

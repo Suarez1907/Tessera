@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-1ca689e750",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "214d2e10bde29b9a4cbd3deaa5e5174f4df38bb7",
+  "fix_sha": "1ca689e7503e53192b6ebb50e5db34af7872add5",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `fix/swarm-mirror-\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsLocalToolsMirrorTest: subWorktreeSharesIntegrationMirrorAndMergeSucceeds\n- VpsLocalToolsMirrorTest: resolveRootMirrorFallsBackToExistingRepoMirrorWhenRootIsNotWorktree\n- VpsLocalToolsMirrorTest: resolveRootMirrorDefaultsToMirrorNameWhenNothingExists\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsLocalTools.kt\nclass VpsLocalTools(\n    val root: File,\n    private val commandRunner: CommandRunner = DefaultCommandRunner,\n    private val gradleRunner: ((String) -> GradleResult)? = null,\n    private val githubApiBase: String = \"https://api.github.com\",\n    private val httpClient: OkHttpClient = Http.client,\n    private val envProvider: (String) -> String? = System::getenv,\n    private val shellRunner: ShellRunner = DefaultShellRunner,\n    private val toolLookup: (String) -> Boolean = VpsToolkitProbe::onPath,\n)\n    internal fun resolveRootMirror(\n            mirrorParent: File,\n            repo: String,\n        ): File\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsLocalToolsMirrorTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsLocalToolsMirrorTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 46,
+  "validated": true
+}

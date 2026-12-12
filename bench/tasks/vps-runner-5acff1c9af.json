@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-5acff1c9af",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "35bd61a7bf3a4eb82d842c9d757d7e6e859b2df9",
+  "fix_sha": "5acff1c9af532fb981cc7bb52cb6582cd4d2257a",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (`:vps-runner` and `:app`) on top of latest `main`. Create a\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsSwarmV2ToolWorkersTest: resolveSwarmBranchBindingNormalModeSpreadsAcrossImplementerAgentPlanner\n- VpsSwarmV2ToolWorkersTest: binding\n- VpsSwarmV2ToolWorkersTest: freeRouterWithNoAvailableEndpointNeverFallsBackToPaid\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n                val roleSlots\n    fun toJson(): JSONObject\n    val router: FreeTierPoolRouter,\n            var activeEndpointId: String,\n            var activeProvider: String,\n            val onRotate: (endpoint: FreePoolEndpoint, reason: String) -> Unit,\n            val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,\n        )\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsSwarmV2ToolWorkersTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsSwarmV2ToolWorkersTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 19,
+  "validated": true
+}

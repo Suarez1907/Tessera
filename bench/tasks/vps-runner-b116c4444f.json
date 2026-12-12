@@ -1,0 +1,15 @@
+{
+  "id": "vps-runner-b116c4444f",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "83a176a28c61aca906d22660df65755e70b85737",
+  "fix_sha": "b116c4444f2a8c9881c8010460f58c4693bd144d",
+  "prompt": "feat(core,vps,app): add native RTK/Magpie/OpenHuman/Graph stack and Task 2 operational fixes\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsTask2ReliabilityAndOptimizationTest: setUp\n- VpsTask2ReliabilityAndOptimizationTest: tearDown\n- VpsTask2ReliabilityAndOptimizationTest: changedPathsAndAdversarialReviewerFilterOutDirectoriesSuchAsDotLocal\n- VpsTask2ReliabilityAndOptimizationTest: runShellBlocksDirectPushPrCreateAndCheckedOutBranchFetchRefspec\n- VpsTask2ReliabilityAndOptimizationTest: endToEndRunnerWiresRtkCompressionReadDedupeSecretMaskerStickyCacheAndKnowledgeGraph\n- VpsTask2ReliabilityAndOptimizationTest: verifySessionToken\n- VpsTask2ReliabilityAndOptimizationTest: handle\n- VpsWatchdogWipTelemetryAndShellPreviewTest: hardStopCommitsLocalWipCheckpointWithoutRemotePushByDefault\n- VpsWatchdogWipTelemetryAndShellPreviewTest: wipCheckpointStrictlyBlockedOnMainMasterReadOnlyAndGitleaksSecret\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val pushWipCheckpoint: Boolean\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\nclass VpsWheelJobRunner(\n    private val workspacesRoot: File = File(\"/opt/workspaces/worktrees\"),\n    private val gradleTask: String = \"testDebugUnitTest\",\n    private val maxWorkerTurns: Int = MAX_WORKER_TURNS,\n    private val httpClient: OkHttpClient = Http.client,\n    private val githubApiBase: String = \"https://api.github.com\",\n    private val toolsFactory: ((VpsJobSpec, File) -> VpsLocalTools)? = null,\n    private val envProvider: (String) -> String? = System::getenv,\n    private val ciWatcher: VpsGitHubCiWatcher? = null,\n    private val llmHeartbeatIntervalMs: Long = LLM_HEARTBEAT_INTERVAL_MS,\n    private val criticReviewTimeoutMs: Long = CRITIC_REVIEW_TIMEOUT_MS,\n    private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,\n    private val watchdogClock: () -> Long = { System.currentTimeMillis() },\n    private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),\n) : VpsJobEngine\n    val rtkBytesSaved\n            val path\n    const val RUN_SHELL_LOOP_BREAKER_PREFIX\n    fun extractGradleRootCause(\n                output: String,\n                maxChars: Int = 200,\n            ): String\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsTask2ReliabilityAndOptimizationTest.kt",
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsWatchdogWipTelemetryAndShellPreviewTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsTask2ReliabilityAndOptimizationTest' --tests 'com.suarez.coder.vps.VpsWatchdogWipTelemetryAndShellPreviewTest' --no-daemon -q",
+  "difficulty": 3,
+  "lines_changed": 687,
+  "validated": true
+}

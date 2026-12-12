@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-95d6a777a9",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "870dcad78ca040aa0222a15da40e0c28e68ba807",
+  "fix_sha": "95d6a777a984be8813b9bff6ea3c4eb70f90cd6d",
+  "prompt": "feat(benchmark): session benchmark ledger, A/B comparator and Kokpit export\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsBenchmarkSummaryTest: setUp\n- VpsBenchmarkSummaryTest: tearDown\n- VpsBenchmarkSummaryTest: benchmarkSummaryIsEmittedBeforeTerminalWithRealJobTelemetry\n- VpsBenchmarkSummaryTest: hardStopAlsoEmitsBenchmarkSummaryWithoutPr\n- VpsBenchmarkSummaryTest: benchmarkEmissionNeverMutatesTheImmutableKvCachePrefix\n- VpsBenchmarkSummaryTest: executionModeAndOutcomeHelpersArePureAndTotal\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val outBytes\n    val path\n            val rawCmd\n    val npuEnabled\n    val architectEnabled\n    val record\n            val m\n    fun benchmarkExecutionMode(\n                npuEnabled: Boolean,\n                dagEnabled: Boolean,\n                architectEnabled: Boolean,\n            ): BenchmarkExecutionMode\n    fun benchmarkOutcome(\n                terminalType: String,\n                prUrl: String?,\n            ): BenchmarkOutcome\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsBenchmarkSummaryTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsBenchmarkSummaryTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 183,
+  "validated": true
+}

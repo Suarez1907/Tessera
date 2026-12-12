@@ -1,0 +1,14 @@
+{
+  "id": "vps-runner-71e378686c",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "c4bfd79ce91940f45065642b74ca76ec6c298524",
+  "fix_sha": "71e378686cdc4722d48280d8ebe9ee9c43d8243c",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/visual-proof\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsVisualProofCollectorTest: collectsBeforeAfterAndDiff\n- VpsVisualProofCollectorTest: transcriptRedactedViaCollector\n- VpsVisualProofCollectorTest: oldJsonWithoutVisualFieldsParsesWithDefaults\n- VpsVisualProofCollectorTest: newJsonParsesVisualFields\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val voiceTranscript: String\n    val visualProofEnabled: Boolean\n    val allowAutoMerge: Boolean get()\n    val blockMain: Boolean get()\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsVisualProofCollector.kt\nobject VpsVisualProofCollector\n    fun collect(\n            worktreeRoot: File,\n            voiceTranscript: String = \"\",\n            redact: (String) -> String = { it },\n        ): VisualProofReport\n    fun isEnabled(spec: VpsJobSpec): Boolean\n```",
+  "hidden_test_files": [
+    "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsVisualProofCollectorTest.kt"
+  ],
+  "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsVisualProofCollectorTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 140,
+  "validated": true
+}
