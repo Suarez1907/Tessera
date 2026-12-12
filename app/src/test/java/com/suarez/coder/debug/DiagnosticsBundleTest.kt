@@ -80,7 +80,7 @@ class DiagnosticsBundleTest {
         assertEquals(size, file.length())
     }
 
-    @Test fun fileOver4MbKeepsOnlyLast4Mb() {
+    @Test fun largeFileKeepsOnlyLastFourMegabytes() {
         val files = tmp.newFolder("files")
         val big = files.resolve("big.log")
         val headMarker = "HEADMARKER-START-DO-NOT-INCLUDE"
@@ -131,7 +131,7 @@ class DiagnosticsBundleTest {
         }
     }
 
-    @Test fun totalOver40MbSkipsRemainingFilesAtBoundary() {
+    @Test fun bundleEnforcesFortyMegabyteTotalLimit() {
         val files = tmp.newFolder("files")
         // 12 files of exactly MAX_FILE_BYTES each (not over it, so none is tail-truncated).
         // Distinct lastModified (newest = highest index) fixes production's newest-first order:
