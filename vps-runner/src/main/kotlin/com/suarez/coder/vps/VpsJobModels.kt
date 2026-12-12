@@ -90,7 +90,7 @@ data class VpsJobSpec(
     val enableCriticReview: Boolean = true,
     /** Maximum Worker repair cycles after HIGH/CRITICAL Critic findings. Clamped to 0..3. */
     val maxCriticReviewCycles: Int = DEFAULT_CRITIC_REVIEW_CYCLES,
-    /** How many red-CI repair pushes are allowed. Clamped to 0..5. */
+    /** How many red-CI repair pushes are allowed. Clamped to 0..2. */
     val maxCiRepairCycles: Int = DEFAULT_CI_REPAIR_CYCLES,
     /** Conflict feedbacks given back to the worker before a clean stop. */
     val maxRebaseRetries: Int = DEFAULT_REBASE_RETRIES,
@@ -463,8 +463,8 @@ data class VpsJobSpec(
         const val MAX_NPU_HINT_FILES = 12
         const val DEFAULT_CRITIC_REVIEW_CYCLES = 2
         const val MAX_CRITIC_REVIEW_CYCLES = 3
-        const val DEFAULT_CI_REPAIR_CYCLES = 3
-        const val MAX_CI_REPAIR_CYCLES = 5
+        const val DEFAULT_CI_REPAIR_CYCLES = 2
+        const val MAX_CI_REPAIR_CYCLES = 2
         const val DEFAULT_REBASE_RETRIES = 2
         const val MAX_REBASE_RETRIES = 5
         const val MIN_SWARM_BRANCHES = 2

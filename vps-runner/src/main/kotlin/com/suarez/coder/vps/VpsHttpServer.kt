@@ -102,6 +102,8 @@ class VpsHttpServer(
     val port: Int get() = server?.address?.port ?: requestedPort
 
     fun start() {
+        // Background CI repair jobs (trusted repos) go through the same queue and duplicate rule as POST /v2/jobs.
+        (engine as? VpsWheelJobRunner)?.ciFollowUp?.submitRepair = { spec -> submitInternalJob(spec) }
         VpsToolkitProbe.installedTools()
         if (enablePricingCatalogSync) {
             PricingCatalogSync.launchBackgroundSync(
@@ -151,6 +153,11 @@ class VpsHttpServer(
         when {
             path == "/v2/jobs/health" && exchange.requestMethod == "GET" -> {
                 health(exchange)
+            }
+
+            path == "/v2/jobs/ci-parity" && exchange.requestMethod == "GET" -> {
+                val ledger = (engine as? VpsWheelJobRunner)?.ciParity
+                sendJson(exchange, 200, (ledger?.summary() ?: JSONObject().put("repos", org.json.JSONArray())).put("ok", true))
             }
 
             path == "/v2/jobs" && exchange.requestMethod == "POST" -> {
@@ -599,6 +606,15 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
+        launchJob(job, spec, jobId)
+        sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
+    }
+
+    private fun launchJob(
+        job: VpsJobRegistry.Job,
+        spec: VpsJobSpec,
+        jobId: String,
+    ) {
         val jobSecrets =
             ArrayList<String>().apply {
                 if (spec.githubToken.isNotBlank()) add(spec.githubToken)
@@ -650,7 +666,26 @@ class VpsHttpServer(
                     spec.wipeSecrets()
                 }
             }
-        sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
+    }
+
+    /**
+     * A job started by the runner itself (background CI repair): same duplicate rule and queue as POST /v2/jobs.
+     * Returns the job id, or null when a job for the same repo and branch is still active.
+     */
+    fun submitInternalJob(spec: VpsJobSpec): String? {
+        val jobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val job =
+            synchronized(jobCreationLock) {
+                val duplicate =
+                    registry.jobs.values.any { existing ->
+                        !existing.terminal &&
+                            existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
+                            existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+                    }
+                if (duplicate) null else registry.create(spec, jobId)
+            } ?: return null
+        launchJob(job, spec, jobId)
+        return jobId
     }
 
     private fun launchAutopilotJob(job: VpsJobRegistry.Job) {

@@ -105,6 +105,10 @@ class VpsWheelJobRunner(
     private val stickyCacheTracker: StickyCacheAffinityTracker = StickyCacheAffinityTracker(clock = watchdogClock),
     private val retrySleeper: suspend (Long) -> Unit = { delay(it) },
     private val maxSwarmSubWorkerTurns: Int = MAX_SWARM_SUB_WORKER_TURNS,
+    /** Local-verification vs CI measurements per repository (decides whether a job waits for CI). */
+    val ciParity: CiParityLedger = CiParityLedger(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "ci-parity.jsonl")),
+    /** Follows CI of trusted repositories after the job; the HTTP server wires its repair submitter. */
+    val ciFollowUp: CiFollowUp = CiFollowUp(ciParity, httpClient, githubApiBase),
 ) : VpsJobEngine {
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -574,6 +578,9 @@ class VpsWheelJobRunner(
         var ciRepairs = 0
         var heldPrUrl: String? = null
         var heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+        /** Decided before the push: a trusted repo's job does not wait for CI (see [CiParityLedger]). */
+        var backgroundCi = false
+        var ciParityRecorded = false
         var heldFailingChecks = emptyList<String>()
         var heldSha = ""
         var heldDiff = ""
@@ -1123,6 +1130,12 @@ class VpsWheelJobRunner(
                             .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
                     )
                 }
+                backgroundCi =
+                    !spec.evalOnly &&
+                    spec.effectiveWaitForCi() &&
+                    !spec.effectiveAllowAutoMerge() &&
+                    localVerificationCoversCi() &&
+                    ciParity.modeFor(spec.repo) == CiParityLedger.Mode.TRUSTED
                 val pushedUrl =
                     if (spec.evalOnly) {
                         null
@@ -1145,6 +1158,7 @@ class VpsWheelJobRunner(
                             mutationSummary = mutationSummary,
                             visualProofMarkdown = visualProofMarkdown,
                             draftPr = !spec.effectiveAllowAutoMerge(),
+                            localVerifiedMarker = backgroundCi,
                         )
                     }
                 if (pushedUrl != null) {
@@ -1171,6 +1185,21 @@ class VpsWheelJobRunner(
             workerPrefix: ImmutablePrefix,
             ciToken: String,
         ): DeliveryStep? {
+            if (backgroundCi && ciToken.isNotBlank() && heldSha.isNotBlank() && heldPrNumber > 0) {
+                ciFollowUp.follow(spec, heldPrNumber, heldSha, ciToken)
+                heldCiStatus = STATUS_CI_BACKGROUND
+                heldStopNote =
+                    "Yerel doğrulama bu repoda son ${CiParityLedger.TRUST_WINDOW} PR'da CI ile hep aynı sonucu verdi; " +
+                    "CI beklenmedi. CI, PR incelemeye hazır işaretlenince çalışır ve arka planda izlenir; " +
+                    "kırmızıysa en fazla ${CiFollowUp.MAX_BACKGROUND_REPAIRS} onarım işi açılır."
+                ctx.emit(
+                    "ci",
+                    JSONObject()
+                        .put("status", STATUS_CI_BACKGROUND)
+                        .put("message", "CI arka planda izleniyor; iş CI'ı beklemeden bitti."),
+                )
+                return null
+            }
             if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
                 val watched =
                     ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
@@ -1184,6 +1213,24 @@ class VpsWheelJobRunner(
                     }
                 heldCiStatus = watched.status
                 heldFailingChecks = watched.failingChecks
+                // Measurement: only the first CI verdict of the job's first push answers "did local verification catch it".
+                if (!ciParityRecorded &&
+                    heldPrNumber > 0 &&
+                    (watched.status == VpsGitHubCiWatcher.STATUS_GREEN || watched.status == VpsGitHubCiWatcher.STATUS_FAILED)
+                ) {
+                    ciParityRecorded = true
+                    ciParity.record(
+                        CiParityLedger.Entry(
+                            repo = spec.repo,
+                            pr = heldPrNumber,
+                            sha = heldSha,
+                            mode = CiParityLedger.MODE_WAITED,
+                            localPassed = localVerificationCoversCi(),
+                            ci = watched.status,
+                            failingChecks = watched.failingChecks,
+                        ),
+                    )
+                }
                 when (watched.status) {
                     VpsGitHubCiWatcher.STATUS_GREEN -> {
                         // Auto-merge bloğu aşağıda çalışsın diye delivery döngüsünden çıkma;
@@ -1949,6 +1996,9 @@ class VpsWheelJobRunner(
             }
             return legacyShellDecision to legacyGitHint
         }
+
+        /** The job's own verification really ran and passed (not "skipped, CI verifies"). */
+        fun localVerificationCoversCi(): Boolean = verified && !gradleSummary.startsWith("SKIPPED")
 
         /**
          * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
@@ -4983,6 +5033,9 @@ class VpsWheelJobRunner(
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
         const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
         const val CRITIC_REVIEW_TIMEOUT_MS = 180_000L
+
+        /** The job did not wait for CI; [CiFollowUp] follows it after the job. */
+        const val STATUS_CI_BACKGROUND = "BACKGROUND"
 
         const val LLM_HEARTBEAT_EVENT = "progress"
         const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"

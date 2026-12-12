@@ -1807,6 +1807,7 @@ class VpsLocalTools(
         mutationSummary: String = "",
         visualProofMarkdown: String = "",
         draftPr: Boolean = true,
+        localVerifiedMarker: Boolean = false,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -1946,6 +1947,14 @@ class VpsLocalTools(
                     appendLine(mutationSummary.take(6_000))
                 }
                 appendLine()
+                if (localVerifiedMarker) {
+                    appendLine(
+                        "Yerel doğrulama bu repoda CI ile tutarlı ölçüldü: ağır CI adımları taslakta atlanabilir, " +
+                            "PR incelemeye hazır işaretlenince çalışır.",
+                    )
+                    appendLine(CiParityLedger.LOCAL_VERIFIED_MARKER)
+                    appendLine()
+                }
                 if (draftPr) {
                     appendLine("allowAutoMerge=false · blockMain=true · Draft PR (merge edilmez)")
                 } else {
