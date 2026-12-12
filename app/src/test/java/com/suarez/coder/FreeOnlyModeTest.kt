@@ -1,5 +1,7 @@
 package com.suarez.coder
 
+import com.suarez.coder.agent.escalationRef
+import com.suarez.coder.agent.routerRef
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.bots.BotMission

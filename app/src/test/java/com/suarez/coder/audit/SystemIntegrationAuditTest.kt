@@ -105,7 +105,7 @@ class SystemIntegrationAuditTest {
     fun `zero orphan wiring check verifies all 12 upgrades in live execution paths`() {
         val root = repoRoot()
         val src = File(root, "app/src/main/java/com/suarez/coder")
-        val agentKt = File(src, "agent/Agent.kt").readText()
+        val agentKt = (File(src, "agent/Agent.kt").parentFile.listFiles { f -> f.name.startsWith("Agent") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val commitGuardsKt = File(src, "agent/CommitGuards.kt").readText()
         val toolKt = File(src, "tools/ToolRegistry.kt").readText()
         val dagKt = File(src, "orchestrator/ContractDagOrchestrator.kt").readText()
@@ -396,7 +396,7 @@ class SystemIntegrationAuditTest {
         assertTrue(mainActivity.contains("WindowInsets(0, 0, 0, 0)"))
         assertTrue(mainActivity.contains("consumeWindowInsets(WindowInsets.navigationBars)"))
 
-        val agentKt = java.io.File(root, "agent/Agent.kt").readText()
+        val agentKt = (java.io.File(root, "agent/Agent.kt").parentFile.listFiles { f -> f.name.startsWith("Agent") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val commitGuardsKt = java.io.File(root, "agent/CommitGuards.kt").readText()
         val ladderKt = java.io.File(coreSrc, "repair/SelfHealingLadder.kt").readText()
         val toolRegistryKt = java.io.File(root, "tools/ToolRegistry.kt").readText()

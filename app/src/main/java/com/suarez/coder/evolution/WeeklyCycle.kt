@@ -1,5 +1,7 @@
 package com.suarez.coder.evolution
 
+import com.suarez.coder.agent.escalationRef
+import com.suarez.coder.agent.routerRef
 import android.content.Context
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.StopException

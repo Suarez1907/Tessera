@@ -129,7 +129,7 @@ class ProactiveRunnerHardeningTest {
     @Test
     fun cancellationGuardsAreWiredInAllSixLandminePoints() {
         val root = repoRoot()
-        val agentKt = File(root, "app/src/main/java/com/suarez/coder/agent/Agent.kt").readText()
+        val agentKt = (File(root, "app/src/main/java/com/suarez/coder/agent/Agent.kt").parentFile.listFiles { f -> f.name.startsWith("Agent") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val dagKt = File(root, "app/src/main/java/com/suarez/coder/orchestrator/ContractDagRunner.kt").readText()
         val chatVmKt = (java.io.File(File(root, "app/src/main/java/com/suarez/coder/ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val busKt = File(root, "core/src/main/java/com/suarez/coder/wheel/SemanticWheelBus.kt").readText()
