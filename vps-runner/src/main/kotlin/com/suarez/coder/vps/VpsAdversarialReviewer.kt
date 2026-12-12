@@ -175,7 +175,7 @@ class VpsAdversarialReviewer(
         }
         appendContext("\n## Full git diff (base...HEAD plus index and worktree)\n")
         val contextReserve = minOf(max / 4, 12_000)
-        appendContext(diff, sectionBudget = (max - out.length - contextReserve).coerceAtLeast(0))
+        val diffTruncated = appendBounded(out, diff, max, (max - out.length - contextReserve).coerceAtLeast(0))
         if (diff.isEmpty()) appendContext("(empty diff)\n")
 
         for ((index, entry) in changedFiles.withIndex()) {
@@ -204,13 +204,21 @@ class VpsAdversarialReviewer(
             appendContext(content, sectionBudget = (callerBudget - "\n## Direct call-chain file (rg_search): $path\n".length).coerceAtLeast(0))
             if (!content.endsWith('\n')) appendContext("\n")
         }
-        if (truncated || out.length > max) {
+        // Only a cut diff blocks the review: the critic must see every changed line. Full touched files and callers are
+        // supporting context; in the field they pushed even 1-file changes past the cap and the critic never ran.
+        if (diffTruncated) {
             throw VpsLocalTools.AdversarialDiffUnavailableException(
-                "Required Critic diff, touched-file, and caller context exceeds the configured $max-character cap; incomplete review blocked.",
+                "Required Critic diff exceeds the configured $max-character cap; incomplete review blocked.",
+            )
+        }
+        if (truncated) {
+            out.insert(
+                0,
+                "NOTE: the diff above is complete; full-file and caller sections were shortened to fit the context limit.\n",
             )
         }
         val redacted = tools.redactSensitiveText(out.toString(), sensitiveValues)
-        if (redacted.length > max) {
+        if (redacted.length > max + CONTEXT_NOTE_SLACK) {
             throw VpsLocalTools.AdversarialDiffUnavailableException(
                 "Required Critic redacted context exceeds the configured $max-character cap; incomplete review blocked.",
             )
@@ -328,6 +336,7 @@ class VpsAdversarialReviewer(
 
     companion object {
         const val MAX_CONTEXT_CHARS = 48_000
+        private const val CONTEXT_NOTE_SLACK = 512
         const val MAX_SEARCH_TERMS = 36
         const val MAX_DIRECT_FILES = 12
         private val SEARCH_HIT = Regex("^(.+?):(\\d+):\\s?(.*)$")

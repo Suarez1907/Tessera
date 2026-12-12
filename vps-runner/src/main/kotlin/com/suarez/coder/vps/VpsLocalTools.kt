@@ -823,6 +823,9 @@ class VpsLocalTools(
         if (result.exitCode != 0) {
             val stagedEdit = staged.edit(normalizeChangedPath(path))
             if (stagedEdit != null && stagedEdit.after == null) return ""
+            // Neither on disk nor in the base: a file the job created and then removed again (seen in a field run, a
+            // test file rewritten via rm + write). There is nothing left to review, which is not a collection failure.
+            if (!file.exists() && !existsInBase(baseBranch, path)) return ""
             throw AdversarialDiffUnavailableException(
                 "Required Critic context collection failed: base file $path (exit=${result.exitCode})",
             )
@@ -836,6 +839,11 @@ class VpsLocalTools(
                 .joinToString("\n")
         }
     }
+
+    private fun existsInBase(
+        baseBranch: String,
+        path: String,
+    ): Boolean = commandRunner.run(listOf("git", "cat-file", "-e", "$baseBranch:$path"), root).exitCode == 0
 
     fun writeFile(
         path: String,

@@ -5536,6 +5536,8 @@ class VpsWheelJobRunner(
                 "Draft PR öncesi git_inspect ile tam diff'i gözden geçir. " +
                 "Yerel HTML veya http://127.0.0.1 / http://localhost için verify_web_ui kullan; dış URL yasaktır. " +
                 "Push öncesi Gitleaks ve (workflow değiştiyse) Actionlint kapısı çalışır; sızıntı push'u engeller. " +
+                "İstenen değişiklik repoda zaten varsa dosyalara dokunma (ad, biçim veya yorum değişikliği de yapma); " +
+                "done=true yap ve summary'yi 'ZATEN YAPILMIŞ:' ile başlatıp nerede olduğunu yaz. " +
                 "Tüm değişiklikler bittiğinde done=true yap; Kör Denetçi Gradle doğrulamasını koşacak.\n"
 
         /**
