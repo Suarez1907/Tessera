@@ -2,8 +2,6 @@
 
 package com.suarez.coder.ui
 
-import androidx.compose.ui.res.stringResource
-import com.suarez.coder.R
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -110,8 +108,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -131,10 +129,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suarez.coder.R
 import com.suarez.coder.agent.Agent
 import com.suarez.coder.agent.DurationFormatter
 import com.suarez.coder.apk.ApkInstaller
@@ -794,6 +794,8 @@ fun ChatScreen(
                                 visualProofHighlighted = vm.attachments.isNotEmpty(),
                                 onToggleVisualProof = { vm.toggleVisualProof() },
                                 queuedPrompts = vm.pendingChatPrompts.toList(),
+                                pendingRuns = vm.pendingRunsForCurrentSession,
+                                onCancelPendingRun = { vm.cancelPendingRun(it) },
                                 chatQueuePaused = vm.chatQueuePaused,
                                 chatQueuePauseReason = vm.chatQueuePauseReason,
                                 onRemoveQueued = { vm.removeQueuedChatPrompt(it) },
@@ -1570,7 +1572,11 @@ private fun TraceRouteRow(
         }
         if (isLatest && m.canOverride) {
             TextButton(onClick = onOverride, contentPadding = PaddingValues(0.dp)) {
-                Text(stringResource(R.string.ui_mimar_modu_nda_yeniden_calistir), style = MaterialTheme.typography.labelMedium, color = coder.architect)
+                Text(
+                    stringResource(R.string.ui_mimar_modu_nda_yeniden_calistir),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = coder.architect,
+                )
             }
         }
     }
@@ -1679,7 +1685,11 @@ private fun GlassApprovalCard(
             if (askingArchitect) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = gold)
-                    Text(stringResource(R.string.uif_kilitli_mimar_inceliyor, architectShort), style = MaterialTheme.typography.bodySmall, color = gold)
+                    Text(
+                        stringResource(R.string.uif_kilitli_mimar_inceliyor, architectShort),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = gold,
+                    )
                 }
             } else if (!architectOpinion.isNullOrBlank()) {
                 Surface(
@@ -1859,6 +1869,8 @@ private fun InputRow(
     onRemoveQueued: (Int) -> Unit = {},
     onResumeQueue: () -> Unit = {},
     onClearQueue: () -> Unit = {},
+    pendingRuns: List<com.suarez.coder.data.PendingRunRecord> = emptyList(),
+    onCancelPendingRun: (String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth()) {
         // Top composer toolbar: Görsel Kanıt lives here, out of the text field row.
@@ -1873,6 +1885,18 @@ private fun InputRow(
                 enabled = !running,
                 label = { Text(stringResource(R.string.ui_gorsel_kanit), style = MaterialTheme.typography.labelSmall) },
             )
+        }
+        pendingRuns.forEachIndexed { index, record ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Sırada (${index + 1}. sıra)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = coder.muted,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { onCancelPendingRun(record.queueId) }) { Text("İptal et") }
+            }
         }
         if (queuedPrompts.isNotEmpty() || chatQueuePaused) {
             Column(
@@ -2065,14 +2089,16 @@ private fun Thumb(
     size: Int,
     modifier: Modifier = Modifier,
 ) {
-    val bmpState = produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
-            }.getOrNull()
+    val bmpState =
+        produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
+            value =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+                    }.getOrNull()
+                }
         }
-    }
     val bmp = bmpState.value
     if (bmp != null) {
         Image(
@@ -2468,7 +2494,11 @@ private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
             Text(stringResource(R.string.ui_text_6), fontSize = 26.sp, color = SapphirePalette.SapphireGlow)
         }
         Spacer(Modifier.height(18.dp))
-        Text(stringResource(R.string.ui_tessera), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            stringResource(R.string.ui_tessera),
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         Spacer(Modifier.height(6.dp))
         Text(
             "Sessiz, otonom, cerrahi hızda mühendislik.",
@@ -2501,7 +2531,11 @@ private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(stringResource(R.string.ui_text_7), style = MaterialTheme.typography.titleSmall, color = SapphirePalette.SapphireAccent)
+                        Text(
+                            stringResource(R.string.ui_text_7),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SapphirePalette.SapphireAccent,
+                        )
                     }
                 }
             }
@@ -2623,7 +2657,11 @@ private fun UserBubble(
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text(stringResource(R.string.ui_acmak_icin_dokun), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                            Text(
+                                stringResource(R.string.ui_acmak_icin_dokun),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                            )
                         }
                     }
                 } else {
@@ -2747,7 +2785,12 @@ private fun RunErrorBanner(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(stringResource(R.string.ui_calisma_yarida_kaldi), style = MaterialTheme.typography.bodySmall, color = coder.warn, modifier = Modifier.weight(1f))
+                Text(
+                    stringResource(R.string.ui_calisma_yarida_kaldi),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = coder.warn,
+                    modifier = Modifier.weight(1f),
+                )
                 TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
                     Text(stringResource(R.string.ui_kapat), style = MaterialTheme.typography.labelMedium, color = coder.muted)
                 }
@@ -2917,7 +2960,6 @@ fun CodeBox(text: String) {
     }
 }
 
-
 /** Shown once before the first message leaves the device. */
 @Composable
 private fun DataConsentDialog(
@@ -2935,7 +2977,11 @@ private fun DataConsentDialog(
                     "\n\nTessera kendi sunucusuna veri göndermez. Ayrıntılar PRIVACY.md'de. Bu onayı Ayarlar'dan geri alabilirsin.",
             )
         },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text(stringResource(R.string.ui_kabul_et_ve_gonder)) } },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = onAccept,
+            ) { Text(stringResource(R.string.ui_kabul_et_ve_gonder)) }
+        },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDecline) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }
