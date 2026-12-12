@@ -483,7 +483,12 @@ class VpsParallelSwarmTest {
             ]}"""
             val result = runner.runSwarm(ctx, spec, dagJson, tools)
             assertTrue(result.fallbackToSingleBranch)
-            assertEquals(listOf("feat/killer1-parallel-swarm-dag-part-1"), result.rescuedBranches)
+            // b başarısız ama sahiplik içindeki yarım işi (core/B.kt) de kurtarılır.
+            assertEquals(
+                listOf("feat/killer1-parallel-swarm-dag-part-1", "feat/killer1-parallel-swarm-dag-part-2"),
+                result.rescuedBranches,
+            )
+            assertTrue(result.subtaskResults.first { it.subtask.id == "b" }.partial)
             assertEquals(listOf("b"), result.failedSubtasks)
             assertTrue(
                 "log=$log result=$result",
@@ -809,7 +814,12 @@ class VpsParallelSwarmTest {
             ]}"""
             val result = runner.runSwarm(ctx, spec, dagJson, tools)
             assertTrue(result.fallbackToSingleBranch)
-            assertEquals(listOf("feat/killer1-parallel-swarm-dag-part-1"), result.rescuedBranches)
+            // b başarısız ama sahiplik içindeki yarım işi (core/B.kt) de kurtarılır.
+            assertEquals(
+                listOf("feat/killer1-parallel-swarm-dag-part-1", "feat/killer1-parallel-swarm-dag-part-2"),
+                result.rescuedBranches,
+            )
+            assertTrue(result.subtaskResults.first { it.subtask.id == "b" }.partial)
             assertTrue("failed=${result.failedSubtasks}", result.failedSubtasks.containsAll(listOf("b", "d")))
             assertFalse("d must be skipped, started=$started", started.contains("d"))
             assertTrue(started.contains("a"))

@@ -812,6 +812,7 @@ class VpsWheelJobRunner(
                             jobStaticPrefix = jobStaticPrefix,
                             secretMasker = secretMasker,
                             freeRouter = freeRouter,
+                            plan = plan,
                         )
                     if (swarmResult != null) {
                         swarmTouchedFiles =
@@ -3161,6 +3162,7 @@ class VpsWheelJobRunner(
         jobStaticPrefix: String,
         secretMasker: InMemorySecretMasker,
         freeRouter: FreeTierPoolRouter? = null,
+        plan: String = "",
     ): VpsParallelSwarmRunner.SwarmRunResult? {
         if (!spec.effectiveParallelSwarmEnabled()) return null
         val architect = roles.architect
@@ -3193,8 +3195,7 @@ class VpsWheelJobRunner(
                         architect,
                         jobStaticPrefix + VpsParallelSwarmRunner.ARCHITECT_DAG_PROTOCOL,
                         secretMasker.mask(
-                            "Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}\n" +
-                                "Görev:\n${spec.prompt.take(6_000)}",
+                            buildSwarmArchitectUser(spec, plan, tools),
                         ),
                         decision,
                         sse = { type, payload -> ctx.emit(type, payload) },
@@ -3248,9 +3249,15 @@ class VpsWheelJobRunner(
                     )
                 }
             }
-        val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools)
+        val swarmResult = runner.runSwarm(ctx, spec, dagJson, tools, planContext = plan)
         val mergedBranches =
             (swarmResult.mergeResult?.mergedBranches.orEmpty() + swarmResult.rescuedBranches).distinct()
+        val handoffWorthy =
+            swarmResult.subtaskResults.any { it.summary.isNotBlank() || it.notes.isNotBlank() || it.changedFiles.isNotEmpty() }
+        if (mergedBranches.isEmpty() && handoffWorthy) {
+            // Hiçbir dal birleşmese de alt işçilerin öğrendikleri tek-dal işçisine aktarılır.
+            swarmIntegrationSummaryHolder = buildSwarmIntegrationSummary(swarmResult)
+        }
         if (mergedBranches.isNotEmpty()) {
             val summary = buildSwarmIntegrationSummary(swarmResult)
             ctx.emit(
@@ -3272,6 +3279,27 @@ class VpsWheelJobRunner(
 
     @Volatile private var swarmIntegrationSummaryHolder: String = ""
 
+    /** Architect DAG isteği: görev + planlayıcının planı + gerçek repo dosya listesi. */
+    internal fun buildSwarmArchitectUser(
+        spec: VpsJobSpec,
+        plan: String,
+        tools: VpsLocalTools,
+    ): String =
+        buildString {
+            append("Repo: ${spec.repo} · taban: ${spec.baseBranch} · hedef: ${spec.newBranch}\n")
+            append("Görev:\n${spec.prompt.take(6_000)}\n")
+            if (plan.isNotBlank()) {
+                append("\n[PLANLAYICININ PLANI]\n${plan.trim().take(5_000)}\n")
+            }
+            val listing =
+                runCatching { tools.listFiles(".", maxResults = VpsParallelSwarmRunner.SHARED_LIST_MAX_FILES) }
+                    .getOrDefault("")
+                    .take(VpsParallelSwarmRunner.SHARED_LIST_MAX_CHARS)
+            if (listing.isNotBlank() && !listing.startsWith("Dosya yok") && !listing.startsWith("Dizin bulunamadı")) {
+                append("\n[REPO DOSYALARI]\n$listing\n")
+            }
+        }
+
 
     internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String =
         buildString {
@@ -3283,10 +3311,19 @@ class VpsWheelJobRunner(
                 appendLine("Kısmi kurtarma ile birleştirilen dallar: ${result.rescuedBranches.joinToString(", ")}")
             }
             for (r in result.subtaskResults) {
+                val state =
+                    when {
+                        r.success -> ""
+                        r.partial -> " [YARIM: bu dosyalar entegrasyon dalında, işi tamamla]"
+                        else -> " [BAŞARISIZ]"
+                    }
                 appendLine(
-                    "- ${r.subtask.id} (${r.subBranch}): ${r.changedFiles.joinToString(", ").ifBlank { "(değişiklik yok)" }}",
+                    "- ${r.subtask.id} (${r.subBranch})$state: ${r.changedFiles.joinToString(", ").ifBlank { "(değişiklik yok)" }}",
                 )
+                if (!r.success) appendLine("  Görev: ${r.subtask.title.take(200)} · ${r.subtask.instructions.take(600)}")
+                if (!r.success && r.error.isNotBlank()) appendLine("  Neden: ${r.error.take(300)}")
                 if (r.summary.isNotBlank()) appendLine("  Özet: ${r.summary.take(600)}")
+                if (r.notes.isNotBlank()) appendLine("  ${r.notes.take(800)}")
             }
             if (result.failedSubtasks.isNotEmpty()) {
                 appendLine("Başarısız / kalan alt görevler: ${result.failedSubtasks.joinToString(", ")}")
@@ -3328,7 +3365,26 @@ class VpsWheelJobRunner(
             )
         val turnCap = maxTurns.coerceIn(1, MAX_SWARM_SUB_WORKER_TURNS)
         var lastText = ""
+        val readPaths = LinkedHashSet<String>()
+        val editedPaths = LinkedHashSet<String>()
+
+        fun notes(): String =
+            buildString {
+                if (editedPaths.isNotEmpty()) append("Düzenlenen: ${editedPaths.take(30).joinToString(", ")}")
+                if (readPaths.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("Okunan: ${readPaths.take(40).joinToString(", ")}")
+                }
+            }
         for (turn in 1..turnCap) {
+            if (turnCap >= SWARM_WRAP_UP_MIN_CAP && turn == turnCap - SWARM_WRAP_UP_TURNS_LEFT + 1) {
+                messages +=
+                    JSONObject().put("role", "user").put(
+                        "content",
+                        "[TUR BÜTÇESİ] Son $SWARM_WRAP_UP_TURNS_LEFT turun kaldı. Yeni keşif yapma; yarım düzenlemeleri " +
+                            "tamamla ve araç çağırmadan kısa bir özetle bitir (neyin yapıldığını ve kalanı yaz).",
+                    )
+            }
             watchdog.recordProgress(
                 ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
                 "swarm_${subCtx.subtask.id}_t$turn",
@@ -3383,6 +3439,7 @@ class VpsWheelJobRunner(
                 return VpsParallelSwarmRunner.SubWorkerOutcome(
                     success = true,
                     summary = summary.ifBlank { "alt işçi tamamlandı" },
+                    notes = notes(),
                     assignedModel = binding.model.takeIf { it.isNotBlank() },
                     assignedProvider = binding.provider.takeIf { it.isNotBlank() },
                 )
@@ -3411,6 +3468,13 @@ class VpsWheelJobRunner(
                 for ((offset, index) in batch.withIndex()) {
                     val tc = resp.toolCalls[index]
                     val (out, _) = batchResults[offset]
+                    val toolPath = tc.args.optString("path").trim()
+                    if (toolPath.isNotBlank() && !out.startsWith("ARAÇ HATASI")) {
+                        when (tc.name.trim()) {
+                            "read_file" -> readPaths += toolPath
+                            in FILE_EDIT_TOOLS -> editedPaths += toolPath
+                        }
+                    }
                     val safeOut = secretMasker.mask(out)
                     messages +=
                         JSONObject()
@@ -3432,6 +3496,8 @@ class VpsWheelJobRunner(
         return VpsParallelSwarmRunner.SubWorkerOutcome(
             success = false,
             error = "alt işçi tur sınırı aşıldı ($turnCap tur); son yanıt: ${lastText.take(300)}",
+            summary = lastText.take(1_500),
+            notes = notes(),
             assignedModel = binding.model.takeIf { it.isNotBlank() },
             assignedProvider = binding.provider.takeIf { it.isNotBlank() },
         )
@@ -3465,10 +3531,10 @@ class VpsWheelJobRunner(
             val targetPath = args.optString("path").trim()
             if (targetPath.isNotBlank()) {
                 val violations = SwarmDagPlan.ownedPathViolations(listOf(targetPath), subCtx.subtask)
-                if (violations.isNotEmpty()) {
+                if (violations.isNotEmpty() && !subCtx.claimPath(targetPath)) {
                     val owned = subCtx.subtask.ownedPaths.joinToString(", ")
                     return (
-                        "ARAÇ HATASI (ownedPaths guard): '$targetPath' bu alt görevin sahipliği dışında. " +
+                        "ARAÇ HATASI (ownedPaths guard): '$targetPath' başka bir alt görevin sahipliğinde ya da yasak bir yol. " +
                             "Yalnızca ownedPaths içinde düzenle: [$owned]. Kapsam dışı yazım engellendi; " +
                             "işi kendi ownedPaths içindeki bir dosyaya taşı ve yeniden dene."
                     ) to false
@@ -4644,6 +4710,10 @@ class VpsWheelJobRunner(
 
         const val MAX_WORKER_TURNS = 140
         const val MAX_SWARM_SUB_WORKER_TURNS = 28
+
+        /** Tur bütçesi uyarısı: son N tur kala alt işçiye toparlaması söylenir. */
+        internal const val SWARM_WRAP_UP_TURNS_LEFT = 3
+        internal const val SWARM_WRAP_UP_MIN_CAP = 8
         const val MAX_REPEAT_READ_SEARCH = 2
 
         /** Bir tur içinde paralel koşabilen saf salt-okunur araçlar (yan etkisiz). */
