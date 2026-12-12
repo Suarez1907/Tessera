@@ -331,12 +331,26 @@ class ChatViewModel(
     internal var omniReadOnlyAgent: Agent? = null
 
     /** Live open-PR snapshot for the Kokpit / Botlar CI radar. Read-only; never merged from here. */
-    var openPrRadar by mutableStateOf<List<OpenPullRequestWithChecks>>(emptyList())
-        internal set
-    var openPrRadarLoading by mutableStateOf(false)
-        internal set
-    var openPrRadarMessage by mutableStateOf("")
-        internal set
+    val prRadar by lazy { PrRadarController(viewModelScope, prRadarHost()) }
+    val openPrRadar get() = prRadar.openPrRadar
+    val openPrRadarLoading get() = prRadar.openPrRadarLoading
+    val openPrRadarMessage get() = prRadar.openPrRadarMessage
+    fun refreshOpenPullRequestRadar() = prRadar.refresh()
+    fun dispatchKodcuCiFix(pr: OpenPullRequestWithChecks) = prRadar.dispatchKodcuCiFix(pr)
+    private fun prRadarHost(): PrRadarController.Host =
+        object : PrRadarController.Host {
+            override fun repo() = repoNow()
+            override fun githubToken() = settings.githubToken
+            override suspend fun listOpenPullRequests(repo: String) = agent.tools.github.listOpenPullRequestsWithChecks(repo, limit = 8)
+            override val botProfileStore get() = this@ChatViewModel.botProfileStore
+            override val botQueueStore get() = this@ChatViewModel.botQueueStore
+            override val botMailbox get() = this@ChatViewModel.botMailbox
+            override val botPool get() = this@ChatViewModel.botPool
+            override fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String, branch: String) {
+                this@ChatViewModel.createBotChatSession(linkedChatId = linkedChatId, userIdea = userIdea, brief = brief, repo = repo, branch = branch)
+            }
+            override fun bumpBots() { botsVersion++ }
+        }
 
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool =
