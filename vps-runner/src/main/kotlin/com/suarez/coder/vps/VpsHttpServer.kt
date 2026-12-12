@@ -652,19 +652,23 @@ class VpsHttpServer(
                 job.markStarted()
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
+                // Secrets are wiped BEFORE the job turns terminal, so anyone who sees
+                // the terminal state (SSE clients, tests) never sees a live token.
+                var outcome: Pair<String, JSONObject>
                 try {
                     engine.run(ctx)
-                    registry.finish(job, "completed", JSONObject().put("summary", "İş tamamlandı."))
+                    outcome = "completed" to JSONObject().put("summary", "İş tamamlandı.")
                 } catch (ce: CancellationException) {
-                    registry.finish(job, "cancelled", JSONObject().put("message", "İş iptal edildi."))
+                    outcome = "cancelled" to JSONObject().put("message", "İş iptal edildi.")
                 } catch (t: Throwable) {
                     val rawMsg = t.message ?: t.javaClass.simpleName
                     val safeMsg = VpsLocalTools.redactShellOutput(rawMsg, jobSecrets)
-                    registry.finish(job, "error", JSONObject().put("message", safeMsg))
+                    outcome = "error" to JSONObject().put("message", safeMsg)
                 } finally {
                     jobSecrets.clear()
                     spec.wipeSecrets()
                 }
+                registry.finish(job, outcome.first, outcome.second)
             }
     }
 
