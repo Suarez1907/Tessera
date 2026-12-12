@@ -2,6 +2,22 @@
 
 This ledger records real production runs exported from Tessera's **Session Benchmark & Savings Ledger** (Cockpit → **Benchmark & A/B** → **Copy Markdown**). Output is deterministic (fixed column order, `Locale.ROOT`, LF line endings).
 
+## What this ledger does and does not show
+
+Read these numbers as cost and cache telemetry, not as a measure of how well Tessera codes:
+
+- **`PR_OPENED` is not success.** It means the job pushed a branch and opened a Draft PR. It does not mean the
+  tests passed or the change was correct. New exports carry a **Tests green** column (the turn the tests first
+  passed, or `no`); the 30 jobs below predate it.
+- **The model is not recorded for these 30 jobs.** Cost, steps and duration depend mostly on the model, so these
+  rows cannot be compared with another agent or another model. New exports carry a **Model** column.
+- **"Savings" is against a hypothetical.** `uncachedBaselineUsd` prices every input token at the uncached rate.
+  It shows what prompt caching saved, not that Tessera is cheaper than another agent.
+- **All 30 jobs are self-development on one repository.** Task difficulty was not controlled.
+
+For a comparison with other agents on the same tasks, the same model and hidden tests, use the benchmark in
+[`bench/`](../bench/README.md): it reports solved / total with a confidence interval and cost per solved task.
+
 ## Verified 30-Job Summary (Dec 9–10, 2026)
 
 All 30 consecutive `FULL_STACK_DAG_NPU` self-development runs executed against `Suarez1907/Tessera` (including all 6 failed runs in totals):
@@ -23,7 +39,8 @@ All 30 consecutive `FULL_STACK_DAG_NPU` self-development runs executed against `
 
 ## Raw 30-Job Ledger
 
-Exported via `BenchmarkMarkdownExporter.renderLedger(...)` (newest first):
+Exported via `BenchmarkMarkdownExporter.renderLedger(...)` (newest first). These rows were exported before the
+Model and Tests green columns existed:
 
 | Job | Timestamp (ISO) | Repo | Branch | Mode | Elapsed (ms) | Steps | KV % | Cost (USD) | Savings % | Outcome |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

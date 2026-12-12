@@ -92,8 +92,8 @@ object BenchmarkMarkdownExporter {
         val sb = StringBuilder()
         line(sb, "# Session Benchmarks")
         line(sb, "")
-        line(sb, "| Job | Timestamp (ISO) | Repo | Branch | Mode | Elapsed (ms) | Steps | KV % | Cost (USD) | Savings % | Outcome |")
-        line(sb, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        line(sb, "| Job | Timestamp (ISO) | Repo | Branch | Mode | Model | Elapsed (ms) | Steps | Tests green | KV % | Cost (USD) | Savings % | Outcome |")
+        line(sb, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         val ordered = sortRecords(records)
         if (ordered.isEmpty()) {
             line(sb, "")
@@ -108,8 +108,11 @@ object BenchmarkMarkdownExporter {
                     cell(r.repo),
                     cell(r.branch),
                     r.executionMode.name,
+                    cell(r.primaryModel.ifBlank { "unknown" }),
                     r.elapsedMs.coerceAtLeast(0L).toString(),
                     r.totalSteps.coerceAtLeast(0).toString(),
+                    // A PR being opened is not evidence the change works; the turn tests first went green is.
+                    r.firstGreenTestTurn?.let { "yes (turn $it)" } ?: "no",
                     pct(r.kvCacheHitPct),
                     usd(r.actualCostUsd),
                     pct(r.costSavingsPct),
