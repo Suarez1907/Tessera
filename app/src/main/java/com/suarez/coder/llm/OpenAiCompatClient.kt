@@ -43,9 +43,13 @@ class OpenAiCompatClient(
     private var activeKey: String = apiKey
 
     companion object {
-        /** Request fields a provider may reject by name; the call is retried without the named one. */
+        /**
+         * Request fields a provider may reject by name; a streaming call is retried without the named one.
+         * temperature is not here: a rejected temperature is handled by the editor's serial fallback (one call
+         * without it after the parallel candidates), which a per-call retry would turn into one per candidate.
+         */
         private val OPTIONAL_REQUEST_FIELDS =
-            listOf("reasoning", "response_format", "parallel_tool_calls", "service_tier", "top_p", "temperature")
+            listOf("reasoning", "response_format", "parallel_tool_calls", "service_tier", "top_p")
 
         const val THINKING_MIN_OUTPUT_TOKENS = 8_192
         const val TRUNCATED_RETRY_MIN_TOKENS = 16_384
