@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       agents:
-        description: "Comma-separated: tessera, claude-code, codex (and any in bench/agents.json)"
-        default: "tessera,claude-code,codex"
+        description: "Comma-separated: tessera, tessera-spin, gemini-cli, codex, claude-code (and any in bench/agents.json)"
+        default: "tessera,gemini-cli"
       limit:
         description: "Number of tasks (0 = all in bench/tasks)"
         default: "10"
@@ -41,6 +41,22 @@ jobs:
         run: |
           case ",${{ inputs.agents }}," in *,claude-code,*) npm i -g @anthropic-ai/claude-code ;; esac
           case ",${{ inputs.agents }}," in *,codex,*) npm i -g @openai/codex ;; esac
+          case ",${{ inputs.agents }}," in *,gemini-cli,*) npm i -g @google/gemini-cli ;; esac
+      - name: Point Codex at Azure OpenAI (when configured)
+        if: contains(inputs.agents, 'codex')
+        env:
+          AZURE_OPENAI_BASE_URL: ${{ secrets.AZURE_OPENAI_BASE_URL }}
+        run: |
+          test -n "$AZURE_OPENAI_BASE_URL" || exit 0
+          mkdir -p ~/.codex
+          {
+            echo 'model_provider = "azure"'
+            echo '[model_providers.azure]'
+            echo 'name = "Azure"'
+            echo "base_url = \"${AZURE_OPENAI_BASE_URL%/}\""
+            echo 'env_key = "AZURE_OPENAI_API_KEY"'
+            echo 'wire_api = "responses"'
+          } > ~/.codex/config.toml
       - name: Warm Gradle (so the first task does not pay for downloads)
         run: ./gradlew :core:compileTestKotlin --no-daemon -q
       - name: Run
@@ -49,6 +65,12 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           BENCH_CLAUDE_MODEL: ${{ vars.BENCH_CLAUDE_MODEL }}
           BENCH_CODEX_MODEL: ${{ vars.BENCH_CODEX_MODEL }}
+          BENCH_CODEX_PRICE: ${{ vars.BENCH_CODEX_PRICE }}
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BENCH_GEMINI_MODEL: ${{ vars.BENCH_GEMINI_MODEL }}
+          BENCH_GEMINI_PRICE: ${{ vars.BENCH_GEMINI_PRICE }}
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
           TESSERA_VPS_URL: ${{ secrets.TESSERA_VPS_URL }}
           TESSERA_VPS_TOKEN: ${{ secrets.TESSERA_VPS_TOKEN }}
           TESSERA_MODEL_BINDINGS: ${{ secrets.TESSERA_MODEL_BINDINGS }}

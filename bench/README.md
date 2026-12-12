@@ -18,8 +18,9 @@ A candidate is kept only if the hidden tests **fail on the parent and pass on th
 
 | Agent | How | Cost source |
 | --- | --- | --- |
-| `claude-code` | `claude -p ... --output-format json` in a fresh workspace | `total_cost_usd` from its output |
-| `codex` | `codex exec --full-auto --json` in a fresh workspace | tokens from its events (no USD) |
+| `claude-code` | `claude -p ... --output-format json` in a fresh workspace (needs a Claude model: Anthropic key, or Bedrock with Claude enabled) | `total_cost_usd` from its output |
+| `codex` | `codex exec --json` in a fresh workspace; on Azure OpenAI when `AZURE_OPENAI_BASE_URL` is set (Codex needs the Responses API, so Gemini/Qwen/NIM cannot drive it) | tokens, priced by `BENCH_CODEX_PRICE` |
+| `gemini-cli` | Google's Gemini CLI (`gemini -p ... --yolo -o json`), the scriptable sibling of Antigravity | tokens, priced by `BENCH_GEMINI_PRICE` |
 | `tessera` | Tessera VPS runner, evaluation mode (`evalOnly`: no push, no PR, no merge) | runner telemetry `estimatedUsd` |
 | `tessera-spin` | Same as `tessera`, with `spinBreakerEnforce: true` (A/B for the spin breaker; failed self-dev jobs ran a median of 131 steps vs 55 for successful ones) | same |
 | `noop`, `oracle` | harness checks: do nothing / apply the real fix. Expect 0% and 100%. | — |
@@ -34,8 +35,11 @@ Known difference: the Tessera runner clones the repository itself, so its worktr
 prompt says not to read the answer; treat a Tessera win on a task whose fix is visible in `git log --all` with care.
 Antigravity has no headless command line, so it is not run automatically; results can be added by hand as JSONL lines.
 
-**Fair model choice:** to compare harnesses rather than models, bind Tessera's editor/architect to the same model the
-other agent uses (for example the same Claude model as `BENCH_CLAUDE_MODEL`). A run with different models measures both.
+**Fair model choice:** to compare harnesses rather than models, bind Tessera's `worker` to the same model the other
+agent uses: the same Gemini model as `BENCH_GEMINI_MODEL` against `gemini-cli` (Tessera reaches Gemini through its
+OpenAI-compatible endpoint), or the same Azure deployment against `codex`. A run with different models measures both.
+
+`*_PRICE` variables are `input,output,cached` USD per 1M tokens, for agents that report tokens but not money.
 
 ## Reading the report (`report.py`)
 
@@ -45,11 +49,16 @@ other agent uses (for example the same Claude model as `BENCH_CLAUDE_MODEL`). A 
 
 ## Running
 
-- **GitHub:** Actions > Tessera Bench > Run workflow. Secrets: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-  `TESSERA_VPS_URL`, `TESSERA_VPS_TOKEN`, `TESSERA_MODEL_BINDINGS` (JSON array, same shape the app sends:
-  `[{"role":"worker","provider":"openrouter","model":"...","baseUrl":"https://openrouter.ai/api/v1","apiKey":"..."},
-  {"role":"architect", ...same fields...}]`; roles are `worker` (writes code) and `architect` (plans and unblocks)). Optional variables: `BENCH_CLAUDE_MODEL`,
-  `BENCH_CODEX_MODEL`. The summary page shows the table; raw JSONL is an artifact.
+- **GitHub:** Actions > Tessera Bench > Run workflow. Only the secrets of the agents you pick are needed:
+  - `tessera`: `TESSERA_VPS_URL`, `TESSERA_VPS_TOKEN`, `TESSERA_MODEL_BINDINGS` (JSON array, same shape the app sends:
+    `[{"role":"worker","provider":"gemini","model":"...","baseUrl":"https://generativelanguage.googleapis.com/v1beta/openai","apiKey":"..."},
+    {"role":"architect", ...same fields...}]`; roles are `worker` (writes code) and `architect` (plans and unblocks)).
+  - `gemini-cli`: `GEMINI_API_KEY`; variables `BENCH_GEMINI_MODEL`, `BENCH_GEMINI_PRICE`.
+  - `codex`: `AZURE_OPENAI_BASE_URL` (`https://<resource>.openai.azure.com/openai/v1`), `AZURE_OPENAI_API_KEY`;
+    variables `BENCH_CODEX_MODEL` (the deployment name), `BENCH_CODEX_PRICE`. Or `OPENAI_API_KEY` without Azure.
+  - `claude-code`: `ANTHROPIC_API_KEY`; variable `BENCH_CLAUDE_MODEL`.
+
+  The summary page shows the table; raw JSONL is an artifact.
 - **Local:** `python3 bench/run.py --agents claude-code --limit 3 --out /tmp/r.jsonl && python3 bench/report.py /tmp/r.jsonl`.
 
 Each run spends real API money: about tasks × agents × the agent's cost per task.
