@@ -109,8 +109,8 @@ class SystemIntegrationAuditTest {
         val commitGuardsKt = File(src, "agent/CommitGuards.kt").readText()
         val toolKt = File(src, "tools/ToolRegistry.kt").readText()
         val dagKt = File(src, "orchestrator/ContractDagOrchestrator.kt").readText()
-        val botsScreenKt = File(src, "ui/BotsScreen.kt").readText()
-        val settingsScreenKt = File(src, "ui/SettingsScreen.kt").readText()
+        val botsScreenKt = (File(src, "ui/BotsScreen.kt").readText() + uiStrings(src))
+        val settingsScreenKt = (File(src, "ui/SettingsScreen.kt").readText() + uiStrings(src))
         val chatVmKt = (java.io.File(File(src, "ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
         val vpsPy = File(root, "runner/hot_sandbox_server.py").readText()
 
@@ -148,10 +148,10 @@ class SystemIntegrationAuditTest {
         assertTrue(toolKt.contains("UntrustedDataBoundary.wrap"))
 
         // Sapphire Studio AGSL live UI wiring (non-duplicating & complete)
-        val chatScreenKt = File(src, "ui/ChatScreen.kt").readText()
-        val diffViewerKt = File(src, "ui/DiffViewer.kt").readText()
-        val cockpitScreenKt = File(src, "ui/CockpitScreen.kt").readText()
-        val mainActivityKt = File(root, "app/src/main/java/com/suarez/coder/MainActivity.kt").readText()
+        val chatScreenKt = (File(src, "ui/ChatScreen.kt").readText() + uiStrings(src))
+        val diffViewerKt = (File(src, "ui/DiffViewer.kt").readText() + uiStrings(src))
+        val cockpitScreenKt = (File(src, "ui/CockpitScreen.kt").readText() + uiStrings(src))
+        val mainActivityKt = (File(root, "app/src/main/java/com/suarez/coder/MainActivity.kt").readText() + uiStrings(File(root, "app/src/main/java/com/suarez/coder")))
         val gradleKts = File(root, "app/build.gradle.kts").readText()
 
         assertTrue(chatScreenKt.contains("obsidianNebula(") && chatScreenKt.contains("liquidGlass("))
@@ -171,7 +171,7 @@ class SystemIntegrationAuditTest {
 
         // Real-device RenderEffect safety: liquidGlass never blurs child text/icons, and transparent Scaffolds keep light text color
         val liquidGlassKt = File(src, "ui/shader/LiquidGlassRefraction.kt").readText()
-        val markdownKt = File(src, "ui/Markdown.kt").readText()
+        val markdownKt = (File(src, "ui/Markdown.kt").readText() + uiStrings(src))
         assertFalse(liquidGlassKt.contains("graphicsLayer { renderEffect"))
         assertTrue(liquidGlassKt.contains("onDrawBehind") && liquidGlassKt.contains("asComposeRenderEffect()"))
         assertTrue(chatScreenKt.contains("contentColor = MaterialTheme.colorScheme.onBackground"))
@@ -403,7 +403,7 @@ class SystemIntegrationAuditTest {
         val backendKt = java.io.File(root, "execution/ExecutionBackend.kt").readText()
         val dagRunnerKt = java.io.File(root, "orchestrator/ContractDagRunner.kt").readText()
         val botPoolKt = java.io.File(root, "bots/BotRunnerPool.kt").readText()
-        val cockpitKt = java.io.File(root, "ui/CockpitScreen.kt").readText()
+        val cockpitKt = (java.io.File(root, "ui/CockpitScreen.kt").readText() + uiStrings(root))
 
         assertTrue(dagRunnerKt.contains("HandoffPacket") && botPoolKt.contains("HandoffPacket"))
         assertTrue(agentKt.contains("CallGraphContextBundler") && dagRunnerKt.contains("callGraphBundler"))
@@ -425,10 +425,10 @@ class SystemIntegrationAuditTest {
         val ongoingDotKt = File(root, "bots/OngoingDotScheduler.kt").readText()
         val backendKtFull = File(root, "execution/ExecutionBackend.kt").readText()
         val vpsPy = File(repoRoot(), "runner/hot_sandbox_server.py").readText()
-        val botsScreenKt = File(root, "ui/BotsScreen.kt").readText()
-        val botsDataTabsKt = File(root, "ui/BotsDataTabs.kt").readText()
+        val botsScreenKt = (File(root, "ui/BotsScreen.kt").readText() + uiStrings(root))
+        val botsDataTabsKt = (File(root, "ui/BotsDataTabs.kt").readText() + uiStrings(root))
         val chatVmKt = (java.io.File(File(root, "ui/ChatViewModel.kt").path).parentFile.listFiles { f -> f.name.startsWith("ChatViewModel") && f.name.endsWith(".kt") }!!.sortedBy { it.name }.joinToString("\n") { it.readText() })
-        val settingsScreenKt = File(root, "ui/SettingsScreen.kt").readText()
+        val settingsScreenKt = (File(root, "ui/SettingsScreen.kt").readText() + uiStrings(root))
 
         assertTrue(chatVmKt.contains("BotWalletGuard") && botPoolKt.contains("walletGuard") && botsScreenKt.contains("increaseBotWalletLimit"))
         assertTrue(botsScreenKt.contains("sendBotRoomMention") && botPoolKt.contains("BotMentionRouter"))
@@ -471,7 +471,7 @@ class SystemIntegrationAuditTest {
         val handoffKt = File(coreSrc, "mesh/TypedHandoffProtocol.kt").readText()
         val multimodalKt = File(root, "memory/MultimodalSemanticMemory.kt").readText()
         val goldenSuiteKt = File(root, "evolution/GoldenEvalSuite.kt").readText()
-        val velocityCardKt = File(root, "ui/EvolutionVelocityCard.kt").readText()
+        val velocityCardKt = (File(root, "ui/EvolutionVelocityCard.kt").readText() + uiStrings(root))
 
         assertTrue(agentKt.contains("semanticDecisionCache") && agentKt.contains("injectIntoHandoff"))
         assertTrue(confidenceRouterKt.contains("cachedDecision") && handoffKt.contains("recommendedSkills"))
@@ -489,7 +489,7 @@ class SystemIntegrationAuditTest {
         val evoGuardKt = File(root, "evolution/EvolutionGuard.kt").readText()
         val paretoGateKt = File(root, "evolution/ParetoEvolutionGate.kt").readText()
         val immutableCoreKt = File(root, "evolution/ImmutableCoreGuard.kt").readText()
-        val botsDataTabsKt2 = File(root, "ui/BotsDataTabs.kt").readText()
+        val botsDataTabsKt2 = (File(root, "ui/BotsDataTabs.kt").readText() + uiStrings(root))
 
         assertTrue(immutableCoreKt.contains("ProofCarryingPatchGate.kt") && immutableCoreKt.contains("BotPolicyGateway.kt"))
         assertTrue(immutableCoreKt.contains("ImmutableCoreGuard.kt") && immutableCoreKt.contains("Settings.kt"))
@@ -601,5 +601,13 @@ class SystemIntegrationAuditTest {
         assertTrue(card.evolutionCards[0].selectionVsHeldOutSummary.contains("Held-Out:"))
         assertTrue(card.highlights.any { it.contains("Darwin Soy Ağacı") })
         assertTrue(card.highlights.any { it.contains("Çapraz-Polenleme") })
+    }
+
+    /** UI text moved to strings.xml; [codeDir] is .../java/com/suarez/coder. Unescapes the XML so plain text matches. */
+    private fun uiStrings(codeDir: File): String {
+        var d: File? = codeDir
+        while (d != null && !File(d, "res/values/strings.xml").isFile) d = d.parentFile
+        val x = d?.let { File(it, "res/values/strings.xml").readText() } ?: return ""
+        return "\n" + x.replace("\\'", "'").replace("\\\"", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
     }
 }
