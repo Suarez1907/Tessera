@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       agents:
-        description: "Comma-separated: tessera, tessera-spin, gemini-cli, codex, claude-code (and any in bench/agents.json)"
+        description: "Comma-separated: tessera, tessera-spin, tessera-nocritic, tessera-noarchitect, tessera-swarm, tessera-mutation, gemini-cli, codex, claude-code (and any in bench/agents.json)"
         default: "tessera,gemini-cli"
       limit:
         description: "Number of tasks (0 = all in bench/tasks)"

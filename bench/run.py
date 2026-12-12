@@ -50,6 +50,11 @@ DEFAULT_AGENTS = {
     "tessera": {"kind": "tessera_vps"},
     # A/B variant: same harness with the SpinBreaker allowed to hand off / stop instead of only logging.
     "tessera-spin": {"kind": "tessera_vps", "spec": {"spinBreakerEnforce": True}},
+    # On/off A/B for the expensive layers: each differs from "tessera" in exactly one switch.
+    "tessera-nocritic": {"kind": "tessera_vps", "spec": {"enableCriticReview": False}},
+    "tessera-noarchitect": {"kind": "tessera_vps", "spec": {"_dropRoles": ["architect"]}},
+    "tessera-swarm": {"kind": "tessera_vps", "spec": {"parallelSwarmEnabled": True}},
+    "tessera-mutation": {"kind": "tessera_vps", "spec": {"mutationGateEnabled": True}},
     # Sanity agents for the harness itself: noop must solve nothing, oracle (the real fix) must solve everything.
     "noop": {"cmd": "true"},
     "oracle": {"cmd": "git -C {repo} diff --binary {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' ':(exclude)docs/*' | git apply --whitespace=nowarn"},
@@ -173,7 +178,11 @@ def run_tessera(task, timeout, extra=None):
                 newBranch=f"bench/{task['id']}-{int(time.time()) % 100000}", autoRebase=False, waitForCi=False,
                 enableCriticReview=True, maxBudgetUsd=float(os.environ.get('TESSERA_MAX_BUDGET_USD', '3')),
                 evalOnly=True, evalBaseSha=task['base_sha'], evalVerifyCommand=verify, evalFiles=eval_files)
-    body.update(extra or {})
+    extra = dict(extra or {})
+    drop = set(extra.pop('_dropRoles', []))
+    if drop:
+        body['modelBindings'] = [b for b in body['modelBindings'] if b.get('role') not in drop]
+    body.update(extra)
     if os.environ.get('GITHUB_TOKEN'):
         body['githubToken'] = os.environ['GITHUB_TOKEN']
     hdr = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'Accept': 'application/json'}

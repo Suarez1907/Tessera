@@ -22,6 +22,10 @@ A candidate is kept only if the hidden tests **fail on the parent and pass on th
 | `codex` | `codex exec --json` in a fresh workspace; on Amazon Bedrock when `AWS_BEARER_TOKEN_BEDROCK` is set, else on Azure OpenAI when `AZURE_OPENAI_BASE_URL` is set (Codex needs the Responses API, so Gemini/Qwen/NIM cannot drive it) | tokens, priced by `BENCH_CODEX_PRICE` |
 | `gemini-cli` | Google's Gemini CLI (`gemini -p ... --yolo -o json`), the scriptable sibling of Antigravity | tokens, priced by `BENCH_GEMINI_PRICE` |
 | `tessera` | Tessera VPS runner, evaluation mode (`evalOnly`: no push, no PR, no merge) | runner telemetry `estimatedUsd` |
+| `tessera-nocritic` | Same as `tessera`, without the adversarial critic review before the result | same |
+| `tessera-noarchitect` | Same as `tessera`, with the `architect` binding removed (one model plans and edits) | same |
+| `tessera-swarm` | Same as `tessera`, with the parallel swarm DAG on | same |
+| `tessera-mutation` | Same as `tessera`, with the mutation-score gate on | same |
 | `tessera-spin` | Same as `tessera`, with `spinBreakerEnforce: true` (A/B for the spin breaker; failed self-dev jobs ran a median of 131 steps vs 55 for successful ones) | same |
 | `noop`, `oracle` | harness checks: do nothing / apply the real fix. Expect 0% and 100%. | — |
 | custom | any command template in `bench/agents.json` (`{workdir}`, `{prompt_file}`) | — |
@@ -72,3 +76,12 @@ comparison are priced alike (the runner's own table may not know every Bedrock o
 - **Local:** `python3 bench/run.py --agents claude-code --limit 3 --out /tmp/r.jsonl && python3 bench/report.py /tmp/r.jsonl`.
 
 Each run spends real API money: about tasks × agents × the agent's cost per task.
+
+### Which layers earn their cost
+
+Each `tessera-*` variant differs from `tessera` in one switch. Run it next to `tessera` on the same tasks
+(for example `agents=tessera,tessera-nocritic`) and compare solved / total and cost per solved task in the report.
+A layer that costs more without solving more is a candidate to switch off by default.
+
+The phone-side NPU hints cannot be measured here: the benchmark talks to the VPS directly, so jobs never carry them.
+They need an on-device A/B, which the app's Benchmark & A/B screen records.
