@@ -76,4 +76,19 @@ class WheelCoreContractTest {
         assertEquals(WheelNode.VERIFIER, chord.packet.fromNode)
         assertTrue(chord.packet.rootCauseDigest.isNotBlank())
     }
+
+    @Test
+    fun gearThresholdsAreTunableAndDefaultsKeepTheShippedGears() {
+        val c = WheelGearAndThinkingController()
+        fun gear(files: Int, min: Int = 3, max: Int = 6) =
+            c.selectGear(
+                WheelGearAndThinkingController.GearSelectionInput(estimatedFileCount = files, gear2MinFiles = min, gear2MaxFiles = max),
+            )
+        assertEquals(WheelGear.GEAR_1_FAST, gear(2))
+        assertEquals(WheelGear.GEAR_2_BALANCED, gear(3))
+        assertEquals(WheelGear.GEAR_2_BALANCED, gear(6))
+        assertEquals(WheelGear.GEAR_3_ARCHITECT, gear(7))
+        assertEquals(WheelGear.GEAR_2_BALANCED, gear(9, max = 10))
+        assertEquals(WheelGear.GEAR_1_FAST, gear(3, min = 4))
+    }
 }

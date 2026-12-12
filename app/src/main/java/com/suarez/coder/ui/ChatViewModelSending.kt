@@ -605,6 +605,14 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
         // autoRelease only fires when the prompt queue is drained.
         allowAutoMerge = false,
         autoRelease = settings.autoReleaseOnQueueEnd && pendingChatPrompts.isEmpty(),
+        // The measured champion: only values evolution moved off the default, so defaults never override settings.
+        tuning =
+            runCatching {
+                com.suarez.coder.evolution.science.EvolvableConfig.runnerFields(
+                    logEvolution.currentConfig(),
+                    onlyChangedFrom = com.suarez.coder.evolution.science.EvolvableConfig.DEFAULT,
+                ).takeIf { it.length() > 0 }
+            }.getOrNull(),
     )
 }
 

@@ -123,6 +123,10 @@ class WheelGearAndThinkingController {
         val riskScore: Int = 0,
         val requestText: String = "",
         val orchestratorMode: OrchestratorMode = OrchestratorMode.OFF,
+        /** Fewest files for gear 2 (evolution's `wheel.gear2Files`; the default keeps the shipped 3). */
+        val gear2MinFiles: Int = DEFAULT_GEAR2_MIN_FILES,
+        /** Most files gear 2 still handles; more is gear 3 (evolution's `wheel.gear3Files`; default 6). */
+        val gear2MaxFiles: Int = DEFAULT_GEAR2_MAX_FILES,
     )
 
     data class TurnEffortContext(
@@ -198,9 +202,11 @@ class WheelGearAndThinkingController {
                 .coerceAtLeast(1)
         }
         val comp = input.complexityScore
+        val g2 = input.gear2MinFiles.coerceIn(1, 32)
+        val g2Max = input.gear2MaxFiles.coerceIn(g2, 64)
         val gear = when {
-            effectiveFiles >= 7 -> WheelGear.GEAR_3_ARCHITECT
-            effectiveFiles in 3..6 -> {
+            effectiveFiles > g2Max -> WheelGear.GEAR_3_ARCHITECT
+            effectiveFiles in g2..g2Max -> {
                 if (input.orchestratorMode == OrchestratorMode.CONTRACT_DAG ||
                     (comp != null && comp >= 2.6) ||
                     input.riskScore >= 80
@@ -460,6 +466,8 @@ class WheelGearAndThinkingController {
     )
 
     companion object {
+        const val DEFAULT_GEAR2_MIN_FILES = 3
+        const val DEFAULT_GEAR2_MAX_FILES = 6
         private val FILE_MENTION_REGEX = Regex("""[\w./-]+\.[A-Za-z0-9]{1,8}""")
         val INNER_STRATEGY_NODES: Set<WheelNode> = setOf(
             WheelNode.ROUTER,

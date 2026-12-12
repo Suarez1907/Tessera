@@ -152,6 +152,11 @@ class PersistentVpsRunnerClient(
         val spinBreakerEnforce: Boolean? = null,
         val spinBreakerThreshold: Int? = null,
         val l1RecentTurns: Int? = null,
+        /**
+         * Measured settings as job fields (`EvolvableConfig.runnerFields`): every value in a replay, only what
+         * evolution moved in a real job. Applied last, so it is exactly what the measurement ran with.
+         */
+        val tuning: JSONObject? = null,
     )
 
     /** Wire shape of one free endpoint (`VpsFreePoolEndpoint` on the runner). apiKey never logged. */
@@ -403,6 +408,7 @@ class PersistentVpsRunnerClient(
             if (req.evalBaseSha.isNotBlank()) payload.put("evalBaseSha", req.evalBaseSha.trim())
             if (req.evalVerifyCommand.isNotBlank()) payload.put("evalVerifyCommand", req.evalVerifyCommand.trim())
         }
+        req.tuning?.let { t -> t.keys().forEach { k -> payload.put(k, t.get(k)) } }
         return payload
     }
 

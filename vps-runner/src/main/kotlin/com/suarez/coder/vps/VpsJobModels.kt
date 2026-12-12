@@ -165,6 +165,9 @@ data class VpsJobSpec(
     val evalFiles: Map<String, String> = emptyMap(),
     /** Tool-output turns kept as full text before paging to L2 (an evolvable knob; 3 is the historical default). */
     val l1RecentTurns: Int = DEFAULT_L1_RECENT_TURNS,
+    /** Wheel gear file thresholds (evolution `wheel.gear2Files` / `wheel.gear3Files`); defaults = shipped values. */
+    val gear2MinFiles: Int = com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MIN_FILES,
+    val gear2MaxFiles: Int = com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES,
     /**
      * Cascade: consecutive failed verifications before the worker moves up to the next `escalation` binding
      * (bindings with role "escalation", in the order given). Without escalation bindings nothing changes.
@@ -348,6 +351,10 @@ data class VpsJobSpec(
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
                 l1RecentTurns = o.optInt("l1RecentTurns", DEFAULT_L1_RECENT_TURNS).coerceIn(MIN_L1_RECENT_TURNS, MAX_L1_RECENT_TURNS),
+                gear2MinFiles =
+                    o.optInt("gear2MinFiles", com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MIN_FILES).coerceIn(1, 32),
+                gear2MaxFiles =
+                    o.optInt("gear2MaxFiles", com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES).coerceIn(1, 64),
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
             )
         }
