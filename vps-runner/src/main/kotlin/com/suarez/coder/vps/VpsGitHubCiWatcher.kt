@@ -159,7 +159,8 @@ class VpsGitHubCiWatcher(
     companion object {
         const val INITIAL_DELAY_MS = 15_000L
         const val INTERVAL_MS = 30_000L
-        const val MAX_WAIT_MS = 12L * 60L * 1000L
+        /** Uygulama testleri CI'da 12 dakikayı aşabiliyor; erken TIMEOUT yerine sonucu bekle. */
+        const val MAX_WAIT_MS = 25L * 60L * 1000L
         const val LOG_CAP = 8_000
         const val STATUS_MESSAGE = "GitHub CI bekleniyor..."
         const val STATUS_GREEN = "GREEN"

@@ -633,7 +633,7 @@ class VpsHttpServer(
                     }
                 },
             ) {
-                job.status = "running"
+                job.markStarted()
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
                 try {
@@ -680,7 +680,7 @@ class VpsHttpServer(
                     }
                 },
             ) {
-                job.status = "running"
+                job.markStarted()
                 val ctx = VpsJobContext(job, registry)
                 try {
                     engine.run(ctx)

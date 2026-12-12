@@ -37,6 +37,16 @@ class VpsJobRegistry(
         @Volatile
         var coroutine: kotlinx.coroutines.Job? = null
 
+        /** İş kuyruktan çıkıp çalışmaya başladı mı; kuyruktaki iş "resume" ile "running" görünmez. */
+        @Volatile
+        var started: Boolean = false
+
+        /** Kuyruktan çıkan iş: duraklatılmışsa "paused" kalır, değilse "running". */
+        fun markStarted() {
+            started = true
+            status = if (paused.get()) "paused" else "running"
+        }
+
         /** Olayı günlüğe ekler ve bekleyen SSE istemcilerini uyandırır. Terminal sonrası olay kabul edilmez. */
         fun emit(type: String, payload: JSONObject = JSONObject(), isTerminal: Boolean = false): StoredEvent? {
             synchronized(monitor) {
@@ -187,9 +197,9 @@ class VpsJobRegistry(
                 if (job.terminal) ControlOutcome(false, job.status, "İş zaten sonlandı.")
                 else {
                     job.paused.set(false)
-                    job.status = "running"
+                    job.status = if (job.started) "running" else "queued"
                     job.emit("resumed", JSONObject().put("message", "İş sürdürülüyor."))
-                    ControlOutcome(true, "running")
+                    ControlOutcome(true, job.status)
                 }
             }
             "cancel" -> {

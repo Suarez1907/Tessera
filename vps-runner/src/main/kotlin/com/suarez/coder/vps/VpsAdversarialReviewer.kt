@@ -192,7 +192,7 @@ class VpsAdversarialReviewer(
         if (protectionCandidates.isNotEmpty()) {
             appendContext("\n## SİLİNEN KORUMA ADAYLARI\n")
             protectionCandidates.forEach { (path, line) ->
-                appendContext("$path: $line\n")
+                appendContext("$path: ${line.trim().take(200)}\n")
             }
         }
 
@@ -360,7 +360,7 @@ class VpsAdversarialReviewer(
             }
         }.trim().take(6_000)
 
-    private fun deletedProtectionCandidates(diff: String): List<Pair<String, String>> {
+    internal fun deletedProtectionCandidates(diff: String): List<Pair<String, String>> {
         val addedByFile = LinkedHashMap<String, MutableSet<String>>()
         val deletedByFile = LinkedHashMap<String, MutableList<String>>()
         var currentFile: String? = null
@@ -404,11 +404,13 @@ class VpsAdversarialReviewer(
                 }
             }
         }
+        // Karşılaştırma dosya içinde yapılır (başka dosyaya taşınan koruma da aday kalır; karar modelindir).
         val result = ArrayList<Pair<String, String>>()
         for ((file, deletedLines) in deletedByFile) {
             val added = addedByFile[file].orEmpty()
             for (line in deletedLines) {
                 if (normalize(line) !in added) result += file to line
+                if (result.size >= MAX_PROTECTION_CANDIDATES) return result
             }
         }
         return result
@@ -456,6 +458,8 @@ class VpsAdversarialReviewer(
         const val MAX_DIRECT_FILES = 12
         private val SEARCH_HIT = Regex("^(.+?):(\\d+):\\s?(.*)$")
         private val SEVERITIES = setOf("CRITICAL", "HIGH", "MEDIUM", "LOW")
+        /** Aday listesi diff'in bağlam bütçesini tüketmesin. */
+        internal const val MAX_PROTECTION_CANDIDATES = 40
         private val PROTECTION_MARKERS = listOf("ifBlank", "ifEmpty", "orEmpty", "?:", "catch", "require(", "check(", "@Test")
         private val NON_SYMBOL_CALLS =
             setOf(

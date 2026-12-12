@@ -535,20 +535,41 @@ internal fun ChatViewModel.start(
                     .clearReadOnlyOverrideOnAgent(capturedAgent)
                 if (omniReadOnlyAgent === capturedAgent) omniReadOnlyAgent = null
             }
-            when {
-                override == null && settings.executionMode == ExecutionMode.VPS_PERSISTENT -> {
-                    runVpsPersistentOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
-                }
-
-                override == null && settings.executionMode == ExecutionMode.HYBRID_PHONE_VPS && settings.npuGuidedVpsExecution -> {
-                    runNpuGuidedHybridVpsOrFallback(capturedSid, capturedAgent, target, work, agentUi, override)
-                }
-
-                else -> {
-                    withCompactionLock(capturedSid) { capturedAgent.run(work, agentUi, override) }
-                }
-            }
+            runOnSelectedBackend(capturedSid, capturedAgent, target, work, agentUi, override)
         }
+    }
+}
+
+/** Where a normal (non-omni) task runs, from the execution settings. */
+internal enum class RunBackend { VPS_PERSISTENT, HYBRID_NPU_VPS, PHONE }
+
+internal fun runBackendFor(
+    mode: ExecutionMode,
+    npuGuidedVpsExecution: Boolean,
+    override: Route?,
+): RunBackend =
+    when {
+        override == null && mode == ExecutionMode.VPS_PERSISTENT -> RunBackend.VPS_PERSISTENT
+        override == null && mode == ExecutionMode.HYBRID_PHONE_VPS && npuGuidedVpsExecution -> RunBackend.HYBRID_NPU_VPS
+        else -> RunBackend.PHONE
+    }
+
+/**
+ * Runs a task on the backend the settings select. Used by a fresh send and by a queued task restored after the
+ * app restarted, so a restored task goes to the VPS exactly like the original send would have.
+ */
+internal suspend fun ChatViewModel.runOnSelectedBackend(
+    sid: String,
+    a: Agent,
+    target: ChatSessionTarget,
+    work: MutableList<ChatMessage>,
+    agentUi: AgentUi,
+    override: Route?,
+) {
+    when (runBackendFor(settings.executionMode, settings.npuGuidedVpsExecution, override)) {
+        RunBackend.VPS_PERSISTENT -> runVpsPersistentOrFallback(sid, a, target, work, agentUi, override)
+        RunBackend.HYBRID_NPU_VPS -> runNpuGuidedHybridVpsOrFallback(sid, a, target, work, agentUi, override)
+        RunBackend.PHONE -> withCompactionLock(sid) { a.run(work, agentUi, override) }
     }
 }
 
@@ -1911,8 +1932,14 @@ internal fun ChatViewModel.drainPendingRuns() {
             val loaded = runCatching { sessionStore.load(record.sessionId) }.getOrDefault(emptyList())
             val work = loaded.toMutableList()
             if (work.none { it is ChatMessage.User && it.text == prompt }) work += ChatMessage.User(prompt)
-            pendingRunAgents[record.queueId] = a
-            launchRunNow(record.sessionId, target, { t, w, ui -> a.run(w, ui, null) }, agentOverride = a, workOverride = work)
+            val restoredSid = record.sessionId
+            launchRunNow(
+                restoredSid,
+                target,
+                { t, w, ui -> runOnSelectedBackend(restoredSid, a, t, w, ui, null) },
+                agentOverride = a,
+                workOverride = work,
+            )
         } else {
             launchRunNow(record.sessionId, target, block, agentOverride = capturedAgent, workOverride = workSnapshot?.toMutableList())
         }
