@@ -43,6 +43,14 @@ class OpenAiCompatClient(
     private var activeKey: String = apiKey
 
     companion object {
+        /**
+         * Request fields a provider may reject by name; a streaming call is retried without the named one.
+         * temperature is not here: a rejected temperature is handled by the editor's serial fallback (one call
+         * without it after the parallel candidates), which a per-call retry would turn into one per candidate.
+         */
+        private val OPTIONAL_REQUEST_FIELDS =
+            listOf("reasoning", "response_format", "parallel_tool_calls", "service_tier", "top_p")
+
         const val THINKING_MIN_OUTPUT_TOKENS = 8_192
         const val TRUNCATED_RETRY_MIN_TOKENS = 16_384
         /** Temporary upstream/proxy failures: retried, never treated as a model mistake. */
@@ -274,6 +282,18 @@ class OpenAiCompatClient(
      * as a normal completion and still passed through the watchdog. Returns null when streaming itself is rejected,
      * so the caller retries the standard request.
      */
+    private fun rejectedOptionalField(
+        body: JSONObject,
+        code: Int?,
+        message: String,
+        exclude: String? = null,
+    ): String? {
+        if (code != 400 && code != 422) return null
+        return OPTIONAL_REQUEST_FIELDS.firstOrNull { field ->
+            field != exclude && body.has(field) && message.contains(field, ignoreCase = true)
+        }
+    }
+
     private class StreamTransientRetry(
         val waitMs: Long,
         val code: Int,
@@ -304,9 +324,17 @@ class OpenAiCompatClient(
                 return observeOnce(req, dog, onProgress, attempt, rotations < maxRotations, idleTimeoutMs, freshSocket, body.has("stream_options"))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: LlmException) {
+                // A provider that rejects an optional field by name (Azure AI: "Unrecognized request argument supplied:
+                // reasoning") is retried without it, as the non-streaming path already did. Each field once at most.
+                val rejected = rejectedOptionalField(body, e.httpCode, e.message.orEmpty()) ?: throw e
+                body.remove(rejected)
+                continue
             } catch (e: StreamTransientRetry) {
                 if (e.stripStreamOptions) {
-                    body.remove("stream_options")
+                    // "unrecognized" alone is not proof that stream_options is the culprit: strip the field the
+                    // message actually names, and stream_options only when no other optional field is named.
+                    body.remove(rejectedOptionalField(body, e.code, e.msg, exclude = "stream_options") ?: "stream_options")
                     continue
                 }
                 if (e.rotated) {
