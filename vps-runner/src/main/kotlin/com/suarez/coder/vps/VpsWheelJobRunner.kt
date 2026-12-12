@@ -3365,6 +3365,8 @@ class VpsWheelJobRunner(
             )
         val turnCap = maxTurns.coerceIn(1, MAX_SWARM_SUB_WORKER_TURNS)
         var lastText = ""
+        // Dala özel model (ör. "agent" rolü) kota/hata verirse alt görev düşmesin: bir kez ana işçi modeline geçilir.
+        var switchedToMainWorker = false
         val readPaths = LinkedHashSet<String>()
         val editedPaths = LinkedHashSet<String>()
 
@@ -3420,8 +3422,34 @@ class VpsWheelJobRunner(
                         runCatching {
                             binding = resolveSwarmBranchBinding(subCtx.branchIndex, subCtx.spec, freeRouter, roles).binding
                         }
+                        throw t
                     }
-                    throw t
+                    val main = roles.outer
+                    val canSwitch =
+                        !switchedToMainWorker && main.model.isNotBlank() && main.baseUrl.isNotBlank() &&
+                            (main.model != binding.model || main.baseUrl.trimEnd('/') != binding.baseUrl.trimEnd('/'))
+                    if (!canSwitch) throw t
+                    switchedToMainWorker = true
+                    subCtx.emit(
+                        "swarm_model_fallback",
+                        JSONObject()
+                            .put("subtaskId", subCtx.subtask.id)
+                            .put("from", binding.model)
+                            .put("to", main.model)
+                            .put("message", "Swarm alt görevi ${subCtx.subtask.id}: ${binding.model} hata verdi, ${main.model} ile sürüyor"),
+                    )
+                    binding = main
+                    callLlmMessages(
+                        watchdog = watchdog,
+                        binding = binding,
+                        messages = messages,
+                        decision = decision,
+                        includeTools = true,
+                        readOnly = false,
+                        secretMasker = secretMasker,
+                        immutablePrefixCount = 2,
+                        sse = { type, payload -> subCtx.emit(type, payload) },
+                    )
                 }
             telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, binding, resp.usage, roleOverride = "swarm")
             val assistantMsg = JSONObject(resp.rawMessage.toString())

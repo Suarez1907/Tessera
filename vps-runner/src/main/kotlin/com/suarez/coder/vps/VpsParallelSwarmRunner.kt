@@ -303,6 +303,7 @@ class VpsParallelSwarmRunner(
                         integrationTools.mergeSubBranchesIntoIntegration(
                             integrationTools.root,
                             listOf(result.subBranch),
+                            commitShas = mapOf(result.subBranch to result.commitSha),
                         )
                     }
                 }
