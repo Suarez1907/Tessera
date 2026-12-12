@@ -1519,19 +1519,8 @@ class ChatViewModel(
             val msg = runCatching { cycle.rollbackIfNeeded() }.getOrNull()
             withContext(Dispatchers.Main) { crashNotice = msg }
             triggerAutoNpuIndexIfNeeded()
-            if (settings.executionMode != ExecutionMode.ZERO_VPS_ACTIONS && settings.sandboxUrl.isNotBlank()) {
-                val activeTarget =
-                    latest?.takeIf { !it.vpsJobId.isNullOrBlank() }
-                        ?: allSessions.firstOrNull { !it.vpsJobId.isNullOrBlank() }
-                val jobId = activeTarget?.vpsJobId
-                if (activeTarget != null && !jobId.isNullOrBlank()) {
-                    reconnectActiveVpsJob(
-                        sid = activeTarget.id,
-                        jobId = jobId,
-                        lastEventId = activeTarget.lastVpsEventId,
-                    )
-                }
-            }
+            // Every chat still waiting for a VPS job, not just the latest: otherwise the other tasks never report back.
+            reconnectAllPendingVpsJobs()
         }
         // refreshEvolution() yukarıdaki başlangıç işinde bir kez çalışır; ikinci çağrı kaldırıldı.
         // Keep the model lists fresh in the background (once a day), so nobody has to press "Modelleri getir".

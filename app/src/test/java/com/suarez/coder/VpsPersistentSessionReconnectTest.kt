@@ -381,6 +381,66 @@ class VpsPersistentSessionReconnectTest {
         }
     }
 
+    @Test
+    fun chatViewModel_launch_reattachesEveryWaitingVpsJob_andDropsJobsTheRunnerForgot() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val chatsDir = File(app.filesDir, "chats").apply { deleteRecursively(); mkdirs() }
+        val settings = Settings(app).apply {
+            sandboxUrl = server.url("/").toString().trimEnd('/')
+            sandboxToken = "tok-all"
+            executionMode = ExecutionMode.VPS_PERSISTENT
+        }
+        val store = SessionStore(chatsDir)
+        val streamed = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p == "/health" -> MockResponse().setResponseCode(200).setBody("""{"ok":true,"persistent_runner":true}""")
+                    p.startsWith("/v1/events") -> MockResponse().setResponseCode(200).setBody("""{"events":[]}""")
+                    p == "/v2/jobs/job-a/events" || p == "/v2/jobs/job-b/events" -> {
+                        streamed += p
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "text/event-stream")
+                            .setBody("id: e2\nevent: completed\ndata: {\"message\":\"bitti\",\"terminal\":true}\n\n")
+                    }
+                    p == "/v2/jobs/job-gone/events" -> {
+                        streamed += p
+                        MockResponse().setResponseCode(404).setBody("no such job")
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("unexpected: $p")
+                }
+            }
+        }
+        try {
+            for ((sid, job) in listOf("sess-a" to "job-a", "sess-b" to "job-b", "sess-gone" to "job-gone")) {
+                store.save(id = sid, messages = listOf(ChatMessage.User("görev $sid")), repo = "o/r", costUsd = 0.0)
+                store.updateVpsJob(sid, job, "e1", "o/r")
+            }
+            ChatViewModel.testPersistentRunnerFactoryOverride = { baseUrl, token ->
+                PersistentVpsRunnerClient(baseUrl, token, http = OkHttpClient(), maxReconnectAttempts = 1, reconnectBackoffMs = 5L)
+            }
+            ChatViewModel(app)
+            val deadline = System.currentTimeMillis() + 20_000L
+            while (System.currentTimeMillis() < deadline &&
+                (streamed.size < 3 || listOf("sess-a", "sess-b", "sess-gone").any { store.getMeta(it)?.vpsJobId != null })
+            ) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(20L)
+            }
+            assertEquals(setOf("/v2/jobs/job-a/events", "/v2/jobs/job-b/events", "/v2/jobs/job-gone/events"), streamed.toSet())
+            assertNull(store.getMeta("sess-a")?.vpsJobId)
+            assertNull(store.getMeta("sess-b")?.vpsJobId)
+            assertNull("a job the runner no longer knows is dropped", store.getMeta("sess-gone")?.vpsJobId)
+        } finally {
+            chatsDir.deleteRecursively()
+            settings.executionMode = ExecutionMode.HYBRID_PHONE_VPS
+            settings.sandboxUrl = ""
+            settings.sandboxToken = ""
+        }
+    }
+
     /** SSE olayları ana iş parçacığında işlenir: beklerken Robolectric ana döngüsü çalıştırılmalı. */
     private suspend fun awaitWhileIdlingMain(job: kotlinx.coroutines.Job, timeoutMs: Long = 20_000L) {
         val deadline = System.currentTimeMillis() + timeoutMs

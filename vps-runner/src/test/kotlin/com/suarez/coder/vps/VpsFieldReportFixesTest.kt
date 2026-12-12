@@ -1,0 +1,55 @@
+package com.suarez.coder.vps
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+/** Fixes from the first field diagnostics bundle (Godot repo, swarm chain plans). */
+class VpsFieldReportFixesTest {
+    @Test
+    fun repo_without_gradle_wrapper_is_detected() {
+        val root = Files.createTempDirectory("nogradle").toFile()
+        try {
+            root.resolve("project.godot").writeText("[application]\n")
+            assertFalse(VpsLocalTools(root).hasGradleWrapper())
+            root.resolve("gradlew").writeText("#!/bin/sh\n")
+            assertTrue(VpsLocalTools(root).hasGradleWrapper())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun injected_gradle_runner_counts_as_a_wrapper() {
+        val root = Files.createTempDirectory("fakegradle").toFile()
+        try {
+            val tools = VpsLocalTools(root, gradleRunner = { VpsLocalTools.GradleResult(0, "ok") })
+            assertTrue(tools.hasGradleWrapper())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun sub(id: String, path: String, deps: List<String> = emptyList()) =
+        """{"id":"$id","title":"$id","ownedPaths":["$path"],"moduleScope":"core","instructions":"do $id","verifyCommand":"v","dependsOn":[${deps.joinToString(",") { "\"$it\"" }}]}"""
+
+    @Test
+    fun fully_serial_plan_is_sent_to_the_single_branch_worker() {
+        val json = """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[${sub("a", "core/A.kt")},${sub("b", "core/B.kt", listOf("a"))}]}"""
+        val reason = serialChainReason(json)
+        assertNotNull(reason)
+        assertTrue(reason!!, reason.contains("a → b"))
+    }
+
+    @Test
+    fun plan_with_a_parallel_wave_keeps_the_swarm() {
+        val json =
+            """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[${sub("a", "core/A.kt")},${sub("b", "core/B.kt")},${sub("c", "core/C.kt", listOf("a", "b"))}]}"""
+        assertNull(serialChainReason(json))
+        assertEquals(null, serialChainReason("not json"))
+    }
+}

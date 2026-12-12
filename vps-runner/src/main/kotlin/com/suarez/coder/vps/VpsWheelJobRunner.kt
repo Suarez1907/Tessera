@@ -1415,7 +1415,7 @@ class VpsWheelJobRunner(
                             return DeliveryStep.STOP
                         }
                         forceWithLeasePush = true
-                        if (rebase.codeFilesChanged) {
+                        if (rebase.codeFilesChanged && tools.hasGradleWrapper()) {
                             val rebaseGradleTask =
                                 resolveFinalGradleTask(
                                     gradleTask,
@@ -1895,6 +1895,22 @@ class VpsWheelJobRunner(
         private suspend fun finalVerify(
             workerMessages: AppendOnlyTail,
         ): TurnResult {
+            // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
+            // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
+            if (!tools.hasGradleWrapper()) {
+                ctx.emit(
+                    "verify",
+                    JSONObject()
+                        .put("task", "")
+                        .put("round", turn)
+                        .put("skipped", true)
+                        .put("message", "Yerel doğrulama yok: repoda Gradle sarmalayıcısı (gradlew) bulunmuyor; sonuç CI'dan okunacak"),
+                )
+                handoffLedger.recordVerifiedFact("Yerel Gradle doğrulaması yok (gradlew bulunmuyor); doğrulama CI'da")
+                verified = true
+                gradleSummary = "SKIPPED — repoda gradlew yok; yerel derleme/test çalıştırılmadı, doğrulama CI'da."
+                return TurnResult.NEXT
+            }
             // ---- Kör Denetçi: Gradle doğrulaması ----
             // Default task ise final kapsam etkilenen modüllerden çözülür; özel
             // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
@@ -3192,6 +3208,16 @@ class VpsWheelJobRunner(
                 )
                 return null
             }
+        serialChainReason(dagJson)?.let { reason ->
+            ctx.emit(
+                "swarm_fallback",
+                JSONObject()
+                    .put("fallbackToSingleBranch", true)
+                    .put("reason", reason)
+                    .put("message", "swarm_fallback · $reason"),
+            )
+            return null
+        }
         val runner =
             VpsParallelSwarmRunner(
                 workspacesRoot = workspacesRoot,
@@ -3240,6 +3266,7 @@ class VpsWheelJobRunner(
     }
 
     @Volatile private var swarmIntegrationSummaryHolder: String = ""
+
 
     internal fun buildSwarmIntegrationSummary(result: VpsParallelSwarmRunner.SwarmRunResult): String =
         buildString {
@@ -4024,6 +4051,10 @@ class VpsWheelJobRunner(
         val normTool = toolName.trim()
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
+        }
+        if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
+            return ("run_gradle kullanılamaz: bu repoda Gradle sarmalayıcısı (gradlew) yok. Repo'nun kendi test komutunu " +
+                "run_shell ile çalıştır (örn. package.json script'i, Godot --headless testleri ya da CI iş akışındaki komut).") to false
         }
         if (normTool == "run_gradle") {
             // Dosya değişmeden art arda 2. run_gradle: boşa Gradle koşusu yerine loop-breaker.
@@ -5512,4 +5543,18 @@ class VpsWheelJobRunner(
                 "Ham sır yazılmaz; secret=***REDACTED***. allowAutoMerge=false.\n$safe"
         }
     }
+}
+
+/**
+ * A plan in which every subtask waits for the previous one has no parallel wave, so splitting it only adds
+ * worktrees, merges and a separate turn budget per step. Field data: in both such runs the last link (usually
+ * "write the tests") used its whole 28-turn budget without the context of the earlier link and the job fell back
+ * to a single branch anyway. Such plans go straight to the single-branch worker.
+ */
+internal fun serialChainReason(dagJson: String): String? {
+    val plan = com.suarez.coder.swarm.SwarmDagPlan.fromJsonOrNull(dagJson) ?: return null
+    if (plan.subtasks.size < 2) return null
+    val waves = plan.topologicalWaves()
+    if (waves.isEmpty() || waves.any { it.size > 1 }) return null
+    return "Plan tamamen sıralı (${waves.joinToString(" → ") { w -> w.first().id }}); paralel kazanç yok, tek dalda sürdürülüyor."
 }
