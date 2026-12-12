@@ -2711,11 +2711,16 @@ class VpsLocalTools(
         const val MAX_VERIFY_WAIT_MS = 30_000
         private const val MAX_SCAN_CHARS = 500_000
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
-        val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git")
+        val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git", ".kotlin")
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
         internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
+        // Kotlin 2.x leaves daemon session files in `.kotlin/` (and Gradle in nested `.gradle/`); a repo whose
+        // .gitignore predates that got them committed into a job's PR (seen in a field run). Nested copies count too.
         internal val GIT_UNSTAGE_EXCLUDED_ARGS: List<String> =
-            listOf("git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea")
+            listOf(
+                "git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea", ".kotlin",
+                ":(glob)**/.kotlin/**", ":(glob)**/.gradle/**",
+            )
         internal const val ORPHAN_WORKTREE_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
         internal val DEFAULT_COMMAND_TIMEOUT_MS: Long = TimeUnit.MINUTES.toMillis(20)
         private val mirrorLocks = ConcurrentHashMap<String, ReentrantLock>()

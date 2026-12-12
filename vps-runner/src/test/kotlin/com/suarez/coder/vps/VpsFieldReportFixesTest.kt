@@ -52,4 +52,30 @@ class VpsFieldReportFixesTest {
         assertNull(serialChainReason(json))
         assertEquals(null, serialChainReason("not json"))
     }
+
+    @Test
+    fun kotlin_daemon_session_files_are_never_staged() {
+        val root = Files.createTempDirectory("salive").toFile()
+        fun git(vararg a: String): String {
+            val p = ProcessBuilder(listOf("git", *a)).directory(root).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            return out
+        }
+        try {
+            git("init", "-q")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i")
+            root.resolve(".kotlin/sessions").mkdirs()
+            root.resolve(".kotlin/sessions/kotlin-compiler-1.salive").writeText("")
+            root.resolve("app/.gradle").mkdirs()
+            root.resolve("app/.gradle/cache.bin").writeText("x")
+            root.resolve("app/src").mkdirs()
+            root.resolve("app/src/Fix.kt").writeText("fun fix() = 1\n")
+            git(*VpsLocalTools.GIT_ADD_ALL_ARGS.drop(1).toTypedArray())
+            git(*VpsLocalTools.GIT_UNSTAGE_EXCLUDED_ARGS.drop(1).toTypedArray())
+            assertEquals("app/src/Fix.kt", git("diff", "--cached", "--name-only").trim())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
