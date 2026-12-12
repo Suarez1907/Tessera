@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "cc459df97b1beff800b263e98ffd8a9619ee7430",
   "fix_sha": "7548a37b045e1b408b5a955a5dd0122c7a59a923",
-  "prompt": "fix(pricing,vps,critic): dynamic OpenRouter pricing catalog, provider actualUsd, single-model VPS binding, and Critic 36-symbol cap",
+  "prompt": "fix(pricing,vps,critic): dynamic OpenRouter pricing catalog, provider actualUsd, single-model VPS binding, and Critic 36-symbol cap\n\nAfter your change these tests (hidden from you now) must pass:\n- PricingTest: setUp\n- PricingTest: tearDown\n- PricingTest: usageCostTakesPriorityOverTableEstimateWhenPositive\n- PricingTest: usageParseCostUsdSupportsCostAndTotalCost\n- PricingTest: parsesOpenRouterCatalogJsonAndConvertsPerTokenToPerMillion\n- PricingTest: syncIfNeededFetchesUnauthenticatedCaches24hAndFailsSilentlyOffline\n- PricingTest: normalizesRegionalProviderAndVersionPrefixesAndSeedsBedrockAndNim\n- PricingTest: pricingLayersSettingsOverridesOverDynamicOverBuiltIn\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/cost/Pricing.kt\nobject Pricing\n    fun registerDynamicPrices(prices: Map<String, Price>)\n    fun clearDynamicPrices()\n\n// core/src/main/java/com/suarez/coder/cost/PricingCatalogSync.kt\nobject PricingCatalogSync\n    const val CACHE_TTL_MS\n    fun parseOpenRouterModelsJson(body: String): Map<String, Price>\n    suspend fun syncIfNeeded(\n            catalogUrl: String = DEFAULT_CATALOG_URL,\n            httpClient: OkHttpClient = Http.client,\n            cacheFile: File? = null,\n            forceRefresh: Boolean = false,\n            nowMs: Long = System.currentTimeMillis(),\n        ): SyncResult\n    fun resetForTest()\n\n// core/src/main/java/com/suarez/coder/llm/Messages.kt\ndata class Usage(\n    val input: Long = 0,\n    val output: Long = 0,\n    val cached: Long = 0,\n    val thoughts: Long = 0,\n    /** Provider-reported USD cost (`usage.cost` / `usage.total_cost`), when positive and finite. */\n    val actualUsd: Double? = null,\n)\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n            val actualUsd\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/cost/PricingTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.cost.PricingTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 430,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 30
 }

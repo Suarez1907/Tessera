@@ -109,7 +109,7 @@ object RoleBindingResolver {
         } else {
             ModelRef.parse(settings.architectModel) ?: ModelRef(Provider.GEMINI, DEFAULT_PLANNER_MODEL)
         }
-        AgentRole.VERIFIER -> ModelRef.parse(settings.escalationModel)
+        AgentRole.VERIFIER -> ModelRef.parse(settings.escalationModel.substringBefore(',').trim())
             ?: ModelRef.parse(settings.editorModel)
             ?: ModelRef(settings.provider, settings.currentModel)
         AgentRole.EVOLUTION -> {

@@ -116,6 +116,21 @@ class SpinBreakerDetector(
      * hata sayısı da bilinirken azalmadı). Hata sayısı kesin azalırsa ya da yeni imza
      * değişmiş tree hash ile gelirse sayaç sıfırlanır.
      */
+    /**
+     * Forgets the no-progress streak (not the job-lifetime handoff count): used when a different model takes over
+     * the same failure, so the new model gets its own threshold of attempts.
+     */
+    @Synchronized
+    fun resetProgress() {
+        consecutiveNoProgressTurns = 0
+        pendingCandidateTurn = null
+        prevSignature = null
+        prevErrorCount = null
+        prevTreeHash = null
+        signatureHistory.clear()
+        lastAction = SpinAction.NONE
+    }
+
     @Synchronized
     fun recordTurnProgress(
         rawError: String?,

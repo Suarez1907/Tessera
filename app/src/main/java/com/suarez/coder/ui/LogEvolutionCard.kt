@@ -45,6 +45,8 @@ private data class LogEvoView(
     val fit: EvolutionCurve.Fit,
     val openAxes: List<Int>,
     val capability: List<com.suarez.coder.evolution.science.CapabilityLedger.Point> = emptyList(),
+    val frozen: List<com.suarez.coder.evolution.science.FrozenBenchmark.Point> = emptyList(),
+    val frozenSize: Int = 0,
     val expFit: com.suarez.coder.evolution.science.ExponentialFit.Fit? = null,
     val plan: com.suarez.coder.evolution.science.CompoundingBudget.Plan? = null,
     val arms: List<com.suarez.coder.evolution.science.AxisBandit.Arm> = emptyList(),
@@ -74,6 +76,7 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
                     championDiff = svc.currentConfig().diff(EvolvableConfig.DEFAULT), csv = svc.curve.csv(),
                     minRoundCost = svc.minRoundCostUsd(), spentToday = svc.spentToday(),
                     capability = svc.ledger.points(), expFit = svc.compoundingFit(), plan = svc.compoundingPlan(),
+                    frozen = svc.frozen.points(), frozenSize = svc.frozen.ids().size,
                     arms = com.suarez.coder.evolution.science.AxisBandit.arms(pts, AxisScheduler(pts).openAxes()),
                 )
             }.getOrNull()
@@ -103,15 +106,23 @@ fun LogEvolutionCard(vm: ChatViewModel, ink: Color, dim: Color, line: Color) {
             }
             if (vm.settings.logEvoCompounding) {
                 Text(stringResource(R.string.ui_bilesik_buyume), style = MaterialTheme.typography.labelMedium, color = dim)
-                val last = v.capability.lastOrNull()
+                val last = v.frozen.lastOrNull()
                 val fit = v.expFit
                 Text(
-                    if (last == null) "Yetenek defteri ilk turla başlar: çözülen her senaryo zorluğu ve nadirliğiyle ağırlıklandırılıp toplanır."
-                    else String.format(Locale.US, "Yetenek: %.1f (%d / %d senaryo çözüldü)", last.capability, last.solved, last.poolSize) +
-                        if (fit != null && fit.compounding) String.format(Locale.US, " · tur başına %%%.1f büyüme, %.1f turda ikiye katlanıyor (R² %.2f)", fit.b * 100, fit.doublingRounds, fit.r2)
-                        else " · üstel eğri henüz oturmadı (en az 5 tur, büyüme > 0, R² ≥ 0,7)",
+                    when {
+                        v.frozenSize == 0 -> "Dondurulmuş set havuz 20 senaryoya ulaşınca seçilir; evrim o senaryoları hiç görmez ve büyüme yalnızca orada ölçülür."
+                        last == null -> "Dondurulmuş set: ${v.frozenSize} senaryo. İlk ölçüm bir sonraki turda (bütçe yeterse) yapılır."
+                        else -> String.format(Locale.US, "Dondurulmuş sette başarı %%%.0f (%d/%d) · çözülen iş başına %.2f $ · %d ölçüm",
+                            last.passRate * 100, last.solved, last.n, last.usdPerSolved.takeIf { it.isFinite() } ?: 0.0, v.frozen.size) +
+                            if (fit != null && fit.compounding) String.format(Locale.US, " · verimlilik tur başına %%%.1f artıyor, %.1f turda ikiye katlanıyor (R² %.2f)", fit.b * 100, fit.doublingRounds, fit.r2)
+                            else " · verimlilik eğrisi henüz oturmadı (en az 5 ölçüm, artış > 0, R² ≥ 0,7)"
+                    },
                     style = MaterialTheme.typography.bodySmall, color = ink,
                 )
+                v.capability.lastOrNull()?.let { c ->
+                    Text(String.format(Locale.US, "Kapsam: şimdiye kadar %d / %d farklı senaryo çözüldü (havuzla büyür, gelişim ölçüsü değildir)", c.solved, c.poolSize),
+                        style = MaterialTheme.typography.bodySmall, color = dim)
+                }
                 v.plan?.let { Text(it.reason, style = MaterialTheme.typography.bodySmall, color = dim) }
                 if (v.arms.any { it.accepts + it.rejects > 0 }) {
                     Text(stringResource(R.string.ui_eksen_basarisi) + v.arms.joinToString(" · ") { "${it.axis}: ${it.accepts}/${it.accepts + it.rejects}" },

@@ -473,7 +473,7 @@ internal fun Agent.modeName(r: Route) = when (r) {
 fun Agent.escalationRef(): ModelRef? {
     if (modelOverride != null) return null
     if (settings.escalationModel.equals("none", true)) return null
-    ModelRef.parse(settings.escalationModel)?.let { parsed ->
+    ModelRef.parse(settings.escalationModel.substringBefore(',').trim())?.let { parsed ->
         if (!settings.freeOnlyMode || isFreeModel(parsed)) return parsed
     }
     val skip = Regex("tts|image|live|decision|embedding|transcribe|robotics|omni|banana", RegexOption.IGNORE_CASE)

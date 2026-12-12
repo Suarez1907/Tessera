@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "c4bfd79ce91940f45065642b74ca76ec6c298524",
   "fix_sha": "71e378686cdc4722d48280d8ebe9ee9c43d8243c",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/visual-proof",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/visual-proof\n\nAfter your change these tests (hidden from you now) must pass:\n- VisualProofBundleTest: identicalPngsRatioZero\n- VisualProofBundleTest: singlePixelChangeExactRatio\n- VisualProofBundleTest: toleranceIgnoresSmallChange\n- VisualProofBundleTest: dimensionMismatchNoNaN\n- VisualProofBundleTest: invalidPngMismatchRatioOne\n- VisualProofBundleTest: sha256FullLowercase\n- VisualProofBundleTest: markdownRedactsAndCapsTranscript\n- VisualProofBundleTest: mergeIntoPrBodyIdempotentAndPreservesBody\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/proof/VisualProofBundle.kt\nenum class VisualProofKind\ndata class VisualProofArtifact(\n    val label: String,\n    val kind: VisualProofKind,\n    val relativePath: String,\n    val sha256: String,\n    val widthPx: Int = 0,\n    val heightPx: Int = 0,\n    val sizeBytes: Long = 0L,\n)\ndata class PixelDiffResult(\n    val changedPixels: Long,\n    val totalPixels: Long,\n    val diffRatio: Double,\n    val dimensionMismatch: Boolean,\n)\ndata class VisualProofReport(\n    val voiceTranscript: String = \"\",\n    val artifacts: List<VisualProofArtifact> = emptyList(),\n    val pixelDiff: PixelDiffResult? = null,\n    val assertions: List<String> = emptyList(),\n    val passed: Boolean = true,\n)\n    fun toPrMarkdown(redact: (String) -> String = { it }): String\nfun sha256Hex(bytes: ByteArray): String\nfun computePngPixelDiff(\n    beforeBytes: ByteArray,\n    afterBytes: ByteArray,\n    channelTolerance: Int = 4,\n): PixelDiffResult\n    val before\n\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsJobModels.kt\n    val voiceTranscript: String\n    val visualProofEnabled: Boolean\n    val allowAutoMerge: Boolean get()\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/proof/VisualProofBundleTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.proof.VisualProofBundleTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 170,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 37
 }

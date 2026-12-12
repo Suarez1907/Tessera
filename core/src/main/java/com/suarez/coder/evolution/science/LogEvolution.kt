@@ -52,10 +52,15 @@ object NoiseAwareComparison {
         val cCost = ids.flatMap { candidate[it]!! }.map { it.costUsd }.average()
         val hCost = ids.flatMap { champion[it]!! }.map { it.costUsd }.average()
         val tie = kotlin.math.abs(mean) <= 2 * se && mean >= -se
-        val cheaper = tie && hCost > 0 && cCost <= hCost * (1 - CHEAPER_BY)
+        // Cost is noisy (one job can take 10 or 70 minutes): a lower average alone is not "cheaper". The paired
+        // per-scenario cost difference must be below zero by more than two standard errors, like success above.
+        val dc = ids.map { id -> candidate[id]!!.map { it.costUsd }.average() - champion[id]!!.map { it.costUsd }.average() }
+        val dcMean = dc.average()
+        val dcSe = sqrt(dc.sumOf { (it - dcMean) * (it - dcMean) } / (dc.size - 1).coerceAtLeast(1)) / sqrt(dc.size.toDouble())
+        val cheaper = tie && hCost > 0 && cCost <= hCost * (1 - CHEAPER_BY) && dcMean + 2 * dcSe < 0
         val reason = when {
             better -> "Başarı +%.1f puan (±%.1f, 2·SH üstü)".format(mean * 100, 2 * se * 100)
-            cheaper -> "Başarı aynı, maliyet %%%.0f düşük".format((1 - cCost / hCost) * 100)
+            cheaper -> "Başarı aynı, maliyet %%%.0f düşük (2·SH dışında)".format((1 - cCost / hCost) * 100)
             else -> "Fark gürültü içinde (%.1f ± %.1f puan)".format(mean * 100, 2 * se * 100)
         }
         return Result(mean, se, better, cheaper, reason)
@@ -71,7 +76,7 @@ object NoiseAwareComparison {
  * rejections in a row. A plateau also asks for harder scenarios. This widening search space is what keeps the
  * improvement curve logarithmic instead of flat.
  */
-class AxisScheduler(private val history: List<CurvePoint>) {
+class AxisScheduler(private val history: List<CurvePoint>, private val measuredAxes: List<Int> = EvolvableConfig.MEASURED_AXES) {
     fun saturated(axis: Int): Boolean {
         val onAxis = history.filter { it.axis == axis }
         if (onAxis.isEmpty()) return false
@@ -82,12 +87,18 @@ class AxisScheduler(private val history: List<CurvePoint>) {
         return accepted.takeLast(WINDOW).sumOf { it.gain } < MIN_GAIN
     }
 
-    /** Open axes: 1, plus each next one whose predecessors are all saturated. */
+    /**
+     * Open axes: the first axis that has a measured parameter, plus each next one whose predecessors are all
+     * saturated. Axes whose parameters do not reach the replay are skipped: a round there could only measure noise.
+     */
     fun openAxes(): List<Int> {
-        val open = mutableListOf(1)
-        for (a in 2..LAST_AXIS) if (open.all { saturated(it) }) open += a else break
+        val axes = axes()
+        val open = mutableListOf(axes.first())
+        for (a in axes.drop(1)) if (open.all { saturated(it) }) open += a else break
         return open
     }
+
+    private fun axes(): List<Int> = measuredAxes.ifEmpty { (1..LAST_AXIS).toList() }
 
     /** The axis for the next round: the least explored open axis that is not saturated (or the newest one). */
     fun nextAxis(): Int {
@@ -96,7 +107,7 @@ class AxisScheduler(private val history: List<CurvePoint>) {
     }
 
     /** All open axes saturated: time to escalate difficulty / add task kinds. */
-    fun plateau(): Boolean = openAxes().size == LAST_AXIS && openAxes().all { saturated(it) }
+    fun plateau(): Boolean = openAxes().size == axes().size && openAxes().all { saturated(it) }
 
     companion object {
         const val WINDOW = 5
@@ -316,19 +327,29 @@ class EvolutionRound(
     /** Compounding mode: learned axis choice, crossover between champions, capability ledger (see Compounding.kt). */
     private val compounding: Boolean = false,
     private val ledger: CapabilityLedger? = null,
+    /** Frozen, never-selected set: the only yardstick growth claims are made on (see [FrozenBenchmark]). */
+    private val frozen: FrozenBenchmark? = null,
 ) {
     data class Outcome(val ran: Boolean, val accepted: Boolean, val point: CurvePoint?, val candidate: EvolvableConfig?, val reason: String, val spentUsd: Double)
 
     suspend fun run(recentRealSuccess: Double, maxUsd: Double = 1.0, sampleSize: Int = 36, now: Long = System.currentTimeMillis()): Outcome {
-        val all = pool.all().filter { it.runnable }
-        val heldOut = pool.freshHeldOut(now).filter { it.runnable }
+        val runnable = pool.all().filter { it.runnable }
+        val frozenIds = frozen?.ensureFrozen(runnable).orEmpty()
+        // The frozen set is never selected on and never part of held-out: evolution must not see it.
+        val all = runnable.filter { it.id !in frozenIds }
+        val heldOut = pool.freshHeldOut(now).filter { it.runnable && it.id !in frozenIds }
         val selectionPool = all.filter { it.id !in heldOut.map { h -> h.id }.toSet() && pool.isSelectionSide(it) }
         if (heldOut.size < NoiseAwareComparison.MIN_SCENARIOS / 2 || selectionPool.size < NoiseAwareComparison.MIN_SCENARIOS) {
             return Outcome(false, false, null, null, "Ölçüm seti henüz küçük: ${all.size} senaryo (${heldOut.size} taze). " +
                 "Gerçek görevler bittikçe büyür; tur için en az ${NoiseAwareComparison.MIN_SCENARIOS} seçim + ${NoiseAwareComparison.MIN_SCENARIOS / 2} taze gerekir.", 0.0)
         }
         val champion = archive.champion()?.config ?: EvolvableConfig.DEFAULT
-        val scheduler = AxisScheduler(curve.points())
+        // Only axes with something this device can actually vary (e.g. model choice needs two or more models).
+        val mutableAxes = EvolvableConfig.MEASURED_AXES.filter { a ->
+            EvolvableConfig.PARAMS.any { it.measured && it.axis == a && (it.type != EvolvableConfig.Type.CHOICE || choicesFor(it).size > 1) }
+        }
+        if (mutableAxes.isEmpty()) return Outcome(false, false, null, null, "Ölçülebilen ve değiştirilebilen parametre yok.", 0.0)
+        val scheduler = AxisScheduler(curve.points(), mutableAxes)
         val history = curve.points()
         val open = scheduler.openAxes()
         val axis = if (compounding) AxisBandit.pick(history, open, open.filter { scheduler.saturated(it) }.toSet(), random) else scheduler.nextAxis()
@@ -395,6 +416,13 @@ class EvolutionRound(
         }
         if (accepted) {
             archive.accept(ChampionArchive.Entry(candidate, axis, mCandHeld.passRate, candScore, mCandHeld.avgCostUsd), recentRealSuccess)
+        }
+        // Measure on the frozen set when the champion changed, and once at the start as a baseline.
+        frozen?.let { fz ->
+            if (frozenIds.isNotEmpty() && (accepted || fz.points().isEmpty())) {
+                val measured = fz.measure(round, if (accepted) candidate else champion, runnable, executor, (maxUsd - spent).coerceAtLeast(0.0), now)
+                if (measured != null) spent += measured.costUsd
+            }
         }
         return Outcome(true, accepted, point, candidate, reason, spent)
     }

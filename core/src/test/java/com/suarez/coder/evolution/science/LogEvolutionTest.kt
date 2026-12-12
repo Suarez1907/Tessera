@@ -60,13 +60,24 @@ class LogEvolutionTest {
         assertFalse(fresh.any { it.id == "s99" })
     }
 
+    private val ALL_AXES = (1..AxisScheduler.LAST_AXIS).toList()
+
+    @Test fun unmeasuredParametersAreNeverMutatedAndTheirAxesStayClosed() {
+        val r = Random(9)
+        var c = EvolvableConfig.DEFAULT
+        repeat(300) { c = c.mutate(1 + it % AxisScheduler.LAST_AXIS, r, 0.5) }
+        assertTrue(c.diff(EvolvableConfig.DEFAULT).keys.all { EvolvableConfig.param(it).measured })
+        assertEquals(EvolvableConfig.MEASURED_AXES.first(), AxisScheduler(emptyList()).openAxes().single())
+        assertTrue(AxisScheduler(emptyList()).openAxes().all { it in EvolvableConfig.MEASURED_AXES })
+    }
+
     @Test fun configMutatesOnlyItsAxisInsideBounds() {
         val r = Random(4)
         var c = EvolvableConfig.DEFAULT
         repeat(200) {
-            val n = c.mutate(1, r, 0.5)
+            val n = c.mutate(5, r, 0.5)
             val changed = n.diff(c).keys
-            assertTrue(changed.all { EvolvableConfig.param(it).axis == 1 })
+            assertTrue(changed.all { EvolvableConfig.param(it).axis == 5 && EvolvableConfig.param(it).measured })
             EvolvableConfig.PARAMS.filter { it.type == EvolvableConfig.Type.INT }.forEach { p -> assertTrue(n.int(p.name) in p.min.toInt()..p.max.toInt()) }
             EvolvableConfig.PARAMS.filter { it.type == EvolvableConfig.Type.DOUBLE }.forEach { p -> assertTrue(n.double(p.name) in p.min..p.max) }
             c = n
@@ -95,19 +106,34 @@ class LogEvolutionTest {
         assertFalse(NoiseAwareComparison.compare(champ.entries.take(3).associate { it.toPair() }, clearly).better) // too few
     }
 
+    @Test fun aLowerAverageCostInsideTheNoiseIsNotCheaper() {
+        val ids = (1..20).map { "s$it" }
+        val champ = ids.associateWith { runs(it, listOf(true, false), cost = 1.0) }
+        // 13% lower on average, but driven by three lucky scenarios; most cost more: noise, not a cheaper config.
+        val noisy = ids.associateWith { id ->
+            val c = when (id) { "s1", "s2", "s3" -> 0.01; else -> 1.02 }
+            champ[id]!!.map { r -> r.copy(costUsd = c) }
+        }
+        val r = NoiseAwareComparison.compare(champ, noisy)
+        assertFalse(r.cheaper)
+        // The same 15% everywhere is a real saving.
+        val steady = ids.associateWith { champ[it]!!.map { r2 -> r2.copy(costUsd = 0.85) } }
+        assertTrue(NoiseAwareComparison.compare(champ, steady).cheaper)
+    }
+
     private fun point(r: Int, axis: Int, accepted: Boolean, gain: Double) = CurvePoint(r, r.toLong(), axis, 0.5, 0.01, 3.0, 50.0 + gain, accepted, gain)
 
     @Test fun axesOpenOneByOneWhenTheOpenOnesPlateau() {
-        assertEquals(listOf(1), AxisScheduler(emptyList()).openAxes())
+        assertEquals(listOf(1), AxisScheduler(emptyList(), ALL_AXES).openAxes())
         val small = (1..5).map { point(it, 1, true, 0.05) }
-        assertTrue(AxisScheduler(small).saturated(1))
-        assertEquals(listOf(1, 2), AxisScheduler(small).openAxes())
-        assertEquals(2, AxisScheduler(small).nextAxis())
+        assertTrue(AxisScheduler(small, ALL_AXES).saturated(1))
+        assertEquals(listOf(1, 2), AxisScheduler(small, ALL_AXES).openAxes())
+        assertEquals(2, AxisScheduler(small, ALL_AXES).nextAxis())
         val big = (1..5).map { point(it, 1, true, 2.0) }
-        assertEquals(listOf(1), AxisScheduler(big).openAxes())
+        assertEquals(listOf(1), AxisScheduler(big, ALL_AXES).openAxes())
         val misses = (1..AxisScheduler.MAX_MISSES).map { point(it, 1, false, 0.0) }
-        assertTrue(AxisScheduler(misses).saturated(1))
-        assertFalse(AxisScheduler(misses).plateau())
+        assertTrue(AxisScheduler(misses, ALL_AXES).saturated(1))
+        assertFalse(AxisScheduler(misses, ALL_AXES).plateau())
     }
 
     @Test fun logarithmicGrowthIsRecognisedAndAFlatLineIsNot() {
@@ -128,7 +154,7 @@ class LogEvolutionTest {
         assertNull(a.champion())
         val c1 = EvolvableConfig.DEFAULT.withId("c1")
         a.accept(ChampionArchive.Entry(c1, 1, 0.6, 60.0, 0.01), recentSuccess = 0.8)
-        val c2 = c1.mutate(1, Random(2)).withId("c2")
+        val c2 = c1.mutate(5, Random(2)).withId("c2")
         a.accept(ChampionArchive.Entry(c2, 1, 0.7, 70.0, 0.01), recentSuccess = 0.8)
         assertEquals("c2", a.champion()!!.config.id)
         assertTrue(a.entries().first { it.config.id == "c1" }.childGain > 0)
@@ -140,8 +166,8 @@ class LogEvolutionTest {
     }
 
     /**
-     * End to end with a deterministic fake world: the true pass probability peaks at mesh.similarity = 0.80 and
-     * riskLow = 25. Rounds must only ever accept real improvements, and the champion must get better.
+     * End to end with a deterministic fake world: the true pass probability peaks at spinBreakerThreshold = 5 and
+     * l1RecentTurns = 6 (both reach the replay, so evolution is allowed to move them). Rounds must only ever accept real improvements, and the champion must get better.
      */
     @Test fun roundsAcceptOnlyRealImprovementsAndTheChampionImproves() = runBlocking {
         val pool = ReplayScenarioPool(null)
@@ -149,7 +175,7 @@ class LogEvolutionTest {
         repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
         repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
         fun truth(c: EvolvableConfig): Double =
-            (0.92 - 4.0 * abs(c.double("mesh.similarity") - 0.80) - 0.02 * abs(c.int("router.riskLow") - 25)).coerceIn(0.05, 0.95)
+            (0.92 - 0.15 * abs(c.int("vps.spinBreakerThreshold") - 5) - 0.04 * abs(c.int("vps.l1RecentTurns") - 6)).coerceIn(0.05, 0.95)
         val executor = ScenarioExecutor { s, c, attempt ->
             val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
             ScenarioRun(s.id, u < truth(c), 0.01, 3)
@@ -167,6 +193,33 @@ class LogEvolutionTest {
         var best = start
         archive.entries().forEach { e -> assertTrue(truth(e.config) >= best - 0.02); best = maxOf(best, truth(e.config)) }
         assertEquals(ran, curve.points().size) // one curve point per round that ran (no silent rounds)
+    }
+
+    @Test fun theFrozenSetIsNeverSelectedOnAndMeasuresEachNewChampion() = runBlocking {
+        val pool = ReplayScenarioPool(null)
+        val now = 100L * 24 * 3_600_000L
+        repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
+        repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
+        val frozen = FrozenBenchmark(null)
+        val seenInRounds = HashSet<String>()
+        var measuring = false
+        val executor = ScenarioExecutor { s, c, attempt ->
+            if (!measuring) seenInRounds += s.id
+            val good = c.int("vps.spinBreakerThreshold") >= 4
+            val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
+            ScenarioRun(s.id, u < (if (good) 0.9 else 0.4), 0.01, 3)
+        }
+        val wrapped = ScenarioExecutor { s, c, a -> if (s.id in frozen.ids()) { measuring = true; executor.run(s, c, a).also { measuring = false } } else executor.run(s, c, a) }
+        val round = EvolutionRound(pool, ChampionArchive(null), EvolutionCurve(null), wrapped, Random(3), frozen = frozen)
+        repeat(6) { round.run(0.8, maxUsd = 100.0, now = now) }
+        val ids = frozen.ids()
+        assertTrue("frozen ${ids.size}", ids.size in FrozenBenchmark.MIN_SIZE..FrozenBenchmark.MAX_SIZE)
+        assertTrue("selected on a frozen scenario", seenInRounds.intersect(ids).isEmpty())
+        assertTrue(frozen.points().isNotEmpty()) // baseline at least
+        frozen.points().forEach { assertEquals(ids.size, it.n) }
+        // Frozen means frozen: a bigger pool does not change it.
+        repeat(30) { pool.add(sc(300 + it, "feature", 2, at = 0L, used = true)) }
+        assertEquals(ids, frozen.ensureFrozen(pool.all()))
     }
 
     @Test fun noRoundWithoutEnoughRealScenarios() = runBlocking {

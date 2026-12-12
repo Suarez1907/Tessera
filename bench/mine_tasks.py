@@ -53,6 +53,152 @@ def candidates(repo, module, branch, limit):
     return out
 
 
+DECL = re.compile(r'^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|open|abstract|sealed|data|enum|inline|value|'
+                  r'suspend|operator|override|const|lateinit|infix|tailrec|fun interface)\s+)*'
+                  r'(class|interface|object|fun|val|var|typealias)\b')
+
+
+def _header(lines, i):
+    """Declaration header starting at lines[i]: up to the body (`{` or `=` at paren depth 0), bodies omitted."""
+    out, depth = [], 0
+    for j in range(i, min(i + 40, len(lines))):
+        ln = lines[j]
+        cut = None
+        for k, ch in enumerate(ln):
+            if ch in '(<':
+                depth += 1
+            elif ch in ')>' and not (ch == '>' and k and ln[k - 1] == '-'):
+                depth -= 1
+            elif depth <= 0 and (ch == '{' or (ch == '=' and ln[k - 1:k + 1] not in ('==', '!=', '<=', '>=') and ln[k:k + 2] != '==')):
+                cut = k
+                break
+        if cut is not None:
+            out.append(ln[:cut].rstrip())
+            return out, j
+        out.append(ln.rstrip())
+        if depth <= 0 and j > i and not ln.rstrip().endswith((',', '(')):
+            return out, j
+    return out, i
+
+
+def _depths(lines):
+    """Brace depth at the start of each line (strings and comments skipped well enough for Kotlin sources)."""
+    out, d, in_block = [], 0, False
+    for ln in lines:
+        out.append(d)
+        k, n, in_str = 0, len(ln), False
+        while k < n:
+            c = ln[k]
+            if in_block:
+                if ln.startswith('*/', k):
+                    in_block = False
+                    k += 2
+                    continue
+            elif in_str:
+                if c == '\\':
+                    k += 2
+                    continue
+                if c == '"':
+                    in_str = False
+            elif ln.startswith('//', k):
+                break
+            elif ln.startswith('/*', k):
+                in_block = True
+                k += 2
+                continue
+            elif c == '"':
+                in_str = True
+            elif c == '{':
+                d += 1
+            elif c == '}':
+                d -= 1
+            k += 1
+    return out
+
+
+NAME = re.compile(r'\b(?:class|interface|object|fun|val|var|typealias)\s+(?:<[^>]*>\s*)?(?:[\w.<>?]+\.)?(\w+)')
+
+
+def interface_for(repo, base, fix, src_files, test_files):
+    """Public/internal declarations the fix added in production files and the hidden tests use: signatures only.
+    Like SWE-bench Pro's interface field: says what to build without the body of the answer.
+    Only top-level declarations and members of top-level types (brace depth 0-1); locals never leak."""
+    used = set()
+    for t in test_files:
+        used |= set(re.findall(r'\b[A-Za-z_]\w*\b', sh(['git', 'show', f'{fix}:{t}'], repo).stdout))
+    blocks = []
+    for f in src_files:
+        after = sh(['git', 'show', f'{fix}:{f}'], repo).stdout.split('\n')
+        before_r = sh(['git', 'show', f'{base}:{f}'], repo, check=False)
+        before = set(x.strip() for x in before_r.stdout.split('\n')) if before_r.returncode == 0 else set()
+        depth = _depths(after)
+        owners = []  # [name, lines, used, new]
+        owner = None
+        i = 0
+        while i < len(after):
+            ln = after[i]
+            m = DECL.match(ln)
+            if not m or depth[i] > 1 or 'private ' in ln or 'protected ' in ln:
+                i += 1
+                continue
+            name = NAME.search(ln)
+            head, end = _header(after, i)
+            sig = '\n'.join(head)
+            if m.group(1) == 'class' and 'enum class' in ln:
+                consts = []
+                for k in range(end + 1, min(end + 60, len(after))):
+                    c = after[k].strip()
+                    if not c or c.startswith(('//', '*', '/*', '@')):
+                        continue
+                    mm = re.match(r'^([A-Z][A-Z0-9_]*)\b', c)
+                    if not mm:
+                        break
+                    consts.append(mm.group(1))
+                    if c.endswith(';'):
+                        break
+                if consts:
+                    sig += ' { ' + ', '.join(consts) + ' }'
+            is_new = ln.strip() not in before
+            nm = name.group(1) if name else ''
+            if depth[i] == 0:
+                owner = [nm, [sig], nm in used and is_new, is_new]
+                owners.append(owner)
+            elif owner is not None and nm in used and (is_new or owner[3]):
+                owner[1].append('    ' + sig.strip().replace('\n', '\n    '))
+            i = end + 1
+        keep = [o for o in owners if o[2] or len(o[1]) > 1]
+        text = '\n'.join('\n'.join(o[1]) for o in keep)
+        # New types that the kept signatures mention (a return or parameter type) are part of the interface too.
+        for o in owners:
+            if o not in keep and o[3] and re.search(r'\b' + re.escape(o[0]) + r'\b', text):
+                keep.append(o)
+        sigs = [l for o in owners if o in keep for l in o[1]]
+        if sigs:
+            blocks.append(f"// {f}\n" + '\n'.join(sigs))
+    return '\n\n'.join(blocks)
+
+
+def hidden_test_names(repo, base, fix, test_files):
+    """@Test functions the fix added or changed: what must pass (SWE-bench's FAIL_TO_PASS, by name)."""
+    names = []
+    for t in test_files:
+        diff = sh(['git', 'diff', base, fix, '--', t], repo).stdout
+        cls = os.path.basename(t)[:-3]
+        for n in re.findall(r'^\+\s*(?:@Test\s+)?fun\s+(?:`([^`]+)`|(\w+))\s*\(', diff, re.M):
+            names.append(f"{cls}: {n[0] or n[1]}")
+    return names
+
+
+def build_prompt(message, interface, tests=()):
+    msg = message.strip()
+    if tests:
+        msg += "\n\nAfter your change these tests (hidden from you now) must pass:\n" + "\n".join(f"- {t}" for t in list(tests)[:40])
+    if interface:
+        msg += ("\n\nThe change must provide at least this interface (signatures only; hidden tests call it, "
+                "bodies are yours to write):\n```kotlin\n" + interface[:6000] + "\n```")
+    return msg[:9000]
+
+
 def verify_cmd(module, classes):
     return f"./gradlew :{module}:test " + " ".join(f"--tests '{c}'" for c in classes) + " --no-daemon -q"
 
@@ -78,8 +224,27 @@ def main():
     ap.add_argument('--max', type=int, default=20)
     ap.add_argument('--out', default='bench/tasks')
     ap.add_argument('--skip-validate', action='store_true')
+    ap.add_argument('--refresh-prompts', action='store_true',
+                    help='rewrite the prompts of the tasks already in --out (message + interface) and exit')
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
+    if a.refresh_prompts:
+        for fn in sorted(os.listdir(a.out)):
+            if not fn.endswith('.json'):
+                continue
+            path = os.path.join(a.out, fn)
+            t = json.load(open(path))
+            msg = TRAILER.sub('', sh(['git', 'log', '-1', '--format=%B', t['fix_sha']], repo).stdout).strip()
+            src = [f for f in sh(['git', 'diff-tree', '--no-commit-id', '--name-only', '--diff-filter=AM', '-r', t['fix_sha']],
+                                 repo).stdout.split() if '/src/main/' in f and f.endswith('.kt')]
+            iface = interface_for(repo, t['base_sha'], t['fix_sha'], src, t['hidden_test_files'])
+            tests = hidden_test_names(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
+            t['prompt'] = build_prompt(msg, iface, tests)
+            t['interface_symbols'] = iface.count('\n') + 1 if iface else 0
+            with open(path, 'w') as f:
+                json.dump(t, f, ensure_ascii=False, indent=2)
+            print(fn, len(t['prompt']), t['interface_symbols'])
+        return
     os.makedirs(a.out, exist_ok=True)
     workroot = tempfile.mkdtemp(prefix='bench-mine-')
     kept = 0
@@ -100,7 +265,10 @@ def main():
         tid = f"{a.module}-{c['fix_sha'][:10]}"
         task = dict(
             id=tid, repo=a.repo_name, base_sha=c['base_sha'], fix_sha=c['fix_sha'],
-            prompt=c['message'][:4000], hidden_test_files=c['test_files'], verify=cmd,
+            prompt=build_prompt(c['message'],
+                                interface_for(repo, c['base_sha'], c['fix_sha'], c['src_files'], c['test_files']),
+                                hidden_test_names(repo, c['base_sha'], c['fix_sha'], c['test_files'])),
+            hidden_test_files=c['test_files'], verify=cmd,
             difficulty=1 if c['lines_changed'] < 60 else 2 if c['lines_changed'] < 300 else 3,
             lines_changed=c['lines_changed'], validated=not a.skip_validate,
         )

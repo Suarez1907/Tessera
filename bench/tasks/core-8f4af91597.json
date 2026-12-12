@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "698fbbc1c13f3ccfff90da06b083004efd349745",
   "fix_sha": "8f4af915971223c9a356e8f015f4e95767031e1f",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/self-healing",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/self-healing\n\nAfter your change these tests (hidden from you now) must pass:\n- AutopilotFailureClassifierTest: compileErrorClassifiedHealable\n- AutopilotFailureClassifierTest: testFailureClassified\n- AutopilotFailureClassifierTest: lintFailureClassified\n- AutopilotFailureClassifierTest: crashStacktraceClassifiedWithFrame\n- AutopilotFailureClassifierTest: flakyInfraNeverHealable\n- AutopilotFailureClassifierTest: unknownFailsClosed\n- AutopilotFailureClassifierTest: fingerprintStableAcrossNoise\n- AutopilotFailureClassifierTest: differentFailuresHaveDifferentFingerprints\n- AutopilotFailureClassifierTest: secretsRedactedAndExcerptCapped\n- AutopilotFailureClassifierTest: noAndroidDependency\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/autopilot/AutopilotFailureClassifier.kt\nenum class AutopilotFailureCategory\nenum class AutopilotFailureSource\ndata class AutopilotDiagnosis(\n    val category: AutopilotFailureCategory,\n    val healable: Boolean,\n    val fingerprint: String,\n    val summary: String,\n    val primaryFile: String?,\n    val primaryLine: Int?,\n    val failingSymbol: String?,\n    val redactedExcerpt: String,\n    val recommendedGradleTask: String?,\n)\nobject AutopilotFailureClassifier\n    fun classify(\n            log: String,\n            source: AutopilotFailureSource = AutopilotFailureSource.CI_RUN,\n        ): AutopilotDiagnosis\n    fun fingerprint(\n            category: AutopilotFailureCategory,\n            primaryFile: String?,\n            failingSymbol: String?,\n            signature: String,\n        ): String\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/autopilot/AutopilotFailureClassifierTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.autopilot.AutopilotFailureClassifierTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 363,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 25
 }
