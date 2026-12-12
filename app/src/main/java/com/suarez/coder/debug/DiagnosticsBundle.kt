@@ -13,7 +13,12 @@ import java.util.zip.ZipOutputStream
  * detector plus the literal key values; settings go in without any key, token or password field.
  */
 object DiagnosticsBundle {
-    private val TEXT_EXT = setOf("json", "jsonl", "ndjson", "csv", "md", "txt", "log")
+    private val TEXT_EXT = setOf(
+        "json", "jsonl", "ndjson", "csv", "tsv", "md", "txt", "log", "xml", "yaml", "yml", "toml", "properties",
+        "html", "diff", "patch", "kt", "kts", "py", "sh",
+    )
+    /** SQLite side files: the table is exported once, from the main `.db` file. */
+    private val DB_SIDE_SUFFIXES = listOf("-wal", "-shm", "-journal")
     /** Large or binary stores that say nothing about how tasks went. */
     private val SKIP_DIRS = setOf("models", "tier0", "litert", "embeddings", "repomaps", "repomap", "cache", "cloud", "apk", "webview")
     private val SECRET_NAME = Regex("(?i)(key|token|secret|password|passwd|credential|cookie|bearer|auth)")
@@ -55,6 +60,10 @@ object DiagnosticsBundle {
         settings: JSONObject,
         secrets: Collection<String>,
         meta: JSONObject = JSONObject(),
+        /** Reads a SQLite store's rows as JSON documents; null when it cannot be read. */
+        dbReader: ((File) -> List<String>?)? = null,
+        /** Extra named texts gathered outside the data folder (app log, VPS state, …). */
+        extras: Map<String, String> = emptyMap(),
     ): Result {
         out.parentFile?.mkdirs()
         val manifest = JSONArray()
@@ -63,7 +72,7 @@ object DiagnosticsBundle {
         var skipped = 0
         val candidates = filesDir.walkTopDown()
             .onEnter { d -> d == filesDir || d.name.lowercase() !in SKIP_DIRS }
-            .filter { it.isFile && it.extension.lowercase() in TEXT_EXT }
+            .filter { it.isFile && isTextLike(it) }
             .sortedByDescending { it.lastModified() }
             .toList()
         ZipOutputStream(out.outputStream().buffered()).use { zip ->
@@ -71,6 +80,28 @@ object DiagnosticsBundle {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(text.toByteArray())
                 zip.closeEntry()
+            }
+            if (dbReader != null) {
+                val dbs = filesDir.walkTopDown()
+                    .onEnter { d -> d == filesDir || d.name.lowercase() !in SKIP_DIRS }
+                    .filter { it.isFile && it.extension.lowercase() == "db" }
+                    .toList()
+                for (db in dbs) {
+                    val rel = db.relativeTo(filesDir).invariantSeparatorsPath
+                    val rows = runCatching { dbReader(db) }.getOrNull() ?: continue
+                    val text = scrub(rows.joinToString("\n"), secrets).let { if (it.length > MAX_FILE_BYTES) it.takeLast(MAX_FILE_BYTES.toInt()) else it }
+                    put("data/$rel.jsonl", text)
+                    total += text.length
+                    count++
+                    manifest.put(JSONObject().put("path", "$rel.jsonl").put("rows", rows.size).put("modified", db.lastModified()))
+                }
+            }
+            for ((name, raw) in extras) {
+                if (raw.isBlank()) continue
+                val text = scrub(raw, secrets).let { if (it.length > MAX_FILE_BYTES) it.takeLast(MAX_FILE_BYTES.toInt()) else it }
+                put("extra/$name", text)
+                total += text.length
+                manifest.put(JSONObject().put("path", "extra/$name").put("bytes", text.length))
             }
             for (f in candidates) {
                 val rel = f.relativeTo(filesDir).invariantSeparatorsPath
@@ -86,9 +117,22 @@ object DiagnosticsBundle {
             }
             put("settings.json", settings.toString(2))
             put("manifest.json", JSONObject(meta.toString()).put("createdAt", System.currentTimeMillis())
-                .put("files", manifest).put("skippedForSize", skipped).toString(2))
+                .put("files", manifest).put("skippedForSize", skipped)
+                .put("excludedDirs", JSONArray(SKIP_DIRS.sorted())).toString(2))
         }
         return Result(out, count, total, skipped)
+    }
+
+    /** Known text extensions, or an extension-less file whose first bytes hold no NUL (plain text). */
+    internal fun isTextLike(f: File): Boolean {
+        val name = f.name.lowercase()
+        if (DB_SIDE_SUFFIXES.any { name.endsWith(it) }) return false
+        val ext = f.extension.lowercase()
+        if (ext in TEXT_EXT) return true
+        if (ext.isNotEmpty() || f.length() == 0L) return false
+        val head = ByteArray(4_096)
+        val n = runCatching { f.inputStream().use { it.read(head) } }.getOrNull() ?: return false
+        return n > 0 && (0 until n).none { head[it] == 0.toByte() }
     }
 
     private fun tail(f: File, bytes: Long): String =

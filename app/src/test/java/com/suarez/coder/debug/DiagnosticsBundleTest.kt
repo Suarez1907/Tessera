@@ -181,4 +181,39 @@ class DiagnosticsBundleTest {
             assertTrue(names.contains("manifest.json"))
         }
     }
+
+    @Test fun sqliteStoresOtherTextFilesAndExtrasGoIn_secretsStillMasked() {
+        val files = tmp.newFolder("files2")
+        files.resolve("bots").mkdirs()
+        files.resolve("bots/queue.db").writeBytes(byteArrayOf(0x53, 0x51, 0x4c, 0x00, 0x01))
+        files.resolve("bots/queue.db-wal").writeBytes(byteArrayOf(0x00, 0x01))
+        files.resolve("evolution").mkdirs()
+        files.resolve("evolution/state.yaml").writeText("round: 4\n")
+        files.resolve("evolution/NOTES").writeText("plain text without extension\n")
+        files.resolve("evolution/blob").writeBytes(byteArrayOf(0x01, 0x00, 0x02))
+        val prefs = mapOf("qwen_key" to qwenKey)
+        val secrets = DiagnosticsBundle.secretValues(prefs)
+        val r =
+            DiagnosticsBundle.build(
+                files,
+                tmp.root.resolve("out2.zip"),
+                DiagnosticsBundle.safeSettings(prefs, secrets),
+                secrets,
+                dbReader = { f -> if (f.name == "queue.db") listOf("""{"id":"1","note":"key $qwenKey"}""") else null },
+                extras = mapOf("logcat.txt" to "E/Tessera: boom $qwenKey", "vps/gardener-status.json" to "HTTP 200\n{\"rounds\":3}"),
+            )
+        val zip = ZipFile(r.file)
+        val names = zip.entries().toList().map { it.name }
+        assertTrue(names.toString(), names.contains("data/bots/queue.db.jsonl"))
+        assertFalse(names.any { it.endsWith(".db-wal") || it.endsWith("queue.db") })
+        assertTrue(names.contains("data/evolution/state.yaml"))
+        assertTrue(names.contains("data/evolution/NOTES"))
+        assertFalse("binary extension-less files stay out", names.contains("data/evolution/blob"))
+        assertTrue(entryText(zip, "extra/logcat.txt").contains("boom"))
+        assertTrue(entryText(zip, "extra/vps/gardener-status.json").contains("rounds"))
+        val all = names.joinToString("\n") { entryText(zip, it) }
+        assertFalse(all.contains(qwenKey))
+        assertTrue(entryText(zip, "manifest.json").contains("excludedDirs"))
+    }
 }
+
