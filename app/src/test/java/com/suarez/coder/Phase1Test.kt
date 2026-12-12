@@ -7,6 +7,7 @@ import com.suarez.coder.context.HistoryPruner
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.MessageJson
+import com.suarez.coder.llm.ToolCall
 import com.suarez.coder.media.ImagePrep
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -133,5 +134,63 @@ class VisionTest {
         assertTrue(old.images.isEmpty())
         assertTrue(old.text.contains("2 ekran görüntüsü"))
         assertFalse(HistoryPruner.compactOld(ChatMessage.User("x")).let { (it as ChatMessage.User).text.contains("ekran") })
+    }
+
+    @Test fun foreignHistoryFirstFunctionCallGetsSkipSignature() {
+        val history = listOf(
+            ChatMessage.User("hava?"),
+            // qwen/DeepSeek/Claude/NIM produced this turn: no Gemini signature anywhere.
+            ChatMessage.Assistant(
+                "",
+                toolCalls = listOf(
+                    ToolCall("call_1", "get_weather", org.json.JSONObject().put("city", "Paris")),
+                    ToolCall("call_2", "get_weather", org.json.JSONObject().put("city", "London")),
+                ),
+                model = "qwen3-max",
+            ),
+            ChatMessage.ToolResult("call_1", "get_weather", "sunny"),
+            ChatMessage.ToolResult("call_2", "get_weather", "rain"),
+        )
+        val contents = GeminiClient("k", "gemini-3.8-flash").contentsForTest(history)
+        val modelParts = contents.getJSONObject(1).getJSONArray("parts")
+        // Gemini 3+ rejects the whole request (400) when the first functionCall part
+        // of a turn carries no thoughtSignature; the documented bypass validates away.
+        assertEquals(
+            "skip_thought_signature_validator",
+            modelParts.getJSONObject(0).getString("thoughtSignature"),
+        )
+        // Parallel calls: only the first part carries a signature.
+        assertFalse(modelParts.getJSONObject(1).has("thoughtSignature"))
+    }
+
+    @Test fun textSignatureAlreadyOnTurnIsNotDuplicatedOntoFirstCall() {
+        val history = listOf(
+            ChatMessage.User("ara"),
+            ChatMessage.Assistant(
+                "bakıyorum",
+                toolCalls = listOf(ToolCall("call_1", "search", org.json.JSONObject())),
+                textSignature = "text-sig",
+                model = "gemini-3.8-flash",
+            ),
+        )
+        val parts = GeminiClient("k", "gemini-3.8-flash").contentsForTest(history)
+            .getJSONObject(1).getJSONArray("parts")
+        assertEquals("text-sig", parts.getJSONObject(0).getString("thoughtSignature"))
+        // First functionCall already follows a signed part: no synthetic signature.
+        assertFalse(parts.getJSONObject(1).has("thoughtSignature"))
+    }
+
+    @Test fun realSignatureOnFirstCallIsPreservedUnchanged() {
+        val history = listOf(
+            ChatMessage.User("ara"),
+            ChatMessage.Assistant(
+                "",
+                toolCalls = listOf(ToolCall("call_1", "search", org.json.JSONObject(), signature = "real-sig")),
+                model = "gemini-3.8-flash",
+            ),
+        )
+        val parts = GeminiClient("k", "gemini-3.8-flash").contentsForTest(history)
+            .getJSONObject(1).getJSONArray("parts")
+        assertEquals("real-sig", parts.getJSONObject(0).getString("thoughtSignature"))
     }
 }
