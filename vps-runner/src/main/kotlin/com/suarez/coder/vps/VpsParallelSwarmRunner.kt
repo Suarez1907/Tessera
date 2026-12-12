@@ -50,12 +50,25 @@ class VpsParallelSwarmRunner(
         val tools: VpsLocalTools,
         val emit: (String, JSONObject) -> Unit,
         val branchIndex: Int = 0,
+        /** Planlayıcının planı + repo dosya listesi; alt işçi repoyu baştan keşfetmesin diye. */
+        val sharedContext: String = "",
+        /** Sahiplenilen dosyaların başlangıç içeriği (sınırlı); ilk turlarda read_file gerekmez. */
+        val ownedFileContents: String = "",
+        /**
+         * Sahiplik dışı bir yola yazma isteği: yol hiçbir kardeş alt görevin (henüz birleşmemiş)
+         * sahipliğinde değilse bu alt göreve devredilir ve true döner. Varsayılan: devretme yok.
+         */
+        val claimPath: (String) -> Boolean = { false },
     ) {
         /** İşçi prompt'u: paylaşımlı sözleşme + alt görev talimatı + sahiplenilen yollar. */
         fun workerPrompt(): String =
             buildString {
                 appendLine("Görev: ${spec.prompt.take(3_000)}")
                 appendLine()
+                if (sharedContext.isNotBlank()) {
+                    appendLine(sharedContext.trim())
+                    appendLine()
+                }
                 appendLine("[PARALEL SWARM ALT GÖREVİ ${subtask.id}] ${subtask.title}")
                 appendLine("Modül kapsamı: ${subtask.moduleScope}")
                 appendLine("Sahiplendiğin yollar (yalnızca bunları değiştir):")
@@ -70,6 +83,18 @@ class VpsParallelSwarmRunner(
                 appendLine("[ALT GÖREV TALİMATI]")
                 appendLine(subtask.instructions.take(4_000))
                 appendLine()
+                if (ownedFileContents.isNotBlank()) {
+                    appendLine("[SAHİPLENDİĞİN DOSYALARIN GÜNCEL İÇERİĞİ]")
+                    appendLine(ownedFileContents.trim())
+                    appendLine()
+                }
+                appendLine(
+                    "Hız kuralları: Repo listesi ve dosya içerikleri yukarıda; list_files ile repoyu baştan gezme, " +
+                        "yalnızca gerçekten gereken ek dosyaları oku. Ortam kurmaya (paket yükleme, SDK, araç " +
+                        "indirme) çalışma; derleme ortamı yoksa doğrulamayı atla ve bunu özetinde söyle. " +
+                        "Görevin bir dosyası sahipliğinde yoksa yine de düzenleyebilirsin; başka bir alt görevin " +
+                        "dosyasıysa araç seni durdurur.",
+                )
                 appendLine("Doğrulama komutu: ${subtask.verifyCommand}")
                 appendLine(
                     "Kırmızı çizgiler: app/coder.keystore, .github/workflows/*, docs/screenshots/* yasak. " +
@@ -86,6 +111,8 @@ class VpsParallelSwarmRunner(
         val success: Boolean,
         val summary: String = "",
         val error: String = "",
+        /** Okunan / düzenlenen dosyalar; başarısızlıkta devralan tek-dal işçisine aktarılır. */
+        val notes: String = "",
         val assignedModel: String? = null,
         val assignedProvider: String? = null,
     )
@@ -103,7 +130,53 @@ class VpsParallelSwarmRunner(
         val summary: String = "",
         val assignedModel: String? = null,
         val assignedProvider: String? = null,
+        /** Alt görev bitmedi ama sahiplik içindeki yarım işi commit'lendi (kurtarılabilir). */
+        val partial: Boolean = false,
+        val notes: String = "",
     )
+
+    /**
+     * Alt görevler arası dosya sahipliği. Planın ownedPaths'i sabit; planlayıcının unuttuğu
+     * yollar (ör. görevin kendi DAO dosyası) ilk isteyen alt göreve devredilir. Birleştirilmiş
+     * bir alt görevin yolları, ondan sonra başlayan alt görevlerce devralınabilir.
+     */
+    internal class SwarmOwnership(
+        private val subtasks: List<SwarmSubtask>,
+    ) {
+        private val merged = ConcurrentHashMap.newKeySet<String>()
+        private val claims = ConcurrentHashMap<String, String>()
+
+        fun markMerged(subtaskId: String) {
+            merged += subtaskId
+        }
+
+        fun claim(
+            subtaskId: String,
+            rawPath: String,
+        ): Boolean {
+            val self = subtasks.firstOrNull { it.id == subtaskId } ?: return false
+            val path = SwarmDagPlan.normalizePath(rawPath)
+            if (path.isBlank()) return false
+            if (SwarmDagPlan.ownedPathViolations(listOf(path), self).isEmpty()) return true
+            if (SwarmDagPlan.isRedLinePath(path)) return false
+            val siblingOwner =
+                subtasks.firstOrNull { other ->
+                    other.id != subtaskId && SwarmDagPlan.ownedPathViolations(listOf(path), other).isEmpty()
+                }
+            if (siblingOwner != null && siblingOwner.id !in merged) return false
+            val prev = claims.putIfAbsent(path, subtaskId)
+            return prev == null || prev == subtaskId
+        }
+
+        /** Sahiplik + devralma sonrası hâlâ izinsiz kalan yollar. */
+        fun violations(
+            subtask: SwarmSubtask,
+            changed: List<String>,
+        ): List<String> = SwarmDagPlan.ownedPathViolations(changed, subtask).filterNot { claim(subtask.id, it) }
+
+        fun claimedBy(subtaskId: String): List<String> =
+            claims.entries.filter { it.value == subtaskId }.map { it.key }.sorted()
+    }
 
     data class SwarmRunResult(
         val attempted: Boolean,
@@ -134,6 +207,7 @@ class VpsParallelSwarmRunner(
         spec: VpsJobSpec,
         architectPlanJson: String,
         integrationTools: VpsLocalTools,
+        planContext: String = "",
     ): SwarmRunResult {
         val maxBranches = spec.clampedSwarmMaxBranches()
         val plan = SwarmDagPlan.fromJsonOrNull(architectPlanJson)
@@ -171,6 +245,8 @@ class VpsParallelSwarmRunner(
                 .put("message", "Paralel Swarm DAG hazır · ${ordered.size} alt görev · sıra: ${ordered.joinToString(" → ") { it.id }}"),
         )
 
+        val ownership = SwarmOwnership(ordered)
+        val sharedContext = buildSharedContext(planContext, integrationTools)
         val results = ConcurrentHashMap<String, SubtaskRunResult>()
         val rescuedBranches = ArrayList<String>()
         val rescuedLock = Any()
@@ -288,8 +364,9 @@ class VpsParallelSwarmRunner(
                 markFailedAndSkipDependents(result.subtask.id, reason)
                 return false
             }
-            if (result.subBranch in mergedNow) {
+            if (result.subBranch in mergedNow && !result.partial) {
                 mergedIds += result.subtask.id
+                ownership.markMerged(result.subtask.id)
             }
             return result.subBranch in mergedNow
         }
@@ -319,7 +396,17 @@ class VpsParallelSwarmRunner(
                                 .takeIf { it.isNotBlank() } ?: spec.newBranch
                         val deferred =
                             async(Dispatchers.IO) {
-                                runSubtask(ctx, spec, plan, subtask, index, integrationTools, startRef)
+                                runSubtask(
+                                    ctx,
+                                    spec,
+                                    plan,
+                                    subtask,
+                                    index,
+                                    integrationTools,
+                                    startRef,
+                                    ownership,
+                                    sharedContext,
+                                )
                             }
                         running[nextId] = deferred
                     }
@@ -338,11 +425,16 @@ class VpsParallelSwarmRunner(
                     results[completedId] = result
                     val clean =
                         result.success && result.committed &&
-                            SwarmDagPlan.ownedPathViolations(result.changedFiles, result.subtask).isEmpty()
+                            ownership.violations(result.subtask, result.changedFiles).isEmpty()
                     if (clean) {
                         mergeCleanResult(result)
                         runCatching { cleanupAll(spec, listOf(result), integrationTools) }
                     } else {
+                        // Yarım kalan ama sahiplik içindeki iş atılmaz: entegrasyon dalına alınır,
+                        // tek-dal işçisi sıfırdan başlamak yerine kalanını bitirir.
+                        if (result.partial && result.committed) {
+                            runCatching { mergeCleanResult(result) }
+                        }
                         runCatching { cleanupAll(spec, listOf(result), integrationTools) }
                         val detail =
                             when {
@@ -432,6 +524,8 @@ class VpsParallelSwarmRunner(
         index: Int,
         integrationTools: VpsLocalTools,
         startRef: String = "",
+        ownership: SwarmOwnership = SwarmOwnership(listOf(subtask)),
+        sharedContext: String = "",
     ): SubtaskRunResult {
         val subBranch = "${spec.newBranch}-part-${index + 1}"
         val worktreeDir = File(workspacesRoot, "${ctx.jobId}-swarm-${index + 1}")
@@ -460,6 +554,7 @@ class VpsParallelSwarmRunner(
                 withContext(Dispatchers.IO) {
                     runCatching { integrationTools.resolveHeadSha(worktreeDir) }.getOrDefault("")
                 }
+            val ownedContents = withContext(Dispatchers.IO) { ownedFileContents(worktreeDir, subtask) }
             val outcome =
                 subWorker(
                     SubWorkerContext(
@@ -472,9 +567,14 @@ class VpsParallelSwarmRunner(
                         tools = tools,
                         emit = { type, payload -> ctx.emit(type, payload) },
                         branchIndex = index,
+                        sharedContext = sharedContext,
+                        ownedFileContents = ownedContents,
+                        claimPath = { path -> ownership.claim(subtask.id, path) },
                     ),
                 )
             if (!outcome.success) {
+                salvagePartial(ctx, integrationTools, tools, worktreeDir, baseCommitSha, subtask, subBranch, index, ownership, outcome)
+                    ?.let { return it }
                 return SubtaskRunResult(
                     subtask = subtask,
                     subBranch = subBranch,
@@ -484,11 +584,12 @@ class VpsParallelSwarmRunner(
                     summary = outcome.summary.take(2_000),
                     assignedModel = outcome.assignedModel?.takeIf { it.isNotBlank() },
                     assignedProvider = outcome.assignedProvider?.takeIf { it.isNotBlank() },
+                    notes = outcome.notes.take(1_500),
                 )
             }
-            // Sahiplik guard'ı: commit öncesi değişen dosyalar ownedPaths içinde olmalı.
+            // Sahiplik guard'ı: commit öncesi değişen dosyalar ownedPaths (veya devralınan yollar) içinde olmalı.
             val changed = changedPathsOf(tools, worktreeDir, baseCommitSha)
-            val violations = SwarmDagPlan.ownedPathViolations(changed, subtask)
+            val violations = ownership.violations(subtask, changed)
             if (violations.isNotEmpty()) {
                 return SubtaskRunResult(
                     subtask = subtask,
@@ -543,6 +644,125 @@ class VpsParallelSwarmRunner(
                 error = integrationTools.redactSensitiveText(t.message ?: t.javaClass.simpleName).take(500),
             )
         }
+    }
+
+    /**
+     * Başarısız alt işçinin sahiplik içindeki değişikliklerini alt dala commit'ler.
+     * Sahiplik dışı değişiklik varsa ya da değişiklik yoksa null döner (eski davranış).
+     */
+    private suspend fun salvagePartial(
+        ctx: VpsJobContext,
+        integrationTools: VpsLocalTools,
+        tools: VpsLocalTools,
+        worktreeDir: File,
+        baseCommitSha: String,
+        subtask: SwarmSubtask,
+        subBranch: String,
+        index: Int,
+        ownership: SwarmOwnership,
+        outcome: SubWorkerOutcome,
+    ): SubtaskRunResult? {
+        val changed = runCatching { changedPathsOf(tools, worktreeDir, baseCommitSha) }.getOrDefault(emptyList())
+        if (changed.isEmpty() || ownership.violations(subtask, changed).isNotEmpty()) return null
+        val commit =
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    integrationTools.commitSubWorktreeChanges(
+                        worktreeDir,
+                        "swarm(${subtask.id}, yarım): ${subtask.title.take(70)}",
+                        baseCommitSha = baseCommitSha,
+                    )
+                }
+            }.getOrNull() ?: return null
+        if (!commit.committed) return null
+        ctx.emit(
+            "swarm_subtask_partial",
+            JSONObject()
+                .put("subtaskId", subtask.id)
+                .put("branch", subBranch)
+                .put("branchIndex", index)
+                .put("changedFiles", JSONArray(commit.changedFiles))
+                .put("message", "Swarm alt görevi yarım kaldı · ${subtask.id} · yarım iş kurtarıldı (${commit.changedFiles.size} dosya)"),
+        )
+        return SubtaskRunResult(
+            subtask = subtask,
+            subBranch = subBranch,
+            worktreeDir = worktreeDir,
+            success = false,
+            committed = true,
+            commitSha = commit.commitSha,
+            changedFiles = commit.changedFiles,
+            error = outcome.error.ifBlank { outcome.summary }.take(500),
+            summary = outcome.summary.take(2_000),
+            assignedModel = outcome.assignedModel?.takeIf { it.isNotBlank() },
+            assignedProvider = outcome.assignedProvider?.takeIf { it.isNotBlank() },
+            partial = true,
+            notes = outcome.notes.take(1_500),
+        )
+    }
+
+    private fun buildSharedContext(
+        planContext: String,
+        integrationTools: VpsLocalTools,
+    ): String {
+        val listing =
+            runCatching { integrationTools.listFiles(".", maxResults = SHARED_LIST_MAX_FILES) }
+                .getOrDefault("")
+                .take(SHARED_LIST_MAX_CHARS)
+        return buildString {
+            if (planContext.isNotBlank()) {
+                appendLine("[PLANLAYICININ PLANI]")
+                appendLine(planContext.trim().take(SHARED_PLAN_MAX_CHARS))
+                appendLine()
+            }
+            if (listing.isNotBlank() && !listing.startsWith("Dosya yok") && !listing.startsWith("Dizin bulunamadı")) {
+                appendLine("[REPO DOSYALARI]")
+                appendLine(listing.trim())
+            }
+        }.trim()
+    }
+
+    /** Sahiplenilen yolların başlangıç içeriği: dosya → içerik, dizin → içindeki dosyalar. */
+    internal fun ownedFileContents(
+        worktreeDir: File,
+        subtask: SwarmSubtask,
+    ): String {
+        val root = runCatching { worktreeDir.canonicalFile }.getOrNull() ?: return ""
+        val out = StringBuilder()
+        for (raw in subtask.ownedPaths) {
+            if (out.length >= OWNED_CONTENT_MAX_TOTAL) break
+            val rel = SwarmDagPlan.normalizePath(raw)
+            if (rel.isBlank() || SwarmDagPlan.isRedLinePath(rel)) continue
+            val f = runCatching { File(root, rel).canonicalFile }.getOrNull() ?: continue
+            if (!f.path.startsWith(root.path + File.separator)) continue
+            if (f.isFile) {
+                if (f.length() > OWNED_FILE_MAX_BYTES) {
+                    out.append("--- $rel (").append(f.length()).append(" bayt; büyük, read_file ile oku)\n")
+                    continue
+                }
+                val text = runCatching { f.readText() }.getOrNull() ?: continue
+                if (text.indexOf('\u0000') >= 0) continue
+                val budget = (OWNED_CONTENT_MAX_TOTAL - out.length).coerceAtMost(OWNED_FILE_MAX_CHARS)
+                if (budget <= 200) break
+                out.append("--- ").append(rel).append('\n')
+                out.append(text.take(budget))
+                if (text.length > budget) out.append("\n… (kısaltıldı; devamı için read_file)")
+                out.append('\n')
+            } else if (f.isDirectory) {
+                val files =
+                    f
+                        .walkTopDown()
+                        .onEnter { it.name !in setOf(".git", "build", ".gradle", "node_modules", ".kotlin") }
+                        .filter { it.isFile }
+                        .take(40)
+                        .map { it.relativeTo(root).invariantSeparatorsPath }
+                        .toList()
+                out.append("--- ").append(rel).append("/ (dizin): ").append(files.joinToString(", ")).append('\n')
+            } else {
+                out.append("--- ").append(rel).append(" (henüz yok; oluşturulacak)\n")
+            }
+        }
+        return out.toString().take(OWNED_CONTENT_MAX_TOTAL)
     }
 
     private fun changedPathsOf(
@@ -626,6 +846,13 @@ class VpsParallelSwarmRunner(
     }
 
     companion object {
+        internal const val SHARED_LIST_MAX_FILES = 400
+        internal const val SHARED_LIST_MAX_CHARS = 10_000
+        internal const val SHARED_PLAN_MAX_CHARS = 5_000
+        internal const val OWNED_FILE_MAX_BYTES = 200_000L
+        internal const val OWNED_FILE_MAX_CHARS = 12_000
+        internal const val OWNED_CONTENT_MAX_TOTAL = 30_000
+
         /** Architect'e verilecek DAG üretim protokolü (yalnızca JSON nesnesi istenir). */
         const val ARCHITECT_DAG_PROTOCOL =
             "\n[GÖREV — PARALEL SWARM DAG] Görevi, dosya sahipliği ayrık 2..3 alt göreve böl. " +
@@ -634,6 +861,9 @@ class VpsParallelSwarmRunner(
                 "\"instructions\":\"...\",\"verifyCommand\":\"...\",\"dependsOn\":[]} ]," +
                 "\"integrationVerifyCommand\":\"...\"}. " +
                 "ownedPaths hiçbir alt görevde çakışmamalı (ebeveyn/çocuk dizin dahil); " +
+                "ownedPaths yalnızca verilen repo listesindeki gerçek yollar ya da yeni oluşturulacak dosyalar olsun ve " +
+                "alt görevin dokunacağı HER dosyayı kapsasın (DAO, model, test, kaynak dosyaları dahil); " +
+                "alt görevleri birbirine bağımlı zincir yapma, mümkün olduğunca aynı anda koşabilsinler; " +
                 "app/coder.keystore, .github/workflows/*, docs/screenshots/* asla sahiplenilemez. " +
                 "Temiz bölünemiyorsa subtasks alanını 1 elemanlı bırak (tek-dal fallback)."
 

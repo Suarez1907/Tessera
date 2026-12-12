@@ -512,4 +512,116 @@ class VpsSwarmV2ToolWorkersTest {
         assertTrue(summary.contains("A yazıldı"))
         assertFalse(summary.contains("apiKey"))
     }
+
+    private fun sub(
+        id: String,
+        vararg owned: String,
+    ) = SwarmSubtask(id = id, title = id, ownedPaths = owned.toList(), moduleScope = "core", instructions = "", verifyCommand = "")
+
+    @Test
+    fun ownership_handsUnownedPathsToTheFirstClaimer_butNeverASiblingsOpenFile() {
+        val own = VpsParallelSwarmRunner.SwarmOwnership(listOf(sub("a", "core/A.kt"), sub("b", "core/B.kt", "core/ui")))
+        assertTrue(own.claim("a", "core/A.kt"))
+        // Planlayıcının unuttuğu dosya: ilk isteyene devredilir, ikinciye verilmez.
+        assertTrue(own.claim("a", "./core/Dao.kt"))
+        assertFalse(own.claim("b", "core/Dao.kt"))
+        assertTrue(own.claim("a", "core/Dao.kt"))
+        // Kardeşin (henüz birleşmemiş) dosyası ve dizini yasak.
+        assertFalse(own.claim("a", "core/B.kt"))
+        assertFalse(own.claim("a", "core/ui/Screen.kt"))
+        // Kırmızı çizgi asla devredilmez.
+        assertFalse(own.claim("a", ".github/workflows/ci.yml"))
+        // Kardeş birleştikten sonra dosyası devralınabilir.
+        own.markMerged("b")
+        assertTrue(own.claim("a", "core/B.kt"))
+        assertEquals(listOf("core/B.kt", "core/Dao.kt"), own.claimedBy("a"))
+        assertEquals(emptyList<String>(), own.violations(sub("a", "core/A.kt"), listOf("core/A.kt", "core/Dao.kt")))
+    }
+
+    @Test
+    fun subWorkerGetsPlanRepoListingAndOwnedFiles_andMayWriteAFileThePlanForgot() =
+        runBlocking {
+            val repo = realRepo()
+            val spec = VpsJobSpec.fromJson(specJson(), jobId = "job-swarm-ctx", envProvider = { null })
+            val registry = VpsJobRegistry()
+            val ctx = VpsJobContext(registry.create(spec, "job-swarm-ctx"), registry)
+            val localRunner = localGitRunner(repo.mirror)
+            val integrationTools = VpsLocalTools(repo.integration, commandRunner = localRunner, envProvider = { null })
+            val prompts = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = repo.root,
+                    toolsFactory = { _, wd -> VpsLocalTools(wd, commandRunner = localRunner, envProvider = { null }) },
+                ) { subCtx ->
+                    prompts[subCtx.subtask.id] = subCtx.workerPrompt()
+                    val wheel = VpsWheelJobRunner()
+                    val own = subCtx.subtask.ownedPaths.first()
+                    check(wheel.executeSwarmSubTool(subCtx, "write_file", JSONObject().put("path", own).put("content", "// ${subCtx.subtask.id} yeni\n")).second)
+                    if (subCtx.subtask.id == "a") {
+                        // Plan core/Dao.kt'yi kimseye vermedi; a onu yazabilmeli.
+                        val (out, wrote) =
+                            wheel.executeSwarmSubTool(subCtx, "write_file", JSONObject().put("path", "core/Dao.kt").put("content", "// dao\n"))
+                        check(wrote && !out.startsWith("ARAÇ HATASI")) { out }
+                        // Kardeşin dosyası hâlâ yasak.
+                        val (blocked, _) =
+                            wheel.executeSwarmSubTool(subCtx, "write_file", JSONObject().put("path", "core/C.kt").put("content", "x"))
+                        check(blocked.contains("ownedPaths guard")) { blocked }
+                    }
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "tamam")
+                }
+            val result = runner.runSwarm(ctx, spec, dagJson(), integrationTools, planContext = "PLAN: Dao ekle")
+            assertTrue("fallback=${result.fallbackReason} subs=${result.subtaskResults.map { it.subtask.id to it.error }}", result.success)
+            val a = prompts.getValue("a")
+            assertTrue(a, a.contains("PLAN: Dao ekle"))
+            assertTrue(a, a.contains("[REPO DOSYALARI]") && a.contains("core/B.kt") && a.contains("README.md"))
+            assertTrue(a, a.contains("[SAHİPLENDİĞİN DOSYALARIN GÜNCEL İÇERİĞİ]") && a.contains("// A seed"))
+            assertFalse("kardeşin içeriği a'ya verilmez", a.contains("// B seed"))
+            assertTrue(git(repo.integration, "ls-files").contains("core/Dao.kt"))
+        }
+
+    @Test
+    fun subWorkerThatRunsOutOfTurns_keepsItsInScopeWork_andHandsTheRestToTheSingleBranchWorker() =
+        runBlocking {
+            val repo = realRepo()
+            val spec = VpsJobSpec.fromJson(specJson(), jobId = "job-swarm-partial", envProvider = { null })
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-swarm-partial")
+            val ctx = VpsJobContext(job, registry)
+            val localRunner = localGitRunner(repo.mirror)
+            val integrationTools = VpsLocalTools(repo.integration, commandRunner = localRunner, envProvider = { null })
+            val runner =
+                VpsParallelSwarmRunner(
+                    workspacesRoot = repo.root,
+                    toolsFactory = { _, wd -> VpsLocalTools(wd, commandRunner = localRunner, envProvider = { null }) },
+                ) { subCtx ->
+                    val own = subCtx.subtask.ownedPaths.first()
+                    VpsWheelJobRunner().executeSwarmSubTool(
+                        subCtx,
+                        "write_file",
+                        JSONObject().put("path", own).put("content", "// ${subCtx.subtask.id} iş\n"),
+                    )
+                    if (subCtx.subtask.id == "b") {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(
+                            success = false,
+                            error = "alt işçi tur sınırı aşıldı (28 tur)",
+                            notes = "Düzenlenen: core/B.kt · Okunan: README.md",
+                        )
+                    } else {
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "tamam")
+                    }
+                }
+            val result = runner.runSwarm(ctx, spec, dagJson(), integrationTools)
+            assertTrue(result.fallbackToSingleBranch)
+            val b = result.subtaskResults.first { it.subtask.id == "b" }
+            assertTrue("b=$b", b.partial && b.committed)
+            assertEquals(listOf("b"), result.failedSubtasks)
+            assertTrue(result.rescuedBranches.toString(), result.rescuedBranches.contains(b.subBranch))
+            // Yarım iş entegrasyon dalında: tek-dal işçisi sıfırdan başlamaz.
+            assertEquals("// b iş", File(repo.integration, "core/B.kt").readText().trim())
+            assertEquals("// a iş", File(repo.integration, "core/A.kt").readText().trim())
+            assertTrue(job.events.any { it.type == "swarm_subtask_partial" })
+            val summary = VpsWheelJobRunner().buildSwarmIntegrationSummary(result)
+            assertTrue(summary, summary.contains("YARIM") && summary.contains("Okunan: README.md"))
+        }
 }
+
