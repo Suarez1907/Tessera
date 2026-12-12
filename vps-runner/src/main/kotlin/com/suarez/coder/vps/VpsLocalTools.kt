@@ -227,14 +227,7 @@ class VpsLocalTools(
                     gitEnvironment,
                 )
             } else {
-                pruneBlockingWorktreesBeforeFetch(mirror)
-                checked(
-                    listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS,
-                    mirror,
-                    "git fetch",
-                    effectiveToken,
-                    gitEnvironment,
-                )
+                fetchMirrorKeepingLiveBranches(mirror, url, effectiveToken, gitEnvironment, mustUpdate = setOf(baseBranch, targetBranch))
             }
             val startRef = resolveWorktreeStartRef(mirror, url, targetBranch, baseBranch, gitEnvironment)
             checked(
@@ -273,14 +266,7 @@ class VpsLocalTools(
                     gitEnvironment,
                 )
             } else {
-                pruneBlockingWorktreesBeforeFetch(mirror)
-                checked(
-                    listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS,
-                    mirror,
-                    "git fetch",
-                    effectiveToken,
-                    gitEnvironment,
-                )
+                fetchMirrorKeepingLiveBranches(mirror, url, effectiveToken, gitEnvironment, mustUpdate = setOf(branch))
             }
             val fetched =
                 commandRunner.run(
@@ -601,6 +587,8 @@ class VpsLocalTools(
     fun mergeSubBranchesIntoIntegration(
         integrationDir: File,
         subBranches: List<String>,
+        /** Dal adı → birleştirilecek commit SHA'sı. Dal ref'i silinmiş olsa da commit birleştirilir. */
+        commitShas: Map<String, String> = emptyMap(),
     ): SwarmMergeResult {
         require(integrationDir.isDirectory) { "entegrasyon worktree dizini yok" }
         val merged = ArrayList<String>()
@@ -608,6 +596,8 @@ class VpsLocalTools(
             val b = branch.trim()
             if (b.isBlank()) continue
             require(isSafeBranch(b)) { "alt dal adı geçersiz: $b" }
+            val target =
+                commitShas[b]?.trim()?.takeIf { Regex("^[0-9a-fA-F]{40}$").matches(it) } ?: b
             val merge =
                 commandRunner.run(
                     listOf(
@@ -620,7 +610,7 @@ class VpsLocalTools(
                         "--no-ff",
                         "-m",
                         "merge(swarm): $b",
-                        b,
+                        target,
                     ),
                     integrationDir,
                 )
@@ -1224,22 +1214,35 @@ class VpsLocalTools(
             val lint = tryCommand(listOf("ktlint") + ktArgs)
             if (lint == null || lint.exitCode == 127) return KtlintOutcome("skipped (not on PATH)")
             if (lint.exitCode == 0) return KtlintOutcome("pass")
-            if (autoFormatKtlint) {
-                tryCommand(listOf("ktlint", "--format") + ktArgs)
+            // Yalnızca işin eklediği satırlardaki ihlaller sayılır; önceden var olan dosyalar
+            // baştan sona yeniden biçimlendirilmez (diff şişmesin, eleştirmen sınırı aşılmasın).
+            val scope = ktlintChangeScope(kotlinFiles.take(200), baselineBranch)
+            val relevant = ktlintRelevantViolations(lint.output, scope)
+            if (relevant != null && relevant.isEmpty()) {
+                return KtlintOutcome("pass (yalnızca değişmeyen satırlarda eski stil ihlalleri)")
+            }
+            val formatTargets =
+                kotlinFiles.take(200).filter { f -> scope[f] == null }
+            if (autoFormatKtlint && formatTargets.isNotEmpty()) {
+                tryCommand(listOf("ktlint", "--format") + formatTargets.map(::toolPathArgument))
                 val recheck = tryCommand(listOf("ktlint") + ktArgs)
-                refreshStagedAfterFormat(kotlinFiles.take(200))
+                refreshStagedAfterFormat(formatTargets)
                 if (recheck != null && recheck.exitCode == 0) {
                     return KtlintOutcome("pass (auto-formatted)", autoFormatted = true)
                 }
+                if (recheck != null && ktlintRelevantViolations(recheck.output, scope)?.isEmpty() == true) {
+                    return KtlintOutcome("pass (auto-formatted)", autoFormatted = true)
+                }
                 val finalLint = recheck ?: lint
-                val safe = redactShellOutput(finalLint.output, configuredSecrets()).take(2_000)
+                val shown = ktlintRelevantViolations(finalLint.output, scope)?.joinToString("\n") ?: finalLint.output
+                val safe = redactShellOutput(shown, configuredSecrets()).take(2_000)
                 return if (allowKtlintWarnOnly) {
                     KtlintOutcome("warn (exit=${finalLint.exitCode})", safe, warnCandidate = true, exitCode = finalLint.exitCode)
                 } else {
                     KtlintOutcome("fail (exit=${finalLint.exitCode})", safe, failCandidate = true, exitCode = finalLint.exitCode)
                 }
             }
-            val safe = redactShellOutput(lint.output, configuredSecrets()).take(2_000)
+            val safe = redactShellOutput(relevant?.joinToString("\n") ?: lint.output, configuredSecrets()).take(2_000)
             return if (allowKtlintWarnOnly) {
                 KtlintOutcome("warn (exit=${lint.exitCode})", safe, warnCandidate = true, exitCode = lint.exitCode)
             } else {
@@ -1659,6 +1662,72 @@ class VpsLocalTools(
         return result
     }
 
+    /**
+     * Dosya → işin değiştirdiği satır numaraları. `null`: dosyanın tamamı işin (yeni dosya ya da
+     * satır bilgisi alınamadı); bu dosyalar eskisi gibi baştan sona denetlenir/biçimlendirilir.
+     */
+    internal fun ktlintChangeScope(
+        files: List<String>,
+        baselineBranch: String?,
+    ): Map<String, Set<Int>?> {
+        val baseline = baselineBranch?.trim()?.takeIf { it.isNotBlank() && isSafeBranch(it) }
+        val candidates =
+            when {
+                baseline == null -> emptyList()
+                baseline.equals("main", true) -> listOf("main", "master")
+                else -> listOf(baseline)
+            }
+        val baseRef =
+            candidates.firstNotNullOfOrNull { cand ->
+                runCatching { commandRunner.run(listOf("git", "merge-base", cand, "HEAD"), root) }
+                    .getOrNull()
+                    ?.takeIf { it.exitCode == 0 }
+                    ?.output
+                    ?.trim()
+                    ?.takeIf { Regex("^[0-9a-fA-F]{40}$").matches(it) }
+            } ?: "HEAD"
+        val out = LinkedHashMap<String, Set<Int>?>()
+        for (f in files) {
+            val existed =
+                runCatching { commandRunner.run(listOf("git", "cat-file", "-e", "$baseRef:$f"), root) }
+                    .getOrNull()
+                    ?.exitCode == 0
+            if (!existed) {
+                out[f] = null
+                continue
+            }
+            val diff =
+                runCatching { commandRunner.run(listOf("git", "diff", "-U0", baseRef, "--", f), root) }
+                    .getOrNull()
+                    ?.takeIf { it.exitCode == 0 }
+                    ?.output
+                    .orEmpty()
+            out[f] = parseAddedLineNumbers(diff)
+        }
+        return out
+    }
+
+    /**
+     * ktlint çıktısından işin satırlarına düşen ihlaller. Çıktı ayrıştırılamazsa null döner
+     * (çağıran tüm çıktıyı ihlal sayar, eski davranış).
+     */
+    internal fun ktlintRelevantViolations(
+        output: String,
+        scope: Map<String, Set<Int>?>,
+    ): List<String>? {
+        val pattern = Regex("""^(.+?):(\d+):(\d+):""")
+        val violations = output.lineSequence().map { it.trim() }.filter { pattern.containsMatchIn(it) }.toList()
+        if (violations.isEmpty()) return null
+        return violations.filter { line ->
+            val m = pattern.find(line) ?: return@filter true
+            val path = m.groupValues[1].replace('\\', '/')
+            val lineNo = m.groupValues[2].toIntOrNull() ?: return@filter true
+            val file = scope.keys.firstOrNull { path == it || path.endsWith("/$it") } ?: return@filter true
+            val lines = scope[file] ?: return@filter true
+            lineNo in lines
+        }
+    }
+
     private fun committedChangesAgainst(baselineBranch: String?): Pair<List<String>, String> {
         val baseline = baselineBranch?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList<String>() to ""
         require(isSafeBranch(baseline)) { "Security gate baseline branch is invalid." }
@@ -2036,6 +2105,98 @@ class VpsLocalTools(
      * Runs `git worktree prune` and detaches/removes any stale non-active mirror worktree whose
      * checked-out branch would make `git fetch --prune` fail with `refusing to fetch into branch ... checked out`.
      */
+    /**
+     * Mirror'ı günceller ama başka işlerin canlı worktree'lerindeki dallara dokunmaz.
+     * `fetch --prune` ile tüm dalları yansıtan refspec, GitHub'a henüz push edilmemiş yerel dalları
+     * (eşzamanlı işin swarm alt dalları, entegrasyon dalı) siler; bu yüzden canlı worktree dalları
+     * negatif refspec ile hariç tutulur ve worktree'ler detach edilmez. Negatif refspec
+     * desteklenmiyorsa (git < 2.29) eski yola (detach + tam fetch) düşülür.
+     */
+    internal fun fetchMirrorKeepingLiveBranches(
+        mirror: File,
+        url: String,
+        effectiveToken: String,
+        gitEnvironment: Map<String, String>,
+        /** Bu işin taze olması gereken dalları (taban/hedef); main ve master her zaman dahildir. */
+        mustUpdate: Set<String> = emptySet(),
+    ) {
+        runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
+        val needFresh = (mustUpdate + setOf("main", "master")).map { "refs/heads/${it.trim()}" }.toSet()
+        val worktrees = liveWorktrees(mirror)
+        val rootCanon = runCatching { root.canonicalFile }.getOrElse { root.absoluteFile }
+        // Taze olması gereken dalı tutan worktree'ler (ör. eski bir main checkout'u) yalnızca ayrılır;
+        // diğer işlerin dallarına dokunulmaz.
+        for ((path, ref) in worktrees) {
+            if (ref !in needFresh) continue
+            val dir = File(path)
+            if (runCatching { dir.canonicalFile }.getOrElse { dir.absoluteFile } == rootCanon) continue
+            val detached =
+                runCatching { commandRunner.run(listOf("git", "-C", dir.absolutePath, "checkout", "--detach", "HEAD"), dir) }
+                    .getOrNull()
+                    ?.exitCode == 0
+            if (!detached) {
+                runCatching {
+                    commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "remove", "--force", path), mirror)
+                }
+            }
+        }
+        val live = worktrees.map { it.second }.filter { it !in needFresh }.distinct()
+        if (live.isNotEmpty()) {
+            val protectedFetch =
+                runCatching {
+                    commandRunner.run(
+                        listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS + live.map { "^$it" },
+                        mirror,
+                        gitEnvironment,
+                    )
+                }.getOrNull()
+            if (protectedFetch != null && protectedFetch.exitCode == 0) return
+        }
+        pruneBlockingWorktreesBeforeFetch(mirror)
+        checked(
+            listOf("git", "-C", mirror.absolutePath, "fetch", "--prune", url) + MIRROR_FETCH_REFSPECS,
+            mirror,
+            "git fetch",
+            effectiveToken,
+            gitEnvironment,
+        )
+    }
+
+    /** Diskte duran (prunable olmayan) worktree'lerin checkout edilmiş dalları: `refs/heads/...`. */
+    internal fun liveWorktreeBranchRefs(mirror: File): List<String> = liveWorktrees(mirror).map { it.second }.distinct()
+
+    /** (worktree yolu, `refs/heads/...`) çiftleri; yalnızca diskte duran, prunable olmayanlar. */
+    private fun liveWorktrees(mirror: File): List<Pair<String, String>> {
+        val listed =
+            runCatching {
+                commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "list", "--porcelain"), mirror)
+            }.getOrNull() ?: return emptyList()
+        if (listed.exitCode != 0) return emptyList()
+        val refs = ArrayList<Pair<String, String>>()
+        var path: String? = null
+        var branch: String? = null
+        var prunable = false
+        fun flush() {
+            val p = path
+            val b = branch
+            if (p != null && b != null && !prunable && b.startsWith("refs/heads/") && File(p).exists()) refs += p to b
+            path = null
+            branch = null
+            prunable = false
+        }
+        for (raw in listed.output.lineSequence()) {
+            val t = raw.trim()
+            when {
+                t.isEmpty() -> flush()
+                t.startsWith("worktree ") -> path = t.removePrefix("worktree ").trim()
+                t.startsWith("branch ") -> branch = t.removePrefix("branch ").trim()
+                t.startsWith("prunable") -> prunable = true
+            }
+        }
+        flush()
+        return refs.filter { (_, r) -> Regex("^refs/heads/[A-Za-z0-9._/-]+$").matches(r) && !r.contains("..") }
+    }
+
     private fun pruneBlockingWorktreesBeforeFetch(mirror: File) {
         runCatching { commandRunner.run(listOf("git", "-C", mirror.absolutePath, "worktree", "prune"), mirror) }
         val listed =
@@ -2737,6 +2898,24 @@ class VpsLocalTools(
         private val SKIPPED_DIR_NAMES = setOf(".git", "build", ".gradle", "node_modules")
         val EXCLUDED_TOOL_CACHE_SEGMENTS: Set<String> = setOf(".local", ".gradle", "build", ".idea", "node_modules", ".git", ".kotlin")
         internal val MIRROR_FETCH_REFSPECS: List<String> = listOf("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+
+        /**
+         * `git diff -U0` hunk başlıklarından eklenen/değişen satır numaraları. Hunk yoksa null
+         * (satır bilgisi yok: dosyanın tamamı kapsama girer).
+         */
+        internal fun parseAddedLineNumbers(diff: String): Set<Int>? {
+            val hunk = Regex("""^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@""")
+            val lines = LinkedHashSet<Int>()
+            var sawHunk = false
+            for (l in diff.lineSequence()) {
+                val m = hunk.find(l) ?: continue
+                sawHunk = true
+                val start = m.groupValues[1].toInt()
+                val count = m.groupValues[2].ifBlank { "1" }.toInt()
+                for (i in 0 until count) lines += start + i
+            }
+            return if (sawHunk) lines else null
+        }
         internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
         // Kotlin 2.x leaves daemon session files in `.kotlin/` (and Gradle in nested `.gradle/`); a repo whose
         // .gitignore predates that got them committed into a job's PR (seen in a field run). Nested copies count too.
