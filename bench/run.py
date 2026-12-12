@@ -40,6 +40,8 @@ DEFAULT_AGENTS = {
         "parse": "codex_jsonl",
     },
     "tessera": {"kind": "tessera_vps"},
+    # A/B variant: same harness with the SpinBreaker allowed to hand off / stop instead of only logging.
+    "tessera-spin": {"kind": "tessera_vps", "spec": {"spinBreakerEnforce": True}},
     # Sanity agents for the harness itself: noop must solve nothing, oracle (the real fix) must solve everything.
     "noop": {"cmd": "true"},
     "oracle": {"cmd": "git -C {repo} diff --binary {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' ':(exclude)docs/*' | git apply --whitespace=nowarn"},
@@ -118,7 +120,7 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
     return meta
 
 
-def run_tessera(task, timeout):
+def run_tessera(task, timeout, extra=None):
     url = os.environ['TESSERA_VPS_URL'].rstrip('/')
     token = os.environ['TESSERA_VPS_TOKEN']
     verify = " && ".join([f"git checkout {task['fix_sha']} -- " + " ".join(shlex.quote(f) for f in task['hidden_test_files']), task['verify']])
@@ -128,6 +130,7 @@ def run_tessera(task, timeout):
                 newBranch=f"bench/{task['id']}-{int(time.time()) % 100000}", autoRebase=False, waitForCi=False,
                 enableCriticReview=True, maxBudgetUsd=float(os.environ.get('TESSERA_MAX_BUDGET_USD', '3')),
                 evalOnly=True, evalBaseSha=task['base_sha'], evalVerifyCommand=verify)
+    body.update(extra or {})
     if os.environ.get('GITHUB_TOKEN'):
         body['githubToken'] = os.environ['GITHUB_TOKEN']
     hdr = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json', 'Accept': 'application/json'}
@@ -200,7 +203,7 @@ def main():
             rec = dict(agent=name, task=t['id'], difficulty=t.get('difficulty'), at=int(time.time()))
             try:
                 if spec.get('kind') == 'tessera_vps':
-                    meta = run_tessera(t, a.timeout)
+                    meta = run_tessera(t, a.timeout, spec.get('spec'))
                     rec.update(meta, passed=bool(meta.get('passed_remote')))
                 else:
                     d = prepare_workspace(repo, t, root)

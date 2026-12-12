@@ -21,8 +21,11 @@ A candidate is kept only if the hidden tests **fail on the parent and pass on th
 | `claude-code` | `claude -p ... --output-format json` in a fresh workspace | `total_cost_usd` from its output |
 | `codex` | `codex exec --full-auto --json` in a fresh workspace | tokens from its events (no USD) |
 | `tessera` | Tessera VPS runner, evaluation mode (`evalOnly`: no push, no PR, no merge) | runner telemetry `estimatedUsd` |
+| `tessera-spin` | Same as `tessera`, with `spinBreakerEnforce: true` (A/B for the spin breaker; failed self-dev jobs ran a median of 131 steps vs 55 for successful ones) | same |
 | `noop`, `oracle` | harness checks: do nothing / apply the real fix. Expect 0% and 100%. | — |
 | custom | any command template in `bench/agents.json` (`{workdir}`, `{prompt_file}`) | — |
+
+A Tessera variant can also come from `bench/agents.json`: `{"tessera-x": {"kind": "tessera_vps", "spec": {...job spec fields...}}}`. The `spec` fields are merged into the job body, so any runner flag can be A/B tested on the same tasks; `report.py` then gives the paired McNemar p-value.
 
 Every agent gets the same prompt template and time limit. Local agents get the base commit as a **one-commit repo with no
 later history**, so the fix cannot be read from git.
