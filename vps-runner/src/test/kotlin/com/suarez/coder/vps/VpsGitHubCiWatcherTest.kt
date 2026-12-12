@@ -207,7 +207,7 @@ class VpsGitHubCiWatcherTest {
             )
         assertFalse(locked.effectiveAutoRebase())
         assertFalse(locked.effectiveWaitForCi())
-        assertEquals(5, locked.maxCiRepairCycles)
+        assertEquals(VpsJobSpec.MAX_CI_REPAIR_CYCLES, locked.maxCiRepairCycles)
         // Opt-in alan artık parse edilir; readOnly=true iken effectiveAllowAutoMerge() false kalır.
         assertTrue(locked.allowAutoMerge)
         assertFalse(locked.effectiveAllowAutoMerge())
@@ -218,7 +218,7 @@ class VpsGitHubCiWatcherTest {
             )
         assertTrue(legacy.autoRebase)
         assertTrue(legacy.waitForCi)
-        assertEquals(3, legacy.maxCiRepairCycles)
+        assertEquals(VpsJobSpec.DEFAULT_CI_REPAIR_CYCLES, legacy.maxCiRepairCycles)
         assertFalse(legacy.allowAutoMerge)
     }
 

@@ -2,7 +2,15 @@ name: Build APK
 
 on:
   push:
+    # Branches are built through their pull request; main is built on every push (release).
+    branches: [main]
     # Docs and project notes do not change the app: skip the build (saves Actions minutes).
+    paths-ignore:
+      - '**.md'
+      - '.coder/**'
+  pull_request:
+    # ready_for_review: a draft the VPS already verified locally is fully tested when it is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - '.coder/**'
@@ -42,8 +50,23 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GIT_REF: ${{ github.ref }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
+
+          # A draft PR whose change the VPS already verified locally (the runner only marks it once local
+          # verification matched CI on this repo's recent PRs) skips the heavy jobs until ready_for_review.
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_DRAFT" == "true" && "$PR_BODY" == *"<!-- tessera:local-verified -->"* ]]; then
+            {
+              echo "core=false"
+              echo "vps=false"
+              echo "app=false"
+              echo "build_config=false"
+            } >> "$GITHUB_OUTPUT"
+            echo "Draft PR verified on the VPS: heavy jobs run when it is marked ready for review."
+            exit 0
+          fi
 
           emit_all_true() {
             {

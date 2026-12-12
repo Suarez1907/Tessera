@@ -68,6 +68,7 @@ private val VPS_DIAGNOSTIC_ENDPOINTS = listOf(
     "autopilot-status" to "/v2/autopilot/status",
     "gardener-status" to "/v2/gardener/status",
     "gardener-reports" to "/v2/gardener/reports",
+    "ci-parity" to "/v2/jobs/ci-parity",
 )
 
 fun ChatViewModel.shareDiagnosticsBundle(result: DiagnosticsBundle.Result) {

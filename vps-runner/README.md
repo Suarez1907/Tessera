@@ -48,3 +48,16 @@ Repoda Gradle sarmalayıcısı yoksa ve bir `project.godot` varsa (kökte ya da 
 # Büyük değişikliklerde eleştirmen
 
 Değişikliğin diff'i tek eleştirmen bağlamına (48.000 karakter) sığmazsa diff dosya ve hunk sınırlarından en fazla 8 parçaya bölünür. Her parça ayrı incelenir, sonuçlar birleştirilir: herhangi bir parçada engelleyici bulgu varsa düzeltme istenir, incelenemeyen bir parça varsa sonuç "tamamlanamadı" olur, asla "geçti" sayılmaz. Her parçanın kendi zaman aşımı vardır. Diff 400.000 karakteri aşarsa inceleme tamamlanamadı olarak raporlanır.
+
+# CI'ı beklememek (ölçülerek)
+
+Bir iş PR'ı açtıktan sonra eskiden GitHub CI'ın bitmesini 25 dakikaya kadar bekliyordu. Artık bu bekleme ölçüme bağlı:
+
+- **Ölçüm (gölge mod).** Her iş CI'ı bekler ve ilk push'un CI sonucunu `/opt/workspaces/ci-parity-worktrees.jsonl` dosyasına yazar: yerel doğrulama geçti mi, CI ne dedi. Yerel doğrulamanın çalışmadığı işler (Gradle'sız, Godot'suz ya da içe aktarması bitmemiş) kanıt sayılmaz.
+- **Güven.** Bir repoda yerel doğrulamanın geçtiği son 5 ölçümün hepsinde CI da yeşilse repo güvenilir sayılır. Bundan sonra işler CI'ı beklemeden biter. PR gövdesine `<!-- tessera:local-verified -->` işareti konur. İş akışları bu işareti tanıyorsa taslakta ağır işleri atlar ve PR incelemeye hazır (`ready_for_review`) işaretlenince çalıştırır.
+- **Arka plan takibi.** CI, PR hazır işaretlendikten sonra başlayan koşulardan okunur (en fazla 72 saat). Kırmızıysa bu bir "yerel kaçırdı" ölçümü olur ve repo hemen gölge moda döner. Aynı dalda bir onarım işi açılır; PR başına en fazla 2 onarım işi açılır.
+- **Denetim.** Güvenilir repoda da her 10. iş CI'ı bekler, böylece ölçüm hiç durmaz.
+- **İş içi CI onarımı** en fazla 2 tur (`maxCiRepairCycles` 0–2).
+- Sonuçlar `GET /v2/jobs/ci-parity` ile okunur ve uygulamanın tanılama paketine girer.
+
+Takip bellekte tutulur. Koşucu yeniden başlatılırsa o anda izlenen PR'ların sonucu ölçülmez; repo güveni dosyadan okunduğu için korunur.

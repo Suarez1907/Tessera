@@ -25,7 +25,7 @@ class VpsAutopilotHealerTest {
             assertTrue(job.spec.blockMain)
             assertFalse(job.spec.readOnly)
             assertTrue(job.spec.effectiveWaitForCi())
-            assertEquals(3, job.spec.clampedCiRepairCycles()) // clamped 1..3
+            assertEquals(VpsJobSpec.MAX_CI_REPAIR_CYCLES, job.spec.clampedCiRepairCycles())
             assertTrue(job.events.any { it.type == "autopilot_heal" })
             assertTrue(job.spec.prompt.contains("Draft PR"))
             assertTrue(job.spec.prompt.contains("allowAutoMerge=false"))
