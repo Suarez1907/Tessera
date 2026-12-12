@@ -1,0 +1,14 @@
+{
+  "id": "core-9ebe1135f1",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "88a7cc1968e6a60f3d2eb7d8e133c4985ebb9760",
+  "fix_sha": "9ebe1135f165758e0d848185d378a4890721827a",
+  "prompt": "feat: add Zero-VPS Actions watchdog and verification gate\n\nAfter your change these tests (hidden from you now) must pass:\n- ZeroVpsGitHubActionsTest: updatePullRequestBranchUsesServerSideEndpoint\n- ZeroVpsGitHubActionsTest: workflowDispatchSendsBranchInputAndTreatsMissingWorkflowAsFallback\n- ZeroVpsGitHubActionsTest: failureSummaryCombinesCheckAnnotationsAndFailedActionStepsRedactingSecrets\n- ZeroVpsGitHubActionsTest: failureSummaryIsCappedAtSixThousandCharacters\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/github/GitHub.kt\ndata class GitHubApiResponse(val statusCode: Int, val body: String = \"\")\n\nclass GitHub(\n    private val fetch: suspend (path: String) -> String,\n)\n    var apiRequest: (suspend (method: String, path: String, body: String?) -> GitHubApiResponse)?\n    suspend fun updatePullRequestBranch(repo: String, prNumber: Int)\n    suspend fun triggerWorkflowDispatch(repo: String, workflowFile: String, ref: String): Boolean\n    suspend fun getFailingCheckLogsSummary(repo: String, headSha: String): String\n```",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/github/ZeroVpsGitHubActionsTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.github.ZeroVpsGitHubActionsTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 134,
+  "validated": true
+}

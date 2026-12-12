@@ -1,0 +1,14 @@
+{
+  "id": "core-3b907e0358",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "92979e8203e7a17ffbd4c273973107f526394e14",
+  "fix_sha": "3b907e0358e1723b0bc3b23e22a0213ed4e88c17",
+  "prompt": "Evrim yalnızca ölçüme ulaşan parametreleri değiştiriyor\n\n- EvolvableConfig.Param'a measured bayrağı; mutate yalnızca ölçülenleri seçiyor.\n  Ölçülmeyenler silinmedi, telefondaki ajan okumaya devam ediyor.\n- Koşucu ayarları evrime eklendi: döngü kesici (müdahale, eşik) ve L1'de tam\n  tutulan tur sayısı. İstemci bunları VPS işine gönderiyor, koşucu kullanıyor.\n- Eksen planlayıcı yalnızca ölçülen ve bu cihazda değiştirilebilen eksenleri\n  açıyor; tek model tanımlıyken model ekseni turları tıkamıyor.\n\n Claude Opus 5.5 <noreply@anthropic.com>\n https://claude.ai/code/session_01P9Ly78tKSUoCMhShgFHNo3\n\nAfter your change these tests (hidden from you now) must pass:\n- LogEvolutionTest: unmeasuredParametersAreNeverMutatedAndTheirAxesStayClosed\n- LogEvolutionTest: configMutatesOnlyItsAxisInsideBounds\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/evolution/science/LogEvolution.kt\nobject NoiseAwareComparison\n    fun plateau(): Boolean\n```",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/evolution/science/LogEvolutionTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.evolution.science.LogEvolutionTest' --no-daemon -q",
+  "difficulty": 1,
+  "lines_changed": 43,
+  "validated": true
+}

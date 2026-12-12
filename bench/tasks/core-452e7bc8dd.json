@@ -1,0 +1,14 @@
+{
+  "id": "core-452e7bc8dd",
+  "repo": "Suarez1907/Tessera",
+  "base_sha": "565cc67f24ad42adf1198b0facc8e8729e3905e8",
+  "fix_sha": "452e7bc8dd5c640d1220530e79c7f67442534820",
+  "prompt": "Add a live open-PR and CI radar to Kokpit and Botlar.\n\nList open pull requests with GitHub Actions check status and queue @kodcu on the failing head branch. Merges stay manual: allowAutoMerge=false and the card only links out to GitHub.\n\n Suarez1907 <Suarez1907@users.noreply.github.com>\n\nAfter your change these tests (hidden from you now) must pass:\n- ListOpenPullRequestsWithChecksTest: parsesSuccessCheckRuns\n- ListOpenPullRequestsWithChecksTest: parsesFailureCheckNames\n- ListOpenPullRequestsWithChecksTest: parsesPendingCheckRun\n- ListOpenPullRequestsWithChecksTest: parsesEmptyPullList\n- ListOpenPullRequestsWithChecksTest: listOpenPullRequestsWithChecksFetchesChecksForOpenPulls\n- ListOpenPullRequestsWithChecksTest: listOpenPullRequestsWithChecksEmptySkipsCheckFetches\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/github/GitHub.kt\ndata class OpenPullRequestWithChecks(\n    val number: Int,\n    val title: String,\n    val headBranch: String,\n    val draft: Boolean,\n    val htmlUrl: String,\n    val ciStatus: PullRequestCiStatus,\n    val failingChecks: List<String>,\n    val headSha: String = \"\",\n)\nenum class PullRequestCiStatus { SUCCESS, FAILURE, PENDING, UNKNOWN }\ndata class CiCheckPayload(\n    val checkRunsJson: String? = null,\n    val statusJson: String? = null,\n)\nclass GitHub(\n    private val fetch: suspend (path: String) -> String,\n)\n    suspend fun listOpenPullRequestsWithChecks(repo: String, limit: Int = 8): List<OpenPullRequestWithChecks>\n```",
+  "hidden_test_files": [
+    "core/src/test/java/com/suarez/coder/github/ListOpenPullRequestsWithChecksTest.kt"
+  ],
+  "verify": "./gradlew :core:test --tests 'com.suarez.coder.github.ListOpenPullRequestsWithChecksTest' --no-daemon -q",
+  "difficulty": 2,
+  "lines_changed": 229,
+  "validated": true
+}
