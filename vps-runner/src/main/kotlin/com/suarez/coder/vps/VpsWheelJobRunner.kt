@@ -1170,6 +1170,7 @@ class VpsWheelJobRunner(
             if (spec.effectiveWaitForCi() && ciToken.isNotBlank() && heldSha.isNotBlank()) {
                 val watched =
                     ciWatch.watch(spec.repo, heldSha, ciToken) { msg ->
+                        watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "ci_wait")
                         ctx.emit(
                             "ci",
                             JSONObject()
@@ -1262,14 +1263,14 @@ class VpsWheelJobRunner(
 
                     var diffUnavailableWarning: String? = null
 
-                    suspend fun invokeCriticOnce(): VpsAdversarialReviewer.Result =
+                    suspend fun invokeCriticOnce(binding: VpsModelBinding = criticBinding): VpsAdversarialReviewer.Result =
                         try {
                             withTimeout(criticReviewTimeoutMs.coerceAtLeast(1L)) {
                                 runAdversarialReview(
                                     reviewer = adversarialReviewer,
                                     tools = tools,
                                     baseBranch = spec.baseBranch,
-                                    binding = criticBinding,
+                                    binding = binding,
                                     sensitiveValues = reviewSecrets,
                                     watchdog = watchdog,
                                     gearCtl = gearCtl,
@@ -1318,7 +1319,17 @@ class VpsWheelJobRunner(
                                 .put("attempt", 1)
                                 .put("message", "Bağımsız Critic yanıt veremedi (UNAVAILABLE); 1 kez yeniden deneniyor..."),
                         )
-                        review = invokeCriticOnce()
+                        // Aynı model zaman aşımına düştüyse ikinci deneme varsa başka bir bağımsız modelle yapılır.
+                        val retryBinding = alternateCriticBinding(spec, roles, criticBinding) ?: criticBinding
+                        if (retryBinding !== criticBinding) {
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject()
+                                    .put("status", "RETRYING_OTHER_MODEL")
+                                    .put("message", "Critic ikinci denemede ${retryBinding.model} ile çalışıyor."),
+                            )
+                        }
+                        review = invokeCriticOnce(retryBinding)
                     }
                     if (review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
                         val safeWarning = tools.redactSensitiveText(review.warning, reviewSecrets).take(500)
@@ -3007,6 +3018,19 @@ class VpsWheelJobRunner(
             }
         return roles.architect.takeIf {
             explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer)
+        }
+    }
+
+    /** İlk Critic modeli yanıt veremezse kullanılacak başka bir bağımsız model (mimar), yoksa null. */
+    internal fun alternateCriticBinding(
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+        first: VpsModelBinding,
+    ): VpsModelBinding? {
+        val explicitArchitect =
+            spec.bindings.any { it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank() }
+        return roles.architect.takeIf {
+            explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer) && !sameModelBinding(it, first)
         }
     }
 

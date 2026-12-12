@@ -182,7 +182,8 @@ class VpsGitHubCiWatcherTest {
                 val watcher = watcher(server, nowProvider = { now }, advance = { now += it })
                 val result = watcher.watch("Suarez1907/Tessera", "abc1234", "token") {}
                 assertEquals(VpsGitHubCiWatcher.STATUS_TIMEOUT, result.status)
-                assertTrue("poller sonsuz döngüye girdi: $hits", hits in 1..40)
+                val maxPolls = (VpsGitHubCiWatcher.MAX_WAIT_MS / VpsGitHubCiWatcher.INTERVAL_MS).toInt() + 5
+                assertTrue("poller sonsuz döngüye girdi: $hits", hits in 1..maxPolls)
                 assertTrue(result.detail.contains("zaman aşımı"))
                 assertTrue(now >= VpsGitHubCiWatcher.MAX_WAIT_MS)
             } finally {
