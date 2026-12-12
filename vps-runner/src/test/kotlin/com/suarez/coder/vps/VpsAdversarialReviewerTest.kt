@@ -110,29 +110,66 @@ class VpsAdversarialReviewerTest {
         assertTrue("review package exceeded cap: ${context.length}", context.length <= VpsAdversarialReviewer.MAX_CONTEXT_CHARS)
     }
 
-    @Test
-    fun context_over_cap_is_rejected_instead_of_sent_as_partial_review() {
-        val root = File(tempRoot, "oversized-context").apply { mkdirs() }
-        val tools = VpsLocalTools(
+    private fun largeContextTools(root: File, diff: String) =
+        VpsLocalTools(
             root = root,
             commandRunner = VpsLocalTools.CommandRunner { args, _ ->
                 val output = when {
                     args.getOrNull(1) == "diff" && args.contains("--name-only") -> "src/Large.kt\u0000"
-                    args.getOrNull(1) == "diff" -> "diff --git a/src/Large.kt b/src/Large.kt\n+fun large() = Unit\n"
+                    args.getOrNull(1) == "diff" -> diff
                     else -> ""
                 }
                 VpsLocalTools.CommandResult(0, output)
             },
             toolLookup = { false },
         )
+
+    @Test
+    fun large_touched_file_is_shortened_but_the_complete_diff_is_still_reviewed() {
+        val root = File(tempRoot, "oversized-context").apply { mkdirs() }
+        val tools = largeContextTools(root, "diff --git a/src/Large.kt b/src/Large.kt\n+fun large() = Unit\n")
         tools.writeFile("src/Large.kt", "fun large() = Unit\n" + "x".repeat(5_000))
+
+        val context = VpsAdversarialReviewer(maxContextChars = 1_024).assembleContext(tools, "main")
+
+        assertTrue(context, context.contains("+fun large() = Unit"))
+        assertTrue(context, context.startsWith("NOTE: the diff above is complete"))
+    }
+
+    @Test
+    fun diff_over_cap_is_rejected_instead_of_sent_as_partial_review() {
+        val root = File(tempRoot, "oversized-diff").apply { mkdirs() }
+        val bigDiff = "diff --git a/src/Large.kt b/src/Large.kt\n" + (1..200).joinToString("\n") { "+val v$it = \"${"y".repeat(20)}\"" } + "\n"
+        val tools = largeContextTools(root, bigDiff)
+        tools.writeFile("src/Large.kt", "fun large() = Unit\n")
 
         val failure = runCatching {
             VpsAdversarialReviewer(maxContextChars = 1_024).assembleContext(tools, "main")
         }.exceptionOrNull()
 
-        assertTrue("partial evidence must never be reviewed", failure is VpsLocalTools.AdversarialDiffUnavailableException)
+        assertTrue("a cut diff must never be reviewed", failure is VpsLocalTools.AdversarialDiffUnavailableException)
         assertTrue(failure?.message.orEmpty().contains("incomplete review blocked"))
+    }
+
+    @Test
+    fun file_created_and_removed_during_the_job_does_not_block_the_review() {
+        val root = File(tempRoot, "created-removed").apply { mkdirs() }
+        val tools = VpsLocalTools(
+            root = root,
+            commandRunner = VpsLocalTools.CommandRunner { args, _ ->
+                when {
+                    args.getOrNull(1) == "diff" && args.contains("--name-only") -> VpsLocalTools.CommandResult(0, "tests/Gone.gd\u0000")
+                    args.getOrNull(1) == "diff" -> VpsLocalTools.CommandResult(0, "diff --git a/ci.yml b/ci.yml\n+  - run: x\n")
+                    args.getOrNull(1) == "show" || args.getOrNull(1) == "cat-file" -> VpsLocalTools.CommandResult(128, "fatal: path not in base")
+                    else -> VpsLocalTools.CommandResult(0, "")
+                }
+            },
+            toolLookup = { false },
+        )
+
+        val context = VpsAdversarialReviewer().assembleContext(tools, "main")
+
+        assertTrue(context, context.contains("tests/Gone.gd"))
     }
 
     @Test
