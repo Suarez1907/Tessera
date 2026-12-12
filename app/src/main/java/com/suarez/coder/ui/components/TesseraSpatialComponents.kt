@@ -1,5 +1,7 @@
 package com.suarez.coder.ui.components
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import com.suarez.coder.ui.controlActiveVpsJob
 import com.suarez.coder.ui.cancelPlan
 import com.suarez.coder.ui.pausePlan
@@ -586,7 +588,7 @@ fun TesseraLiveStatusPill(
             if (hasActiveVpsJob && !vm.activeVpsJobPaused) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null, tint = TesseraSpatialPalette.WarningAmber) },
-                    text = { Text("VPS Görevini Duraklat") },
+                    text = { Text(stringResource(R.string.ui_vps_gorevini_duraklat)) },
                     onClick = {
                         vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.PAUSE)
                         menuOpen = false
@@ -596,7 +598,7 @@ fun TesseraLiveStatusPill(
             if (hasActiveVpsJob && vm.activeVpsJobPaused) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = TesseraSpatialPalette.SuccessEmerald) },
-                    text = { Text("VPS Görevini Sürdür") },
+                    text = { Text(stringResource(R.string.ui_vps_gorevini_surdur)) },
                     onClick = {
                         vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.RESUME)
                         menuOpen = false
@@ -606,7 +608,7 @@ fun TesseraLiveStatusPill(
             if (hasActiveVpsJob) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, tint = TesseraSpatialPalette.AlertCoral) },
-                    text = { Text("VPS Görevini İptal Et") },
+                    text = { Text(stringResource(R.string.ui_vps_gorevini_iptal_et)) },
                     onClick = {
                         vm.controlActiveVpsJob(com.suarez.coder.execution.PersistentVpsRunnerClient.JobControlAction.CANCEL)
                         menuOpen = false
@@ -616,7 +618,7 @@ fun TesseraLiveStatusPill(
             if (plan?.state == PlanState.RUNNING && !vm.pauseRequested) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null, tint = TesseraSpatialPalette.WarningAmber) },
-                    text = { Text("Görevi Duraklat") },
+                    text = { Text(stringResource(R.string.ui_gorevi_duraklat)) },
                     onClick = {
                         vm.pausePlan()
                         menuOpen = false
@@ -626,7 +628,7 @@ fun TesseraLiveStatusPill(
             if (plan?.state == PlanState.PAUSED || plan?.state == PlanState.AWAITING_APPROVAL) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = TesseraSpatialPalette.SuccessEmerald) },
-                    text = { Text("Görevi Sürdür") },
+                    text = { Text(stringResource(R.string.ui_gorevi_surdur)) },
                     onClick = {
                         vm.startPlan()
                         menuOpen = false
@@ -636,7 +638,7 @@ fun TesseraLiveStatusPill(
             if (vm.running) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, tint = TesseraSpatialPalette.AlertCoral) },
-                    text = { Text("Çalışmayı Durdur") },
+                    text = { Text(stringResource(R.string.ui_calismayi_durdur)) },
                     onClick = {
                         vm.stop()
                         menuOpen = false
@@ -646,7 +648,7 @@ fun TesseraLiveStatusPill(
             if (plan != null && (plan.state == PlanState.RUNNING || plan.state == PlanState.PAUSED || plan.state == PlanState.AWAITING_APPROVAL)) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Close, contentDescription = null, tint = TesseraSpatialPalette.AlertCoral) },
-                    text = { Text("Planı İptal Et") },
+                    text = { Text(stringResource(R.string.ui_plani_iptal_et)) },
                     onClick = {
                         vm.cancelPlan()
                         menuOpen = false

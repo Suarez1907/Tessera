@@ -2,6 +2,8 @@
 
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -911,15 +913,15 @@ fun ChatScreen(
     vm.visionWarning?.let { w ->
         AlertDialog(
             onDismissRequest = { vm.answerVisionWarning(false) },
-            title = { Text("Model görselleri göremiyor") },
+            title = { Text(stringResource(R.string.ui_model_gorselleri_goremiyor)) },
             text = { Text(w) },
             confirmButton = {
                 TextButton(onClick = {
                     vm.answerVisionWarning(true)
                     input = ""
-                }) { Text("Yine de gönder") }
+                }) { Text(stringResource(R.string.ui_yine_de_gonder)) }
             },
-            dismissButton = { TextButton(onClick = { vm.answerVisionWarning(false) }) { Text("Vazgeç") } },
+            dismissButton = { TextButton(onClick = { vm.answerVisionWarning(false) }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
     if (showContext) ContextDialog(vm, onDismiss = { showContext = false })
@@ -1017,7 +1019,7 @@ private fun ChatTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("›", style = MaterialTheme.typography.titleLarge, color = coder.muted)
+                        Text(stringResource(R.string.ui_text_5), style = MaterialTheme.typography.titleLarge, color = coder.muted)
                     }
                 }
             }
@@ -1054,21 +1056,21 @@ private fun ChatTopBar(
             }
             DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
                 DropdownMenuItem(
-                    text = { Text("Bot profillerini yönet") },
+                    text = { Text(stringResource(R.string.ui_bot_profillerini_yonet)) },
                     onClick = {
                         overflowMenu = false
                         onOpenBotSettings()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Sohbeti dosya olarak paylaş") },
+                    text = { Text(stringResource(R.string.ui_sohbeti_dosya_olarak_paylas)) },
                     onClick = {
                         overflowMenu = false
                         vm.shareChatTranscript()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Ayarlar") },
+                    text = { Text(stringResource(R.string.ui_ayarlar)) },
                     onClick = {
                         overflowMenu = false
                         onOpenSettings()
@@ -1568,7 +1570,7 @@ private fun TraceRouteRow(
         }
         if (isLatest && m.canOverride) {
             TextButton(onClick = onOverride, contentPadding = PaddingValues(0.dp)) {
-                Text("↻ Mimar Modu'nda yeniden çalıştır", style = MaterialTheme.typography.labelMedium, color = coder.architect)
+                Text(stringResource(R.string.ui_mimar_modu_nda_yeniden_calistir), style = MaterialTheme.typography.labelMedium, color = coder.architect)
             }
         }
     }
@@ -1608,7 +1610,7 @@ private fun TraceNoticeRow(step: TraceStep.Notice) {
         }
         if (diff != null) {
             TextButton(onClick = { showDiff = true }, contentPadding = PaddingValues(0.dp)) {
-                Text("Diff'i görüntüle", style = MaterialTheme.typography.labelMedium, color = coder.editor)
+                Text(stringResource(R.string.ui_diff_i_goruntule), style = MaterialTheme.typography.labelMedium, color = coder.editor)
             }
         }
         if (open && step.detail != null) {
@@ -1714,7 +1716,7 @@ private fun GlassApprovalCard(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier.pressScale(hapticOnPress = false),
                 ) {
-                    Text("Mimara Sor", style = MaterialTheme.typography.labelLarge, color = gold)
+                    Text(stringResource(R.string.ui_mimara_sor), style = MaterialTheme.typography.labelLarge, color = gold)
                 }
                 OutlinedButton(
                     onClick = {
@@ -1869,7 +1871,7 @@ private fun InputRow(
                 selected = visualProofEnabled || visualProofHighlighted,
                 onClick = onToggleVisualProof,
                 enabled = !running,
-                label = { Text("Görsel Kanıt", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(stringResource(R.string.ui_gorsel_kanit), style = MaterialTheme.typography.labelSmall) },
             )
         }
         if (queuedPrompts.isNotEmpty() || chatQueuePaused) {
@@ -1902,8 +1904,8 @@ private fun InputRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onResumeQueue) { Text("Devam Et") }
-                        TextButton(onClick = onClearQueue) { Text("Temizle") }
+                        TextButton(onClick = onResumeQueue) { Text(stringResource(R.string.ui_devam_et)) }
+                        TextButton(onClick = onClearQueue) { Text(stringResource(R.string.ui_temizle)) }
                     }
                 }
             }
@@ -2217,7 +2219,7 @@ private fun ControlSheet(
             .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Çalışma ayarları", style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.ui_calisma_ayarlari), style = MaterialTheme.typography.headlineSmall)
         SheetSwitch("Mimar Modu", "Planı güçlü model, kodu ucuz model yazar", s.architectMode) { vm.setArchitectMode(it) }
         SheetSwitch("Akıllı Yönlendirme", "Yerel kural → Decision 1 → ucuz model", s.smartRouting) { vm.setSmartRouting(it) }
         SheetSwitch("Ekonomi (Flex %50)", "Yarı fiyat; yanıtlar dakikalar sürebilir", s.economyMode) { vm.setEconomy(it) }
@@ -2230,11 +2232,11 @@ private fun ControlSheet(
             ModelSelect("Model", vm.agent.singleRef(), coder.architect, options, priceOf) { vm.selectSingle(it) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { vm.refreshCatalog() }) { Text("Model listesini güncelle") }
+            TextButton(onClick = { vm.refreshCatalog() }) { Text(stringResource(R.string.ui_model_listesini_guncelle)) }
             vm.catalogStatus?.let { Text(it, style = Mono.tiny, color = coder.muted) }
         }
 
-        Text("Orkestratör", style = MaterialTheme.typography.labelLarge, color = coder.muted)
+        Text(stringResource(R.string.ui_orkestrator), style = MaterialTheme.typography.labelLarge, color = coder.muted)
         val modes = com.suarez.coder.orchestrator.OrchestratorMode.entries
         val orch =
             com.suarez.coder.orchestrator.OrchestratorMode
@@ -2253,7 +2255,7 @@ private fun ControlSheet(
                             activeBorderColor = Color.Transparent,
                             inactiveBorderColor = Color.Transparent,
                         ),
-                ) { Text("Ork: " + m.short) }
+                ) { Text(stringResource(R.string.ui_ork) + m.short) }
             }
         }
         Text(
@@ -2278,7 +2280,7 @@ private fun ControlSheet(
             color = if (orch == com.suarez.coder.orchestrator.OrchestratorMode.FULL_MULTI_AGENT) coder.cost else coder.muted,
         )
 
-        Text("Düşünme", style = MaterialTheme.typography.labelLarge, color = coder.muted)
+        Text(stringResource(R.string.ui_dusunme), style = MaterialTheme.typography.labelLarge, color = coder.muted)
         val levels = listOf("auto" to "Oto", "low" to "low", "medium" to "medium", "high" to "high")
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             levels.forEachIndexed { i, (lv, label) ->
@@ -2301,21 +2303,21 @@ private fun ControlSheet(
         HorizontalDivider(color = coder.border)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Bağlam dosyaları", style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.ui_baglam_dosyalari), style = MaterialTheme.typography.bodyLarge)
                 Text(
                     if (s.contextFiles.isEmpty()) "Seçili dosya yok" else "${s.contextFiles.size} dosya sabitlendi",
                     style = MaterialTheme.typography.bodySmall,
                     color = coder.muted,
                 )
             }
-            FilledTonalButton(onClick = onOpenContext) { Text("Bağlamı düzenle") }
+            FilledTonalButton(onClick = onOpenContext) { Text(stringResource(R.string.ui_baglami_duzenle)) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Önbellek", style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.ui_onbellek), style = MaterialTheme.typography.bodyLarge)
                 Text(vm.agent.cacheStatus, style = Mono.tiny, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            FilledTonalButton(onClick = { vm.clearCache() }, enabled = !vm.running) { Text("Temizle") }
+            FilledTonalButton(onClick = { vm.clearCache() }, enabled = !vm.running) { Text(stringResource(R.string.ui_temizle)) }
         }
     }
 }
@@ -2392,7 +2394,7 @@ private fun ModelSelect(
                             q,
                             { q = it },
                             singleLine = true,
-                            placeholder = { Text("Ara: claude, flash, openrouter…") },
+                            placeholder = { Text(stringResource(R.string.ui_ara_claude_flash_openrouter)) },
                             textStyle = Mono.small,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -2429,7 +2431,7 @@ private fun ModelSelect(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { open = false }) { Text("Kapat") } },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.ui_kapat)) } },
         )
     }
 }
@@ -2463,10 +2465,10 @@ private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text("◆", fontSize = 26.sp, color = SapphirePalette.SapphireGlow)
+            Text(stringResource(R.string.ui_text_6), fontSize = 26.sp, color = SapphirePalette.SapphireGlow)
         }
         Spacer(Modifier.height(18.dp))
-        Text("Tessera", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(stringResource(R.string.ui_tessera), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.height(6.dp))
         Text(
             "Sessiz, otonom, cerrahi hızda mühendislik.",
@@ -2499,7 +2501,7 @@ private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("→", style = MaterialTheme.typography.titleSmall, color = SapphirePalette.SapphireAccent)
+                        Text(stringResource(R.string.ui_text_7), style = MaterialTheme.typography.titleSmall, color = SapphirePalette.SapphireAccent)
                     }
                 }
             }
@@ -2561,10 +2563,10 @@ private fun WebhookEventsBanner(
                 overflow = TextOverflow.Ellipsis,
             )
             TextButton(onClick = { onFix(latest) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                Text("Çöz", style = MaterialTheme.typography.labelMedium, color = coder.accentCyan)
+                Text(stringResource(R.string.ui_coz), style = MaterialTheme.typography.labelMedium, color = coder.accentCyan)
             }
             TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text("Kapat", style = MaterialTheme.typography.labelSmall, color = coder.muted)
+                Text(stringResource(R.string.ui_kapat), style = MaterialTheme.typography.labelSmall, color = coder.muted)
             }
         }
     }
@@ -2621,7 +2623,7 @@ private fun UserBubble(
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Text("Açmak için dokun", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+                            Text(stringResource(R.string.ui_acmak_icin_dokun), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
                         }
                     }
                 } else {
@@ -2663,7 +2665,7 @@ private fun UserBubble(
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
-                    text = { Text("Buraya Geri Sar", style = MaterialTheme.typography.bodyMedium) },
+                    text = { Text(stringResource(R.string.ui_buraya_geri_sar), style = MaterialTheme.typography.bodyMedium) },
                     leadingIcon = { Icon(Icons.Outlined.History, "Geri sar") },
                     onClick = {
                         menu = false
@@ -2671,7 +2673,7 @@ private fun UserBubble(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Buradan Çatalla (Fork)", style = MaterialTheme.typography.bodyMedium) },
+                    text = { Text(stringResource(R.string.ui_buradan_catalla_fork), style = MaterialTheme.typography.bodyMedium) },
                     leadingIcon = { Icon(Icons.Outlined.AccountTree, "Çatalla") },
                     onClick = {
                         menu = false
@@ -2745,14 +2747,14 @@ private fun RunErrorBanner(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Report, null, tint = coder.warn, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Çalışma yarıda kaldı", style = MaterialTheme.typography.bodySmall, color = coder.warn, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.ui_calisma_yarida_kaldi), style = MaterialTheme.typography.bodySmall, color = coder.warn, modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text("Kapat", style = MaterialTheme.typography.labelMedium, color = coder.muted)
+                    Text(stringResource(R.string.ui_kapat), style = MaterialTheme.typography.labelMedium, color = coder.muted)
                 }
             }
             Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
             TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
-                Text("Sıkıştır & Tekrar Dene", style = MaterialTheme.typography.labelMedium, color = coder.warn)
+                Text(stringResource(R.string.ui_sikistir_tekrar_dene), style = MaterialTheme.typography.labelMedium, color = coder.warn)
             }
         }
     }
@@ -2797,7 +2799,7 @@ private fun NoticeItem(
             }
             if (diff != null) {
                 TextButton(onClick = { showDiff = true }, contentPadding = PaddingValues(0.dp)) {
-                    Text("Diff'i görüntüle", style = MaterialTheme.typography.labelMedium, color = coder.editor)
+                    Text(stringResource(R.string.ui_diff_i_goruntule), style = MaterialTheme.typography.labelMedium, color = coder.editor)
                 }
             }
             if (open && detail != null) {
@@ -2870,14 +2872,14 @@ private fun ToolRow(
                 TextButton(onClick = { showDiff = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
                     Icon(Icons.Rounded.Difference, null, tint = coder.editor, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Diff'i görüntüle", style = MaterialTheme.typography.labelSmall, color = coder.editor)
+                    Text(stringResource(R.string.ui_diff_i_goruntule), style = MaterialTheme.typography.labelSmall, color = coder.editor)
                 }
             }
         }
         if (diff != null && failed) Text(result!!.content.take(300), style = Mono.tiny, color = coder.warn)
         if (open) {
             Spacer(Modifier.size(4.dp))
-            Text("Parametreler", style = MaterialTheme.typography.labelSmall, color = coder.muted)
+            Text(stringResource(R.string.ui_parametreler), style = MaterialTheme.typography.labelSmall, color = coder.muted)
             CodeBox(call.args.toString(2).take(6000))
             if (result != null) {
                 Spacer(Modifier.size(4.dp))
@@ -2925,7 +2927,7 @@ private fun DataConsentDialog(
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDecline,
-        title = { Text("Verilerin nereye gidiyor") },
+        title = { Text(stringResource(R.string.ui_verilerin_nereye_gidiyor)) },
         text = {
             Text(
                 "Mesajların, ilgili depo kodu ve gereken erişim anahtarları yalnızca senin ayarladığın servislere gönderilir:\n" +
@@ -2933,7 +2935,7 @@ private fun DataConsentDialog(
                     "\n\nTessera kendi sunucusuna veri göndermez. Ayrıntılar PRIVACY.md'de. Bu onayı Ayarlar'dan geri alabilirsin.",
             )
         },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text("Kabul et ve gönder") } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDecline) { Text("Vazgeç") } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onAccept) { Text(stringResource(R.string.ui_kabul_et_ve_gonder)) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDecline) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }

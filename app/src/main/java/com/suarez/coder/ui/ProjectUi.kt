@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -175,7 +177,7 @@ fun HistoryDrawer(
         SystemBarsEffect()
         Column(Modifier.fillMaxHeight().statusBarsPadding().padding(horizontal = 14.dp)) {
             Spacer(Modifier.height(16.dp))
-            Text("Sohbetler", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(stringResource(R.string.ui_sohbetler), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 4.dp))
             Text(
                 "${vm.sessions.size} kayıtlı sohbet",
                 style = MaterialTheme.typography.bodySmall, color = coder.muted,
@@ -202,12 +204,12 @@ fun HistoryDrawer(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Yeni sohbet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.ui_yeni_sohbet), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 query, { query = it },
-                placeholder = { Text("Ara: başlık, repo, içerik") },
+                placeholder = { Text(stringResource(R.string.ui_ara_baslik_repo_icerik)) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp)) },
@@ -271,7 +273,7 @@ fun HistoryDrawer(
                     }
                 }
                 if (tab == 1 && profiles.isEmpty()) item {
-                    Text("Bot profili bulunamadı.", style = MaterialTheme.typography.bodySmall, color = coder.muted, modifier = Modifier.padding(8.dp))
+                    Text(stringResource(R.string.ui_bot_profili_bulunamadi), style = MaterialTheme.typography.bodySmall, color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
                 if (tab == 1) items(profiles, key = { "bot-${it.id}" }) { profile ->
                     val botMissions = missions.filter { it.botId == profile.id }
@@ -328,8 +330,8 @@ fun HistoryDrawer(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Maliyet Panosu", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text("Harcama, önbellek ve repo dağılımı", style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(stringResource(R.string.ui_maliyet_panosu), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.ui_harcama_onbellek_ve_repo_dagilimi), style = MaterialTheme.typography.bodySmall, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -338,10 +340,10 @@ fun HistoryDrawer(
     confirmDelete?.let { s ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
-            title = { Text("Sohbet silinsin mi?") },
+            title = { Text(stringResource(R.string.ui_sohbet_silinsin_mi)) },
             text = { Text("\"${s.title}\" ve ekran görüntüleri silinir. Harcaması maliyet panosunda kalır.") },
-            confirmButton = { TextButton(onClick = { vm.deleteSession(s.id); confirmDelete = null }) { Text("Sil", color = coder.warn) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Vazgeç") } },
+            confirmButton = { TextButton(onClick = { vm.deleteSession(s.id); confirmDelete = null }) { Text(stringResource(R.string.ui_sil), color = coder.warn) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 }
@@ -632,7 +634,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Projeler", style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.ui_projeler), style = MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PickerTab("Repolarım", tab == 0, Modifier.weight(1f)) { tab = 0 }
             PickerTab("GitHub'da Ara", tab == 1, Modifier.weight(1f)) { tab = 1 }
@@ -661,7 +663,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
         if (error != null) {
             RepoHint(error, false)
             OutlinedButton(onClick = { if (tab == 0) mineRetry++ else searchRun++ }, modifier = Modifier.fillMaxWidth()) {
-                Text("Tekrar dene")
+                Text(stringResource(R.string.ui_tekrar_dene))
             }
         } else if (loading && list.isEmpty()) {
             RepoHint("Yükleniyor…", true)
@@ -685,10 +687,10 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
                 enabled = branch.isNotBlank() || sel.defaultBranch.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(14.dp),
-            ) { Text("Seç ve Etkinleştir", fontWeight = FontWeight.SemiBold) }
+            ) { Text(stringResource(R.string.ui_sec_ve_etkinlestir), fontWeight = FontWeight.SemiBold) }
         }
         Spacer(Modifier.height(4.dp))
-        Text("Kayıtlı Profiller", style = MaterialTheme.typography.titleSmall, color = coder.muted)
+        Text(stringResource(R.string.ui_kayitli_profiller), style = MaterialTheme.typography.titleSmall, color = coder.muted)
         vm.profiles.forEach { p ->
             val active = p.id == activeId
             Surface(
@@ -722,7 +724,7 @@ fun ProfileSheet(vm: ChatViewModel, onDone: () -> Unit) {
         OutlinedButton(onClick = { editing = ProjectProfile() }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Rounded.Add, contentDescription = null, tint = coder.muted, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Manuel yeni profil")
+            Text(stringResource(R.string.ui_manuel_yeni_profil))
         }
     }
     editing?.let { p ->
@@ -819,23 +821,23 @@ private fun ProfileEditor(p: ProjectProfile, canDelete: Boolean, onSave: (Projec
         title = { Text(if (p.repo.isBlank()) "Yeni profil" else "Profili düzenle") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(repo, { repo = it }, label = { Text("Repo (sahip/isim)") }, singleLine = true, textStyle = Mono.body)
-                OutlinedTextField(branch, { branch = it }, label = { Text("Varsayılan branch (isteğe bağlı)") }, singleLine = true, textStyle = Mono.body)
-                OutlinedTextField(instr, { instr = it }, label = { Text("Proje talimatları") }, minLines = 3)
-                OutlinedTextField(arch, { arch = it }, label = { Text("Mimar modeli (boş = genel ayar)") }, singleLine = true, textStyle = Mono.small,
-                    placeholder = { Text("gemini/gemini-4-hydrogen", style = Mono.small) })
-                OutlinedTextField(editor, { editor = it }, label = { Text("Uygulayıcı modeli (boş = genel ayar)") }, singleLine = true, textStyle = Mono.small,
-                    placeholder = { Text("gemini/gemini-3.8-flash", style = Mono.small) })
-                if (canDelete) TextButton(onClick = onDelete) { Text("Profili sil", color = coder.warn) }
+                OutlinedTextField(repo, { repo = it }, label = { Text(stringResource(R.string.ui_repo_sahip_isim)) }, singleLine = true, textStyle = Mono.body)
+                OutlinedTextField(branch, { branch = it }, label = { Text(stringResource(R.string.ui_varsayilan_branch_istege_bagli)) }, singleLine = true, textStyle = Mono.body)
+                OutlinedTextField(instr, { instr = it }, label = { Text(stringResource(R.string.ui_proje_talimatlari)) }, minLines = 3)
+                OutlinedTextField(arch, { arch = it }, label = { Text(stringResource(R.string.ui_mimar_modeli_bos_genel_ayar)) }, singleLine = true, textStyle = Mono.small,
+                    placeholder = { Text(stringResource(R.string.ui_gemini_gemini_4_hydrogen), style = Mono.small) })
+                OutlinedTextField(editor, { editor = it }, label = { Text(stringResource(R.string.ui_uygulayici_modeli_bos_genel_ayar)) }, singleLine = true, textStyle = Mono.small,
+                    placeholder = { Text(stringResource(R.string.ui_gemini_gemini_3_8_flash), style = Mono.small) })
+                if (canDelete) TextButton(onClick = onDelete) { Text(stringResource(R.string.ui_profili_sil), color = coder.warn) }
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 onSave(p.copy(repo = repo.trim().removePrefix("https://github.com/").trim('/'), branch = branch.trim(),
                     instructions = instr, architectModel = arch.trim(), editorModel = editor.trim()))
-            }, enabled = repo.isNotBlank()) { Text("Kaydet") }
+            }, enabled = repo.isNotBlank()) { Text(stringResource(R.string.ui_kaydet)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Vazgeç") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_vazgec)) } },
     )
 }
 
@@ -856,11 +858,11 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Kapat") }
-                    Text("Maliyet Panosu", style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.ui_maliyet_panosu), style = MaterialTheme.typography.headlineMedium)
                 }
                 val d = data
                 if (d == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Hesaplanıyor…", color = coder.muted) }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.ui_hesaplaniyor), color = coder.muted) }
                     return@Column
                 }
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -872,10 +874,10 @@ fun CostDashboard(vm: ChatViewModel, onDismiss: () -> Unit) {
                     DashGroup("Önbellek isabeti") {
                         Text(d.cacheHitRate?.let { "%${(it * 100).toInt()}" } ?: "–", style = Mono.body.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize, fontFeatureSettings = "tnum"),
                             color = d.cacheHitRate?.let { if (it >= 0.6) coder.cacheGood else if (it >= 0.3) coder.cacheMid else coder.muted } ?: coder.muted)
-                        Text("Önbellekten okunan giriş tokenı oranı (karar ve depolama hariç).", style = MaterialTheme.typography.bodySmall, color = coder.muted)
+                        Text(stringResource(R.string.ui_onbellekten_okunan_giris_tokeni_orani_ka), style = MaterialTheme.typography.bodySmall, color = coder.muted)
                     }
                     DashGroup("Repo bazında") {
-                        if (d.byRepo.isEmpty()) Text("Kayıt yok.", color = coder.muted)
+                        if (d.byRepo.isEmpty()) Text(stringResource(R.string.ui_kayit_yok), color = coder.muted)
                         d.byRepo.forEach { (repo, usd, hit) ->
                             BarRow(repo, usd, d.totalUsd, rate, hit?.let { "önbellek %${(it * 100).toInt()}" })
                         }
@@ -927,7 +929,7 @@ private fun BarRow(label: String, usd: Double, max: Double, rate: Double, extra:
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(Pricing.formatUsd(usd), style = Mono.small.copy(fontFeatureSettings = "tnum"), color = coder.cost)
-            Text(" · " + Pricing.formatTry(usd * rate), style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = coder.muted)
+            Text(stringResource(R.string.ui_text) + Pricing.formatTry(usd * rate), style = Mono.tiny.copy(fontFeatureSettings = "tnum"), color = coder.muted)
         }
         Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.06f))) {
             val f = if (max > 0) (usd / max).toFloat().coerceIn(0f, 1f) else 0f

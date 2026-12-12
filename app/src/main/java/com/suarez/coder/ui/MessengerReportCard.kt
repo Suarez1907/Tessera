@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -127,7 +129,7 @@ internal fun MessengerReportCard(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Text("•", style = MaterialTheme.typography.bodySmall, color = muted)
+                    Text(stringResource(R.string.ui_text_4), style = MaterialTheme.typography.bodySmall, color = muted)
                     Text(
                         finding,
                         style = MaterialTheme.typography.bodySmall,

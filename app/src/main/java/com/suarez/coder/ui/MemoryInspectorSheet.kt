@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -125,7 +127,7 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Hafıza Denetleyici", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = memInk)
+                Text(stringResource(R.string.ui_hafiza_denetleyici), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = memInk)
                 Spacer(Modifier.width(8.dp))
                 Text("${rows.size}", style = mono(11), color = memDim)
                 Spacer(Modifier.weight(1f))
@@ -137,8 +139,8 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Turn-0 Otomatik Hatırlatma", style = MaterialTheme.typography.bodyMedium, color = memInk)
-                    Text("Hafıza yalnızca ilk kullanıcı turuna eklenir; sistem öneki sabit kalır.",
+                    Text(stringResource(R.string.ui_turn_0_otomatik_hatirlatma), style = MaterialTheme.typography.bodyMedium, color = memInk)
+                    Text(stringResource(R.string.ui_hafiza_yalnizca_ilk_kullanici_turuna_ekl),
                         style = MaterialTheme.typography.bodySmall, color = memDim)
                 }
                 TesseraFacetSwitch(
@@ -157,7 +159,7 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                 value = query,
                 onValueChange = { query = it },
                 singleLine = true,
-                placeholder = { Text("Ara: sembol, dosya, karar", style = mono(11), color = memDim) },
+                placeholder = { Text(stringResource(R.string.ui_ara_sembol_dosya_karar), style = mono(11), color = memDim) },
                 leadingIcon = { Icon(Icons.Outlined.Search, null, tint = memDim, modifier = Modifier.size(18.dp)) },
                 textStyle = mono(12),
                 modifier = Modifier.fillMaxWidth(),
@@ -189,12 +191,12 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                     )
                 }
                 if (rows.isEmpty()) {
-                    item { Text("Bu filtrede anı yok.", style = MaterialTheme.typography.bodySmall, color = memDim) }
+                    item { Text(stringResource(R.string.ui_bu_filtrede_ani_yok), style = MaterialTheme.typography.bodySmall, color = memDim) }
                 }
             }
 
             TextButton(onClick = { confirmClear = true }) {
-                Text("Repo Hafızasını Temizle", style = mono(11), color = memDim)
+                Text(stringResource(R.string.ui_repo_hafizasini_temizle), style = mono(11), color = memDim)
             }
         }
     }
@@ -204,12 +206,12 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
         var summary by remember(original.id) { mutableStateOf(original.summary) }
         AlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text("Anıyı düzenle") },
+            title = { Text(stringResource(R.string.ui_aniyi_duzenle)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("Başlık") },
+                    OutlinedTextField(title, { title = it }, singleLine = true, label = { Text(stringResource(R.string.ui_baslik)) },
                         textStyle = mono(12), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(summary, { summary = it }, label = { Text("Özet") },
+                    OutlinedTextField(summary, { summary = it }, label = { Text(stringResource(R.string.ui_ozet)) },
                         textStyle = mono(12), modifier = Modifier.fillMaxWidth())
                     Text("En fazla ${MemoryEntry.MAX_SUMMARY} karakter; özet kısaltılır.",
                         style = MaterialTheme.typography.bodySmall, color = memDim)
@@ -220,25 +222,25 @@ fun MemoryInspectorSheet(repoKey: String, settings: Settings, onDismiss: () -> U
                     store.update(original.id, title = title, summary = summary)
                     editing = null
                     version++
-                }) { Text("Kaydet") }
+                }) { Text(stringResource(R.string.ui_kaydet)) }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Vazgeç") } },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Repo hafızası silinsin mi?") },
+            title = { Text(stringResource(R.string.ui_repo_hafizasi_silinsin_mi)) },
             text = { Text("${repoKey.ifBlank { "bu repo" }} için tüm anılar (superseded dahil) kalıcı olarak silinir.") },
             confirmButton = {
                 TextButton(onClick = {
                     store.clearRepo(repoKey)
                     confirmClear = false
                     version++
-                }) { Text("Temizle") }
+                }) { Text(stringResource(R.string.ui_temizle)) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Vazgeç") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 }
@@ -274,10 +276,10 @@ private fun MemoryCard(entry: MemoryEntry, onEdit: () -> Unit, onDelete: () -> U
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onEdit) { Text("Düzenle", style = mono(11), color = memInk) }
-                TextButton(onClick = onDelete) { Text("Sil", style = mono(11), color = memDim) }
+                TextButton(onClick = onEdit) { Text(stringResource(R.string.ui_duzenle), style = mono(11), color = memInk) }
+                TextButton(onClick = onDelete) { Text(stringResource(R.string.ui_sil), style = mono(11), color = memDim) }
                 if (entry.status != MemoryStatus.ACTIVE) {
-                    TextButton(onClick = onRestore) { Text("Geri Al", style = mono(11), color = memInk) }
+                    TextButton(onClick = onRestore) { Text(stringResource(R.string.ui_geri_al), style = mono(11), color = memInk) }
                 }
             }
         }

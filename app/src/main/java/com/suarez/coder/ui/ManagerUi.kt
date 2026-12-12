@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,14 +74,14 @@ private fun Heading(text: String) = Text(text, style = MaterialTheme.typography.
 @Composable
 fun RateRow(vm: ChatViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-        Text("Bu cevap", style = Mono.tiny, color = dim)
+        Text(stringResource(R.string.ui_bu_cevap), style = Mono.tiny, color = dim)
         IconButton(onClick = { vm.rate(1) }) {
             Icon(Icons.Outlined.ThumbUp, "İyi", tint = if (vm.lastRating > 0) ink else dim, modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = { vm.rate(-1) }) {
             Icon(Icons.Outlined.ThumbUp, "Kötü", tint = if (vm.lastRating < 0) ink else dim, modifier = Modifier.size(18.dp).graphicsLayer(rotationZ = 180f))
         }
-        if (vm.lastRating != 0) Text("kaydedildi, öğrenmede kullanılacak", style = Mono.tiny, color = dim)
+        if (vm.lastRating != 0) Text(stringResource(R.string.ui_kaydedildi_ogrenmede_kullanilacak), style = Mono.tiny, color = dim)
     }
 }
 
@@ -96,7 +98,7 @@ fun ManagerSection(vm: ChatViewModel) {
                 Spacer(Modifier.width(8.dp))
                 Text(msg, style = MaterialTheme.typography.bodyMedium, color = ink, modifier = Modifier.weight(1f))
             }
-            OutlinedButton(onClick = { vm.rollbackLastMerge() }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, rule)) { Text("Son güncellemeyi geri al", color = ink) }
+            OutlinedButton(onClick = { vm.rollbackLastMerge() }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, rule)) { Text(stringResource(R.string.ui_son_guncellemeyi_geri_al), color = ink) }
         }
     }
 
@@ -139,7 +141,7 @@ fun ManagerSection(vm: ChatViewModel) {
             color = dim,
         )
         OutlinedButton(onClick = { memoryOpen = true }, border = BorderStroke(1.dp, rule)) {
-            Text("Hafızayı incele", color = ink)
+            Text(stringResource(R.string.ui_hafizayi_incele), color = ink)
         }
     }
     if (memoryOpen) {
@@ -152,7 +154,7 @@ fun ManagerSection(vm: ChatViewModel) {
 
     Card {
         Heading("Model karnesi (son 60 gün, kendi görevlerin)")
-        if (vm.modelRows.isEmpty()) Text("Henüz yeterli görev yok.", style = MaterialTheme.typography.bodySmall, color = dim)
+        if (vm.modelRows.isEmpty()) Text(stringResource(R.string.ui_henuz_yeterli_gorev_yok), style = MaterialTheme.typography.bodySmall, color = dim)
         vm.modelRows.take(10).forEach { r ->
             Text(r.model, style = MaterialTheme.typography.bodyMedium, color = ink)
             Text("${r.tasks} görev · başarı ${com.suarez.coder.cost.ModelReport.pct(r.successRate)} · görev başı ${com.suarez.coder.cost.Pricing.formatUsd(r.avgCost)}" +
@@ -160,10 +162,10 @@ fun ManagerSection(vm: ChatViewModel) {
                 (if (r.tasks < com.suarez.coder.cost.ModelReport.MIN_TASKS) " · az veri" else ""),
                 style = MaterialTheme.typography.bodySmall, color = dim)
         }
-        if (vm.modelRows.isNotEmpty()) Text("Birden çok model kullanılan görevler her birine sayılır; sonuçlar yaklaşık.", style = MaterialTheme.typography.bodySmall, color = dim)
+        if (vm.modelRows.isNotEmpty()) Text(stringResource(R.string.ui_birden_cok_model_kullanilan_gorevler_her), style = MaterialTheme.typography.bodySmall, color = dim)
         if (vm.suggestedChain.isNotEmpty()) {
-            Text("Verine göre önerilen yükseltme sıralaması: " + vm.suggestedChain.joinToString(" → "), style = MaterialTheme.typography.bodySmall, color = ink)
-            OutlinedButton(onClick = { vm.applySuggestedChain() }, border = BorderStroke(1.dp, rule)) { Text("Sıralamaya uygula", color = ink) }
+            Text(stringResource(R.string.ui_verine_gore_onerilen_yukseltme_siralamas) + vm.suggestedChain.joinToString(" → "), style = MaterialTheme.typography.bodySmall, color = ink)
+            OutlinedButton(onClick = { vm.applySuggestedChain() }, border = BorderStroke(1.dp, rule)) { Text(stringResource(R.string.ui_siralamaya_uygula), color = ink) }
         }
     }
 
@@ -179,14 +181,14 @@ fun ManagerSection(vm: ChatViewModel) {
         if (vm.evalRuns.size >= 2) Text(com.suarez.coder.evolution.EvalRun.compare(vm.evalRuns[vm.evalRuns.size - 2], vm.evalRuns.last()),
             style = MaterialTheme.typography.bodySmall, color = ink)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.runEvalNow() }, enabled = vm.evalSuiteSize >= 2 || vm.evalRuns.isEmpty(), border = BorderStroke(1.dp, rule)) { Text("Şimdi çalıştır", color = ink) }
-            TextButton(onClick = { vm.rebuildEvalSuite() }) { Text("Seti yenile", color = dim) }
+            OutlinedButton(onClick = { vm.runEvalNow() }, enabled = vm.evalSuiteSize >= 2 || vm.evalRuns.isEmpty(), border = BorderStroke(1.dp, rule)) { Text(stringResource(R.string.ui_simdi_calistir_2), color = ink) }
+            TextButton(onClick = { vm.rebuildEvalSuite() }) { Text(stringResource(R.string.ui_seti_yenile), color = dim) }
         }
     }
 
     if (vm.policyRows.isNotEmpty()) Card {
         Heading("Model seçim kuralları (çevrimdışı değerlendirme)")
-        Text("Kayıtlı kararlar üzerinden, hiç çalıştırmadan: başka bir seçim kuralı aynı görevlerde ne skor alırdı (başarı − maliyet cezası; " +
+        Text(stringResource(R.string.ui_kayitli_kararlar_uzerinden_hic_calistirm) +
             "doubly robust tahmin, %95 aralık). Etkin örneklem küçükse aralık geniştir.", style = MaterialTheme.typography.bodySmall, color = dim)
         vm.policyRows.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = ink) }
     }
@@ -209,46 +211,46 @@ fun ManagerSection(vm: ChatViewModel) {
     if (vm.health.isNotEmpty()) {
         Card {
             Heading("Proje sağlığı (haftalık)")
-            Text("Yalnızca rapor: sürüm yükseltmeleri otomatik yapılmaz; istersen sohbette iste.", style = MaterialTheme.typography.bodySmall, color = dim)
+            Text(stringResource(R.string.ui_yalnizca_rapor_surum_yukseltmeleri_otoma), style = MaterialTheme.typography.bodySmall, color = dim)
             vm.health.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = ink) }
         }
     }
 
     Card {
         Heading("Yönetici")
-        Text("Hedefini kendi cümlelerinle yaz; yönetici bunu sınırlı ayarlara çevirir ve uygulamadan önce gösterir.",
+        Text(stringResource(R.string.ui_hedefini_kendi_cumlelerinle_yaz_yonetici),
             style = MaterialTheme.typography.bodySmall, color = dim)
         var goal by remember { mutableStateOf(s.managerGoal) }
         OutlinedTextField(goal, { goal = it }, modifier = Modifier.fillMaxWidth(), minLines = 2,
-            placeholder = { Text("ör. Bu ay en fazla 5 dolar harca, kaliteyi düşürmeden ucuzlat") })
-        OutlinedButton(onClick = { vm.planGoal(goal) }, enabled = goal.isNotBlank() && !vm.evoBusy, border = BorderStroke(1.dp, rule)) { Text("Hedefi yorumla", color = ink) }
+            placeholder = { Text(stringResource(R.string.ui_or_bu_ay_en_fazla_5_dolar_harca_kaliteyi)) })
+        OutlinedButton(onClick = { vm.planGoal(goal) }, enabled = goal.isNotBlank() && !vm.evoBusy, border = BorderStroke(1.dp, rule)) { Text(stringResource(R.string.ui_hedefi_yorumla), color = ink) }
         vm.goalPlan?.let { plan ->
             Surface(shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, rule), color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(plan.summary, style = MaterialTheme.typography.bodyMedium, color = ink)
                     val changes = plan.changes(s)
-                    if (changes.isEmpty()) Text("Değişiklik yok.", style = MaterialTheme.typography.bodySmall, color = dim)
+                    if (changes.isEmpty()) Text(stringResource(R.string.ui_degisiklik_yok), style = MaterialTheme.typography.bodySmall, color = dim)
                     changes.forEach { Text("- $it", style = MaterialTheme.typography.bodySmall, color = ink) }
                     Row {
-                        TextButton(onClick = { vm.applyGoal() }, enabled = changes.isNotEmpty()) { Text("Uygula", color = ink) }
-                        TextButton(onClick = { vm.dismissGoal() }) { Text("Vazgeç", color = dim) }
+                        TextButton(onClick = { vm.applyGoal() }, enabled = changes.isNotEmpty()) { Text(stringResource(R.string.ui_uygula), color = ink) }
+                        TextButton(onClick = { vm.dismissGoal() }) { Text(stringResource(R.string.ui_vazgec), color = dim) }
                     }
                 }
             }
         }
         HorizontalDivider(color = rule)
 
-        Text("Yetki seviyesi", style = MaterialTheme.typography.labelLarge, color = dim)
+        Text(stringResource(R.string.ui_yetki_seviyesi), style = MaterialTheme.typography.labelLarge, color = dim)
         var level by remember { mutableStateOf(s.autonomyLevel) }
         var confirmLevel3 by remember { mutableStateOf(false) }
         // Level 3 lets the app merge its own code: it is never switched on by a single tap.
         if (confirmLevel3) androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmLevel3 = false },
-            title = { Text("Seviye 3 açılsın mı?") },
-            text = { Text("Uygulama kendi koduna açtığı PR'ları kurallar sağlanınca (CI yeşil, küçük değişiklik, korumalı dosya yok) " +
+            title = { Text(stringResource(R.string.ui_seviye_3_acilsin_mi)) },
+            text = { Text(stringResource(R.string.ui_uygulama_kendi_koduna_actigi_pr_lari_kur) +
                 "sana sormadan merge edebilir. Merge geri alınamaz; çökme artarsa geri alma denenir.") },
-            confirmButton = { TextButton(onClick = { confirmLevel3 = false; level = 3; s.autonomyLevel = 3; vm.refreshSettings() }) { Text("Aç") } },
-            dismissButton = { TextButton(onClick = { confirmLevel3 = false }) { Text("Vazgeç") } },
+            confirmButton = { TextButton(onClick = { confirmLevel3 = false; level = 3; s.autonomyLevel = 3; vm.refreshSettings() }) { Text(stringResource(R.string.ui_ac)) } },
+            dismissButton = { TextButton(onClick = { confirmLevel3 = false }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             listOf(1, 2, 3).forEachIndexed { i, l ->
@@ -265,11 +267,11 @@ fun ManagerSection(vm: ChatViewModel) {
             else -> "3: Ayrıca kendi koduna PR'ları kurallar sağlanırsa kendisi merge eder (CI yeşil, küçük, korumalı dosya yok, en az 2 sorunsuz geçmiş merge); güncellemeden sonra çökme artarsa kendisi geri alır."
         }, style = MaterialTheme.typography.bodySmall, color = dim)
 
-        Text("Kalite ↔ maliyet", style = MaterialTheme.typography.labelLarge, color = dim)
+        Text(stringResource(R.string.ui_kalite_maliyet), style = MaterialTheme.typography.labelLarge, color = dim)
         var cw by remember { mutableFloatStateOf(s.costWeight.toFloat()) }
         Slider(cw, { cw = it }, onValueChangeFinished = { s.costWeight = cw.toDouble() }, valueRange = 0f..1f,
             colors = SliderDefaults.colors(thumbColor = ink, activeTrackColor = ink, inactiveTrackColor = rule))
-        Row { Text("En iyi sonuç", style = Mono.tiny, color = dim, modifier = Modifier.weight(1f)); Text("En ucuz", style = Mono.tiny, color = dim) }
+        Row { Text(stringResource(R.string.ui_en_iyi_sonuc), style = Mono.tiny, color = dim, modifier = Modifier.weight(1f)); Text(stringResource(R.string.ui_en_ucuz), style = Mono.tiny, color = dim) }
 
         var learned by remember { mutableStateOf(s.learnedRouting) }
         ManagerSwitch("Öğrenen model seçimi", "Havuzdan, iş türüne göre başarı/maliyet geçmişiyle seçer; arada alternatif dener.", learned) { learned = it; s.learnedRouting = it }
@@ -278,19 +280,19 @@ fun ManagerSection(vm: ChatViewModel) {
         ManagerSwitch("GitHub keşfi", "Haftada bir yeni yetenek arar; bulduklarını yalnızca sınavı kazanırsa açar.", scout) { scout = it; s.scoutEnabled = it }
         var budget by remember { mutableStateOf(s.examWeeklyBudget.toString()) }
         OutlinedTextField(budget, { budget = it; it.replace(',', '.').toDoubleOrNull()?.let { v -> s.examWeeklyBudget = v } }, singleLine = true,
-            textStyle = Mono.body, label = { Text("Haftalık sınav bütçesi (USD)") }, modifier = Modifier.fillMaxWidth(),
+            textStyle = Mono.body, label = { Text(stringResource(R.string.ui_haftalik_sinav_butcesi_usd)) }, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
         OutlinedButton(onClick = { vm.runWeeklyNow() }, enabled = !vm.evoBusy, border = BorderStroke(1.dp, rule)) {
             Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp), tint = ink); Spacer(Modifier.width(6.dp))
-            Text("Haftalık döngüyü şimdi çalıştır", color = ink)
+            Text(stringResource(R.string.ui_haftalik_donguyu_simdi_calistir), color = ink)
         }
-        if (!s.evoEnabled) Text("Not: arka plan döngüsü için yukarıda öz-gelişimi açın; elle çalıştırma her zaman olur.",
+        if (!s.evoEnabled) Text(stringResource(R.string.ui_not_arka_plan_dongusu_icin_yukarida_oz_g),
             style = MaterialTheme.typography.bodySmall, color = dim)
     }
 
     if (vm.experiments.isNotEmpty()) Card {
         Heading("Deneyler")
-        Text("Her değişiklik geçmişteki başarılı işlerinden oluşan sınavda mevcut halle karşılaştırılır; yalnızca kazanan kalır.",
+        Text(stringResource(R.string.ui_her_degisiklik_gecmisteki_basarili_isler),
             style = MaterialTheme.typography.bodySmall, color = dim)
         vm.experiments.take(20).forEach { e -> ExperimentRow(vm, e) }
     }
@@ -327,11 +329,11 @@ private fun PoolRow(vm: ChatViewModel) {
         var q by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text("Model havuzu") },
+            title = { Text(stringResource(R.string.ui_model_havuzu)) },
             text = {
                 Column {
-                    Text("Yönetici yalnızca bunlardan seçer. Pahalı ve ucuz modelleri birlikte koyun.", style = MaterialTheme.typography.bodySmall, color = dim)
-                    if (options.size > 12) OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Ara") }, textStyle = Mono.small, modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.ui_yonetici_yalnizca_bunlardan_secer_pahali), style = MaterialTheme.typography.bodySmall, color = dim)
+                    if (options.size > 12) OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text(stringResource(R.string.ui_ara)) }, textStyle = Mono.small, modifier = Modifier.fillMaxWidth())
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(options.filter { q.isBlank() || it.contains(q, true) }, key = { it }) { m ->
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { picked = if (m in picked) picked - m else picked + m }) {
@@ -346,8 +348,8 @@ private fun PoolRow(vm: ChatViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { vm.settings.modelPool = picked.toList(); vm.refreshSettings(); open = false }) { Text("Kaydet") } },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Vazgeç") } },
+            confirmButton = { TextButton(onClick = { vm.settings.modelPool = picked.toList(); vm.refreshSettings(); open = false }) { Text(stringResource(R.string.ui_kaydet)) } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.ui_vazgec)) } },
         )
     }
 }
@@ -365,8 +367,8 @@ private fun ExperimentRow(vm: ChatViewModel, e: Experiment) {
         val detail = listOfNotNull(e.source.ifBlank { null }, e.baseline?.let { "mevcut $it" }, e.candidate?.let { "aday $it" }, e.note).joinToString(" · ")
         if (detail.isNotBlank()) Text(detail, style = Mono.tiny, color = dim)
         if (e.state == Experiment.State.PROPOSED) Row {
-            TextButton(onClick = { vm.decideExperiment(e, true) }) { Text("Uygula", color = ink) }
-            TextButton(onClick = { vm.decideExperiment(e, false) }) { Text("Reddet", color = dim) }
+            TextButton(onClick = { vm.decideExperiment(e, true) }) { Text(stringResource(R.string.ui_uygula), color = ink) }
+            TextButton(onClick = { vm.decideExperiment(e, false) }) { Text(stringResource(R.string.ui_reddet), color = dim) }
         }
         Spacer(Modifier.size(4.dp))
         HorizontalDivider(color = rule)

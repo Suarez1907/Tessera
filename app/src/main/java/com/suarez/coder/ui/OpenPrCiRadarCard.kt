@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -209,16 +211,16 @@ private fun OpenPrRadarRow(
                 onClick = onOpen,
                 enabled = pr.htmlUrl.startsWith("http"),
             ) {
-                Text("GitHub'da Aç")
+                Text(stringResource(R.string.ui_github_da_ac))
             }
             if (pr.ciStatus == PullRequestCiStatus.FAILURE) {
                 FilledTonalButton(onClick = onFix) {
-                    Text("CI Hatasını Çözdür")
+                    Text(stringResource(R.string.ui_ci_hatasini_cozdur))
                 }
             }
             if (showAutopilotHeal) {
                 FilledTonalButton(onClick = onAutopilotHeal) {
-                    Text("Otopilot İyileştir")
+                    Text(stringResource(R.string.ui_otopilot_iyilestir))
                 }
             }
         }

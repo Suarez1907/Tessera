@@ -1,5 +1,8 @@
 package com.suarez.coder.evolution
 
+import com.suarez.coder.agent.attemptDeterministicKotlinAutoFix
+import com.suarez.coder.agent.smallModelExemplarBlock
+import com.suarez.coder.agent.smallModelSkeletonGuidance
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.suarez.coder.agent.Agent

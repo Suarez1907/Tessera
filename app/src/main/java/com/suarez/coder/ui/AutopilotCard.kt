@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -216,7 +218,7 @@ fun AutopilotCard(
                         if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (expanded) "Manuel iyileştirmeyi gizle" else "Manuel iyileştirmeyi aç",
                     )
-                    Text("Manuel Log / Stacktrace İyileştir")
+                    Text(stringResource(R.string.ui_manuel_log_stacktrace_iyilestir))
                 }
             }
 
@@ -224,7 +226,7 @@ fun AutopilotCard(
                 OutlinedTextField(
                     value = logText,
                     onValueChange = { logText = it },
-                    label = { Text("Crash stacktrace veya CI hata logu") },
+                    label = { Text(stringResource(R.string.ui_crash_stacktrace_veya_ci_hata_logu)) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     maxLines = 6,
@@ -281,7 +283,7 @@ fun AutopilotCard(
                     },
                     enabled = vpsConfigured && !loading && diagnosis?.healable == true,
                 ) {
-                    Text("İyileştirme Başlat")
+                    Text(stringResource(R.string.ui_iyilestirme_baslat))
                 }
             }
 

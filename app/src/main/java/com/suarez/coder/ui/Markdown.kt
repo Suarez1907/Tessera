@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -230,7 +232,7 @@ fun MarkdownText(
                             ) {
                                 Icon(Icons.Outlined.ContentCopy, null, tint = coder.muted, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Kopyala", style = MaterialTheme.typography.labelSmall, color = coder.muted)
+                                Text(stringResource(R.string.ui_kopyala), style = MaterialTheme.typography.labelSmall, color = coder.muted)
                             }
                         }
                         SelectionContainer {

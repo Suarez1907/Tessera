@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,10 +38,10 @@ fun TimelineDialog(spans: List<Span>, onDismiss: () -> Unit) {
     val maxMs = (steps.maxOfOrNull { it.ms } ?: 1L).coerceAtLeast(1L)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Zaman çizelgesi") },
+        title = { Text(stringResource(R.string.ui_zaman_cizelgesi)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (steps.isEmpty()) { Text("Bu sohbette kayıtlı adım yok.", color = coder.muted); return@Column }
+                if (steps.isEmpty()) { Text(stringResource(R.string.ui_bu_sohbette_kayitli_adim_yok), color = coder.muted); return@Column }
                 run?.let { Text("${it.name} · toplam ${TimelineReport.secs(it.ms)}", style = MaterialTheme.typography.bodyMedium) }
                 totals.forEach { t ->
                     val share = run?.ms?.takeIf { it > 0 }?.let { " (%" + (t.ms * 100 / it) + ")" } ?: ""
@@ -47,7 +49,7 @@ fun TimelineDialog(spans: List<Span>, onDismiss: () -> Unit) {
                         (if (t.cost > 0) " · ${Pricing.formatUsd(t.cost)}" else ""), style = Mono.small)
                 }
                 HorizontalDivider(color = coder.border)
-                Text("En yavaş adımlar", style = MaterialTheme.typography.labelLarge, color = coder.muted)
+                Text(stringResource(R.string.ui_en_yavas_adimlar), style = MaterialTheme.typography.labelLarge, color = coder.muted)
                 TimelineReport.slowest(steps).forEach { Text("${TimelineReport.secs(it.ms)} · ${it.name}", style = Mono.small, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 HorizontalDivider(color = coder.border)
                 LazyColumn(Modifier.heightIn(max = 260.dp)) {
@@ -64,6 +66,6 @@ fun TimelineDialog(spans: List<Span>, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Kapat") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_kapat)) } },
     )
 }

@@ -1,5 +1,7 @@
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -55,7 +57,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
             .conicAura(state = AuraState.ARCHITECT_TAKEOVER, cornerRadius = SapphireShapes.MediumCorner, borderWidth = 1.2.dp),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Spec", style = Mono.small, fontWeight = FontWeight.SemiBold, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(R.string.ui_spec), style = Mono.small, fontWeight = FontWeight.SemiBold, color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
             Text(
                 "${card.risk} · ${Pricing.formatUsd(card.costLowUsd)}–${Pricing.formatUsd(card.costHighUsd)} · Mimar kilitli",
                 style = Mono.tiny,
@@ -85,7 +87,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
                 cursorBrush = SolidColor(androidx.compose.material3.MaterialTheme.colorScheme.onSurface),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 decorationBox = { inner ->
-                    if (note.isEmpty()) Text("Tek satır not", style = Mono.tiny, color = coder.muted)
+                    if (note.isEmpty()) Text(stringResource(R.string.ui_tek_satir_not), style = Mono.tiny, color = coder.muted)
                     inner()
                 },
             )
@@ -96,7 +98,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
                         onCancel()
                     },
                     modifier = Modifier.touchCaustic(colorA = Color(0xFFFB7185), colorB = Color(0xFFF43F5E)),
-                ) { Text("Vazgeç", style = Mono.small, color = Color(0xFFFB7185)) }
+                ) { Text(stringResource(R.string.ui_vazgec), style = Mono.small, color = Color(0xFFFB7185)) }
                 TextButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -104,7 +106,7 @@ fun SpecCard(card: SpecCardModel, onApprove: (disabled: Set<String>, note: Strin
                     },
                     modifier = Modifier.touchCaustic(colorA = Color(0xFF10B981), colorB = Color(0xFF2DD4BF)),
                 ) {
-                    Text("Onayla ve Başlat", style = Mono.small, color = Color(0xFF10B981))
+                    Text(stringResource(R.string.ui_onayla_ve_baslat), style = Mono.small, color = Color(0xFF10B981))
                 }
             }
         }

@@ -2,6 +2,8 @@
 
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
@@ -467,18 +469,18 @@ fun KonseyScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Tartışma temizlensin mi?") },
-            text = { Text("Konsey gündemi temizlenir ve yeni bir fikir için sıfırdan başlatılır. Sabit Konsey odası korunur.") },
+            title = { Text(stringResource(R.string.ui_tartisma_temizlensin_mi)) },
+            text = { Text(stringResource(R.string.ui_konsey_gundemi_temizlenir_ve_yeni_bir_fi)) },
             confirmButton = {
                 TextButton(onClick = {
                     vm.clearKonseyAgenda()
                     showClearConfirm = false
                 }) {
-                    Text("Temizle", color = coder.warn)
+                    Text(stringResource(R.string.ui_temizle), color = coder.warn)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("Vazgeç") }
+                TextButton(onClick = { showClearConfirm = false }) { Text(stringResource(R.string.ui_vazgec)) }
             },
         )
     }
@@ -557,7 +559,7 @@ private fun KonseyTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text("›", style = MaterialTheme.typography.titleLarge, color = coder.muted)
+                        Text(stringResource(R.string.ui_text_5), style = MaterialTheme.typography.titleLarge, color = coder.muted)
                     }
                 }
             }
@@ -581,7 +583,7 @@ private fun KonseyTopBar(
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text("Üye & Başkan Kadrosu") },
+                        text = { Text(stringResource(R.string.ui_uye_baskan_kadrosu)) },
                         leadingIcon = { Icon(Icons.Outlined.Group, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -589,7 +591,7 @@ private fun KonseyTopBar(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Tartışmayı Temizle / Yeni Gündem") },
+                        text = { Text(stringResource(R.string.ui_tartismayi_temizle_yeni_gundem)) },
                         leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -679,7 +681,7 @@ private fun KonseyEmptyState(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         KonseyCrownAvatar(size = 64.dp)
-        Text("Konsey", style = MaterialTheme.typography.headlineMedium)
+        Text(stringResource(R.string.ui_konsey), style = MaterialTheme.typography.headlineMedium)
         Text(
             "${config.seats.size} model ${config.debateRounds} tur tartışır, anonim oylar; ${config.chairmanLabel()} nihai kararı sentezler.",
             style = MaterialTheme.typography.bodyMedium,
@@ -1058,7 +1060,7 @@ internal fun KonseyVerdictCard(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Text("•", style = MaterialTheme.typography.bodySmall, color = muted)
+                            Text(stringResource(R.string.ui_text_4), style = MaterialTheme.typography.bodySmall, color = muted)
                             MarkdownText(
                                 md = cleanRisk,
                                 textStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),

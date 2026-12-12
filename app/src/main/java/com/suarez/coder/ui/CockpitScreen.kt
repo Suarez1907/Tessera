@@ -2,6 +2,8 @@
 
 package com.suarez.coder.ui
 
+import androidx.compose.ui.res.stringResource
+import com.suarez.coder.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1028,7 +1030,7 @@ fun FinOpsSevenDayAreaChartCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(TesseraSpatialPalette.SuccessEmerald))
-                    Text("KV-Cache (%)", style = Mono.micro, color = coder.muted)
+                    Text(stringResource(R.string.ui_kv_cache), style = Mono.micro, color = coder.muted)
                 }
             }
         }
@@ -1047,7 +1049,7 @@ private fun CostBreakdownSummaryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Harcama Dağılımı", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(R.string.ui_harcama_dagilimi), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     "${Pricing.formatUsd(data.totalUsd)} (${Pricing.formatTry(data.totalUsd * usdTry)})",
                     style = Mono.small.copy(fontWeight = FontWeight.SemiBold),
@@ -1055,7 +1057,7 @@ private fun CostBreakdownSummaryCard(
                 )
             }
             if (data.byRole.isEmpty()) {
-                Text("Henüz kaydedilmiş maliyet yok.", style = Mono.tiny, color = coder.muted)
+                Text(stringResource(R.string.ui_henuz_kaydedilmis_maliyet_yok), style = Mono.tiny, color = coder.muted)
             } else {
                 val maxVal = data.byRole.maxOfOrNull { it.second }?.takeIf { it > 0.0 } ?: 1.0
                 data.byRole.take(5).forEach { (role, usd) ->
@@ -1133,7 +1135,7 @@ private fun AgslEngineControlCard(
     val haptic = LocalHapticFeedback.current
     TesseraSurfaceCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("AGSL Sapphire Studio Motoru", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(R.string.ui_agsl_sapphire_studio_motoru), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Text(
                 "Mod: ${telemetryState.qualityMode.label} · Saat: ${if (telemetryState.clockRunning) "Aktif" else "0 FPS Kilitli"} · İndeks: ${vm.agent.tools.dependencyGraph.sources().size} dosya",
                 style = SapphireType.numericStyle.copy(fontSize = 11.sp),
@@ -1356,7 +1358,7 @@ fun SapphireVpsCockpitCard(
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Test & Telemetri", style = MaterialTheme.typography.labelMedium) }
+                        ) { Text(stringResource(R.string.ui_test_telemetri), style = MaterialTheme.typography.labelMedium) }
                     }
                     onWarmRepo?.let { act ->
                         FilledTonalButton(
@@ -1366,7 +1368,7 @@ fun SapphireVpsCockpitCard(
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Repoyu Isıt", style = MaterialTheme.typography.labelMedium) }
+                        ) { Text(stringResource(R.string.ui_repoyu_isit), style = MaterialTheme.typography.labelMedium) }
                     }
                     onTriggerAutofix?.let { act ->
                         FilledTonalButton(
@@ -1376,7 +1378,7 @@ fun SapphireVpsCockpitCard(
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.pressScale(hapticOnPress = false),
-                        ) { Text("Otonom Teşhis", style = MaterialTheme.typography.labelMedium) }
+                        ) { Text(stringResource(R.string.ui_otonom_teshis), style = MaterialTheme.typography.labelMedium) }
                     }
                 }
             }
