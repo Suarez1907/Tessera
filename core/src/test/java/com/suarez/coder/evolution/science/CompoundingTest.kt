@@ -95,6 +95,18 @@ class CompoundingTest {
     }
 
     @Test
+    fun growthIsClaimedOnFrozenEfficiencyNotOnTheCumulativeLedger() {
+        // Efficiency doubles every 3 measurements: compounding. A flat one is not, whatever the ledger does.
+        val doubling = (1..6).map { FrozenBenchmark.Point(it, 0L, 0.6, 6, 10, 6.0 / 2.0.pow(it / 3.0)) }
+        assertTrue(ExponentialFit.ofEfficiency(doubling).compounding)
+        val flat = (1..6).map { FrozenBenchmark.Point(it, 0L, 0.6, 6, 10, 6.0) }
+        assertFalse(ExponentialFit.ofEfficiency(flat).compounding)
+        val o = CompoundingReport.json(emptyList(), emptyList(), null, listOf(1), doubling)
+        assertEquals(0.6, o.getDouble("frozenPassRate"), 1e-9)
+        assertTrue(o.getBoolean("compounding"))
+    }
+
+    @Test
     fun reportIsSerializable() {
         val o = CompoundingReport.json(listOf(pt(1, 1, true)), emptyList(), null, listOf(1))
         assertNotNull(o.getJSONArray("arms"))

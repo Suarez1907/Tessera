@@ -158,6 +158,11 @@ data class VpsJobSpec(
     val evalOnly: Boolean = false,
     val evalBaseSha: String = "",
     val evalVerifyCommand: String = "",
+    /**
+     * Files written into the worktree right before [evalVerifyCommand] (the benchmark's hidden tests), overwriting
+     * whatever the agent left there. Lets an evaluation run hide the repository history and still verify.
+     */
+    val evalFiles: Map<String, String> = emptyMap(),
 ) {
     val blockMain: Boolean get() = true
 
@@ -330,7 +335,24 @@ data class VpsJobSpec(
                 evalOnly = o.optBoolean("evalOnly", false),
                 evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
+                evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
             )
+        }
+
+        /** Relative, non-escaping paths only; at most 50 files and 2 MB in total. */
+        internal fun parseEvalFiles(o: JSONObject?): Map<String, String> {
+            if (o == null) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            var total = 0
+            for (k in o.keys()) {
+                val path = k.trim().replace('\\', '/').removePrefix("./")
+                if (path.isBlank() || path.startsWith("/") || path.split('/').any { it == ".." } || path.startsWith(".git")) continue
+                val content = o.optString(k)
+                total += content.length
+                if (out.size >= 50 || total > 2_000_000) break
+                out[path] = content
+            }
+            return out
         }
 
         /** `freeTierPool` yalnızca JSONArray kabul edilir; bozuk/eksik veri boş liste sayılır (geriye uyumlu). */

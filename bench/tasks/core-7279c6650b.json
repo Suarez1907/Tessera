@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "f813b9774680a4465fe990070ee08bfd0ccf480a",
   "fix_sha": "7279c6650b5ed011e361c5400ac533d090f99338",
-  "prompt": "fix(core,vps): guaranteed completion, RequirementChecklistGate, Watchdog & git staging hardening",
+  "prompt": "fix(core,vps): guaranteed completion, RequirementChecklistGate, Watchdog & git staging hardening\n\nAfter your change these tests (hidden from you now) must pass:\n- RequirementChecklistAndWatchdogTest: fix1_checklist_inactive_when_fewer_than_two_numbered_items_and_skips_code_blocks\n- RequirementChecklistAndWatchdogTest: fix1_checklist_detects_unaddressed_items_even_when_sharing_same_filename\n- RequirementChecklistAndWatchdogTest: fix2_watchdog_advances_on_passing_tests_new_errors_and_unique_exploration_but_stops_on_stagnation\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/agent/ExecutionWatchdog.kt\nclass ExecutionWatchdog(\n    val streamIdleTimeoutMs: Long = STREAM_IDLE_TIMEOUT_MS,\n    val maxCleanSocketRetries: Int = MAX_CLEAN_SOCKET_RETRIES,\n    val architectHandoffMs: Long = PROGRESS_ARCHITECT_HANDOFF_MS,\n    val hardStopStagnationMs: Long = STAGNATION_HARD_STOP_MS,\n    private val clock: () -> Long = { System.currentTimeMillis() },\n    private val onProgressUpdated: ((Long) -> Unit)? = null,\n)\n    fun recordGradleCompletion(\n            task: String,\n            exitCode: Int,\n            output: String,\n        ): Boolean\n    fun recordVerificationShellResult(\n            command: String,\n            exitCode: Int,\n            output: String,\n        ): Boolean\n    fun recordExplorationProgress(\n            tool: String,\n            normalizedKey: String,\n            detail: String = normalizedKey,\n        ): Boolean\n\n// core/src/main/java/com/suarez/coder/agent/RequirementChecklistGate.kt\n    val items: List<RequirementItem>,\n)\n    val isActive: Boolean get()\n    fun evaluate(\n            summaryText: String,\n            touchedFiles: Collection<String>,\n        ): EvaluationResult\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/agent/RequirementChecklistAndWatchdogTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.RequirementChecklistAndWatchdogTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 422,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 33
 }

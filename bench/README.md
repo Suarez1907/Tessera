@@ -31,8 +31,13 @@ A Tessera variant can also come from `bench/agents.json`: `{"tessera-x": {"kind"
 Every agent gets the same prompt template and time limit. Local agents get the base commit as a **one-commit repo with no
 later history**, so the fix cannot be read from git.
 
-Known difference: the Tessera runner clones the repository itself, so its worktree still has the full history. Its
-prompt says not to read the answer; treat a Tessera win on a task whose fix is visible in `git log --all` with care.
+The Tessera runner clones the repository itself; in evaluation mode it turns the worktree into a standalone
+one-commit repository before the agent starts, so it sees no later history either. The hidden tests travel with the
+job (`evalFiles`) and are written just before the verify command.
+
+**Prompts:** most commits on this repository carry a one-line title (some truncated at 111 characters), not the
+original request. Each prompt therefore adds the hidden test names that must pass and the interface the tests call
+(signatures only, bodies omitted), as SWE-bench Pro does. `mine_tasks.py --refresh-prompts` rebuilds them.
 Antigravity has no headless command line, so it is not run automatically; results can be added by hand as JSONL lines.
 
 **Fair model choice:** to compare harnesses rather than models, bind Tessera's `worker` to the same model the other

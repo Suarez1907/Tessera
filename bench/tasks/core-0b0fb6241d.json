@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "918e7c9f348d466b336a913e3292646393716754",
   "fix_sha": "0b0fb6241d87f79874c7a9c278af390c3695eb2f",
-  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late\n\nAfter your change these tests (hidden from you now) must pass:\n- SpinBreakerDetectorTest: signature ignores paths line numbers timestamps ansi and daemon noise\n- SpinBreakerDetectorTest: signature differs for different errors and sorts failing tests\n- SpinBreakerDetectorTest: shadow mode trips candidate but never stops\n- SpinBreakerDetectorTest: enforce mode hands off then stops incomplete\n- SpinBreakerDetectorTest: error count decrease clears counter\n- SpinBreakerDetectorTest: new signature with changed tree clears counter\n- SpinBreakerDetectorTest: changed tree alone does not count as no-progress\n- SpinBreakerDetectorTest: oscillation A B A counts as no progress\n- SpinBreakerDetectorTest: blank failure resolves candidate within three turns\n- SpinBreakerDetectorTest: duplicate read is advisory only on third identical read\n- SpinBreakerDetectorTest: threshold is clamped\n- SpinBreakerDetectorTest: telemetry json is compact and contains counters\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/agent/SpinBreakerDetector.kt\nenum class SpinAction { NONE, SHADOW_CANDIDATE, ARCHITECT_HANDOFF, STOP_INCOMPLETE }\ndata class DuplicateReadAdvice(\n    val isDuplicate: Boolean,\n    val count: Int,\n    val message: String = \"\",\n)\nclass SpinBreakerDetector(\n    threshold: Int = DEFAULT_THRESHOLD,\n    val enforce: Boolean = false,\n    maxHandoffs: Int = DEFAULT_MAX_HANDOFFS,\n)\n    val threshold: Int\n    val maxHandoffs: Int\n    var consecutiveNoProgressTurns: Int\n    var candidateTrips: Int\n    var resolvedWithinThreeTurnsAfterCandidate: Int\n    var handoffCount: Int\n    var lastAction: SpinAction\n    var failureSignatureHash: String\n    fun normalizeFailureSignature(\n            rawError: String,\n            failingTests: List<String> = emptyList(),\n        ): String\n    fun recordTurnProgress(\n            rawError: String?,\n            failingTests: List<String>,\n            errorCount: Int?,\n            workspaceTreeHash: String,\n        ): SpinAction\n    fun recordRead(\n            path: String,\n            startLine: Int,\n            endLine: Int,\n            contentSha256: String,\n        ): DuplicateReadAdvice\n    fun toTelemetryJson(): String\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/agent/SpinBreakerDetectorTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.agent.SpinBreakerDetectorTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 280,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 37
 }

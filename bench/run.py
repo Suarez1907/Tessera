@@ -162,13 +162,17 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
 def run_tessera(task, timeout, extra=None):
     url = os.environ['TESSERA_VPS_URL'].rstrip('/')
     token = os.environ['TESSERA_VPS_TOKEN']
-    verify = " && ".join([f"git checkout {task['fix_sha']} -- " + " ".join(shlex.quote(f) for f in task['hidden_test_files']), task['verify']])
+    # The runner cuts the worktree's git history in evaluation mode (the answer is a later commit), so the hidden
+    # tests travel with the job and are written right before the verify command.
+    verify = task['verify']
+    eval_files = {f: subprocess.run(['git', 'show', f"{task['fix_sha']}:{f}"], capture_output=True, text=True, check=True).stdout
+                  for f in task['hidden_test_files']}
     body = dict(repo=task['repo'], baseBranch='main', prompt=PROMPT_TEMPLATE.format(task=task['prompt']),
                 modelBindings=json.loads(os.environ.get('TESSERA_MODEL_BINDINGS', '[]')),
                 redLines=dict(allowAutoMerge=False, blockMain=True),
                 newBranch=f"bench/{task['id']}-{int(time.time()) % 100000}", autoRebase=False, waitForCi=False,
                 enableCriticReview=True, maxBudgetUsd=float(os.environ.get('TESSERA_MAX_BUDGET_USD', '3')),
-                evalOnly=True, evalBaseSha=task['base_sha'], evalVerifyCommand=verify)
+                evalOnly=True, evalBaseSha=task['base_sha'], evalVerifyCommand=verify, evalFiles=eval_files)
     body.update(extra or {})
     if os.environ.get('GITHUB_TOKEN'):
         body['githubToken'] = os.environ['GITHUB_TOKEN']

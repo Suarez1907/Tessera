@@ -36,6 +36,7 @@ class LogEvolutionService(
     val archive = ChampionArchive(File(dir, "champion_archive.json"))
     val curve = EvolutionCurve(File(dir, "evolution_curve.jsonl"))
     val ledger = com.suarez.coder.evolution.science.CapabilityLedger(File(dir, "capability_ledger.json"))
+    val frozen = com.suarez.coder.evolution.science.FrozenBenchmark(File(dir, "frozen_set.json"))
     private val configFile = File(dir, CONFIG_FILE)
     private val realTasksFile = File(dir, "real_task_outcomes.json")
 
@@ -117,7 +118,7 @@ class LogEvolutionService(
         // Sample as large as the budget allows: 2 configurations × 2 repeats per scenario, 2/3 selection, 1/3 held-out.
         val scenarios = (left / (2 * EvolutionRound.REPEATS * perRun)).toInt().coerceIn(12, 54)
         val round = EvolutionRound(pool, archive, curve, VpsReplayExecutor(), Random(System.nanoTime()), ::choicesFor,
-            compounding = settings.logEvoCompounding, ledger = if (settings.logEvoCompounding) ledger else null)
+            compounding = settings.logEvoCompounding, ledger = if (settings.logEvoCompounding) ledger else null, frozen = frozen)
         val out = round.run(recentRealSuccess(), maxUsd = left, sampleSize = scenarios * 2 / 3)
         addSpend(out.spentUsd)
         if (out.accepted) out.candidate?.save(configFile)
@@ -130,7 +131,7 @@ class LogEvolutionService(
         com.suarez.coder.evolution.science.CompoundingBudget.plan(curve.points(), settings.logEvoDailyBudgetUsd, spentToday(), minRoundCostUsd())
 
     fun compoundingFit(): com.suarez.coder.evolution.science.ExponentialFit.Fit =
-        com.suarez.coder.evolution.science.ExponentialFit.ofLedger(ledger.points())
+        com.suarez.coder.evolution.science.ExponentialFit.ofEfficiency(frozen.points())
 
     /** Model choices for axis 2: models in the user's catalog that have a key. */
     private fun choicesFor(p: EvolvableConfig.Param): List<String> =

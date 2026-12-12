@@ -624,6 +624,9 @@ class VpsWheelJobRunner(
                 if (spec.evalOnly && spec.evalBaseSha.isNotBlank()) {
                     val co = tools.checkoutDetached(spec.evalBaseSha)
                     if (co.exitCode != 0) throw IllegalStateException("Değerlendirme commit'i bulunamadı (${spec.evalBaseSha.take(12)}): ${co.output.take(200)}")
+                    // The answer is a later commit of the same repository: cut the history before the agent starts.
+                    val iso = tools.isolateHistoryForEval()
+                    if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
                 }
                 ctx.emit(
                     "worktree",
@@ -1032,6 +1035,8 @@ class VpsWheelJobRunner(
                 }
                 if (spec.evalOnly) {
                     // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
+                    // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
+                    for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
                     val verifyCmd = spec.evalVerifyCommand.ifBlank { "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q" }
                     val verify = runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
                         .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }

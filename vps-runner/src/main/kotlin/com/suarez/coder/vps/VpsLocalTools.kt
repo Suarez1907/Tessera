@@ -904,6 +904,30 @@ class VpsLocalTools(
     }
 
     /**
+     * Evaluation runs: turns the checked-out worktree into a standalone one-commit repository, so the agent cannot
+     * read later commits (the answer) with `git log --all` or `git show`. The mirror's worktree entry becomes
+     * prunable; [cleanupJobWorktree] removes it as usual.
+     */
+    fun isolateHistoryForEval(): CommandResult {
+        val dotGit = File(root, ".git")
+        if (dotGit.isDirectory) dotGit.deleteRecursively() else dotGit.delete()
+        val steps =
+            listOf(
+                listOf("git", "init", "-q"),
+                listOf("git", "add", "-A"),
+                listOf(
+                    "git", "-c", "user.name=tessera-eval", "-c", "user.email=eval@localhost", "-c", "commit.gpgsign=false",
+                    "commit", "-q", "--no-verify", "-m", "eval base",
+                ),
+            )
+        for (cmd in steps) {
+            val r = commandRunner.run(cmd, root)
+            if (r.exitCode != 0) return r
+        }
+        return CommandResult(0, "isolated")
+    }
+
+    /**
      * `bash -lc` strictly inside the job worktree. Catastrophic host-escape commands are rejected
      * before the process starts. Stdout/stderr is secret-redacted and capped (head + tail).
      */

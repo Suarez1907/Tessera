@@ -3,12 +3,13 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "31b598125d8c9d4e21c493eb6ae78951fa1356aa",
   "fix_sha": "c02a7d38c9300452348e14a3912a03412e8ba8b5",
-  "prompt": "feat(konsey): configurable 1-10 debate rounds, live +1 extension, and append-only KV-cache prefix",
+  "prompt": "feat(konsey): configurable 1-10 debate rounds, live +1 extension, and append-only KV-cache prefix\n\nAfter your change these tests (hidden from you now) must pass:\n- KonseyRoundsAndKvCacheTest: konseyConfigRoundTripsCustomDebateRoundsClampsRangeAndDefaultsSafely\n- KonseyRoundsAndKvCacheTest: sessionStatsCompactLabelFormatsCachedTokenSavings\n- KonseyRoundsAndKvCacheTest: orchestratorExecutesConfiguredFourRoundsAndFormatsChairmanPromptByRound\n- KonseyRoundsAndKvCacheTest: orchestratorExtendsLiveAndPostVerdictViaExtendOneMoreRoundAndConcludesEarlyViaChairmanNow\n- KonseyRoundsAndKvCacheTest: orchestratorMaintainsStrictPerSeatAppendOnlyPrefixAcrossMultiRoundAndExtension\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/council/KonseyModels.kt\ndata class KonseySessionStats(\n    val totalInputTokens: Long = 0L,\n    val totalOutputTokens: Long = 0L,\n    val totalCachedTokens: Long = 0L,\n    val totalCostUsd: Double = 0.0,\n    val callsCount: Int = 0,\n)\n    fun cacheHitPercent(): Int\ndata class KonseyState(\n    val agendaId: String = \"\",\n    val topic: String = \"\",\n    val phase: KonseyPhase = KonseyPhase.IDLE,\n    val activeSpeakerName: String? = null,\n    val activeSpeakerModel: String? = null,\n    val activeSpeakerPreview: String = \"\",\n    val activeSpeakerColorHex: Long = 0xFF1D6BFFL,\n    val paused: Boolean = false,\n    val messages: List<KonseyMessage> = emptyList(),\n    val latestVerdict: ChairmanVerdict? = null,\n    val stats: KonseySessionStats = KonseySessionStats(),\n    val unreadCount: Int = 0,\n    val lastActivityAt: Long = 0L,\n    val currentRound: Int = 0,\n    val targetRounds: Int = KonseyConfig.DEFAULT_DEBATE_ROUNDS,\n)\n    fun phaseHeadline(): String\n\n// core/src/main/java/com/suarez/coder/council/LiveCouncilOrchestrator.kt\nclass LiveCouncilOrchestrator(\n    private val clientFactory: CouncilClientFactory,\n    private val priceLookup: CouncilPriceLookup = CouncilPriceLookup { Pricing.defaultFor(it) },\n    private val seatTimeoutMs: Long = 45_000L,\n    private val chairmanTimeoutMs: Long = 60_000L,\n    private val onCallRecorded: ((ModelRef, String, Usage, Double) -> Unit)? = null,\n    initialState: KonseyState = KonseyState(),\n)\n    val round: Int,\n            val message: KonseyMessage,\n        )\n    fun requestExtraRound(): Int?\n    suspend fun extendOneMoreRound(config: KonseyConfig): ChairmanVerdict?\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/council/KonseyRoundsAndKvCacheTest.kt"
   ],
   "verify": "./gradlew :core:test --tests 'com.suarez.coder.council.KonseyRoundsAndKvCacheTest' --no-daemon -q",
   "difficulty": 3,
   "lines_changed": 528,
-  "validated": true
+  "validated": true,
+  "interface_symbols": 42
 }

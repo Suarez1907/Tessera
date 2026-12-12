@@ -95,6 +95,21 @@ class LogEvolutionTest {
         assertFalse(NoiseAwareComparison.compare(champ.entries.take(3).associate { it.toPair() }, clearly).better) // too few
     }
 
+    @Test fun aLowerAverageCostInsideTheNoiseIsNotCheaper() {
+        val ids = (1..20).map { "s$it" }
+        val champ = ids.associateWith { runs(it, listOf(true, false), cost = 1.0) }
+        // 13% lower on average, but driven by three lucky scenarios; most cost more: noise, not a cheaper config.
+        val noisy = ids.associateWith { id ->
+            val c = when (id) { "s1", "s2", "s3" -> 0.01; else -> 1.02 }
+            champ[id]!!.map { r -> r.copy(costUsd = c) }
+        }
+        val r = NoiseAwareComparison.compare(champ, noisy)
+        assertFalse(r.cheaper)
+        // The same 15% everywhere is a real saving.
+        val steady = ids.associateWith { champ[it]!!.map { r2 -> r2.copy(costUsd = 0.85) } }
+        assertTrue(NoiseAwareComparison.compare(champ, steady).cheaper)
+    }
+
     private fun point(r: Int, axis: Int, accepted: Boolean, gain: Double) = CurvePoint(r, r.toLong(), axis, 0.5, 0.01, 3.0, 50.0 + gain, accepted, gain)
 
     @Test fun axesOpenOneByOneWhenTheOpenOnesPlateau() {
@@ -167,6 +182,33 @@ class LogEvolutionTest {
         var best = start
         archive.entries().forEach { e -> assertTrue(truth(e.config) >= best - 0.02); best = maxOf(best, truth(e.config)) }
         assertEquals(ran, curve.points().size) // one curve point per round that ran (no silent rounds)
+    }
+
+    @Test fun theFrozenSetIsNeverSelectedOnAndMeasuresEachNewChampion() = runBlocking {
+        val pool = ReplayScenarioPool(null)
+        val now = 100L * 24 * 3_600_000L
+        repeat(40) { pool.add(sc(it, listOf("bugfix", "ui", "feature")[it % 3], 1 + it % 3, at = 0L, used = true)) }
+        repeat(16) { pool.add(sc(100 + it, listOf("bugfix", "ui")[it % 2], 1, at = now - 1000, used = false)) }
+        val frozen = FrozenBenchmark(null)
+        val seenInRounds = HashSet<String>()
+        var measuring = false
+        val executor = ScenarioExecutor { s, c, attempt ->
+            if (!measuring) seenInRounds += s.id
+            val good = c.double("mesh.similarity") in 0.75..0.85
+            val u = (ReplayScenario.sha256("${s.id}|$attempt|${c.values}").take(8).toLong(16) % 10_000) / 10_000.0
+            ScenarioRun(s.id, u < (if (good) 0.9 else 0.4), 0.01, 3)
+        }
+        val wrapped = ScenarioExecutor { s, c, a -> if (s.id in frozen.ids()) { measuring = true; executor.run(s, c, a).also { measuring = false } } else executor.run(s, c, a) }
+        val round = EvolutionRound(pool, ChampionArchive(null), EvolutionCurve(null), wrapped, Random(3), frozen = frozen)
+        repeat(6) { round.run(0.8, maxUsd = 100.0, now = now) }
+        val ids = frozen.ids()
+        assertTrue("frozen ${ids.size}", ids.size in FrozenBenchmark.MIN_SIZE..FrozenBenchmark.MAX_SIZE)
+        assertTrue("selected on a frozen scenario", seenInRounds.intersect(ids).isEmpty())
+        assertTrue(frozen.points().isNotEmpty()) // baseline at least
+        frozen.points().forEach { assertEquals(ids.size, it.n) }
+        // Frozen means frozen: a bigger pool does not change it.
+        repeat(30) { pool.add(sc(300 + it, "feature", 2, at = 0L, used = true)) }
+        assertEquals(ids, frozen.ensureFrozen(pool.all()))
     }
 
     @Test fun noRoundWithoutEnoughRealScenarios() = runBlocking {
