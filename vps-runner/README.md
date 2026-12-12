@@ -53,7 +53,7 @@ Değişikliğin diff'i tek eleştirmen bağlamına (48.000 karakter) sığmazsa 
 
 Bir iş PR'ı açtıktan sonra eskiden GitHub CI'ın bitmesini 25 dakikaya kadar bekliyordu. Artık bu bekleme ölçüme bağlı:
 
-- **Ölçüm (gölge mod).** Her iş CI'ı bekler ve ilk push'un CI sonucunu `ci-parity.jsonl` dosyasına yazar: yerel doğrulama geçti mi, CI ne dedi. Dosya `/opt/workspaces/` altında, işlerin worktree klasörünün yanında. Yerel doğrulamanın çalışmadığı işler (Gradle'sız, Godot'suz ya da içe aktarması bitmemiş) kanıt sayılmaz.
+- **Ölçüm (gölge mod).** Her iş CI'ı bekler ve ilk push'un CI sonucunu `/opt/workspaces/ci-parity-worktrees.jsonl` dosyasına yazar: yerel doğrulama geçti mi, CI ne dedi. Yerel doğrulamanın çalışmadığı işler (Gradle'sız, Godot'suz ya da içe aktarması bitmemiş) kanıt sayılmaz.
 - **Güven.** Bir repoda yerel doğrulamanın geçtiği son 5 ölçümün hepsinde CI da yeşilse repo güvenilir sayılır. Bundan sonra işler CI'ı beklemeden biter. PR gövdesine `<!-- tessera:local-verified -->` işareti konur. İş akışları bu işareti tanıyorsa taslakta ağır işleri atlar ve PR incelemeye hazır (`ready_for_review`) işaretlenince çalıştırır.
 - **Arka plan takibi.** CI, PR hazır işaretlendikten sonra başlayan koşulardan okunur (en fazla 72 saat). Kırmızıysa bu bir "yerel kaçırdı" ölçümü olur ve repo hemen gölge moda döner. Aynı dalda bir onarım işi açılır; PR başına en fazla 2 onarım işi açılır.
 - **Denetim.** Güvenilir repoda da her 10. iş CI'ı bekler, böylece ölçüm hiç durmaz.

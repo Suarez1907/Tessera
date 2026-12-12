@@ -218,7 +218,7 @@ class VpsGitHubCiWatcherTest {
             )
         assertTrue(legacy.autoRebase)
         assertTrue(legacy.waitForCi)
-        assertEquals(3, legacy.maxCiRepairCycles)
+        assertEquals(VpsJobSpec.DEFAULT_CI_REPAIR_CYCLES, legacy.maxCiRepairCycles)
         assertFalse(legacy.allowAutoMerge)
     }
 

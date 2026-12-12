@@ -1149,7 +1149,9 @@ class VpsWheelJobRunnerTest {
             assertTrue(VpsLocalTools.isForceWithLeaseAllowed("fix/ci", "ccr-cb1cf617-73w6ci", ""))
             assertTrue(VpsLocalTools.isForceWithLeaseAllowed("bot/ci-fix", "ccr-cb1cf617-73w6ci", "bot/"))
             assertFalse(VpsWheelJobRunner.shouldStartCiRepair(3, 3))
-            assertTrue(VpsWheelJobRunner.shouldStartCiRepair(2, 3))
+            // The cap is 2 repair rounds whatever a job asks for.
+            assertFalse(VpsWheelJobRunner.shouldStartCiRepair(2, 3))
+            assertTrue(VpsWheelJobRunner.shouldStartCiRepair(1, 3))
             assertFalse(VpsWheelJobRunner.shouldStartCiRepair(0, 0))
             assertFalse(VpsWheelJobRunner.shouldRetryRebase(2, 2))
             assertTrue(VpsWheelJobRunner.shouldRetryRebase(1, 2))
@@ -1446,15 +1448,15 @@ class VpsWheelJobRunnerTest {
             assertEquals("completed", job.status)
             val payload = JSONObject(job.events.last().data)
             assertEquals(VpsGitHubCiWatcher.STATUS_FAILED, payload.getString("ciStatus"))
-            assertEquals(3, payload.getInt("ciRepairCycles"))
-            assertEquals(4, checkHits.get())
+            assertEquals(VpsJobSpec.MAX_CI_REPAIR_CYCLES, payload.getInt("ciRepairCycles"))
+            assertEquals(VpsJobSpec.MAX_CI_REPAIR_CYCLES + 1, checkHits.get())
             assertEquals("build", payload.getJSONArray("failingChecks").getString(0))
             assertEquals("https://github.com/Suarez1907/Tessera/pull/7", payload.getString("prUrl"))
             assertFalse(payload.getBoolean("allowAutoMerge"))
             assertTrue(payload.getString("summary").startsWith("Teslimat tamamlandı"))
             assertTrue(payload.getString("summary").contains("GitHub CI: FAILED"))
             assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
-            assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 4"))
+            assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 3"))
             assertFalse(
                 gitLog.any { args ->
                     args.any {

@@ -106,7 +106,8 @@ class VpsWheelJobRunner(
     private val retrySleeper: suspend (Long) -> Unit = { delay(it) },
     private val maxSwarmSubWorkerTurns: Int = MAX_SWARM_SUB_WORKER_TURNS,
     /** Local-verification vs CI measurements per repository (decides whether a job waits for CI). */
-    val ciParity: CiParityLedger = CiParityLedger(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "ci-parity.jsonl")),
+    val ciParity: CiParityLedger =
+        CiParityLedger(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "ci-parity-${workspacesRoot.name}.jsonl")),
     /** Follows CI of trusted repositories after the job; the HTTP server wires its repair submitter. */
     val ciFollowUp: CiFollowUp = CiFollowUp(ciParity, httpClient, githubApiBase),
 ) : VpsJobEngine {
