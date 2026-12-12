@@ -331,12 +331,26 @@ class ChatViewModel(
     internal var omniReadOnlyAgent: Agent? = null
 
     /** Live open-PR snapshot for the Kokpit / Botlar CI radar. Read-only; never merged from here. */
-    var openPrRadar by mutableStateOf<List<OpenPullRequestWithChecks>>(emptyList())
-        internal set
-    var openPrRadarLoading by mutableStateOf(false)
-        internal set
-    var openPrRadarMessage by mutableStateOf("")
-        internal set
+    val prRadar by lazy { PrRadarController(viewModelScope, prRadarHost()) }
+    val openPrRadar get() = prRadar.openPrRadar
+    val openPrRadarLoading get() = prRadar.openPrRadarLoading
+    val openPrRadarMessage get() = prRadar.openPrRadarMessage
+    fun refreshOpenPullRequestRadar() = prRadar.refresh()
+    fun dispatchKodcuCiFix(pr: OpenPullRequestWithChecks) = prRadar.dispatchKodcuCiFix(pr)
+    private fun prRadarHost(): PrRadarController.Host =
+        object : PrRadarController.Host {
+            override fun repo() = repoNow()
+            override fun githubToken() = settings.githubToken
+            override suspend fun listOpenPullRequests(repo: String) = agent.tools.github.listOpenPullRequestsWithChecks(repo, limit = 8)
+            override val botProfileStore get() = this@ChatViewModel.botProfileStore
+            override val botQueueStore get() = this@ChatViewModel.botQueueStore
+            override val botMailbox get() = this@ChatViewModel.botMailbox
+            override val botPool get() = this@ChatViewModel.botPool
+            override fun createBotChatSession(linkedChatId: String, userIdea: String, brief: String, repo: String, branch: String) {
+                this@ChatViewModel.createBotChatSession(linkedChatId = linkedChatId, userIdea = userIdea, brief = brief, repo = repo, branch = branch)
+            }
+            override fun bumpBots() { botsVersion++ }
+        }
 
     /** Parallel bot pool; normal chat keeps running independently of it. */
     val botPool =
@@ -432,52 +446,124 @@ class ChatViewModel(
         com.suarez.coder.evolution
             .EvolutionProposalStore(evoStore.dir)
 
-    /** Self-evolution screen state. */
-    var evoPending by mutableStateOf<PendingSelfPr?>(null)
-    var evoParetoCandidates by mutableStateOf<List<com.suarez.coder.evolution.ParetoEvolutionGate.CandidateEvaluation>>(emptyList())
-        internal set
-    var evoMetaCandidates by mutableStateOf<List<com.suarez.coder.evolution.MetaEvolutionController.MetaCandidateRecord>>(emptyList())
-        internal set
-    var evoAlphaRecords by mutableStateOf<List<com.suarez.coder.evolution.AlphaEvolveKernelRunner.KernelRecord>>(emptyList())
-        internal set
-    var evoActiveProposals by mutableStateOf<List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>>(emptyList())
-        internal set
-    var evoAutoRejectedProposals by mutableStateOf<List<com.suarez.coder.evolution.EvolutionAutoTriageJudge.AutoRejectedProposal>>(
-        emptyList(),
-    )
-        internal set
-    var evoOpenedPrs by mutableStateOf<List<com.suarez.coder.evolution.EvolutionProposalStore.OpenedEvolutionPr>>(emptyList())
-        internal set
-    var evoJudgeBusy by mutableStateOf(false)
-        internal set
-    var evoJudgeNote by mutableStateOf<String?>(null)
-        internal set
-    internal val proposalPrStates =
-        LinkedHashMap<String, Pair<com.suarez.coder.evolution.EvolutionProposalStore.PrSubmissionStatus, String?>>()
-    var evoClusters by mutableStateOf<List<com.suarez.coder.evolution.ErrorCluster>>(emptyList())
-    var evoRules by mutableStateOf<List<com.suarez.coder.evolution.ScopedRule>>(emptyList())
-    var evoCtg by mutableStateOf<List<com.suarez.coder.evolution.CostToGreenScorer.Score>>(emptyList())
-        internal set
-    var evoGeneral by mutableStateOf<List<com.suarez.coder.evolution.GeneralRule>>(emptyList())
-        internal set
-    var evoAb by mutableStateOf<com.suarez.coder.evolution.StrategyAbOptimizer.Report?>(null)
-        internal set
-    var evoSentinel by mutableStateOf<List<com.suarez.coder.evolution.SentinelReport>>(emptyList())
-        internal set
-    var evoGenomes by mutableStateOf<List<com.suarez.coder.evolution.FailureGenomeRecord>>(emptyList())
-        internal set
-    var evoCompiledGuards by mutableStateOf<List<com.suarez.coder.evolution.CompiledGuard>>(emptyList())
-        internal set
-    var evoHarnessTunes by mutableStateOf<List<com.suarez.coder.evolution.HarnessTuneProposal>>(emptyList())
-        internal set
-    var evoReplayReport by mutableStateOf<com.suarez.coder.evolution.ReplayBenchmarkReport?>(null)
-        internal set
-    var evoLog by mutableStateOf<List<EvolutionLogEntry>>(emptyList())
-        internal set
-    var evoStatus by mutableStateOf<String?>(null)
-        internal set
-    var evoBusy by mutableStateOf(false)
-        internal set
+    /** Self-evolution: state and actions live in [EvolutionController]; these keep the screen API unchanged. */
+    val evolution by lazy { EvolutionController(evolutionHost()) }
+    private fun evolutionHost(): EvolutionController.Host =
+        object : EvolutionController.Host {
+            override val scope get() = viewModelScope
+            override val app: Application get() = getApplication()
+            override val settings get() = this@ChatViewModel.settings
+            override val agent get() = this@ChatViewModel.agent
+            override val evoStore get() = this@ChatViewModel.evoStore
+            override val evoProposalStore get() = this@ChatViewModel.evoProposalStore
+            override var botsVersion
+                get() = this@ChatViewModel.botsVersion
+                set(v) { this@ChatViewModel.botsVersion = v }
+            override fun refreshSettings() = this@ChatViewModel.refreshSettings()
+            override fun refreshSkills() { this@ChatViewModel.refreshSkills() }
+        }
+    fun refreshEvolution(autoJudge: Boolean = true) = evolution.refreshEvolution(autoJudge)
+    internal fun overlayProposalUiState(items: List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal>, judgeCache: Map<String, com.suarez.coder.evolution.EvolutionProposalStore.JudgeRecommendation>) : List<com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal> = evolution.overlayProposalUiState(items, judgeCache)
+    internal fun hasConfiguredJudgeKey() : Boolean = evolution.hasConfiguredJudgeKey()
+    fun runEvolutionTriageJudgeNow(forceRejudge: Boolean = true) = evolution.runEvolutionTriageJudgeNow(forceRejudge)
+    fun approveEvolutionCandidate(candidateId: String) = evolution.approveEvolutionCandidate(candidateId)
+    fun rejectEvolutionCandidate(candidateId: String) = evolution.rejectEvolutionCandidate(candidateId)
+    internal fun findProposalById(candidateId: String) : com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? = evolution.findProposalById(candidateId)
+    internal fun loadUnifiedById(candidateId: String) : com.suarez.coder.evolution.EvolutionProposalStore.UnifiedEvolutionProposal? = evolution.loadUnifiedById(candidateId)
+    fun evoToggleCompiledGuard(id: String, enabled: Boolean) = evolution.evoToggleCompiledGuard(id, enabled)
+    fun evoApplyHarnessTune(id: String) = evolution.evoApplyHarnessTune(id)
+    fun evoRunDeterministicNow() = evolution.evoRunDeterministicNow()
+    fun evoSummary() : Map<String, String> = evolution.evoSummary()
+    fun evoRunNow() = evolution.evoRunNow()
+    fun evoUndo(entry: EvolutionLogEntry) = evolution.evoUndo(entry)
+    suspend fun evoPrFiles() : List<String> = evolution.evoPrFiles()
+    fun evoMerge() = evolution.evoMerge()
+    fun evoReject() = evolution.evoReject()
+    fun evoDismissCluster(key: String) = evolution.evoDismissCluster(key)
+    fun evoArchiveRule(id: String) = evolution.evoArchiveRule(id)
+    fun evoRestoreRule(id: String) = evolution.evoRestoreRule(id)
+    fun evoAddRule(globs: String, text: String) = evolution.evoAddRule(globs, text)
+    fun evoResetCtg() = evolution.evoResetCtg()
+    fun evoPinImplementer(modelId: String) = evolution.evoPinImplementer(modelId)
+    fun evoApproveSkill(name: String) = evolution.evoApproveSkill(name)
+    fun evoResetAb() = evolution.evoResetAb()
+    fun setAbEnabled(on: Boolean) = evolution.setAbEnabled(on)
+    fun setSentinelEnabled(on: Boolean) = evolution.setSentinelEnabled(on)
+    fun setSentinelHours(hours: Int) = evolution.setSentinelHours(hours)
+    fun setSentinelRepos(text: String) = evolution.setSentinelRepos(text)
+    fun setSentinelBudget(usd: Double) = evolution.setSentinelBudget(usd)
+    fun setSentinelDraft(on: Boolean) = evolution.setSentinelDraft(on)
+    fun evoDismiss() = evolution.evoDismiss()
+    var evoPending
+        get() = evolution.evoPending
+        set(v) { evolution.evoPending = v }
+    var evoParetoCandidates
+        get() = evolution.evoParetoCandidates
+        set(v) { evolution.evoParetoCandidates = v }
+    var evoMetaCandidates
+        get() = evolution.evoMetaCandidates
+        set(v) { evolution.evoMetaCandidates = v }
+    var evoAlphaRecords
+        get() = evolution.evoAlphaRecords
+        set(v) { evolution.evoAlphaRecords = v }
+    var evoActiveProposals
+        get() = evolution.evoActiveProposals
+        set(v) { evolution.evoActiveProposals = v }
+    var evoAutoRejectedProposals
+        get() = evolution.evoAutoRejectedProposals
+        set(v) { evolution.evoAutoRejectedProposals = v }
+    var evoOpenedPrs
+        get() = evolution.evoOpenedPrs
+        set(v) { evolution.evoOpenedPrs = v }
+    var evoJudgeBusy
+        get() = evolution.evoJudgeBusy
+        set(v) { evolution.evoJudgeBusy = v }
+    var evoJudgeNote
+        get() = evolution.evoJudgeNote
+        set(v) { evolution.evoJudgeNote = v }
+    internal val proposalPrStates get() = evolution.proposalPrStates
+    var evoClusters
+        get() = evolution.evoClusters
+        set(v) { evolution.evoClusters = v }
+    var evoRules
+        get() = evolution.evoRules
+        set(v) { evolution.evoRules = v }
+    var evoCtg
+        get() = evolution.evoCtg
+        set(v) { evolution.evoCtg = v }
+    var evoGeneral
+        get() = evolution.evoGeneral
+        set(v) { evolution.evoGeneral = v }
+    var evoAb
+        get() = evolution.evoAb
+        set(v) { evolution.evoAb = v }
+    var evoSentinel
+        get() = evolution.evoSentinel
+        set(v) { evolution.evoSentinel = v }
+    var evoGenomes
+        get() = evolution.evoGenomes
+        set(v) { evolution.evoGenomes = v }
+    var evoCompiledGuards
+        get() = evolution.evoCompiledGuards
+        set(v) { evolution.evoCompiledGuards = v }
+    var evoHarnessTunes
+        get() = evolution.evoHarnessTunes
+        set(v) { evolution.evoHarnessTunes = v }
+    var evoReplayReport
+        get() = evolution.evoReplayReport
+        set(v) { evolution.evoReplayReport = v }
+    var evoLog
+        get() = evolution.evoLog
+        set(v) { evolution.evoLog = v }
+    var evoStatus
+        get() = evolution.evoStatus
+        set(v) { evolution.evoStatus = v }
+    var evoBusy
+        get() = evolution.evoBusy
+        set(v) { evolution.evoBusy = v }
+    internal var evoSummaryCache
+        get() = evolution.evoSummaryCache
+        set(v) { evolution.evoSummaryCache = v }
 
     /** Last trace of this app run, so a corrective follow-up message or the thumbs can be attached to it. */
     internal var lastTraceId: String? = null
@@ -2665,9 +2751,8 @@ class ChatViewModel(
         }
     }
 
-    internal var evoSummaryCache by mutableStateOf<Map<String, String>>(emptyMap())
 
-    // Self-evolution actions: ChatViewModelEvolution.kt
+    // Self-evolution state and actions: EvolutionController.kt
 
     internal fun sync(work: List<ChatMessage>) {
         if (messages.size <= work.size && messages.indices.all { messages[it] === work[it] }) {
