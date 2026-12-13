@@ -213,11 +213,22 @@ class VpsParallelSwarmRunner(
         planContext: String = "",
     ): SwarmRunResult {
         val maxBranches = spec.clampedSwarmMaxBranches()
-        val plan = SwarmDagPlan.fromJsonOrNull(architectPlanJson)
-        if (plan == null) {
+        val parsed = SwarmDagPlan.fromJsonOrNull(architectPlanJson)
+        if (parsed == null) {
             val reason = "Architect DAG JSON'u ayrıştırılamadı; tek-dal akışına geri dönülüyor."
             emitFallback(ctx, reason, null)
             return SwarmRunResult(attempted = true, fallbackToSingleBranch = true, fallbackReason = reason)
+        }
+        val (plan, pathless) = parsed.withoutPathlessSubtasks()
+        if (pathless.isNotEmpty()) {
+            ctx.emit(
+                "status",
+                JSONObject().put(
+                    "message",
+                    "Swarm: dosyasız alt görev(ler) ${pathless.joinToString()} paralel daldan çıkarıldı; " +
+                        "entegrasyon sonrası tek işçi bunları yapacak.",
+                ),
+            )
         }
         val validation = plan.validate(maxBranches)
         if (!validation.ok) {

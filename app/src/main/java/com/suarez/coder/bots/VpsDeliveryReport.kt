@@ -6,7 +6,13 @@ import org.json.JSONObject
 object VpsDeliveryReport {
     const val PREFIX = "Teslimat tamamlandı"
 
-    fun isCard(text: String): Boolean = text.lineSequence().firstOrNull()?.trim() == PREFIX
+    /** Header of a run that produced no commit and no PR (kept in sync with the runner's summary). */
+    const val EMPTY_PREFIX = "Teslimat yok — değişiklik yapılmadı, PR açılmadı"
+
+    fun isCard(text: String): Boolean = text.lineSequence().firstOrNull()?.trim().let { it == PREFIX || it == EMPTY_PREFIX }
+
+    /** True for a card whose run changed nothing. */
+    fun isEmptyDelivery(text: String): Boolean = text.lineSequence().firstOrNull()?.trim() == EMPTY_PREFIX
 
     fun render(json: JSONObject): String {
         val failing = buildList {
@@ -18,8 +24,9 @@ object VpsDeliveryReport {
         val pr = json.optString("prUrl").trim().takeIf { it.isNotBlank() && it != "null" }
         val security = json.optString("securityGate").lineSequence().map { it.trim() }.filter { it.isNotBlank() }
             .take(4).joinToString(" · ").take(240).takeIf { it.isNotBlank() }
+        val delivered = pr != null || json.optString("headSha").isNotBlank()
         return buildString {
-            appendLine(PREFIX)
+            appendLine(if (delivered) PREFIX else EMPTY_PREFIX)
             append("PR: ").appendLine(pr ?: "yok")
             append("Dal: ").appendLine(json.optString("branch").ifBlank { "yok" })
             append("Commit: ").appendLine(json.optString("headSha").ifBlank { "yok" })

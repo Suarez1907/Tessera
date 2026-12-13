@@ -893,14 +893,24 @@ class VpsLocalTools(
     }
 
     /** False for repositories without a Gradle wrapper (Godot, web, Python …): there is nothing to run `./gradlew` on. */
-    fun hasGradleWrapper(): Boolean = gradleRunner != null || File(root, "gradlew").isFile
+    fun hasGradleWrapper(): Boolean = gradleRunner != null || File(root, "gradlew").isFile || gradleExecutable != null
+
+    /**
+     * A `gradle` binary the runner provisioned for a repository with a Gradle build but no `gradlew` script
+     * ([GradleDistribution]). When set, Gradle commands run with it instead of `./gradlew`.
+     */
+    @Volatile
+    var gradleExecutable: String? = null
 
     fun runGradle(
         task: String,
         extraArgs: List<String> = emptyList(),
         tests: String? = null,
     ): GradleResult {
-        val cmd = buildGradleCommand(task, extraArgs, tests)
+        val cmd = buildGradleCommand(task, extraArgs, tests).let { c ->
+            val exe = gradleExecutable
+            if (exe != null && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
+        }
         gradleRunner?.let {
             val effectiveTask =
                 if (tests.isNullOrBlank()) {

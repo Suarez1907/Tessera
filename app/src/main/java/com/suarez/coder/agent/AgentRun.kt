@@ -729,6 +729,8 @@ suspend fun Agent.agentLoop(
     var loopResolvedErrors = 0
     // Yetki kurtarma: yazma niyetli görevde salt okunur yanıt gelirse oturumu bir kez READ_WRITE'a yükselt.
     var ro = readOnly
+    // A follow-up message inherits the write intent of the unfinished task it continues.
+    val writeIntent = writeIntent || (readOnly && writeSpecs != null && ReadOnlyMismatchRecovery.sessionWriteIntent(history))
     var specs = toolSpecs
     val registryToolsAtStart = (tools.specs + tools.readOnlySpecs).mapTo(HashSet()) { it.name }
     var upgrades = 0
@@ -915,6 +917,22 @@ suspend fun Agent.agentLoop(
             }
             history += ChatMessage.Notice("Akış devre kesicisi ikinci kez durdurdu.", e.partialText.take(300), isError = true)
             return null
+        } catch (e: com.suarez.coder.llm.LlmException) {
+            // A provider that stops streaming (even after the clean-socket retry) used to end the whole task with an
+            // error card; the user then had to ask "durum ne". Move to the backup implementer once and keep going.
+            val stalled = e.message?.contains("yeni token üretmedi") == true
+            val roleLocked = com.suarez.coder.llm.RoleBindingResolver.isRoleStringLocked(settings, role, botProfile)
+            val backup = if (stalled && !swappedImplementer && !roleLocked && role !in setOf("architect", "planner")) {
+                backupImplementer(cur)
+            } else {
+                null
+            }
+            if (backup == null) throw e
+            history += ChatMessage.Notice("${cur.model} yanıt vermeyi kesti; yedek uygulayıcıyla (${backup.model}) devam ediliyor.")
+            cur = backup
+            swappedImplementer = true
+            ui.update()
+            continue
         }
         history += reply
         ui.update()

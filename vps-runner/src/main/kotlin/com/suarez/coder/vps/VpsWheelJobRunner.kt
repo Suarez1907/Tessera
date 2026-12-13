@@ -707,6 +707,7 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
                 val gear =
@@ -2005,6 +2006,32 @@ class VpsWheelJobRunner(
          * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
          * once per VPS, and `godot` / `$GODOT_BIN` in `run_shell`. The CI's headless checks become the local verifier.
          */
+        /** A Gradle build without `gradlew`: provide Gradle so local verification runs like CI. */
+        fun setUpGradleIfNeeded() {
+            if (tools.hasGradleWrapper()) return
+            val url = runCatching { GradleDistribution.distributionUrlFor(workdir) }.getOrNull() ?: return
+            val bin =
+                GradleDistribution.ensure(url, envProvider) { line ->
+                    watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "gradle_install")
+                    ctx.emit("status", JSONObject().put("message", line))
+                }
+            if (bin != null) {
+                tools.gradleExecutable = bin.absolutePath
+                handoffLedger.recordVerifiedFact(
+                    "Bu repoda gradlew yok; koşucu Gradle'ı sağladı. Derleme ve testleri run_gradle ile çalıştır " +
+                        "(Gradle'ı elle kurmaya çalışma). run_shell'de: ${bin.absolutePath}",
+                )
+            }
+            ctx.emit(
+                "status",
+                JSONObject().put(
+                    "message",
+                    if (bin != null) "Gradle hazır (gradlew yok; ${GradleDistribution.distName(url)}) · yerel doğrulama çalışacak"
+                    else "Gradle kurulamadı; doğrulama CI'da kalacak",
+                ),
+            )
+        }
+
         fun setUpGodotIfNeeded() {
             if (tools.hasGradleWrapper()) return
             val plan = runCatching { GodotToolchain.planFor(workdir) }.getOrNull() ?: return
@@ -2872,7 +2899,11 @@ class VpsWheelJobRunner(
                 JSONObject()
                     .put(
                         "message",
-                        if (spec.readOnly) "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı" else "Teslimat tamamlandı",
+                        when {
+                            spec.readOnly -> "Salt-okunur inceleme tamamlandı; commit/push/PR yapılmadı"
+                            heldPrUrl.isNullOrBlank() && heldSha.isBlank() -> VpsGitHubCiWatcher.EMPTY_DELIVERY_HEADER
+                            else -> VpsGitHubCiWatcher.DELIVERED_HEADER
+                        },
                     ).put("prUrl", heldPrUrl ?: JSONObject.NULL)
                     .put("ciStatus", heldCiStatus)
                     .put("branch", spec.newBranch)

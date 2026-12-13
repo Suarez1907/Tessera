@@ -142,6 +142,20 @@ data class SwarmDagPlan(
      * - kırmızı çizgi yolları (`app/coder.keystore`, `.github/workflows/…`, `docs/screenshots/…`)
      *   hiçbir alt görev tarafından sahiplenilemez.
      */
+    /**
+     * Drops subtasks that own no files (e.g. "run the release workflow", "wait for CI"). They are not code work a
+     * parallel branch can do; the single worker that verifies the integrated branch still runs with the full task,
+     * so they are done there. Before this, one such subtask failed validation and the whole swarm fell back.
+     * Returns the cleaned plan and the dropped ids; dependencies on a dropped subtask are removed.
+     */
+    fun withoutPathlessSubtasks(): Pair<SwarmDagPlan, List<String>> {
+        val dropped = subtasks.filter { s -> s.ownedPaths.none { it.isNotBlank() } }.map { it.id.trim() }
+        if (dropped.isEmpty()) return this to emptyList()
+        val gone = dropped.toSet()
+        val kept = subtasks.filter { it.id.trim() !in gone }.map { s -> s.copy(dependsOn = s.dependsOn.filter { it.trim() !in gone }) }
+        return copy(subtasks = kept) to dropped
+    }
+
     fun validate(maxBranches: Int = 3): SwarmValidationResult {
         val effectiveMax = maxBranches.coerceIn(2, 3)
         val errors = ArrayList<String>()

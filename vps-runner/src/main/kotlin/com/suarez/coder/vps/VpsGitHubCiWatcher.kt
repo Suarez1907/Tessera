@@ -252,6 +252,9 @@ class VpsGitHubCiWatcher(
             return "NPU tasarrufu: $backend · $files dosya ön-tarandı · $latency ms"
         }
 
+        const val DELIVERED_HEADER = "Teslimat tamamlandı"
+        const val EMPTY_DELIVERY_HEADER = "Teslimat yok — değişiklik yapılmadı, PR açılmadı"
+
         fun renderDeliverySummary(
             prUrl: String?,
             branch: String,
@@ -265,7 +268,9 @@ class VpsGitHubCiWatcher(
             failingChecks: List<String>,
             stopNote: String,
         ): String = buildString {
-            appendLine("Teslimat tamamlandı")
+            // An empty delivery (no commit, no PR) must not read as "done": the user took that as success.
+            val delivered = !prUrl.isNullOrBlank() && prUrl != "null" || headSha.isNotBlank()
+            appendLine(if (delivered) DELIVERED_HEADER else EMPTY_DELIVERY_HEADER)
             append("PR: ").appendLine(prUrl?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: "yok")
             append("Dal: ").appendLine(branch.ifBlank { "yok" })
             append("Commit: ").appendLine(headSha.ifBlank { "yok" })

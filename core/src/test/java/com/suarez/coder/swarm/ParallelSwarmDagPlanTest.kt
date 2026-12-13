@@ -268,4 +268,22 @@ class ParallelSwarmDagPlanTest {
         assertEquals("core/src/A.kt", SwarmDagPlan.normalizePath("./core\\src//A.kt"))
         assertEquals("core", SwarmDagPlan.normalizePath("core/"))
     }
+
+    @Test
+    fun pathlessSubtaskIsDroppedInsteadOfFailingTheSwarm() {
+        val plan = SwarmDagPlan(
+            sharedInterfaceContract = "",
+            subtasks = listOf(
+                SwarmSubtask("a", "Sürüm", listOf("app/build.gradle.kts"), "app", "sürümü artır", ""),
+                SwarmSubtask("b", "Release workflow'u çalıştır", emptyList(), "", "workflow'u tetikle", "", listOf("a")),
+                SwarmSubtask("c", "Changelog", listOf("CHANGELOG.md"), "docs", "girdi ekle", "", listOf("b")),
+            ),
+            integrationVerifyCommand = "",
+        )
+        val (clean, dropped) = plan.withoutPathlessSubtasks()
+        assertEquals(listOf("b"), dropped)
+        assertEquals(listOf("a", "c"), clean.subtasks.map { it.id })
+        assertEquals(emptyList<String>(), clean.subtasks.single { it.id == "c" }.dependsOn)
+        assertTrue(clean.validate(3).errors.none { it.contains("ownedPaths") })
+    }
 }

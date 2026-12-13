@@ -371,7 +371,7 @@ class OpenAiCompatClient(
                             com.suarez.coder.agent.StreamIdleTimeoutException(
                                 "openai:$model",
                                 idleTimeoutMs,
-                                "$name akışı ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
+                                "$name sağlayıcısındaki akış ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
                             )
                         } else e
                         if (cont.isActive) cont.resumeWithException(mapped)
@@ -518,7 +518,7 @@ class OpenAiCompatClient(
                                     com.suarez.coder.agent.StreamIdleTimeoutException(
                                         "openai:$model",
                                         idleTimeoutMs,
-                                        "$name akışı ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
+                                        "$name sağlayıcısındaki akış ${idleTimeoutMs / 1000L} sn boyunca yeni token üretmedi (takıldı / timeout).",
                                     )
                                 } else e
                                 if (cont.isActive) cont.resumeWithException(mapped)

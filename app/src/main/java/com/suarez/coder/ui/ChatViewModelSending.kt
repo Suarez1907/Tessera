@@ -759,7 +759,7 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
             a = a,
             repo = repo,
             baseBranch = baseBranch,
-            prompt = promptText,
+            prompt = com.suarez.coder.execution.VpsPromptComposer.compose(work).ifBlank { promptText },
         )
     val created =
         try {

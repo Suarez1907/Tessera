@@ -68,6 +68,9 @@ data class ExecutionModeResolution(
  *   VPS ulaşılamıyorsa kullanıcıyı kilitlemeden otomatik Sıfır VPS'e düşer.
  */
 object ExecutionModeResolver {
+    /** How long a freshly booted VPS (new IP or woken) gets to bring the runner up before we fall back. */
+    const val BOOT_GRACE_MS = 90_000L
+    const val BOOT_POLL_MS = 5_000L
 
     fun stepDown(mode: ExecutionMode): ExecutionMode? = when (mode) {
         ExecutionMode.VPS_PERSISTENT -> ExecutionMode.HYBRID_PHONE_VPS
@@ -81,6 +84,7 @@ object ExecutionModeResolver {
         sandboxWakeUrl: String = "",
         hotBackend: HotSandboxBackend? = null,
         healthTimeoutMs: Long = HotSandboxBackend.RESOLVER_HEALTH_TIMEOUT_MS,
+        bootGraceMs: Long = BOOT_GRACE_MS,
     ): ExecutionModeResolution {
         if (requested == ExecutionMode.ZERO_VPS_ACTIONS) {
             return ExecutionModeResolution(
@@ -107,7 +111,7 @@ object ExecutionModeResolver {
             )
         }
 
-        val (health, woke) = if (sandboxWakeUrl.isNotBlank()) {
+        val (firstHealth, woke) = if (sandboxWakeUrl.isNotBlank()) {
             hotBackend.healthOrWake(
                 healthTimeoutMs,
                 requirePersistentRunner = requested == ExecutionMode.VPS_PERSISTENT,
@@ -116,6 +120,16 @@ object ExecutionModeResolver {
             hotBackend.health(healthTimeoutMs) to false
         }
         val urlNotice = hotBackend.urlUpdateNotice()
+        // A new IP (or a wake call) means the machine has just booted and the runner may still be starting. One
+        // 3-second probe then sent a task to the phone while the VPS answered seconds later (field report).
+        var health = firstHealth
+        if (!health.ok && (urlNotice != null || woke)) {
+            var polls = bootGraceMs / BOOT_POLL_MS
+            while (!health.ok && polls-- > 0) {
+                kotlinx.coroutines.delay(BOOT_POLL_MS)
+                health = hotBackend.health(healthTimeoutMs)
+            }
+        }
 
         if (!health.ok) {
             val chain = if (requested == ExecutionMode.VPS_PERSISTENT) {
