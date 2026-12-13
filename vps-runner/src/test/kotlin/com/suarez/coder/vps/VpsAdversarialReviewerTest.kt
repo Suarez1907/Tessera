@@ -325,6 +325,23 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
+    fun speculative_critic_review_of_an_unchanged_diff_is_reused_without_a_second_call() = runBlocking {
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob(speculativeCritic = true)
+
+        assertEquals("completed", result.status)
+        assertTrue(gitCommands.any { it.contains("push") })
+        assertEquals("one Critic call: the speculative one is reused", 3, requests().size)
+        val statuses = result.events.filter { it.type == "critic_review" }.map { JSONObject(it.data).optString("status") }
+        assertTrue(statuses.toString(), statuses.contains("SPECULATIVE") && statuses.contains("REUSED"))
+    }
+
+    @Test
     fun high_critic_finding_is_repaired_retested_and_reaudited_before_push() = runBlocking {
         llmResponses += "Plan: implement Sample.kt"
         llmResponses += workerJson(
@@ -602,6 +619,7 @@ class VpsAdversarialReviewerTest {
         diffCommandFailure: Boolean = false,
         changedPath: String = "Sample.kt",
         diffText: String = "diff --git a/Sample.kt b/Sample.kt\n+fun sample() = true\n",
+        speculativeCritic: Boolean = false,
     ): VpsJobRegistry.Job {
         val registry = VpsJobRegistry()
         val spec = VpsJobSpec(
@@ -661,6 +679,7 @@ class VpsAdversarialReviewerTest {
                 )
             },
             criticReviewTimeoutMs = criticTimeoutMs,
+            speculativeCriticEnabled = speculativeCritic,
         )
         val job = registry.create(spec, "critic-review-${System.nanoTime()}")
         runner.run(VpsJobContext(job, registry))

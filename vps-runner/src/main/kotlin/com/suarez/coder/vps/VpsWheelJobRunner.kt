@@ -46,6 +46,8 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -110,6 +112,12 @@ class VpsWheelJobRunner(
         CiParityLedger(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "ci-parity-${workspacesRoot.name}.jsonl")),
     /** Follows CI of trusted repositories after the job; the HTTP server wires its repair submitter. */
     val ciFollowUp: CiFollowUp = CiFollowUp(ciParity, httpClient, githubApiBase),
+    /**
+     * Start the Critic while the final Gradle run is still going and reuse its verdict when the diff did not change.
+     * The production runner turns it on; it stays off by default so tests that script the Critic's replies in order
+     * keep their exact call sequence.
+     */
+    private val speculativeCriticEnabled: Boolean = false,
 ) : VpsJobEngine {
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -975,6 +983,8 @@ class VpsWheelJobRunner(
                         excludeDir = if (cleanCompletedWithDraftPr) null else workdir,
                     )
                 }
+                speculativeCritic?.second?.cancel()
+                speculativeCritic = null
                 mmu.ledger.releaseFileLocks(WORKER_ID)
                 // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
                 secretMasker.wipe()
@@ -1387,7 +1397,13 @@ class VpsWheelJobRunner(
                             )
                         }
 
-                    var review = invokeCriticOnce()
+                    var review =
+                        takeSpeculativeCritic()?.also {
+                            ctx.emit(
+                                "critic_review",
+                                JSONObject().put("status", "REUSED").put("message", "Critic incelemesi Gradle sırasında tamamlandı; diff değişmedi."),
+                            )
+                        } ?: invokeCriticOnce()
                     if (diffUnavailableWarning == null && review.verdict == VpsAdversarialReviewer.Verdict.UNAVAILABLE) {
                         ctx.emit(
                             "critic_review",
@@ -2127,6 +2143,69 @@ class VpsWheelJobRunner(
         }
 
         /** Blind auditor: final Gradle verification of the turn's work, repairs, then verified state. */
+        /** A critic review started while the final Gradle run works, keyed by the diff it saw. */
+        private var speculativeCritic: Pair<String, kotlinx.coroutines.Deferred<VpsAdversarialReviewer.Result?>>? = null
+        private var speculativeCriticUsed = false
+
+        /** Identifies the exact working state the critic would review (HEAD plus uncommitted changes). */
+        private fun diffFingerprint(): String =
+            runCatching {
+                val head = tools.runCommand(listOf("git", "rev-parse", "HEAD")).output.trim()
+                val diff = tools.runCommand(listOf("git", "diff", "HEAD")).output
+                val status = tools.runCommand(listOf("git", "status", "--porcelain")).output
+                com.suarez.coder.prompt.CanonicalJson.sha256Hex(head + "\n" + status + "\n" + diff)
+            }.getOrDefault("")
+
+        /**
+         * Pipelining: the final Gradle run takes minutes and the critic waited for it. Now the critic reviews the same
+         * diff meanwhile; delivery uses that verdict only when the diff is unchanged (otherwise it reviews again).
+         * At most once per job, so a red build costs at most one extra review.
+         */
+        private suspend fun startSpeculativeCritic() {
+            if (!speculativeCriticEnabled || speculativeCriticUsed || !spec.enableCriticReview || spec.readOnly || freeRouter != null) return
+            val binding = resolveCriticBinding(spec, roles) ?: return
+            val fingerprint = diffFingerprint().ifBlank { return }
+            speculativeCriticUsed = true
+            // Not a child of the job: an unanswered review must never keep the job (or a test) from finishing.
+            // The job's finally block cancels it.
+            val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+            val secrets = listOf(spec.githubToken, spec.apiKey, binding.apiKey) + spec.bindings.map { it.apiKey }
+            val handoff =
+                handoffLedger.packet(
+                    nextAction = "Bağımsız inceleme: diff ve bağlamı denetle; HIGH/CRITICAL bulguları JSON ile bildir.",
+                    sensitiveValues = sensitiveValues,
+                )
+            val deferred =
+                scope.async(Dispatchers.IO) {
+                    runCatching {
+                        runAdversarialReview(
+                            reviewer = adversarialReviewer,
+                            tools = tools,
+                            baseBranch = spec.baseBranch,
+                            binding = binding,
+                            sensitiveValues = secrets,
+                            watchdog = watchdog,
+                            gearCtl = gearCtl,
+                            telemetry = telemetry,
+                            handoff = handoff,
+                        )
+                    }.getOrNull()
+                }
+            speculativeCritic = fingerprint to deferred
+            ctx.emit("critic_review", JSONObject().put("status", "SPECULATIVE").put("message", "Critic, Gradle çalışırken aynı değişikliği inceliyor."))
+        }
+
+        /** The speculative verdict when it reviewed exactly the current diff; null means review now. */
+        private suspend fun takeSpeculativeCritic(): VpsAdversarialReviewer.Result? {
+            val (fingerprint, deferred) = speculativeCritic ?: return null
+            speculativeCritic = null
+            if (fingerprint != diffFingerprint()) {
+                deferred.cancel()
+                return null
+            }
+            return deferred.await()?.takeIf { it.verdict != VpsAdversarialReviewer.Verdict.UNAVAILABLE }
+        }
+
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
@@ -2145,6 +2224,7 @@ class VpsWheelJobRunner(
                 gradleSummary = "SKIPPED — repoda gradlew yok; yerel derleme/test çalıştırılmadı, doğrulama CI'da."
                 return TurnResult.NEXT
             }
+            startSpeculativeCritic()
             // ---- Kör Denetçi: Gradle doğrulaması ----
             // Default task ise final kapsam etkilenen modüllerden çözülür; özel
             // gradleTask aynen korunur. Final kapıda --tests filtresi kullanılmaz.
@@ -4666,11 +4746,9 @@ class VpsWheelJobRunner(
             }
 
             "read_file" -> {
-                tools.readFile(
-                    a.optString("path"),
-                    a.optInt("start_line", -1).takeIf { it > 0 },
-                    a.optInt("end_line", -1).takeIf { it > 0 },
-                )
+                val start = a.optInt("start_line", -1).takeIf { it > 0 }
+                val end = a.optInt("end_line", -1).takeIf { it > 0 }
+                tools.readFile(a.optString("path"), start, widenReadWindow(start, end))
             }
 
             "patch_file" -> {
@@ -5024,6 +5102,7 @@ class VpsWheelJobRunner(
             appendLine("Görev: ${spec.prompt.take(MAX_TASK_PROMPT_CHARS)}")
             appendLine("Plan:\n${plan.take(2_500)}")
             if (starterPack.isNotBlank()) appendLine(starterPack)
+            if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
@@ -5118,6 +5197,40 @@ class VpsWheelJobRunner(
         const val LLM_HEARTBEAT_EVENT = "progress"
         const val LLM_HEARTBEAT_MESSAGE = "LLM yanıtı bekleniyor"
         const val MAX_KTLINT_REPAIR_TURNS = 1
+
+        /**
+         * Narrowest range a read_file returns. Field runs paged a 2,000-line file in 20–40 line slices, seven reads in a
+         * row, and one swarm subtask spent its whole turn budget that way. A wider slice costs a few hundred tokens and
+         * saves whole turns; the start the model asked for is kept.
+         */
+        const val MIN_READ_WINDOW_LINES = 120
+
+        private val BUG_FIX_WORDS =
+            Regex(
+                "(?U)\\b(hata(yı|ları|sı)?|bug|fix|düzelt\\w*|çök\\w*|crash\\w*|regresyon|regression|yanlış|bozul\\w*)\\b",
+                setOf(RegexOption.IGNORE_CASE),
+            )
+
+        /** A task that asks to fix behaviour (not to add a feature or a release). */
+        internal fun isBugFixTask(prompt: String): Boolean = BUG_FIX_WORDS.containsMatchIn(prompt.take(4_000))
+
+        /**
+         * A fix is only proven by a test that failed before it. It also lets the local test run catch a wrong fix, so the
+         * Critic and CI do not have to (in a field run the Critic sent the work back twice for behaviour a test would have
+         * pinned).
+         */
+        internal const val TEST_FIRST_DIRECTIVE =
+            "Önce test: Bu bir hata düzeltmesi. Kodu değiştirmeden önce hatayı gösteren bir birim testi yaz (repodaki test " +
+                "düzenini ve çerçevesini kullan), sonra düzeltmeyi yap; test düzeltmeden önce başarısız, sonra başarılı " +
+                "olmalı. Test altyapısı yoksa yeni bir çerçeve kurma; bunun yerine teslim özetinde nasıl doğruladığını yaz."
+
+        internal fun widenReadWindow(
+            start: Int?,
+            end: Int?,
+        ): Int? {
+            if (start == null || end == null || end < start) return end
+            return if (end - start + 1 < MIN_READ_WINDOW_LINES) start + MIN_READ_WINDOW_LINES - 1 else end
+        }
         internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
