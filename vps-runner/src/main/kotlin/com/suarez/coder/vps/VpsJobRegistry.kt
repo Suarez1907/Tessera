@@ -34,6 +34,9 @@ class VpsJobRegistry(
         val paused = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
 
+        /** Messages the user sent while the job runs; the worker reads them at the start of its next turn. */
+        val inbox = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
         @Volatile
         var coroutine: kotlinx.coroutines.Job? = null
 
@@ -228,6 +231,13 @@ class VpsJobContext(
 
     fun emit(type: String, payload: JSONObject = JSONObject()) {
         job.emit(type, payload)
+    }
+
+    /** Takes the user's messages that arrived since the last call (oldest first). */
+    fun drainUserMessages(): List<String> {
+        val out = ArrayList<String>()
+        while (true) out += job.inbox.poll() ?: break
+        return out
     }
 
     fun complete(type: String, payload: JSONObject = JSONObject()) {

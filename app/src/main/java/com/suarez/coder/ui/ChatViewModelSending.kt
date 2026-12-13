@@ -154,6 +154,19 @@ fun ChatViewModel.send(text: String) {
         val hasLiveRun = runs[currentSessionId]?.job?.isActive == true
         val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
         if (hasLiveRun || hasLiveVps) {
+            // A follow-up steers the running work (like a terminal agent); a new, long task still waits in the queue.
+            if (text.isNotBlank() && isSteeringMessage(text)) {
+                val jobId = activeVpsJobId
+                if (hasLiveVps && !jobId.isNullOrBlank()) {
+                    steerVpsJob(jobId, text)
+                    return
+                }
+                if (hasLiveRun) {
+                    messages += ChatMessage.User(text.trim())
+                    steerRun(text)
+                    return
+                }
+            }
             if (text.isNotBlank()) {
                 val pos = enqueueChatPrompt(text)
                 messages += ChatMessage.Notice("Sıraya eklendi (#$pos)", text.trim().take(120))
@@ -178,6 +191,35 @@ fun ChatViewModel.send(text: String) {
     // Yeni görev başlarken önceki çalışmadan kalan bayat hata kartını temizle.
     runError = null
     doSend(text)
+}
+
+/** A message sent while work runs: short, or not a new write task of its own. */
+internal fun isSteeringMessage(text: String): Boolean {
+    val t = text.trim()
+    return t.length <= com.suarez.coder.omni.OmniCapabilityRouter.OPEN_TASK_FOLLOW_UP_CHARS ||
+        !com.suarez.coder.agent.ReadOnlyMismatchRecovery.hasWriteIntent(t)
+}
+
+/** Sends [text] to the running VPS job; if the job no longer takes messages, it is queued as before. */
+internal fun ChatViewModel.steerVpsJob(
+    jobId: String,
+    text: String,
+) {
+    val sid = currentSessionId
+    val clean = text.trim()
+    messages += ChatMessage.User(clean)
+    save(now = true)
+    viewModelScope.launch {
+        val delivered = runCatching { buildPersistentRunnerClient(settings.sandboxUrl).sendMessage(jobId, clean) }.getOrDefault(false)
+        if (sid != currentSessionId) return@launch
+        if (delivered) {
+            messages += ChatMessage.Notice("Mesaj çalışan işe iletildi; işçi bir sonraki turda okuyacak.")
+        } else {
+            val pos = enqueueChatPrompt(clean)
+            messages += ChatMessage.Notice("İş mesaj almıyor; sıraya eklendi (#$pos)", clean.take(120))
+        }
+        save(now = true)
+    }
 }
 
 fun ChatViewModel.steerRun(text: String) {

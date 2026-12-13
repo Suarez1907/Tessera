@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
  *  - `POST /v2/jobs`                      → `{"jobId":...,"status":"queued","branch":...}` (`baseBranch=main` OK; `newBranch=main/master` → 400)
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
+ *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
  */
 class VpsHttpServer(
     private val requestedPort: Int = DEFAULT_PORT,
@@ -232,7 +233,12 @@ class VpsHttpServer(
             else -> {
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
+                val message = MESSAGES_PATH.matchEntire(path)
                 when {
+                    message != null && exchange.requestMethod == "POST" -> {
+                        postUserMessage(exchange, decode(message.groupValues[1]))
+                    }
+
                     events != null && exchange.requestMethod == "GET" -> {
                         streamEvents(exchange, decode(events.groupValues[1]))
                     }
@@ -1128,6 +1134,34 @@ class VpsHttpServer(
         )
     }
 
+    /**
+     * A message for a running job (`POST /v2/jobs/{id}/messages {"text": ...}`): the worker reads it at its next
+     * turn, so the user can steer the work ("şunu da ekle", "dur, yanlış dosya") without starting a new job that
+     * knows nothing of the current one. 409 once the job is finished: the app then starts a new job.
+     */
+    private fun postUserMessage(
+        exchange: HttpExchange,
+        jobId: String,
+    ) {
+        val job = registry.jobs[jobId]
+        if (job == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+            return
+        }
+        val text = (readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return).optString("text").trim()
+        if (text.isEmpty()) {
+            sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Boş mesaj"))
+            return
+        }
+        if (job.terminal || job.spec.readOnly) {
+            sendJson(exchange, 409, JSONObject().put("ok", false).put("status", job.status).put("error", "İş artık mesaj almıyor"))
+            return
+        }
+        job.inbox.add(text.take(MAX_USER_MESSAGE_CHARS))
+        job.emit("user_message", JSONObject().put("message", "Mesaj çalışan işe iletildi; bir sonraki turda okunacak."))
+        sendJson(exchange, 200, JSONObject().put("ok", true).put("status", job.status))
+    }
+
     private fun sendJson(
         exchange: HttpExchange,
         code: Int,
@@ -1170,5 +1204,7 @@ class VpsHttpServer(
             )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
+        private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
+        const val MAX_USER_MESSAGE_CHARS = 8_000
     }
 }

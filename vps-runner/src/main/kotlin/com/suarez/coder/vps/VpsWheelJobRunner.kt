@@ -931,7 +931,14 @@ class VpsWheelJobRunner(
                 delivery@ while (deliveryPass) {
                     deliveryPass = false
                     while (turn < turnBudget && !verified) {
+                        takeUserMessages(workerMessages)
                         if (workerTurn(gear, snapshot, workerMessages, workerPrefix) == TurnResult.STOP_DELIVERY) break@delivery
+                    }
+                    // A message that arrived after verification reopens the work once, before delivery.
+                    if (takeUserMessages(workerMessages) && turn < turnBudget) {
+                        verified = false
+                        deliveryPass = true
+                        continue@delivery
                     }
                     if (deliver(gear, snapshot, workerMessages, workerPrefix) == DeliveryStep.RETRY) continue@delivery
                     break@delivery
@@ -2006,6 +2013,22 @@ class VpsWheelJobRunner(
          * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
          * once per VPS, and `godot` / `$GODOT_BIN` in `run_shell`. The CI's headless checks become the local verifier.
          */
+        /** Appends the user's in-flight messages to the worker conversation; true when there were any. */
+        fun takeUserMessages(workerMessages: AppendOnlyTail): Boolean {
+            val msgs = ctx.drainUserMessages()
+            if (msgs.isEmpty()) return false
+            msgs.forEach { text ->
+                workerMessages += JSONObject().put("role", "user").put(
+                    "content",
+                    "Kullanıcı iş sürerken şunu yazdı (asıl görev geçerli; bunu da dikkate al):\n${secretMasker.mask(text)}",
+                )
+                handoffLedger.recordVerifiedFact("Kullanıcı mesajı: ${secretMasker.mask(text).take(160)}")
+            }
+            ctx.emit("status", JSONObject().put("message", "Kullanıcı mesajı işçiye iletildi (${msgs.size})"))
+            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "user_message")
+            return true
+        }
+
         /** A Gradle build without `gradlew`: provide Gradle so local verification runs like CI. */
         fun setUpGradleIfNeeded() {
             if (tools.hasGradleWrapper()) return
