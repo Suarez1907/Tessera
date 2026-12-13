@@ -539,6 +539,19 @@ class VpsSwarmV2ToolWorkersTest {
     }
 
     @Test
+    fun ownership_aSubtaskAlreadyRunningCannotTakeOverAFileMergedAfterItStarted() {
+        val own = VpsParallelSwarmRunner.SwarmOwnership(listOf(sub("a", "core/A.kt"), sub("b", "core/B.kt"), sub("c", "core/C.kt")))
+        own.markStarted("a")
+        own.markStarted("b")
+        own.markMerged("a")
+        // b was cut before a merged: it holds the old core/A.kt and its merge would conflict.
+        assertFalse(own.claim("b", "core/A.kt"))
+        // c starts after the merge and sees a's version.
+        own.markStarted("c")
+        assertTrue(own.claim("c", "core/A.kt"))
+    }
+
+    @Test
     fun subWorkerGetsPlanRepoListingAndOwnedFiles_andMayWriteAFileThePlanForgot() =
         runBlocking {
             val repo = realRepo()

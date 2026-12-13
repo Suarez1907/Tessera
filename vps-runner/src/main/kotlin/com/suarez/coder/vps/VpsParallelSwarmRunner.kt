@@ -145,9 +145,29 @@ class VpsParallelSwarmRunner(
     ) {
         private val merged = ConcurrentHashMap.newKeySet<String>()
         private val claims = ConcurrentHashMap<String, String>()
+        private val clock = java.util.concurrent.atomic.AtomicLong()
+        private val startedAt = ConcurrentHashMap<String, Long>()
+        private val mergedAt = ConcurrentHashMap<String, Long>()
+
+        /** The subtask's worktree was cut from the integration branch now. */
+        fun markStarted(subtaskId: String) {
+            startedAt[subtaskId] = clock.incrementAndGet()
+        }
 
         fun markMerged(subtaskId: String) {
             merged += subtaskId
+            mergedAt[subtaskId] = clock.incrementAndGet()
+        }
+
+        /**
+         * A merged sibling's file may be taken over only by a subtask that started after that merge: one that was
+         * already running edits the old version, and its merge then conflicts (field report: two subtasks changed
+         * `WebViewFetchBridge.kt` and the swarm fell back after all three had finished).
+         */
+        private fun sawMergeOf(selfId: String, siblingId: String): Boolean {
+            val started = startedAt[selfId] ?: return true
+            val mergedSeq = mergedAt[siblingId] ?: return false
+            return started > mergedSeq
         }
 
         fun claim(
@@ -163,7 +183,7 @@ class VpsParallelSwarmRunner(
                 subtasks.firstOrNull { other ->
                     other.id != subtaskId && SwarmDagPlan.ownedPathViolations(listOf(path), other).isEmpty()
                 }
-            if (siblingOwner != null && siblingOwner.id !in merged) return false
+            if (siblingOwner != null && (siblingOwner.id !in merged || !sawMergeOf(subtaskId, siblingOwner.id))) return false
             val prev = claims.putIfAbsent(path, subtaskId)
             return prev == null || prev == subtaskId
         }
@@ -404,6 +424,7 @@ class VpsParallelSwarmRunner(
                         val nextId = readyIds().firstOrNull() ?: break
                         val subtask = byId.getValue(nextId)
                         pending.remove(nextId)
+                        ownership.markStarted(nextId)
                         val index = indexById[nextId] ?: 0
                         val startRef =
                             runCatching { integrationTools.resolveHeadSha(integrationTools.root) }
