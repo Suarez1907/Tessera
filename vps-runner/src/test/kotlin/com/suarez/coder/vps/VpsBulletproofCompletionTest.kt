@@ -1004,6 +1004,7 @@ class VpsBulletproofCompletionTest {
                 ciWatcher = ciWatcher,
                 toolsFactory = { _, dir ->
                     dir.mkdirs()
+                    markKtlintEnforced(dir)
                     VpsLocalTools(
                         root = dir,
                         commandRunner = { args, wd ->

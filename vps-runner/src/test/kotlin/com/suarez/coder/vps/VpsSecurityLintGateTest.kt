@@ -263,6 +263,7 @@ class VpsSecurityLintGateTest {
     @Test
     fun ktlintChecksChangedKotlinFilesAndReturnsStructuredFailure() {
         val dir = tmp.newFolder("ktlint")
+        markKtlintEnforced(dir)
         val (gateTools, calls) = tools(dir, lookup = { it == "ktlint" }) { args ->
             if (args.firstOrNull() == "ktlint") {
                 VpsLocalTools.CommandResult(1, "src/A.kt:2:1: Unexpected indentation")

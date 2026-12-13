@@ -21,7 +21,7 @@ fun main() {
         requestedPort = port,
         host = host,
         token = token,
-        engine = VpsWheelJobRunner(),
+        engine = VpsWheelJobRunner(speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0"),
         enablePricingCatalogSync = true,
     )
     server.start()

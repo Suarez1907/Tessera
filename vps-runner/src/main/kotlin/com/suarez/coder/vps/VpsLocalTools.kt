@@ -1181,6 +1181,10 @@ class VpsLocalTools(
         autoFormatKtlint: Boolean = true,
         allowKtlintWarnOnly: Boolean = false,
     ): SecurityLintGateResult {
+        // Style the repo's own CI never checks must not hold a delivery back: in a field run the worker spent ~25 steps
+        // reformatting and reverting files for ktlint while the repo had no ktlint at all. Report it, do not block.
+        @Suppress("NAME_SHADOWING")
+        val allowKtlintWarnOnly = allowKtlintWarnOnly || !repoEnforcesKtlint()
         val (committedPaths, committedDiff) = committedChangesAgainst(baselineBranch)
         val paths =
             (changedPaths() + committedPaths)
@@ -1706,6 +1710,23 @@ class VpsLocalTools(
      * Dosya → işin değiştirdiği satır numaraları. `null`: dosyanın tamamı işin (yeni dosya ya da
      * satır bilgisi alınamadı); bu dosyalar eskisi gibi baştan sona denetlenir/biçimlendirilir.
      */
+    /**
+     * True when the repository itself enforces Kotlin style: ktlint, Spotless or Kotlinter appears in its workflows,
+     * Gradle build files, version catalog or pre-commit config. Only then is a ktlint finding a CI failure in waiting.
+     */
+    internal fun repoEnforcesKtlint(): Boolean {
+        val marker = Regex("ktlint|spotless|kotlinter", RegexOption.IGNORE_CASE)
+        val candidates = ArrayList<File>()
+        File(root, ".github/workflows").listFiles()?.filterTo(candidates) { it.isFile && (it.name.endsWith(".yml") || it.name.endsWith(".yaml")) }
+        listOf("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "gradle/libs.versions.toml", ".pre-commit-config.yaml")
+            .map { File(root, it) }
+            .filterTo(candidates) { it.isFile }
+        root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { module ->
+            listOf("build.gradle.kts", "build.gradle").map { File(module, it) }.filterTo(candidates) { it.isFile }
+        }
+        return candidates.any { f -> runCatching { f.length() < 512_000 && marker.containsMatchIn(f.readText()) }.getOrDefault(false) }
+    }
+
     internal fun ktlintChangeScope(
         files: List<String>,
         baselineBranch: String?,

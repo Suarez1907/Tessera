@@ -174,6 +174,7 @@ class VpsRocketSpeedupTest {
     @Test
     fun securityGate_gitleaksAndKtlintRunConcurrently_andBlockIdentically() {
         val dir = tmp.newFolder("concurrent-gate")
+        markKtlintEnforced(dir)
         val gitleaksStarted = CountDownLatch(1)
         val ktlintStarted = CountDownLatch(1)
         val overlapped = AtomicInteger(0)
@@ -242,6 +243,7 @@ class VpsRocketSpeedupTest {
     @Test
     fun securityGate_ktsFilesAreKtlintScoped() {
         val dir = tmp.newFolder("kts-scope")
+        markKtlintEnforced(dir)
         val calls = CopyOnWriteArrayList<List<String>>()
         val tools =
             VpsLocalTools(

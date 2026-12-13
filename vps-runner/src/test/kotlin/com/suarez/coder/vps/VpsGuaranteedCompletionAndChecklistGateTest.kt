@@ -356,6 +356,7 @@ class VpsGuaranteedCompletionAndChecklistGateTest {
             // 1) Even with ktlint failures in finalGate (after rebase / post-loop), allowKtlintWarnOnly=true lets Draft PR complete,
             //    while Critic UNAVAILABLE (diff unavailable / single model) degrades to UNAVAILABLE_DEGRADED.
             val dir = File(tempRoot, "job-fix5-finalgate").apply { mkdirs() }
+            markKtlintEnforced(dir)
             var gradleCalls = 0
             val finalGateTools =
                 VpsLocalTools(

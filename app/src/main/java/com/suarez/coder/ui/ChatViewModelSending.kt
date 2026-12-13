@@ -1654,7 +1654,9 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
         val pr = terminal?.telemetry?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.second ?: 0
         // A job that changed nothing is not a success for the regression watch (it used to count as one).
         val readOnlyJob = terminal?.json?.toString()?.contains("Salt-okunur") == true
-        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled && (pr > 0 || readOnlyJob)
+        // Nor is a PR whose CI ended red: the evolution's regression watch must see real breakage.
+        val ciRed = terminal?.json?.toString()?.let { it.contains("GitHub CI: FAILED") || it.contains("\"ciStatus\":\"FAILED\"") } == true
+        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled && (pr > 0 || readOnlyJob) && !ciRed
         val prompt = vpsJobPrompts.remove(sid).orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {

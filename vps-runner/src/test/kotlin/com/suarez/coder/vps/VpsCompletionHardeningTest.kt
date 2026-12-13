@@ -293,6 +293,7 @@ class VpsCompletionHardeningTest {
     fun item3KtlintAutoFormatFixesChangedKotlinFilesWithoutBouncingToLlm() =
         runBlocking {
             val workdir = File(tempRoot, "item3-ktlint-e2e").apply { mkdirs() }
+            markKtlintEnforced(workdir)
             val calls = CopyOnWriteArrayList<List<String>>()
             val formattedFlag = AtomicInteger(0)
 
@@ -343,7 +344,7 @@ class VpsCompletionHardeningTest {
             // Non-auto-fixable lint errors remaining after `ktlint --format` still block cleanly
             val unfixableTools =
                 VpsLocalTools(
-                    root = File(tempRoot, "item3-unfixable").apply { mkdirs() },
+                    root = File(tempRoot, "item3-unfixable").apply { mkdirs() }.also(::markKtlintEnforced),
                     commandRunner = { args, _ ->
                         when {
                             args.firstOrNull() == "ktlint" && args.contains("--format") -> {
