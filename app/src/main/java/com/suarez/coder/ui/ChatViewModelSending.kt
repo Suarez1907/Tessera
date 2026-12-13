@@ -154,6 +154,19 @@ fun ChatViewModel.send(text: String) {
         val hasLiveRun = runs[currentSessionId]?.job?.isActive == true
         val hasLiveVps = vpsJobStreams[currentSessionId]?.isActive == true
         if (hasLiveRun || hasLiveVps) {
+            // A follow-up steers the running work (like a terminal agent); a new, long task still waits in the queue.
+            if (text.isNotBlank() && isSteeringMessage(text)) {
+                val jobId = activeVpsJobId
+                if (hasLiveVps && !jobId.isNullOrBlank()) {
+                    steerVpsJob(jobId, text)
+                    return
+                }
+                if (hasLiveRun) {
+                    messages += ChatMessage.User(text.trim())
+                    steerRun(text)
+                    return
+                }
+            }
             if (text.isNotBlank()) {
                 val pos = enqueueChatPrompt(text)
                 messages += ChatMessage.Notice("Sıraya eklendi (#$pos)", text.trim().take(120))
@@ -178,6 +191,35 @@ fun ChatViewModel.send(text: String) {
     // Yeni görev başlarken önceki çalışmadan kalan bayat hata kartını temizle.
     runError = null
     doSend(text)
+}
+
+/** A message sent while work runs: short, or not a new write task of its own. */
+internal fun isSteeringMessage(text: String): Boolean {
+    val t = text.trim()
+    return t.length <= com.suarez.coder.omni.OmniCapabilityRouter.OPEN_TASK_FOLLOW_UP_CHARS ||
+        !com.suarez.coder.agent.ReadOnlyMismatchRecovery.hasWriteIntent(t)
+}
+
+/** Sends [text] to the running VPS job; if the job no longer takes messages, it is queued as before. */
+internal fun ChatViewModel.steerVpsJob(
+    jobId: String,
+    text: String,
+) {
+    val sid = currentSessionId
+    val clean = text.trim()
+    messages += ChatMessage.User(clean)
+    save(now = true)
+    viewModelScope.launch {
+        val delivered = runCatching { buildPersistentRunnerClient(settings.sandboxUrl).sendMessage(jobId, clean) }.getOrDefault(false)
+        if (sid != currentSessionId) return@launch
+        if (delivered) {
+            messages += ChatMessage.Notice("Mesaj çalışan işe iletildi; işçi bir sonraki turda okuyacak.")
+        } else {
+            val pos = enqueueChatPrompt(clean)
+            messages += ChatMessage.Notice("İş mesaj almıyor; sıraya eklendi (#$pos)", clean.take(120))
+        }
+        save(now = true)
+    }
 }
 
 fun ChatViewModel.steerRun(text: String) {
@@ -270,6 +312,7 @@ internal fun ChatViewModel.doSend(text: String) {
                     branch = activeSessionTarget.branch,
                     hasAttachments = images.isNotEmpty(),
                     previousCapability = lastOmniDecision?.primaryCapability,
+                    openTask = com.suarez.coder.session.TaskState.from(messages).open,
                 ).also { dispatch ->
                     lastOmniDecision = dispatch.decision
                     messages += dispatch.routeInfo
@@ -1608,8 +1651,10 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     notePrFromEvent(terminal?.json, sid, repo)
     // Every finished real task feeds the measured evolution (scenario pool + regression watch of the champion).
     run {
-        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled
         val pr = terminal?.telemetry?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.second ?: 0
+        // A job that changed nothing is not a success for the regression watch (it used to count as one).
+        val readOnlyJob = terminal?.json?.toString()?.contains("Salt-okunur") == true
+        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled && (pr > 0 || readOnlyJob)
         val prompt = vpsJobPrompts.remove(sid).orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -2229,6 +2274,16 @@ internal fun ChatViewModel.launchRunNow(
                 }
                 runCatching { refreshBackground() }
                 runCatching { recordTrace(work, runStart, sid, a, run.base, target) }
+                runCatching {
+                    val row = com.suarez.coder.session.TaskOutcomeLog.measure(
+                        work.toList(), runStart, sid, a.tools.normalizeRepo(target.repo), runT0, clockMs(),
+                    ) { a.costOf(it) }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            com.suarez.coder.session.TaskOutcomeLog.forFilesDir(getApplication<Application>().filesDir).append(row)
+                        }
+                    }
+                }
                 runCatching { drainPendingRuns() }
                 if (sid == currentSessionId && activeSessionTarget != target) configureAgentTarget(a, activeSessionTarget)
             }

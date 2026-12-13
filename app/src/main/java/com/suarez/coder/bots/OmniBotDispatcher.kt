@@ -43,6 +43,7 @@ object OmniBotDispatcher {
         branch: String = "",
         hasAttachments: Boolean = false,
         previousCapability: OmniCapability? = null,
+        openTask: Boolean = false,
     ): OmniRoutingContext {
         val sanitizedBots = bots.map { it.sanitized() }
         val nonOmniBots = sanitizedBots.filterNot { OmniBotProfile.isOmni(it) }
@@ -71,6 +72,7 @@ object OmniBotDispatcher {
             readOnlyBotIds = readOnlyIds,
             lockedBotIds = lockedBotIds,
             previousCapability = previousCapability,
+            openTask = openTask,
         )
     }
 
@@ -82,6 +84,7 @@ object OmniBotDispatcher {
         branch: String = "",
         hasAttachments: Boolean = false,
         previousCapability: OmniCapability? = null,
+        openTask: Boolean = false,
     ): ResolvedOmniDispatch {
         val context = buildContext(
             settings = settings,
@@ -90,6 +93,7 @@ object OmniBotDispatcher {
             branch = branch,
             hasAttachments = hasAttachments,
             previousCapability = previousCapability,
+            openTask = openTask,
         )
         val decision = OmniCapabilityRouter.route(prompt, context)
         val cleanPrompt = OmniCapabilityRouter.stripTriggerAndOverrideTags(prompt)

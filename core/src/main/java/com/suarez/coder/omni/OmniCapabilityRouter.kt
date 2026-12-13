@@ -17,6 +17,11 @@ data class OmniRoutingContext(
     val readOnlyBotIds: Set<String> = setOf(OmniCapabilityRouter.RESEARCHER_BOT_ID),
     val lockedBotIds: Set<String> = emptySet(),
     val previousCapability: OmniCapability? = null,
+    /**
+     * The chat has an unfinished write task (no PR delivered yet). A short conversational follow-up ("durum ne",
+     * "niye duruyorsun") then continues that task instead of becoming a chat answer that does no work.
+     */
+    val openTask: Boolean = false,
 )
 
 /**
@@ -36,6 +41,9 @@ data class OmniRoutingContext(
 object OmniCapabilityRouter {
 
     const val OMNI_BOT_ID = "template-omni-tessera"
+
+    /** Longest message still treated as a follow-up of an open task. */
+    const val OPEN_TASK_FOLLOW_UP_CHARS = 160
     const val OMNI_HANDLE = "@tessera"
     const val KODCU_BOT_ID = "template-feature-builder"
     const val EVO_BOT_ID = "template-self-evo-free"
@@ -394,6 +402,20 @@ object OmniCapabilityRouter {
 
         // Deterministic winner & runner-up selection.
         val ranked = TIE_BREAK_ORDER.sortedByDescending { scores.getValue(it) }
+        if (context.openTask && ranked.first() == OmniCapability.DIRECT_CHAT && cleaned.length <= OPEN_TASK_FOLLOW_UP_CHARS) {
+            return OmniRoutingDecision(
+                primaryCapability = OmniCapability.CODE_BUILD_VPS,
+                confidence = 0.9,
+                reason = "Süren görevin devamı",
+                suggestedBotId = suggestedBotForHeuristic(OmniCapability.CODE_BUILD_VPS, folded, context),
+                readOnlyEnforced = false,
+                fallbackCapability = OmniCapability.DIRECT_CHAT,
+                explicitOverrideTag = null,
+                matchedSignals = listOf("open-task"),
+                lockedBindingPreserved = isBindingLocked(OmniCapability.CODE_BUILD_VPS, null, context),
+                allowAutoMerge = false,
+            )
+        }
         val primary = ranked.first()
         val runnerUp = ranked.getOrNull(1) ?: OmniCapability.DIRECT_CHAT
         val primaryScore = scores.getValue(primary)

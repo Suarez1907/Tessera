@@ -734,6 +734,39 @@ class PersistentVpsRunnerClient(
         }
     }
 
+    /**
+     * `POST {sandboxUrl}/v2/jobs/{jobId}/messages`: hands the user's message to the running worker (steering).
+     * False when the job no longer accepts messages (finished, read-only) or the call failed.
+     */
+    suspend fun sendMessage(
+        jobId: String,
+        text: String,
+    ): Boolean {
+        if (cleanBaseUrl.isBlank() || text.isBlank()) return false
+        return withContext(Dispatchers.IO) {
+            val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl/v2/jobs/$encodedId/messages")
+                    .header("Accept", "application/json")
+                    .withAuth()
+                    .post(JSONObject().put("text", text).toString().toRequestBody(JSON_MEDIA))
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            runCatching {
+                val res = Http.execute(req, client)
+                res.code in 200..299 && (runCatching { JSONObject(res.body).optBoolean("ok", false) }.getOrDefault(false))
+            }.getOrDefault(false)
+        }
+    }
+
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
 
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)

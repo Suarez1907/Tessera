@@ -271,4 +271,12 @@ class OmniCapabilityRouterTest {
         assertNull(OmniRoutingMetadata.fromRouteInfo(legacyDecoded))
         assertEquals(CanonicalJson.write(encoded), CanonicalJson.write(MessageJson.encode(decoded)))
     }
+
+    @Test
+    fun shortFollowUpContinuesAnOpenTask() {
+        val open = OmniCapabilityRouter.route("durum ne", OmniRoutingContext(openTask = true))
+        assertEquals(OmniCapability.CODE_BUILD_VPS, open.primaryCapability)
+        val closed = OmniCapabilityRouter.route("durum ne", OmniRoutingContext(openTask = false))
+        assertEquals(OmniCapability.DIRECT_CHAT, closed.primaryCapability)
+    }
 }
