@@ -2046,11 +2046,12 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
                         maxOut = settings.maxOutAgent, thinking = settings.thinkingLevel)
                 Route.QUESTION_ONLY -> {
                     // Salt okunur yalnızca gerçek bir soru görevinde; yazma niyeti varsa READ_WRITE başla.
-                    val ro = ReadOnlyMismatchRecovery.readOnlyForRoute(route, request?.text.orEmpty())
+                    val sessionWrite = ReadOnlyMismatchRecovery.sessionWriteIntent(history, request?.text.orEmpty())
+                    val ro = route == Route.QUESTION_ONLY && !sessionWrite
                     agentLoop(history, ui, editorRef(), "agent", if (ro) questionSystem() else agentSystem(), "agent",
                         if (ro) questionSpecs else tools.specs, readOnly = ro, stopTool = null,
                         maxOut = settings.maxOutAgent, thinking = settings.thinkingLevel,
-                        writeIntent = ReadOnlyMismatchRecovery.hasWriteIntent(request?.text.orEmpty()), writeSpecs = tools.specs)
+                        writeIntent = sessionWrite, writeSpecs = tools.specs)
                 }
                 null ->
                     if (settings.architectMode) architectFlow(history, ui)
