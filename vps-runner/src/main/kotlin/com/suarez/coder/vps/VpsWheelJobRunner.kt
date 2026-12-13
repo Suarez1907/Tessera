@@ -777,6 +777,20 @@ class VpsWheelJobRunner(
                     }.getOrDefault(emptyList())
                 telemetry.graphNeighborhoodHits = graphHits.size
                 val graphBlock = knowledgeGraph.renderCompactNeighborhood(graphHits)
+                val starterPack =
+                    if (spec.readOnly) {
+                        TaskStarterPack.Pack(emptyList(), "")
+                    } else {
+                        runCatching { TaskStarterPack.build(workdir, spec.prompt, hintPaths) }
+                            .getOrDefault(TaskStarterPack.Pack(emptyList(), ""))
+                            .let { it.copy(text = secretMasker.mask(it.text)) }
+                    }
+                if (starterPack.files.isNotEmpty()) {
+                    ctx.emit(
+                        "status",
+                        JSONObject().put("message", "Başlangıç bağlamı: ${starterPack.files.size} dosya işçiye hazır verildi"),
+                    )
+                }
 
                 // ---- Değişmez Önek (Immutable Prefix): iş başında BİR KEZ dondurulur ----
                 // Toolkit probe süreç boyunca önbelleklidir; yine de önek iş başında tek kez yakalanır ki
@@ -907,7 +921,10 @@ class VpsWheelJobRunner(
                             ),
                             JSONObject().put("role", "user").put(
                                 "content",
-                                workerUser(spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock),
+                                workerUser(
+                                    spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock,
+                                    starterPack = starterPack.text,
+                                ),
                             ),
                         ),
                     )
@@ -4990,7 +5007,7 @@ class VpsWheelJobRunner(
                 appendLine(graphBlock.take(1_800))
             }
             appendLine("Görev:")
-            append(spec.prompt.take(6_000))
+            append(spec.prompt.take(MAX_TASK_PROMPT_CHARS))
         }
 
     private fun workerUser(
@@ -5000,10 +5017,13 @@ class VpsWheelJobRunner(
         mmu: NpuVirtualMemoryMmu,
         handoffBlock: String = "",
         graphBlock: String = "",
+        starterPack: String = "",
     ): String =
         buildString {
-            appendLine("Görev: ${spec.prompt.take(3_000)}")
+            // The whole task: a long request (with a patch or a list of fixes) used to be cut at 3,000 characters.
+            appendLine("Görev: ${spec.prompt.take(MAX_TASK_PROMPT_CHARS)}")
             appendLine("Plan:\n${plan.take(2_500)}")
+            if (starterPack.isNotBlank()) appendLine(starterPack)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
@@ -5038,6 +5058,9 @@ class VpsWheelJobRunner(
             )
 
         const val DEFAULT_GRADLE_TASK = "testDebugUnitTest"
+
+        /** Longest task text the planner and worker see (the app sends at most ~20k). */
+        const val MAX_TASK_PROMPT_CHARS = 20_000
 
         const val MAX_WORKER_TURNS = 140
         const val MAX_SWARM_SUB_WORKER_TURNS = 28
