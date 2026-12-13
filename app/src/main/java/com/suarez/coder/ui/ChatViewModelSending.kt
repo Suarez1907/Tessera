@@ -270,6 +270,7 @@ internal fun ChatViewModel.doSend(text: String) {
                     branch = activeSessionTarget.branch,
                     hasAttachments = images.isNotEmpty(),
                     previousCapability = lastOmniDecision?.primaryCapability,
+                    openTask = com.suarez.coder.session.TaskState.from(messages).open,
                 ).also { dispatch ->
                     lastOmniDecision = dispatch.decision
                     messages += dispatch.routeInfo
@@ -1608,8 +1609,10 @@ internal fun ChatViewModel.onVpsTerminalForQueue(
     notePrFromEvent(terminal?.json, sid, repo)
     // Every finished real task feeds the measured evolution (scenario pool + regression watch of the champion).
     run {
-        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled
         val pr = terminal?.telemetry?.prNumber?.takeIf { it > 0 } ?: prBySession[sid]?.second ?: 0
+        // A job that changed nothing is not a success for the regression watch (it used to count as one).
+        val readOnlyJob = terminal?.json?.toString()?.contains("Salt-okunur") == true
+        val ok = terminal != null && !terminal.isFailed && !terminal.isCancelled && !terminal.isStalled && (pr > 0 || readOnlyJob)
         val prompt = vpsJobPrompts.remove(sid).orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -2229,6 +2232,16 @@ internal fun ChatViewModel.launchRunNow(
                 }
                 runCatching { refreshBackground() }
                 runCatching { recordTrace(work, runStart, sid, a, run.base, target) }
+                runCatching {
+                    val row = com.suarez.coder.session.TaskOutcomeLog.measure(
+                        work.toList(), runStart, sid, a.tools.normalizeRepo(target.repo), runT0, clockMs(),
+                    ) { a.costOf(it) }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            com.suarez.coder.session.TaskOutcomeLog.forFilesDir(getApplication<Application>().filesDir).append(row)
+                        }
+                    }
+                }
                 runCatching { drainPendingRuns() }
                 if (sid == currentSessionId && activeSessionTarget != target) configureAgentTarget(a, activeSessionTarget)
             }

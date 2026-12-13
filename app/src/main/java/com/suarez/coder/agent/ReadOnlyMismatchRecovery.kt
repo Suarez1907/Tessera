@@ -28,30 +28,15 @@ object ReadOnlyMismatchRecovery {
     /** Görev metni yazma niyeti taşıyor mu? (Sorular ve analiz istekleri false.) */
     fun hasWriteIntent(task: String): Boolean = WRITE_INTENT.containsMatchIn(task)
 
-    /** How many earlier user messages a follow-up ("durum ne", "devam") inherits its intent from. */
-    const val SESSION_LOOKBACK = 6
-
     /**
      * Write intent of the whole unfinished task, not just the last message. A follow-up such as "durum ne" or
      * "niye duruyorsun" has no write verbs, yet it continues a task that does; judging it alone left the session
      * read-only and the agent could not finish the original request (field report: Ek-i-yeni, 3 fixes + PR).
      * The lookback stops at the last delivered PR, so a finished task does not leak into an unrelated question.
      */
-    fun sessionWriteIntent(history: List<ChatMessage>, current: String = ""): Boolean {
-        if (hasWriteIntent(current)) return true
-        var seen = 0
-        for (i in history.indices.reversed()) {
-            val m = history[i]
-            if (m is ChatMessage.Assistant && DELIVERED_PR.containsMatchIn(m.text)) return false
-            if (m is ChatMessage.User && !m.isHarnessInternal) {
-                if (hasWriteIntent(m.text)) return true
-                if (++seen >= SESSION_LOOKBACK) return false
-            }
-        }
-        return false
-    }
+    fun sessionWriteIntent(history: List<ChatMessage>, current: String = ""): Boolean =
+        hasWriteIntent(current) || com.suarez.coder.session.TaskState.from(history).open
 
-    private val DELIVERED_PR = Regex("(?i)PR:\\s*https?://\\S+/pull/\\d+")
 
     /** READ_ONLY yalnızca kesin bir QUESTION görevinde ve yazma niyeti yoksa anlamlıdır. */
     fun readOnlyForRoute(route: Route?, task: String): Boolean =
