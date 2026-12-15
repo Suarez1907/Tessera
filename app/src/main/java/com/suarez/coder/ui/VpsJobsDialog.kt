@@ -44,6 +44,11 @@ import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
+import com.suarez.coder.ui.vps.JobCardLabels
+import com.suarez.coder.ui.vps.VpsJobDetailPane
+import com.suarez.coder.ui.vps.VpsJobFilter
+import com.suarez.coder.ui.vps.vpsJobFilterMatches
+import com.suarez.coder.vps.VpsJobStatus
 import java.util.Locale
 
 /**
@@ -119,8 +124,10 @@ fun VpsJobsCard(
 }
 
 /**
- * İş listesi dialog'u: her satır bir iş özeti (`GET /v2/jobs`); satıra dokunmak canlı
- * `/v2/jobs/{jobId}/events` akışına bağlar ve pause/resume/cancel düğmelerini açar.
+ * İş listesi dialog'u (P6): kalıcı TAM iş geçmişi (3'lük cap yok), hızlı durum filtre çipleri,
+ * kompakt maliyet/performans rozetleri. Herhangi bir işe dokunmak (RUNNING / COMPLETED /
+ * CANCELLED / FAILED) adanmış detay & rapor görünümünü açar; RUNNING işlerde canlı SSE akışı
+ * + pause/resume/cancel bu görünümde bağlanır.
  */
 @Composable
 fun VpsJobsDialog(
@@ -135,7 +142,9 @@ fun VpsJobsDialog(
             onDismiss()
         },
         confirmButton = {
-            TextButton(onClick = { ctl.refresh() }) { Text("Yenile") }
+            TextButton(onClick = { if (ctl.selectedJobId != null) ctl.openJob(ctl.selectedJobId!!) else ctl.refresh() }) {
+                Text("Yenile")
+            }
         },
         dismissButton = {
             TextButton(
@@ -147,56 +156,127 @@ fun VpsJobsDialog(
                 Text("Kapat")
             }
         },
-        title = { Text("VPS İşleri") },
+        title = { Text(if (ctl.selectedJobId != null) "İş Raporu" else "VPS İşleri") },
         text = {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 480.dp)
-                        .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (ctl.loading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val selectedId = ctl.selectedJobId
+            if (selectedId != null) {
+                val fallback = ctl.jobs.firstOrNull { it.jobId == selectedId }
+                if (ctl.detail == null && !ctl.detailLoading && fallback != null && fallback.isTerminalState) {
+                    // Eski koşucu (detay endpoint'i yok): temiz rapor kartı doğrudan dialog'da.
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Yükleniyor…", style = Mono.micro, color = coder.muted)
+                        TextButton(onClick = { ctl.closeDetail() }) { Text("← Liste") }
+                        val report = remember(fallback) { vpsJobCleanReport(fallback) }
+                        ResultSummaryCard(
+                            report = report,
+                            title = fallback.repo.ifBlank { "VPS İşi" },
+                        )
                     }
-                }
-                if (ctl.unsupported) {
-                    Text(
-                        "Bu koşucu sürümü iş listesini desteklemiyor. VPS runner'ı güncelleyin; mevcut iş akışları etkilenmez.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (!ctl.loading && ctl.jobs.isEmpty()) {
-                    Text(
-                        "Henüz iş yok. POST /v2/jobs veya MCP ile başlatılan işler burada görünür.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                ctl.notice
-                    .takeIf { it.isNotBlank() }
-                    ?.let {
-                        Text(it, style = Mono.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
-                ctl.jobs.forEach { job ->
-                    VpsJobRow(
-                        job = job,
-                        attached = ctl.attachedJobId == job.jobId,
+                } else {
+                    VpsJobDetailPane(
+                        detail = ctl.detail,
+                        fallback = fallback,
+                        loading = ctl.detailLoading,
+                        notice = ctl.detailNotice,
                         liveStatus = ctl.attachedStatus,
                         liveLine = ctl.attachedLive,
-                        onToggleAttach = { ctl.attach(job.jobId) },
-                        onControl = { action -> ctl.control(job.jobId, action) },
+                        onBack = { ctl.closeDetail() },
+                        onRetry = { ctl.openJob(selectedId) },
+                        onControl = { action -> ctl.control(selectedId, action) },
+                        modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                     )
                 }
+            } else {
+                VpsJobsListPane(ctl = ctl)
             }
         },
     )
+}
+
+/** Filtre çipleri + TAM iş listesi (newest-first; sunucudan gelen tüm kalıcı geçmiş). */
+@Composable
+private fun VpsJobsListPane(ctl: VpsJobsController) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 480.dp)
+                .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (ctl.loading) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("Yükleniyor…", style = Mono.micro, color = coder.muted)
+            }
+        }
+        if (ctl.unsupported) {
+            Text(
+                "Bu koşucu sürümü iş listesini desteklemiyor. VPS runner'ı güncelleyin; mevcut iş akışları etkilenmez.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (!ctl.loading && ctl.jobs.isEmpty()) {
+            Text(
+                "Henüz iş yok. POST /v2/jobs veya MCP ile başlatılan işler burada görünür.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        ctl.notice
+            .takeIf { it.isNotBlank() }
+            ?.let {
+                Text(it, style = Mono.micro, color = coder.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        if (ctl.jobs.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                VpsJobFilter.entries.forEach { f ->
+                    VpsFilterChip(label = f.label, selected = ctl.filter == f, onClick = { ctl.filter = f })
+                }
+            }
+        }
+        val visible =
+            ctl.jobs.filter { job ->
+                vpsJobFilterMatches(VpsJobStatus.from(job.status, job.isTerminalState), ctl.filter)
+            }
+        visible.forEach { job ->
+            VpsJobRow(
+                job = job,
+                onOpen = { ctl.openJob(job.jobId) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VpsFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.clickable { onClick() },
+        shape = RoundedCornerShape(50),
+        color =
+            if (selected) {
+                TesseraSpatialPalette.CockpitFg.copy(alpha = 0.18f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            },
+        border = BorderStroke(1.dp, TesseraSpatialPalette.CockpitFg.copy(alpha = if (selected) 0.5f else 0.2f)),
+    ) {
+        Text(
+            label,
+            style = Mono.micro,
+            color = TesseraSpatialPalette.CockpitFg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
 }
 
 /**
@@ -237,37 +317,35 @@ internal fun vpsJobCleanReport(job: PersistentVpsRunnerClient.JobSummary): Clean
     )
 }
 
+/**
+ * Liste kartı (P6): her durum için tek tip tıklanabilir kart. Terminal işlerde canlı akış
+ * ipucu ASLA gösterilmez → "Raporu görmek için dokun". Ham `job-...` kimliği
+ * ve prompt önizlemesi yalnızca katlanabilir "Detaylar" bölümünde; maliyet/performans rozetleri
+ * (süre, $cost, cache %) doğrudan kartta.
+ */
 @Composable
 private fun VpsJobRow(
     job: PersistentVpsRunnerClient.JobSummary,
-    attached: Boolean,
-    liveStatus: String,
-    liveLine: String,
-    onToggleAttach: () -> Unit,
-    onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
+    onOpen: () -> Unit,
 ) {
-    if (job.isTerminalState) {
-        // Bitmiş işin sonuç yüzeyi temiz rapor kartıdır; ham telemetri kartın "Detaylar" bölümünde kalır.
-        val report = remember(job) { vpsJobCleanReport(job) }
-        ResultSummaryCard(
-            report = report,
-            title = job.repo.ifBlank { "VPS İşi" },
-        )
-        return
-    }
-    val status = if (attached && liveStatus.isNotBlank()) liveStatus else job.status
+    val status = VpsJobStatus.from(job.status, job.isTerminalState)
+    val badges =
+        remember(job) {
+            JobCardLabels.cardBadges(
+                durationMs = job.durationMs,
+                costUsd = job.costUsd,
+                cacheHitPct = job.cacheHitPct,
+                model = job.model,
+            )
+        }
     Surface(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clickable { onToggleAttach() },
+                .clickable { onOpen() },
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (attached) 0.55f else 0.3f),
-        border =
-            BorderStroke(
-                1.dp,
-                if (attached) TesseraSpatialPalette.CockpitFg.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-            ),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -295,15 +373,35 @@ private fun VpsJobRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                VpsJobStatusPill(label = status.ifBlank { "?" }, active = true)
+                VpsJobStatusPill(label = job.status.ifBlank { "?" }, active = !job.isTerminalState)
+            }
+            if (badges.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    badges.forEach { badge ->
+                        Text(
+                            badge,
+                            style = Mono.micro,
+                            color = TesseraSpatialPalette.CockpitFg,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
             Text(
-                formatJobAge(job.createdAtMs).ifBlank { "Çalışıyor…" },
+                formatJobAge(job.createdAtMs).ifBlank { "" },
                 style = Mono.micro,
                 color = coder.muted,
                 maxLines = 1,
             )
-            // Ham iş kimliği, prompt önizlemesi ve SSE akışı birincil yüzeyde gösterilmez.
+            // KIRMIZI KURAL: terminal iş kartında canlı akış ipucu gösterilemez; ipucu
+            // JobCardLabels.tapHint'ten gelir (terminal → "Raporu görmek için dokun").
+            Text(
+                JobCardLabels.tapHint(status),
+                style = Mono.micro,
+                color = coder.muted,
+                maxLines = 1,
+            )
+            // Ham iş kimliği ve prompt önizlemesi birincil yüzeyde gösterilmez.
             DisclosureSection(
                 title = "Detaylar",
                 stateKey = "vps_job_${job.jobId}",
@@ -324,35 +422,6 @@ private fun VpsJobRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (attached) {
-                    Text(
-                        liveLine.ifBlank { "Canlı akış bekleniyor…" },
-                        style = Mono.micro,
-                        color = TesseraSpatialPalette.CockpitFg,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (attached) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.PAUSE) }) {
-                        Text("Duraklat")
-                    }
-                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
-                        Text("Sürdür")
-                    }
-                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.CANCEL) }) {
-                        Text("İptal")
-                    }
-                }
-            } else {
-                Text(
-                    "Canlı akışa bağlanmak için dokun",
-                    style = Mono.micro,
-                    color = coder.muted,
-                    maxLines = 1,
-                )
             }
         }
     }

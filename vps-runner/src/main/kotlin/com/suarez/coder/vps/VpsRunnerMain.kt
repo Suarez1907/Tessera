@@ -17,12 +17,16 @@ fun main() {
             "Üretmek için: openssl rand -hex 32. Kimlik doğrulamasız başlatılmıyor.")
         kotlin.system.exitProcess(2)
     }
+    val dataDir =
+        System.getenv("VPS_RUNNER_DATA_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            ?: java.io.File("/opt/workspaces/tool-endpoints")
     val server = VpsHttpServer(
         requestedPort = port,
         host = host,
         token = token,
         engine = VpsWheelJobRunner(speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0"),
         enablePricingCatalogSync = true,
+        jobStoreDir = java.io.File(dataDir, "job-history"),
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=açık)")

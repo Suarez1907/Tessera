@@ -48,8 +48,20 @@ class VpsHttpServer(
     private val enablePricingCatalogSync: Boolean = false,
     private val githubApiBase: String = "https://api.github.com",
     private val githubHttpClient: okhttp3.OkHttpClient = com.suarez.coder.llm.Http.client,
+    private val jobStoreDir: File? = null,
 ) {
-    val registry = VpsJobRegistry()
+    val registry =
+        VpsJobRegistry(
+            store =
+                jobStoreDir
+                    ?.let { dir ->
+                        VpsJobStore(dir).also { s ->
+                            runCatching { s.load() }.onFailure {
+                                System.err.println("[vps-job-store] yüklenemedi: ${it.javaClass.simpleName}")
+                            }
+                        }
+                    },
+        )
 
     /** Ortak iş kuyruğu: POST /v2/jobs ve autopilot işleri aynı eşzamanlılık sınırına tabidir. */
     val jobScheduler: VpsJobScheduler =
@@ -239,6 +251,8 @@ class VpsHttpServer(
                 val events = EVENTS_PATH.matchEntire(path)
                 val control = CONTROL_PATH.matchEntire(path)
                 val message = MESSAGES_PATH.matchEntire(path)
+                val report = REPORT_PATH.matchEntire(path)
+                val detail = DETAIL_PATH.matchEntire(path)
                 when {
                     message != null && exchange.requestMethod == "POST" -> {
                         postUserMessage(exchange, decode(message.groupValues[1]))
@@ -250,6 +264,14 @@ class VpsHttpServer(
 
                     control != null && exchange.requestMethod == "POST" -> {
                         control(exchange, decode(control.groupValues[1]))
+                    }
+
+                    report != null && exchange.requestMethod == "GET" -> {
+                        jobDetail(exchange, decode(report.groupValues[1]))
+                    }
+
+                    detail != null && exchange.requestMethod == "GET" -> {
+                        jobDetail(exchange, decode(detail.groupValues[1]))
                     }
 
                     else -> {
@@ -550,10 +572,10 @@ class VpsHttpServer(
     }
 
     /**
-     * `GET /v2/jobs?limit=N`: aktif + yakın zamanda sonlanmış işlerin newest-first özeti.
+     * `GET /v2/jobs?limit=N`: aktif + KALICI tüm iş geçmişinin newest-first özeti (P6).
      * Dışarıdan (MCP/bot) başlatılan işler de listede görünür. `limit` yoksa
-     * [VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT], `N<1` → varsayılan, üst sınır
-     * [VpsJobRegistry.MAX_JOBS_LIST_LIMIT], sayı olmayan değer → 400. Auth diğer `/v2`
+     * [VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT] (100), `limit=0` → TAMAMI (hard cap yok),
+     * negatif → varsayılan, sayı olmayan değer → 400. Auth diğer `/v2`
      * rotalarıyla aynıdır; `promptPreview` sunucu tarafında redakte edilir.
      */
     private fun listJobs(exchange: HttpExchange) {
@@ -571,11 +593,24 @@ class VpsHttpServer(
                     sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "limit sayı olmalı"))
                     return
                 }
-                if (parsed < 1) VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT else parsed.coerceAtMost(VpsJobRegistry.MAX_JOBS_LIST_LIMIT)
+                if (parsed < 0) VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT else parsed
             }
         val arr = JSONArray()
         registry.snapshot(limit).forEach { arr.put(it.toJson()) }
         sendJson(exchange, 200, JSONObject().put("ok", true).put("jobs", arr))
+    }
+
+    /**
+     * `GET /v2/jobs/{id}` ve `GET /v2/jobs/{id}/report`: zengin iş detayı/raporu (P6).
+     * Kalıcı kayıt + canlı durum + kompakt olay zaman çizelgesi. İş yoksa 404.
+     */
+    private fun jobDetail(exchange: HttpExchange, jobId: String) {
+        val detail = runCatching { registry.detailJson(jobId) }.getOrNull()
+        if (detail == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+            return
+        }
+        sendJson(exchange, 200, JSONObject().put("ok", true).put("job", detail))
     }
 
     private fun createJob(exchange: HttpExchange) {
@@ -1234,6 +1269,8 @@ class VpsHttpServer(
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
+        private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
+        private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")
         const val MAX_USER_MESSAGE_CHARS = 8_000
     }
 }
