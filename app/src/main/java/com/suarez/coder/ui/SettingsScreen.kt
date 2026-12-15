@@ -120,6 +120,7 @@ import com.suarez.coder.llm.CredentialPoolManager
 import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
+import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.components.TesseraLiveStatusPill
@@ -1811,25 +1812,28 @@ private fun ArchitectPage(
                 it
             ; vm.refreshSettings()
         }
-        TextSetting(
-            "Orta zorlukta Mimar modeli",
-            s.architectModelMedium,
-            mono = true,
-            placeholder = "gemini/gemini-3.8-flash",
-            info = "Decision 1 işin zorluğunu 0-3 arası puanlar; 1.5'in altındaysa bu model ve düşük düşünme kullanılır. Boş = kapalı.",
-        ) {
-            s.architectModelMedium =
-                it
+        DisclosureSection("Gelişmiş · model yükseltme zinciri") {
+            TextSetting(
+                "Orta zorlukta Mimar modeli",
+                s.architectModelMedium,
+                mono = true,
+                placeholder = "gemini/gemini-3.8-flash",
+                info = "Decision 1 işin zorluğunu 0-3 arası puanlar; 1.5'in altındaysa bu model ve düşük düşünme kullanılır. Boş = kapalı.",
+            ) {
+                s.architectModelMedium =
+                    it
+            }
+            TextSetting(
+                "Yükseltme modeli",
+                s.escalationModel,
+                mono = true,
+                placeholder = "boş = otomatik, none = kapalı",
+                info =
+                    "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model). " +
+                        "VPS işlerinde kademeli yükseltme: virgülle birden çok model yazılabilir (ucuzdan pahalıya); işçi ucuz " +
+                        "modelle başlar, doğrulama art arda düşerse sıradakine geçer. Telefondaki ajan ilkini kullanır.",
+            ) { s.escalationModel = it }
         }
-        TextSetting(
-            "Yükseltme modeli",
-            s.escalationModel,
-            mono = true,
-            placeholder = "boş = otomatik, none = kapalı",
-            info = "Uygulayıcı iki kez başarısız olursa Mimar'dan önce denenen ara model (sağlayıcı/model). " +
-                "VPS işlerinde kademeli yükseltme: virgülle birden çok model yazılabilir (ucuzdan pahalıya); işçi ucuz " +
-                "modelle başlar, doğrulama art arda düşerse sıradakine geçer. Telefondaki ajan ilkini kullanır.",
-        ) { s.escalationModel = it }
     }
 
     Group {
@@ -1852,6 +1856,7 @@ private fun ArchitectPage(
             "Faz 7–9 canlı bağlantılar",
             "Hepsi modele ek çağrı yapmadan ya da yalnızca normal turda çalışır. Kapalıyken ilgili kapı/harfiyat devre dışı kalır; Mimar modeli ve sabit sistem öneki değişmez.",
         )
+        DisclosureSection("Gelişmiş · kapılar ve maliyet anahtarları") {
         SwitchSetting(
             "Değişmez kapısı",
             ".coder/invariants.json commit öncesi ($0)",
@@ -1894,6 +1899,7 @@ private fun ArchitectPage(
             s.zeroCostWaterfallEnabled,
             "İstek önce ücretsiz kota ve yerel Tier-0'a, sonra ucuz modele, en son ücretli modele gider.",
         ) { s.zeroCostWaterfallEnabled = it }
+        }
     }
 
     Group {
@@ -2073,6 +2079,7 @@ private fun CachePage(vm: ChatViewModel) {
             "Context Caching",
             "Otomatik (implicit) önbellek her zaman çalışır. Bu ayarlar açık (explicit) önbelleği yönetir; Gemini 4 modelleri yalnızca otomatik önbellek destekler.",
         )
+        DisclosureSection("Gelişmiş · açık önbellek ince ayarı") {
         SwitchSetting("Açık önbellek", "Sabit bağlam büyükse önbelleğe al", s.cacheEnabled) { s.cacheEnabled = it }
         SwitchSetting(
             "Ölçüme göre kullan",
@@ -2097,6 +2104,7 @@ private fun CachePage(vm: ChatViewModel) {
             }
         }
         Text(cacheMsg, style = Mono.tiny, color = coder.muted)
+        }
     }
 
     Group {
@@ -2104,8 +2112,10 @@ private fun CachePage(vm: ChatViewModel) {
             "Geçmiş",
             "Geçmiş eşiğe kadar yalnızca büyür (önbellek tutar); aşınca eski kısım bir kerede kısaltılır ve gerekirse özetlenir.",
         )
+        DisclosureSection("Gelişmiş · geçmiş sıkıştırma") {
         NumberSetting("Toplu sıkıştırma eşiği (karakter)", s.compactTailChars) { s.compactTailChars = it }
         NumberSetting("Tam gönderilecek son tur", s.keepTurns) { s.keepTurns = it }
+        }
     }
 }
 
@@ -2609,6 +2619,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
         if (!vm.executionModeNotice.isNullOrBlank()) {
             Text(vm.executionModeNotice.orEmpty(), style = Mono.tiny, color = TesseraSpatialPalette.WarningAmber)
         }
+        DisclosureSection("Gelişmiş · VPS bağlantı ve teşhis") {
         TextSetting("Sandbox adresi", s.sandboxUrl, mono = true, placeholder = "https://34.x.y.z.sslip.io") { s.sandboxUrl = it }
         TextSetting("Uyandırma URL'si (Cloud Run)", s.sandboxWakeUrl, mono = true, placeholder = "https://coder-wake-....run.app") {
             s.sandboxWakeUrl =
@@ -2649,6 +2660,7 @@ private fun ExecutionPage(vm: ChatViewModel) {
             Text(stringResource(R.string.uif_indeksli_arastirma_becerisi_lazy, s.researchSkillsCount), style = Mono.tiny, color = coder.muted)
         }
         if (ping.isNotBlank()) Text(ping, style = Mono.tiny, color = coder.muted)
+        }
     }
 
     Group {

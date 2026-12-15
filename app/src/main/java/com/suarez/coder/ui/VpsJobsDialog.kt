@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suarez.coder.execution.PersistentVpsRunnerClient
+import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
@@ -261,13 +262,16 @@ private fun VpsJobRow(
                 maxLines = 1,
             )
             if (attached) {
-                Text(
-                    liveLine.ifBlank { "Canlı akış bekleniyor…" },
-                    style = Mono.micro,
-                    color = TesseraSpatialPalette.CockpitFg,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // Ham SSE olay akışı birincil yüzeyde gösterilmez; katlanık "Detaylar" arkasındadır.
+                DisclosureSection(title = "Detaylar · canlı SSE akışı") {
+                    Text(
+                        liveLine.ifBlank { "Canlı akış bekleniyor…" },
+                        style = Mono.micro,
+                        color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (!job.isTerminalState) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.PAUSE) }) {
