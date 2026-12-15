@@ -20,7 +20,6 @@ import com.suarez.coder.bot.UnifiedBot
  * Sert değişmez: `allowAutoMerge = false` her katmanda korunur.
  */
 object UnifiedBotBridge {
-
     const val UNIFIED_PROFILE_ID = "template-unified-conversational"
     const val UNIFIED_HANDLE = "@birlesik"
     const val UNIFIED_DISPLAY_NAME = UnifiedBot.UNIFIED_BOT_NAME
@@ -49,11 +48,12 @@ object UnifiedBotBridge {
             name = UNIFIED_DISPLAY_NAME,
             handle = UNIFIED_HANDLE,
             role = UNIFIED_ROLE,
-            roleInstruction = "Tek birleşik sohbet botu: gelen her doğal dil mesajını IntentRouter ile " +
-                "sınıflandır (Coding, Research, Gardener, Autopilot, SecurityAudit, PR/Release) ve uygun " +
-                "yürütme modunu (ReadOnly, Gear, ParallelSwarm, CriticReview) otomatik seç. Kullanıcı yalnızca " +
-                "ana modeli seçer; alt model yönlendirmesi yalnızca Settings izniyle. Salt-okunur niyetlerde " +
-                "yazma araçları verilmez, PR/merge/release her zaman kullanıcı onayı ister ve allowAutoMerge=false korunur.",
+            roleInstruction =
+                "Tek birleşik sohbet botu: gelen her doğal dil mesajını IntentRouter ile " +
+                    "sınıflandır (Coding, Research, Gardener, Autopilot, SecurityAudit, PR/Release) ve uygun " +
+                    "yürütme modunu (ReadOnly, Gear, ParallelSwarm, CriticReview) otomatik seç. Kullanıcı yalnızca " +
+                    "ana modeli seçer; alt model yönlendirmesi yalnızca Settings izniyle. Salt-okunur niyetlerde " +
+                    "yazma araçları verilmez, PR/merge/release her zaman kullanıcı onayı ister ve allowAutoMerge=false korunur.",
             defaultRepo = defaultRepo,
             branchPrefix = "feat/",
             supervisorModelId = primaryModel,
@@ -98,26 +98,28 @@ object UnifiedBotBridge {
     ): RoutingDecision = router.route(userText, toUnified(profile))
 
     /** Karar → model seçimi (ana model zorunlu; alt model yalnızca açık izinle). */
-    fun selectModel(profile: BotProfile, decision: RoutingDecision): ModelRouter.ModelSelection =
-        ModelRouter.select(toUnified(profile), decision)
+    fun selectModel(
+        profile: BotProfile,
+        decision: RoutingDecision,
+    ): ModelRouter.ModelSelection = ModelRouter.select(toUnified(profile), decision)
 
     /** Karar → birleşik yürütme planı (Critic/Security kapıları + hard-stop'lar). */
     fun plan(decision: RoutingDecision): ExecutionPlan = ExecutionPlanner.planFor(decision)
 
     /** Karar → araç/izin maskesi. */
-    fun grant(decision: RoutingDecision): CapabilityDispatcher.CapabilityGrant =
-        CapabilityDispatcher.dispatch(decision)
+    fun grant(decision: RoutingDecision): CapabilityDispatcher.CapabilityGrant = CapabilityDispatcher.dispatch(decision)
 
-    private fun legacyTypeFor(profile: BotProfile): String = when {
-        profile.id == "template-feature-builder" -> "feature-builder"
-        profile.id == "template-self-evo-free" -> "self-evo"
-        profile.id == "template-ci-bug-fixer" -> "ci-bug-fixer"
-        profile.id == "template-test-qa" -> "test-qa"
-        profile.id == ResearcherBotProfile.BOT_ID -> "researcher"
-        profile.readOnly -> "researcher"
-        profile.role.isNotBlank() -> profile.role
-        else -> profile.name
-    }
+    private fun legacyTypeFor(profile: BotProfile): String =
+        when {
+            profile.id == "template-feature-builder" -> "feature-builder"
+            profile.id == "template-self-evo-free" -> "self-evo"
+            profile.id == "template-ci-bug-fixer" -> "ci-bug-fixer"
+            profile.id == "template-test-qa" -> "test-qa"
+            profile.id == ResearcherBotProfile.BOT_ID -> "researcher"
+            profile.readOnly -> "researcher"
+            profile.role.isNotBlank() -> profile.role
+            else -> profile.name
+        }
 
     /** Birleşik botun desteklediği tüm yetenekler (UI rozetleri için). */
     fun unifiedCapabilities(): List<BotCapability> = BotCapability.entries.toList()

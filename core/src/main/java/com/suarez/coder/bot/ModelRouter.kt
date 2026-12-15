@@ -8,7 +8,6 @@ package com.suarez.coder.bot
  * (Settings'te açık izin) true ise gerçek bir alt modele çözülür; aksi halde her şey ana modelle koşar.
  */
 object ModelRouter {
-
     const val ROLE_CRITIC = "critic"
     const val ROLE_SWARM_WORKER = "swarm-worker"
     const val ROLE_SECURITY_AUDITOR = "security-auditor"
@@ -18,15 +17,16 @@ object ModelRouter {
     const val ROLE_DEEP_THINKER = "deep-thinker"
 
     /** Bilinen tüm alt model rolleri (test/UI doğrulaması için). */
-    val ALL_ROLES: Set<String> = setOf(
-        ROLE_CRITIC,
-        ROLE_SWARM_WORKER,
-        ROLE_SECURITY_AUDITOR,
-        ROLE_RESEARCH_FAST,
-        ROLE_GARDENER_CHEAP,
-        ROLE_PLANNER,
-        ROLE_DEEP_THINKER,
-    )
+    val ALL_ROLES: Set<String> =
+        setOf(
+            ROLE_CRITIC,
+            ROLE_SWARM_WORKER,
+            ROLE_SECURITY_AUDITOR,
+            ROLE_RESEARCH_FAST,
+            ROLE_GARDENER_CHEAP,
+            ROLE_PLANNER,
+            ROLE_DEEP_THINKER,
+        )
 
     /**
      * Model seçim sonucu.
@@ -79,14 +79,18 @@ object ModelRouter {
     }
 
     /** Capability × mode → alt model rolü tablosu (decision'dan bağımsız referans). */
-    fun roleFor(capability: BotCapability, mode: ExecutionMode): String? = when {
-        mode is ExecutionMode.ParallelSwarm -> ROLE_SWARM_WORKER
-        mode is ExecutionMode.CriticReview -> ROLE_CRITIC
-        capability == BotCapability.SecurityAudit -> ROLE_SECURITY_AUDITOR
-        capability == BotCapability.Research -> ROLE_RESEARCH_FAST
-        capability == BotCapability.Gardener -> ROLE_GARDENER_CHEAP
-        capability == BotCapability.Autopilot -> ROLE_PLANNER
-        capability == BotCapability.Coding && mode is ExecutionMode.Gear && mode.safeLevel >= 4 -> ROLE_DEEP_THINKER
-        else -> null
-    }
+    fun roleFor(
+        capability: BotCapability,
+        mode: ExecutionMode,
+    ): String? =
+        when {
+            mode is ExecutionMode.ParallelSwarm -> ROLE_SWARM_WORKER
+            mode is ExecutionMode.CriticReview -> ROLE_CRITIC
+            capability == BotCapability.SecurityAudit -> ROLE_SECURITY_AUDITOR
+            capability == BotCapability.Research -> ROLE_RESEARCH_FAST
+            capability == BotCapability.Gardener -> ROLE_GARDENER_CHEAP
+            capability == BotCapability.Autopilot -> ROLE_PLANNER
+            capability == BotCapability.Coding && mode is ExecutionMode.Gear && mode.safeLevel >= 4 -> ROLE_DEEP_THINKER
+            else -> null
+        }
 }

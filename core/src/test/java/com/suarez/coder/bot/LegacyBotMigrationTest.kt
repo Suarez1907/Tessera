@@ -12,9 +12,12 @@ import org.junit.Test
 
 /** Legacy bot migration + UnifiedBot persistence contract tests (idempotent, lossless, safe fallback). */
 class LegacyBotMigrationTest {
-
-    private fun legacy(id: String, type: String, model: String = "openrouter/m", readOnly: Boolean = false) =
-        LegacyBotMigration.LegacyBotRecord(id = id, name = "Bot $id", type = type, modelId = model, readOnly = readOnly)
+    private fun legacy(
+        id: String,
+        type: String,
+        model: String = "openrouter/m",
+        readOnly: Boolean = false,
+    ) = LegacyBotMigration.LegacyBotRecord(id = id, name = "Bot $id", type = type, modelId = model, readOnly = readOnly)
 
     @Test
     fun `known legacy types map to their capability`() {
@@ -83,13 +86,14 @@ class LegacyBotMigrationTest {
 
     @Test
     fun `upgradeJson bumps v1 records and preserves unknown fields`() {
-        val v1 = JSONObject()
-            .put("id", "bot-9")
-            .put("name", "Eski Bot")
-            .put("primaryModel", "openrouter/eski")
-            .put("schemaVersion", UnifiedBot.SCHEMA_VERSION_V1)
-            .put("type", "researcher")
-            .put("customField", "korunmali")
+        val v1 =
+            JSONObject()
+                .put("id", "bot-9")
+                .put("name", "Eski Bot")
+                .put("primaryModel", "openrouter/eski")
+                .put("schemaVersion", UnifiedBot.SCHEMA_VERSION_V1)
+                .put("type", "researcher")
+                .put("customField", "korunmali")
         val v2 = LegacyBotMigration.upgradeJson(v1)
         assertEquals(UnifiedBot.SCHEMA_VERSION, v2.getInt("schemaVersion"))
         assertEquals("korunmali", v2.getString("customField"))
@@ -108,10 +112,11 @@ class LegacyBotMigrationTest {
 
     @Test
     fun `upgradeJson forces unknown types to safe readOnly coding`() {
-        val v1 = JSONObject()
-            .put("id", "bot-u")
-            .put("primaryModel", "openrouter/m")
-            .put("type", "space-cowboy")
+        val v1 =
+            JSONObject()
+                .put("id", "bot-u")
+                .put("primaryModel", "openrouter/m")
+                .put("type", "space-cowboy")
         val v2 = LegacyBotMigration.upgradeJson(v1)
         assertEquals(BotCapability.Coding.name, v2.getJSONObject("overrides").getString("forcedCapability"))
         assertTrue(v2.getBoolean("defaultReadOnly"))
@@ -119,19 +124,21 @@ class LegacyBotMigrationTest {
 
     @Test
     fun `json roundtrip preserves all fields`() {
-        val bot = UnifiedBot(
-            id = "u-1",
-            name = "Birleşik",
-            primaryModel = "openrouter/ana",
-            overrides = RoutingOverrides(
-                forcedCapability = BotCapability.Gardener,
-                forcedGear = 4,
-                allowSubModels = true,
-                criticAlways = true,
-            ),
-            legacyType = "gardener",
-            defaultReadOnly = true,
-        )
+        val bot =
+            UnifiedBot(
+                id = "u-1",
+                name = "Birleşik",
+                primaryModel = "openrouter/ana",
+                overrides =
+                    RoutingOverrides(
+                        forcedCapability = BotCapability.Gardener,
+                        forcedGear = 4,
+                        allowSubModels = true,
+                        criticAlways = true,
+                    ),
+                legacyType = "gardener",
+                defaultReadOnly = true,
+            )
         assertEquals(bot, LegacyBotMigration.fromJson(LegacyBotMigration.toJson(bot)))
     }
 
@@ -143,19 +150,20 @@ class LegacyBotMigrationTest {
     }
 
     @Test
-    fun `legacy adapter routes through unified core`() = runBlocking {
-        val adapter = LegacyBotAdapter(legacy("kb", "feature-builder"))
-        assertEquals(BotCapability.Coding, adapter.unified.overrides.forcedCapability)
-        // Legacy zorlaması araştırma niyetini ezer (geri uyumlu davranış korunur).
-        val forced = adapter.route("dokümantasyon araştır")
-        assertEquals(BotCapability.Coding, forced.capability)
-        assertEquals(RoutingSource.USER_OVERRIDE, forced.source)
-        // Serbest yönlendirme modunda ise niyet kazanır.
-        val free = IntentRouter().route("dokümantasyon araştır ve özetle", adapter.withAutoRouting())
-        assertEquals(BotCapability.Research, free.capability)
-        assertTrue(free.readOnly)
-        assertFalse(free.allowAutoMerge)
-    }
+    fun `legacy adapter routes through unified core`() =
+        runBlocking {
+            val adapter = LegacyBotAdapter(legacy("kb", "feature-builder"))
+            assertEquals(BotCapability.Coding, adapter.unified.overrides.forcedCapability)
+            // Legacy zorlaması araştırma niyetini ezer (geri uyumlu davranış korunur).
+            val forced = adapter.route("dokümantasyon araştır")
+            assertEquals(BotCapability.Coding, forced.capability)
+            assertEquals(RoutingSource.USER_OVERRIDE, forced.source)
+            // Serbest yönlendirme modunda ise niyet kazanır.
+            val free = IntentRouter().route("dokümantasyon araştır ve özetle", adapter.withAutoRouting())
+            assertEquals(BotCapability.Research, free.capability)
+            assertTrue(free.readOnly)
+            assertFalse(free.allowAutoMerge)
+        }
 
     @Test
     fun `unified bot factory requires only the primary model`() {

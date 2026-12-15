@@ -47,7 +47,10 @@ data class UnifiedBot(
         const val UNIFIED_BOT_NAME = "Tessera Birleşik Sohbet Botu"
 
         /** Yeni birleşik bot: tek gerekli girdi ana model. */
-        fun create(primaryModel: String, name: String = UNIFIED_BOT_NAME, id: String = UNIFIED_BOT_ID): UnifiedBot =
-            UnifiedBot(id = id, name = name, primaryModel = primaryModel)
+        fun create(
+            primaryModel: String,
+            name: String = UNIFIED_BOT_NAME,
+            id: String = UNIFIED_BOT_ID,
+        ): UnifiedBot = UnifiedBot(id = id, name = name, primaryModel = primaryModel)
     }
 }

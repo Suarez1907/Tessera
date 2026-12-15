@@ -6,7 +6,9 @@ package com.suarez.coder.bot
  *
  * Her yetenek mevcut uzman bot/çalıştırma modlarına temiz eşlenir; hiçbir uzman bot kaldırılmaz.
  */
-enum class BotCapability(val displayLabel: String) {
+enum class BotCapability(
+    val displayLabel: String,
+) {
     /** Kod yazma, hata düzeltme, refactor, derleme/test döngüsü. */
     Coding("Kod & Geliştirme"),
 

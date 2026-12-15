@@ -23,12 +23,18 @@ interface LlmIntentAssist {
      * @param deterministic mevcut deterministik karar (bağlam olarak).
      * @return doğrulanabilir bir öneri ya da null (belirsiz/geçersiz → deterministik karara düşülür).
      */
-    suspend fun suggest(userText: String, deterministic: RoutingDecision): IntentSuggestion?
+    suspend fun suggest(
+        userText: String,
+        deterministic: RoutingDecision,
+    ): IntentSuggestion?
 }
 
 /** Varsayılan: asla ağ çağırmaz, her zaman null döner → deterministik karar korunur. */
 object NoopLlmIntentAssist : LlmIntentAssist {
-    override suspend fun suggest(userText: String, deterministic: RoutingDecision): IntentSuggestion? = null
+    override suspend fun suggest(
+        userText: String,
+        deterministic: RoutingDecision,
+    ): IntentSuggestion? = null
 }
 
 /**
@@ -39,7 +45,6 @@ object NoopLlmIntentAssist : LlmIntentAssist {
  * (tüm alanlar opsiyonel; confidence 0..1 aralığında ve sonlu olmalıdır).
  */
 object LlmIntentSchema {
-
     const val MAX_RATIONALE_CODE_LENGTH = 64
 
     fun parse(raw: String?): IntentSuggestion? {
@@ -54,11 +59,13 @@ object LlmIntentSchema {
         val mode = ExecutionMode.fromCodeOrNull(json.optString("mode", ""))
         if (capability == null && mode == null) return null
 
-        val rationale = json.optString("rationaleCode", "")
-            .take(MAX_RATIONALE_CODE_LENGTH)
-            .ifBlank { "llm" }
-            .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == ':' }
-            .ifBlank { "llm" }
+        val rationale =
+            json
+                .optString("rationaleCode", "")
+                .take(MAX_RATIONALE_CODE_LENGTH)
+                .ifBlank { "llm" }
+                .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == ':' }
+                .ifBlank { "llm" }
 
         return IntentSuggestion(
             capability = capability,

@@ -8,18 +8,18 @@ import org.junit.Test
 
 /** Model routing (ana model + alt model izni), capability dispatch ve execution plan testleri. */
 class ModelRoutingAndDispatchTest {
-
     private val bot = UnifiedBot.create(primaryModel = "openrouter/ana-model")
 
     // --- ModelRouter ---
 
     @Test
     fun `primary model is always used when sub models are not allowed`() {
-        val decision = RoutingDecision(
-            capability = BotCapability.Coding,
-            mode = ExecutionMode.CriticReview,
-            subModelRole = ModelRouter.ROLE_CRITIC,
-        )
+        val decision =
+            RoutingDecision(
+                capability = BotCapability.Coding,
+                mode = ExecutionMode.CriticReview,
+                subModelRole = ModelRouter.ROLE_CRITIC,
+            )
         val sel = ModelRouter.select(bot, decision)
         assertEquals("openrouter/ana-model", sel.executionModel)
         assertFalse(sel.usedSubModel)
@@ -29,11 +29,12 @@ class ModelRoutingAndDispatchTest {
     @Test
     fun `sub model is used only with explicit permission and a resolver hit`() {
         val allowed = bot.copy(overrides = RoutingOverrides(allowSubModels = true))
-        val decision = RoutingDecision(
-            capability = BotCapability.Coding,
-            mode = ExecutionMode.CriticReview,
-            subModelRole = ModelRouter.ROLE_CRITIC,
-        )
+        val decision =
+            RoutingDecision(
+                capability = BotCapability.Coding,
+                mode = ExecutionMode.CriticReview,
+                subModelRole = ModelRouter.ROLE_CRITIC,
+            )
         val sel = ModelRouter.select(allowed, decision) { role -> if (role == ModelRouter.ROLE_CRITIC) "openrouter/critic-model" else null }
         assertEquals("openrouter/critic-model", sel.executionModel)
         assertTrue(sel.usedSubModel)
@@ -43,11 +44,12 @@ class ModelRoutingAndDispatchTest {
     @Test
     fun `unresolved sub model role falls back to primary model`() {
         val allowed = bot.copy(overrides = RoutingOverrides(allowSubModels = true))
-        val decision = RoutingDecision(
-            capability = BotCapability.Research,
-            mode = ExecutionMode.ReadOnly,
-            subModelRole = ModelRouter.ROLE_RESEARCH_FAST,
-        )
+        val decision =
+            RoutingDecision(
+                capability = BotCapability.Research,
+                mode = ExecutionMode.ReadOnly,
+                subModelRole = ModelRouter.ROLE_RESEARCH_FAST,
+            )
         val sel = ModelRouter.select(allowed, decision) { null }
         assertEquals("openrouter/ana-model", sel.executionModel)
         assertFalse(sel.usedSubModel)
@@ -140,11 +142,12 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `dispatch from decision mirrors capability and readOnly`() {
-        val decision = RoutingDecision(
-            capability = BotCapability.Gardener,
-            mode = ExecutionMode.GardenerRun,
-            readOnly = true,
-        )
+        val decision =
+            RoutingDecision(
+                capability = BotCapability.Gardener,
+                mode = ExecutionMode.GardenerRun,
+                readOnly = true,
+            )
         val grant = CapabilityDispatcher.dispatch(decision)
         assertEquals(BotCapability.Gardener, grant.capability)
         assertTrue(grant.readOnly)
@@ -155,9 +158,10 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `read-only plan contains no write tools`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(BotCapability.Research, ExecutionMode.ReadOnly, readOnly = true),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(BotCapability.Research, ExecutionMode.ReadOnly, readOnly = true),
+            )
         assertTrue(plan.readOnly)
         assertFalse(plan.allowAutoMerge)
         plan.steps.forEach { step ->
@@ -171,14 +175,15 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `pr release plan has hard stops and no merge step`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(
-                capability = BotCapability.PrMergeRelease,
-                mode = ExecutionMode.SinglePass,
-                criticRequired = true,
-                securityGate = true,
-            ),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(
+                    capability = BotCapability.PrMergeRelease,
+                    mode = ExecutionMode.SinglePass,
+                    criticRequired = true,
+                    securityGate = true,
+                ),
+            )
         assertTrue(plan.securityGate)
         assertTrue(plan.criticGate)
         assertTrue(plan.steps.any { it.hardStop })
@@ -188,9 +193,10 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `parallel swarm plan joins all workers before verification`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(BotCapability.Coding, ExecutionMode.ParallelSwarm(3)),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(BotCapability.Coding, ExecutionMode.ParallelSwarm(3)),
+            )
         val workers = plan.steps.filter { it.id.startsWith("w") }
         assertEquals(3, workers.size)
         val join = plan.steps.first { it.id == "join" }
@@ -201,9 +207,10 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `critic review plan gates implementation with critic step`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(BotCapability.Coding, ExecutionMode.CriticReview, criticRequired = true),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(BotCapability.Coding, ExecutionMode.CriticReview, criticRequired = true),
+            )
         assertTrue(plan.criticGate)
         val critic = plan.steps.first { it.title.contains("Critic") }
         assertEquals(listOf("s1"), critic.dependsOn)
@@ -211,9 +218,10 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `autopilot plan hard-stops before push`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(BotCapability.Autopilot, ExecutionMode.AutopilotRun),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(BotCapability.Autopilot, ExecutionMode.AutopilotRun),
+            )
         val push = plan.steps.last()
         assertTrue(push.hardStop)
         assertEquals(CapabilityDispatcher.TOOL_GITHUB_PR, push.tool)
@@ -221,9 +229,10 @@ class ModelRoutingAndDispatchTest {
 
     @Test
     fun `gear plan collects context implements and verifies`() {
-        val plan = ExecutionPlanner.planFor(
-            RoutingDecision(BotCapability.Coding, ExecutionMode.Gear(4), gear = 4),
-        )
+        val plan =
+            ExecutionPlanner.planFor(
+                RoutingDecision(BotCapability.Coding, ExecutionMode.Gear(4), gear = 4),
+            )
         assertEquals(3, plan.steps.size)
         assertEquals(CapabilityDispatcher.TOOL_RUN_GRADLE, plan.steps.last().tool)
     }

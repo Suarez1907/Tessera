@@ -17,7 +17,6 @@ import org.junit.Test
  * Existing BotProfile persistence is never mutated; allowAutoMerge=false is preserved everywhere.
  */
 class UnifiedBotBridgeTest {
-
     @Test
     fun `createUnifiedProfile only requires the primary model`() {
         val profile = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
@@ -79,88 +78,97 @@ class UnifiedBotBridgeTest {
     }
 
     @Test
-    fun `chat wiring routes natural language to the right capability`() = runBlocking {
-        val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
+    fun `chat wiring routes natural language to the right capability`() =
+        runBlocking {
+            val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
 
-        val coding = UnifiedBotBridge.route(unified, "bu crash hatasını düzelt ve unit test yaz")
-        assertEquals(BotCapability.Coding, coding.capability)
-        assertFalse(coding.allowAutoMerge)
+            val coding = UnifiedBotBridge.route(unified, "bu crash hatasını düzelt ve unit test yaz")
+            assertEquals(BotCapability.Coding, coding.capability)
+            assertFalse(coding.allowAutoMerge)
 
-        val research = UnifiedBotBridge.route(unified, "şu kütüphaneyi araştır ve dokümantasyonu özetle")
-        assertEquals(BotCapability.Research, research.capability)
-        assertTrue(research.readOnly)
+            val research = UnifiedBotBridge.route(unified, "şu kütüphaneyi araştır ve dokümantasyonu özetle")
+            assertEquals(BotCapability.Research, research.capability)
+            assertTrue(research.readOnly)
 
-        val security = UnifiedBotBridge.route(unified, "güvenlik denetimi yap, zafiyetleri listele")
-        assertEquals(BotCapability.SecurityAudit, security.capability)
-        assertTrue(security.securityGate)
+            val security = UnifiedBotBridge.route(unified, "güvenlik denetimi yap, zafiyetleri listele")
+            assertEquals(BotCapability.SecurityAudit, security.capability)
+            assertTrue(security.securityGate)
 
-        val release = UnifiedBotBridge.route(unified, "PR aç ve release hazırla")
-        assertEquals(BotCapability.PrMergeRelease, release.capability)
-        assertTrue(release.criticRequired)
-    }
-
-    @Test
-    fun `legacy bot chat wiring keeps its specialist behavior`() = runBlocking {
-        val researcher = BotProfileStore.defaultTemplates().first { it.id == ResearcherBotProfile.BOT_ID }
-        val decision = UnifiedBotBridge.route(researcher, "bu hatayı düzelt")
-        // Legacy researcher salt-okunur kalır: zorlanmış Research yeteneği override eder.
-        assertEquals(BotCapability.Research, decision.capability)
-        assertEquals(RoutingSource.USER_OVERRIDE, decision.source)
-        assertTrue(decision.readOnly)
-    }
+            val release = UnifiedBotBridge.route(unified, "PR aç ve release hazırla")
+            assertEquals(BotCapability.PrMergeRelease, release.capability)
+            assertTrue(release.criticRequired)
+        }
 
     @Test
-    fun `model selection stays on the primary model without explicit sub-model permission`() = runBlocking {
-        val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
-        val decision = UnifiedBotBridge.route(unified, "dokümantasyon araştır")
-        val selection = UnifiedBotBridge.selectModel(unified, decision)
-        assertEquals("openrouter/ana-model", selection.executionModel)
-        assertFalse(selection.usedSubModel)
-    }
+    fun `legacy bot chat wiring keeps its specialist behavior`() =
+        runBlocking {
+            val researcher = BotProfileStore.defaultTemplates().first { it.id == ResearcherBotProfile.BOT_ID }
+            val decision = UnifiedBotBridge.route(researcher, "bu hatayı düzelt")
+            // Legacy researcher salt-okunur kalır: zorlanmış Research yeteneği override eder.
+            assertEquals(BotCapability.Research, decision.capability)
+            assertEquals(RoutingSource.USER_OVERRIDE, decision.source)
+            assertTrue(decision.readOnly)
+        }
 
     @Test
-    fun `plan and grant wiring produce safe artifacts`() = runBlocking {
-        val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
-        val decision = UnifiedBotBridge.route(unified, "PR aç ve release yayınla")
-        val plan = UnifiedBotBridge.plan(decision)
-        assertFalse(plan.allowAutoMerge)
-        assertTrue(plan.steps.any { it.hardStop })
+    fun `model selection stays on the primary model without explicit sub-model permission`() =
+        runBlocking {
+            val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
+            val decision = UnifiedBotBridge.route(unified, "dokümantasyon araştır")
+            val selection = UnifiedBotBridge.selectModel(unified, decision)
+            assertEquals("openrouter/ana-model", selection.executionModel)
+            assertFalse(selection.usedSubModel)
+        }
 
-        val grant = UnifiedBotBridge.grant(decision)
-        assertTrue(grant.requiresUserConfirm)
-        assertFalse(grant.allowAutoMerge)
+    @Test
+    fun `plan and grant wiring produce safe artifacts`() =
+        runBlocking {
+            val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
+            val decision = UnifiedBotBridge.route(unified, "PR aç ve release yayınla")
+            val plan = UnifiedBotBridge.plan(decision)
+            assertFalse(plan.allowAutoMerge)
+            assertTrue(plan.steps.any { it.hardStop })
 
-        val researchDecision = UnifiedBotBridge.route(unified, "read-only araştır, kod değiştirme")
-        val researchGrant = UnifiedBotBridge.grant(researchDecision)
-        assertTrue(researchGrant.readOnly)
-        assertFalse(CapabilityDispatcher.TOOL_PATCH_FILE in researchGrant.tools)
-        val researchPlan = UnifiedBotBridge.plan(researchDecision)
-        assertTrue(researchPlan.readOnly)
-        assertTrue(researchPlan.steps.none { it.tool == CapabilityDispatcher.TOOL_PATCH_FILE })
-    }
+            val grant = UnifiedBotBridge.grant(decision)
+            assertTrue(grant.requiresUserConfirm)
+            assertFalse(grant.allowAutoMerge)
+
+            val researchDecision = UnifiedBotBridge.route(unified, "read-only araştır, kod değiştirme")
+            val researchGrant = UnifiedBotBridge.grant(researchDecision)
+            assertTrue(researchGrant.readOnly)
+            assertFalse(CapabilityDispatcher.TOOL_PATCH_FILE in researchGrant.tools)
+            val researchPlan = UnifiedBotBridge.plan(researchDecision)
+            assertTrue(researchPlan.readOnly)
+            assertTrue(researchPlan.steps.none { it.tool == CapabilityDispatcher.TOOL_PATCH_FILE })
+        }
 
     @Test
     fun `unified capabilities cover every specialist domain`() {
         val caps = UnifiedBotBridge.unifiedCapabilities()
         assertEquals(BotCapability.entries.toList(), caps)
-        assertTrue(caps.containsAll(listOf(
-            BotCapability.Coding,
-            BotCapability.Research,
-            BotCapability.Gardener,
-            BotCapability.Autopilot,
-            BotCapability.SecurityAudit,
-            BotCapability.PrMergeRelease,
-        )))
+        assertTrue(
+            caps.containsAll(
+                listOf(
+                    BotCapability.Coding,
+                    BotCapability.Research,
+                    BotCapability.Gardener,
+                    BotCapability.Autopilot,
+                    BotCapability.SecurityAudit,
+                    BotCapability.PrMergeRelease,
+                ),
+            ),
+        )
     }
 
     @Test
-    fun `unified profile routes gear and swarm modes automatically`() = runBlocking {
-        val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
-        val swarm = UnifiedBotBridge.route(unified, "üç modülü paralel kodla ve implement et")
-        assertTrue(swarm.mode is ExecutionMode.ParallelSwarm)
+    fun `unified profile routes gear and swarm modes automatically`() =
+        runBlocking {
+            val unified = UnifiedBotBridge.createUnifiedProfile(primaryModel = "openrouter/ana-model")
+            val swarm = UnifiedBotBridge.route(unified, "üç modülü paralel kodla ve implement et")
+            assertTrue(swarm.mode is ExecutionMode.ParallelSwarm)
 
-        val deep = UnifiedBotBridge.route(unified, "kapsamlı uçtan uca bir özellik implement et")
-        assertTrue(deep.mode is ExecutionMode.Gear)
-        assertEquals(4, deep.gear)
-    }
+            val deep = UnifiedBotBridge.route(unified, "kapsamlı uçtan uca bir özellik implement et")
+            assertTrue(deep.mode is ExecutionMode.Gear)
+            assertEquals(4, deep.gear)
+        }
 }

@@ -19,7 +19,9 @@ sealed interface ExecutionMode {
     }
 
     /** Vites seviyesi: 1 (hızlı/ucuz) .. 5 (derin/pahalı). */
-    data class Gear(val level: Int) : ExecutionMode {
+    data class Gear(
+        val level: Int,
+    ) : ExecutionMode {
         val safeLevel: Int = level.coerceIn(MIN_GEAR, MAX_GEAR)
         override val code: String get() = "gear_$safeLevel"
 
@@ -31,7 +33,9 @@ sealed interface ExecutionMode {
     }
 
     /** Paralel Swarm DAG: [nodeCount] eş zamanlı işçi + birleştirme adımı. */
-    data class ParallelSwarm(val nodeCount: Int) : ExecutionMode {
+    data class ParallelSwarm(
+        val nodeCount: Int,
+    ) : ExecutionMode {
         val safeNodeCount: Int = nodeCount.coerceIn(MIN_NODES, MAX_NODES)
         override val code: String get() = "parallel_swarm_$safeNodeCount"
 
@@ -61,15 +65,37 @@ sealed interface ExecutionMode {
         fun fromCodeOrNull(raw: String?): ExecutionMode? {
             val code = raw?.trim()?.lowercase() ?: return null
             return when {
-                code == ReadOnly.code -> ReadOnly
-                code == SinglePass.code -> SinglePass
-                code == CriticReview.code -> CriticReview
-                code == GardenerRun.code -> GardenerRun
-                code == AutopilotRun.code -> AutopilotRun
-                code.startsWith("gear_") -> code.removePrefix("gear_").toIntOrNull()?.let { Gear(it) }
-                code.startsWith("parallel_swarm_") ->
+                code == ReadOnly.code -> {
+                    ReadOnly
+                }
+
+                code == SinglePass.code -> {
+                    SinglePass
+                }
+
+                code == CriticReview.code -> {
+                    CriticReview
+                }
+
+                code == GardenerRun.code -> {
+                    GardenerRun
+                }
+
+                code == AutopilotRun.code -> {
+                    AutopilotRun
+                }
+
+                code.startsWith("gear_") -> {
+                    code.removePrefix("gear_").toIntOrNull()?.let { Gear(it) }
+                }
+
+                code.startsWith("parallel_swarm_") -> {
                     code.removePrefix("parallel_swarm_").toIntOrNull()?.let { ParallelSwarm(it) }
-                else -> null
+                }
+
+                else -> {
+                    null
+                }
             }
         }
     }
