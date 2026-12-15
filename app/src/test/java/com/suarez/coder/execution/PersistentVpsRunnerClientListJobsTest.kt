@@ -89,12 +89,23 @@ class PersistentVpsRunnerClientListJobsTest {
         }
 
     @Test
-    fun listJobs_clamps_limit_to_server_cap() =
+    fun listJobs_passes_limit_through_without_hard_cap() =
         runBlocking {
+            // P6: istemci tarafında hard cap yok; sunucu kalıcı TAM geçmişi döner.
             server.enqueue(json(200, """{"ok":true,"jobs":[]}"""))
             val jobs = client.listJobs(limit = 999)
             assertTrue(jobs!!.isEmpty())
-            assertEquals("/v2/jobs?limit=50", server.takeRequest().path)
+            assertEquals("/v2/jobs?limit=999", server.takeRequest().path)
+
+            // limit=0 → sunucuya "tümü" isteği aynen iletilir.
+            server.enqueue(json(200, """{"ok":true,"jobs":[]}"""))
+            client.listJobs(limit = 0)
+            assertEquals("/v2/jobs?limit=0", server.takeRequest().path)
+
+            // Negatif limit 0'a çekilir (tümü).
+            server.enqueue(json(200, """{"ok":true,"jobs":[]}"""))
+            client.listJobs(limit = -5)
+            assertEquals("/v2/jobs?limit=0", server.takeRequest().path)
         }
 
     @Test

@@ -2,6 +2,7 @@ package com.suarez.coder.vps
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,15 +14,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class VpsJobRegistry(
     private val maxTerminalJobs: Int = MAX_TERMINAL_JOBS,
+    private val store: VpsJobStore? = null,
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
 
-        /** `GET /v2/jobs` varsayılan liste boyutu. */
-        const val DEFAULT_JOBS_LIST_LIMIT = 20
+        /** `GET /v2/jobs` varsayılan liste boyutu (P6: kalıcı geçmiş, 3'lük cap YOK). */
+        const val DEFAULT_JOBS_LIST_LIMIT = 100
 
-        /** `GET /v2/jobs?limit=N` üst sınırı. */
-        const val MAX_JOBS_LIST_LIMIT = 50
+        /**
+         * `GET /v2/jobs?limit=N` üst sınırı. P6 ile artık "hard cap" değildir:
+         * `limit=0` TÜM kalıcı geçmişi döner; pozitif limitler yalnızca liste boyutunu seçer.
+         */
+        const val MAX_JOBS_LIST_LIMIT = 1000
 
         /** `promptPreview` en fazla bu kadar karakter; redaksiyondan SONRA kırpılır. */
         const val MAX_PROMPT_PREVIEW_CHARS = 160
@@ -61,6 +66,10 @@ class VpsJobRegistry(
 
         @Volatile
         var coroutine: kotlinx.coroutines.Job? = null
+
+        /** Terminal olayın zengin payload'ı (rapor/maliyet alanları); iş bitmediyse null. */
+        @Volatile
+        var terminalPayload: JSONObject? = null
 
         /** İş kuyruktan çıkıp çalışmaya başladı mı; kuyruktaki iş "resume" ile "running" görünmez. */
         @Volatile
@@ -152,7 +161,92 @@ class VpsJobRegistry(
         evictOldestTerminalJobs()
         val job = Job(jobId, spec)
         jobs[jobId] = job
+        persist(job)
         return job
+    }
+
+    /**
+     * RAM'deki işin anlık kaydını kalıcı depoya yazar. Terminal işlerde zengin rapor alanları
+     * [Job.terminalPayload]'dan çıkarılır (summary, PR, maliyet, token, cache, turns).
+     */
+    private fun persist(job: Job) {
+        val s = store ?: return
+        runCatching {
+            val payload = job.terminalPayload
+            val started = job.startedAtMs
+            val finished = job.finishedAtMs
+            val duration =
+                payload?.optLong("durationMs", 0L)?.takeIf { it > 0L }
+                    ?: if (started > 0L && finished > started) finished - started else 0L
+            val inputTokens = payload?.optLong("inputTokens", 0L) ?: 0L
+            val cachedTokens = payload?.optLong("cachedTokens", 0L) ?: 0L
+            val cacheHitPct =
+                payload?.optInt("cacheHitPct", 0)?.takeIf { it > 0 }
+                    ?: if (inputTokens > 0L) ((cachedTokens * 100L) / inputTokens).toInt().coerceIn(0, 100) else 0
+            val changedFiles =
+                payload?.optJSONArray("changedFiles")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optString(i)?.trim()?.takeIf { it.isNotBlank() } }
+                } ?: parseDiffStatFiles(payload?.optString("diffStat").orEmpty())
+            val prUrl = payload?.optString("prUrl").orEmpty().takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            s.upsert(
+                VpsJobStore.Record(
+                    jobId = job.id,
+                    repo = job.spec.repo,
+                    baseBranch = job.spec.baseBranch,
+                    newBranch = job.spec.newBranch,
+                    status = job.status,
+                    terminal = job.terminal,
+                    createdAtMs = job.createdAtMs,
+                    startedAtMs = started,
+                    finishedAtMs = finished,
+                    durationMs = duration,
+                    promptPreview = promptPreview(job.spec),
+                    summary = payload?.optString("summary").orEmpty(),
+                    whatWasDone = payload?.optString("whatWasDone").orEmpty(),
+                    changedFiles = changedFiles,
+                    prNumber = payload?.optInt("prNumber", 0) ?: 0,
+                    prUrl = prUrl,
+                    ciStatus = payload?.optString("ciStatus").orEmpty(),
+                    localTest = payload?.optString("localTest").orEmpty(),
+                    costUsd = payload?.optDouble("estimatedUsd", 0.0) ?: 0.0,
+                    model = payload?.optString("model").orEmpty(),
+                    modelBreakdown = payload?.opt("modelBreakdown")?.toString().orEmpty(),
+                    turns = payload?.optInt("turns", 0) ?: 0,
+                    inputTokens = inputTokens,
+                    outputTokens = payload?.optLong("outputTokens", 0L) ?: 0L,
+                    cachedTokens = cachedTokens,
+                    cacheHitPct = cacheHitPct,
+                    rateLimits429 = payload?.optInt("rateLimits429", 0) ?: 0,
+                    errorsCount = payload?.optInt("failureChords", 0) ?: 0,
+                ),
+            )
+        }.onFailure {
+            System.err.println("[vps-job-store] persist atlandı: ${it.javaClass.simpleName}")
+        }
+    }
+
+    /** Terminal olayının kompakt zaman çizelgesini depoya yazar. */
+    private fun persistEvents(job: Job) {
+        val s = store ?: return
+        runCatching {
+            val events =
+                job.eventsAfter(0L).map { evt ->
+                    val body = runCatching { JSONObject(evt.data) }.getOrNull()
+                    val message =
+                        body?.optString("message")?.takeIf { it.isNotBlank() }
+                            ?: body?.optString("summary")?.takeIf { it.isNotBlank() }
+                            ?: evt.type
+                    VpsJobStore.StoredEvent(
+                        id = evt.id,
+                        type = evt.type,
+                        message = message.replace(Regex("\\s+"), " ").trim().take(VpsJobStore.MAX_EVENT_MESSAGE_CHARS),
+                        tsMs = body?.optLong("ts", 0L) ?: 0L,
+                    )
+                }
+            s.saveEvents(job.id, events)
+        }.onFailure {
+            System.err.println("[vps-job-store] events persist atlandı: ${it.javaClass.simpleName}")
+        }
     }
 
     fun activeJobCount(): Int = jobs.values.count { !it.terminal }
@@ -172,6 +266,10 @@ class VpsJobRegistry(
         val startedAtMs: Long,
         val finishedAtMs: Long,
         val promptPreview: String,
+        val durationMs: Long = 0L,
+        val costUsd: Double = 0.0,
+        val cacheHitPct: Int = 0,
+        val model: String = "",
     ) {
         fun toJson(): JSONObject =
             JSONObject()
@@ -185,31 +283,150 @@ class VpsJobRegistry(
                 .put("startedAtMs", startedAtMs)
                 .put("finishedAtMs", finishedAtMs)
                 .put("promptPreview", promptPreview)
+                .put("durationMs", durationMs)
+                .put("costUsd", costUsd)
+                .put("cacheHitPct", cacheHitPct)
+                .put("model", model)
     }
 
     /**
      * İş özetleri newest-first (`createdAtMs` azalan; eşitlikte deterministik `jobId` azalan).
-     * [limit] her zaman `1..MAX_JOBS_LIST_LIMIT` aralığına clamp'lenir.
+     * P6: RAM'deki canlı işler + kalıcı depodaki TÜM geçmiş birleşir (RAM kaydı aynı jobId için
+     * kazanır). [limit] `<= 0` ise TAMAMI döner; pozitif limitte hard cap yoktur.
      */
     fun snapshot(limit: Int): List<JobSummary> {
-        val capped = limit.coerceIn(1, MAX_JOBS_LIST_LIMIT)
-        return jobs.values
-            .sortedWith(compareByDescending<Job> { it.createdAtMs }.thenByDescending { it.id })
-            .take(capped)
-            .map { job ->
-                JobSummary(
-                    jobId = job.id,
-                    repo = job.spec.repo,
-                    baseBranch = job.spec.baseBranch,
-                    newBranch = job.spec.newBranch,
-                    status = job.status,
-                    terminal = job.terminal,
-                    createdAtMs = job.createdAtMs,
-                    startedAtMs = job.startedAtMs,
-                    finishedAtMs = job.finishedAtMs,
-                    promptPreview = promptPreview(job.spec),
+        val ram = jobs.values.map { job -> toSummary(job) }
+        val persisted =
+            store
+                ?.all()
+                ?.filter { rec -> !jobs.containsKey(rec.jobId) }
+                ?.map { rec ->
+                    JobSummary(
+                        jobId = rec.jobId,
+                        repo = rec.repo,
+                        baseBranch = rec.baseBranch,
+                        newBranch = rec.newBranch,
+                        status = rec.status,
+                        terminal = rec.terminal,
+                        createdAtMs = rec.createdAtMs,
+                        startedAtMs = rec.startedAtMs,
+                        finishedAtMs = rec.finishedAtMs,
+                        promptPreview = rec.promptPreview,
+                        durationMs = rec.effectiveDurationMs,
+                        costUsd = rec.costUsd,
+                        cacheHitPct = rec.effectiveCacheHitPct,
+                        model = rec.model,
+                    )
+                }.orEmpty()
+        val all =
+            (ram + persisted).sortedWith(
+                compareByDescending<JobSummary> { it.createdAtMs }.thenByDescending { it.jobId },
+            )
+        return if (limit <= 0) all else all.take(limit)
+    }
+
+    private fun toSummary(job: Job): JobSummary {
+        val rec = store?.get(job.id)
+        val payload = job.terminalPayload
+        val duration =
+            rec?.effectiveDurationMs?.takeIf { it > 0L }
+                ?: if (job.startedAtMs > 0L && job.finishedAtMs > job.startedAtMs) job.finishedAtMs - job.startedAtMs else 0L
+        return JobSummary(
+            jobId = job.id,
+            repo = job.spec.repo,
+            baseBranch = job.spec.baseBranch,
+            newBranch = job.spec.newBranch,
+            status = job.status,
+            terminal = job.terminal,
+            createdAtMs = job.createdAtMs,
+            startedAtMs = job.startedAtMs,
+            finishedAtMs = job.finishedAtMs,
+            promptPreview = rec?.promptPreview ?: promptPreview(job.spec),
+            durationMs = duration,
+            costUsd = rec?.costUsd ?: payload?.optDouble("estimatedUsd", 0.0) ?: 0.0,
+            cacheHitPct = rec?.effectiveCacheHitPct ?: 0,
+            model = rec?.model ?: payload?.optString("model").orEmpty(),
+        )
+    }
+
+    /**
+     * `GET /v2/jobs/{id}` zengin detay/rapor payload'ı: kalıcı kayıt (özet, değişen dosyalar, PR,
+     * maliyet/performans) + canlı RAM durumu + kompakt olay zaman çizelgesi. İş yoksa null.
+     */
+    fun detailJson(jobId: String): JSONObject? {
+        val rec = store?.get(jobId)
+        val job = jobs[jobId]
+        if (rec == null && job == null) return null
+        val base =
+            if (rec != null) {
+                rec.toJson()
+            } else {
+                // Depo yok (eski kurulum): RAM işinden minimal detay üret.
+                val summary = job?.let { toSummary(it) } ?: return null
+                summary.toJson()
+                    .put("durationMs", summary.durationMs)
+                    .put("summary", "")
+                    .put("whatWasDone", "")
+                    .put("changedFiles", JSONArray())
+                    .put("prNumber", 0)
+                    .put("prUrl", "")
+                    .put("ciStatus", "")
+                    .put("localTest", "")
+                    .put("costUsd", summary.costUsd)
+                    .put("model", summary.model)
+                    .put("modelBreakdown", "")
+                    .put("turns", 0)
+                    .put("inputTokens", 0L)
+                    .put("outputTokens", 0L)
+                    .put("cachedTokens", 0L)
+                    .put("cacheHitPct", summary.cacheHitPct)
+                    .put("rateLimits429", 0)
+                    .put("errorsCount", 0)
+            }
+        // Canlı RAM işi depo kaydından daha güncel olabilir (örn. iş henüz koşuyor).
+        if (job != null) {
+            base.put("status", job.status)
+            base.put("terminal", job.terminal)
+            base.put("startedAtMs", job.startedAtMs)
+            if (!job.terminal) base.put("finishedAtMs", 0L)
+        }
+        val events = JSONArray()
+        val stored = store?.eventsOf(jobId).orEmpty()
+        if (stored.isNotEmpty()) {
+            stored.forEach { events.put(it.toJson()) }
+        } else if (job != null) {
+            job.eventsAfter(0L).takeLast(VpsJobStore.MAX_STORED_EVENTS).forEach { evt ->
+                val body = runCatching { JSONObject(evt.data) }.getOrNull()
+                val message =
+                    body?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: body?.optString("summary")?.takeIf { it.isNotBlank() }
+                        ?: evt.type
+                events.put(
+                    JSONObject()
+                        .put("id", evt.id)
+                        .put("type", evt.type)
+                        .put("message", message.replace(Regex("\\s+"), " ").trim().take(VpsJobStore.MAX_EVENT_MESSAGE_CHARS))
+                        .put("tsMs", body?.optLong("ts", 0L) ?: 0L),
                 )
             }
+        }
+        base.put("events", events)
+        return base
+    }
+
+    /** `diffStat` metninden değişen dosya yollarını çıkarır ("path | +-" satırları). */
+    internal fun parseDiffStatFiles(diffStat: String): List<String> {
+        if (diffStat.isBlank()) return emptyList()
+        val summaryLine = Regex("^\\d+ files? changed")
+        return diffStat
+            .lines()
+            .mapNotNull { line ->
+                val cleaned = line.trim()
+                if (cleaned.isBlank()) return@mapNotNull null
+                if (summaryLine.matches(cleaned)) return@mapNotNull null
+                if (cleaned.contains("insertion") || cleaned.contains("deletion")) return@mapNotNull null
+                cleaned.substringBefore('|').trim().takeIf { it.isNotBlank() && !it.startsWith(":") }
+            }.distinct()
     }
 
     /**
@@ -244,8 +461,11 @@ class VpsJobRegistry(
             }
             job.emit(type, payload, isTerminal = true)
             becameTerminal = job.terminal
+            if (becameTerminal) job.terminalPayload = JSONObject(payload.toString())
         }
         if (becameTerminal) {
+            persist(job)
+            persistEvents(job)
             synchronized(terminalLock) {
                 terminalOrder.addLast(job.id)
                 evictOldestTerminalJobsLocked()
@@ -294,6 +514,7 @@ class VpsJobRegistry(
                     job.paused.set(true)
                     job.status = "paused"
                     job.emit("paused", JSONObject().put("message", "İş duraklatıldı."))
+                    persist(job)
                     ControlOutcome(true, "paused")
                 }
             }
@@ -303,6 +524,7 @@ class VpsJobRegistry(
                     job.paused.set(false)
                     job.status = if (job.started) "running" else "queued"
                     job.emit("resumed", JSONObject().put("message", "İş sürdürülüyor."))
+                    persist(job)
                     ControlOutcome(true, job.status)
                 }
             }

@@ -18,6 +18,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import com.suarez.coder.vps.VpsJobDetail
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -522,15 +523,21 @@ class PersistentVpsRunnerClient(
         val startedAtMs: Long = 0L,
         val finishedAtMs: Long = 0L,
         val promptPreview: String = "",
+        val durationMs: Long = 0L,
+        val costUsd: Double = 0.0,
+        val cacheHitPct: Int = 0,
+        val model: String = "",
     ) {
         val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
 
         companion object {
-            private val TERMINAL_JOB_STATUSES = setOf("completed", "cancelled", "canceled", "error", "done")
+            private val TERMINAL_JOB_STATUSES = setOf("completed", "cancelled", "canceled", "error", "done", "interrupted", "hard_stop")
 
             fun fromJson(o: JSONObject): JobSummary? {
                 val id = o.optString("jobId").trim().ifBlank { o.optString("job_id").trim() }
                 if (id.isBlank()) return null
+                val started = o.optLong("startedAtMs", 0L)
+                val finished = o.optLong("finishedAtMs", 0L)
                 return JobSummary(
                     jobId = id,
                     repo = o.optString("repo"),
@@ -539,22 +546,27 @@ class PersistentVpsRunnerClient(
                     status = o.optString("status"),
                     terminal = o.optBoolean("terminal", false),
                     createdAtMs = o.optLong("createdAtMs", 0L),
-                    startedAtMs = o.optLong("startedAtMs", 0L),
-                    finishedAtMs = o.optLong("finishedAtMs", 0L),
+                    startedAtMs = started,
+                    finishedAtMs = finished,
                     promptPreview = o.optString("promptPreview"),
+                    durationMs = o.optLong("durationMs", 0L).takeIf { it > 0L } ?: if (started > 0L && finished > started) finished - started else 0L,
+                    costUsd = o.optDouble("costUsd", 0.0),
+                    cacheHitPct = o.optInt("cacheHitPct", 0),
+                    model = o.optString("model"),
                 )
             }
         }
     }
 
     /**
-     * `GET {sandboxUrl}/v2/jobs?limit=N`: iş özetlerini newest-first döner.
+     * `GET {sandboxUrl}/v2/jobs?limit=N`: iş özetlerini newest-first döner (P6: kalıcı TAM geçmiş).
+     * `limit <= 0` → sunucu TÜM geçmişi döner (hard cap yok); varsayılan 100.
      * Eski bir koşucu 404 dönerse `null` (liste desteklenmiyor); mevcut davranış %100 korunur.
      * Diğer HTTP hataları [PersistentRunnerException] fırlatır.
      */
-    suspend fun listJobs(limit: Int = 20): List<JobSummary>? {
+    suspend fun listJobs(limit: Int = DEFAULT_JOBS_LIST_LIMIT): List<JobSummary>? {
         if (cleanBaseUrl.isBlank()) return null
-        val safeLimit = limit.coerceIn(1, MAX_JOBS_LIST_LIMIT)
+        val safeLimit = limit.coerceAtLeast(0)
         return withContext(Dispatchers.IO) {
             val req =
                 Request
@@ -581,6 +593,44 @@ class PersistentVpsRunnerClient(
                     ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs liste JSON yanıtı")
             val arr = obj.optJSONArray("jobs") ?: JSONArray()
             (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(JobSummary::fromJson) }
+        }
+    }
+
+    /**
+     * `GET {sandboxUrl}/v2/jobs/{jobId}`: zengin iş detayı/raporu (P6). Durum, özet, değişen
+     * dosyalar, PR, maliyet & performans metrikleri ve kayıtlı olay zaman çizelgesi.
+     * Eski koşucu (404) veya bilinmeyen iş → `null`.
+     */
+    suspend fun fetchJobDetail(jobId: String): VpsJobDetail? {
+        if (cleanBaseUrl.isBlank()) return null
+        val id = jobId.trim()
+        if (id.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            val encodedId = URLEncoder.encode(id, "UTF-8")
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl/v2/jobs/$encodedId")
+                    .header("Accept", "application/json")
+                    .withAuth()
+                    .get()
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            val res = Http.execute(req, client)
+            if (res.code == 404) return@withContext null
+            if (res.code !in 200..299) {
+                throw PersistentRunnerException(res.code, "VPS /v2/jobs/$encodedId detay hatası (${res.code})")
+            }
+            val obj =
+                runCatching { JSONObject(res.body) }.getOrNull()
+                    ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs detay JSON yanıtı")
+            VpsJobDetail.fromEnvelope(obj) ?: VpsJobDetail.fromJson(obj)
         }
     }
 
@@ -1395,7 +1445,10 @@ class PersistentVpsRunnerClient(
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
 
-        /** `GET /v2/jobs?limit=N` üst sınırı (sunucu `VpsJobRegistry.MAX_JOBS_LIST_LIMIT` ile aynı). */
+        /** `GET /v2/jobs?limit=N` varsayılanı (P6: tam kalıcı geçmiş; sunucu `limit=0` → tümü). */
+        const val DEFAULT_JOBS_LIST_LIMIT = 100
+
+        /** Eski sunucu sözleşmesiyle uyum için korunur; yeni akışta hard cap uygulanmaz. */
         const val MAX_JOBS_LIST_LIMIT = 50
 
         // `vps_run_shell` accepts up to 600 seconds; allow the remote command to finish plus a small response margin.
