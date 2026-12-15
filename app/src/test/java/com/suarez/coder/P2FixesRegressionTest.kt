@@ -21,14 +21,17 @@ import com.suarez.coder.memory.SessionMemoryCrystallizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class P2FixesRegressionTest {
     @get:Rule
@@ -105,8 +108,8 @@ class P2FixesRegressionTest {
         val mission = BotMission(botId = "b1", userIdea = "Hata düzelt", repo = "me/app", branchName = "bot/fix1")
         queue.enqueue(mission)
 
-        var workerCalls = 0
-        var architectCalls = 0
+        val workerCalls = AtomicInteger(0)
+        val architectCalls = AtomicInteger(0)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val pool = BotRunnerPool(
             scope = scope,
@@ -116,13 +119,13 @@ class P2FixesRegressionTest {
             taskBoard = board,
             mailbox = mailbox,
             architectResponder = { _, _, q ->
-                architectCalls++
+                architectCalls.incrementAndGet()
                 assertTrue(q.isNotBlank())
                 "Foo.kt içinde null kontrolü ekle"
             },
             worker = { _, _, chat ->
-                workerCalls++
-                when (workerCalls) {
+                val call = workerCalls.incrementAndGet()
+                when (call) {
                     1 -> chat.append(ChatMessage.Notice("CI başarısız", detail = "error: null pointer", isError = true))
                     2 -> chat.append(ChatMessage.Notice("CI başarısız", detail = "error: null pointer", isError = true))
                     else -> chat.append(ChatMessage.Assistant("Düzeltildi. https://github.com/me/app/pull/42"))
@@ -130,20 +133,37 @@ class P2FixesRegressionTest {
             },
         )
 
-        pool.kick()
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < deadline) {
-            if (queue.get(mission.missionId)?.status == BotMissionStatus.COMPLETED) break
-            delay(25)
-        }
+        try {
+            pool.kick()
+            // Deterministic wait: the mission is COMPLETED and the pool job has fully finished (removed from the
+            // jobs map in its finally block). The pool publishes the terminal queue status only after the board and
+            // mailbox writes, so observing COMPLETED + quiescence guarantees every side effect is visible here.
+            val deadline = System.currentTimeMillis() + 15_000L
+            var completed = false
+            while (System.currentTimeMillis() < deadline) {
+                if (queue.get(mission.missionId)?.status == BotMissionStatus.COMPLETED && pool.activeCount() == 0) {
+                    completed = true
+                    break
+                }
+                delay(10)
+            }
+            if (!completed) {
+                fail(
+                    "Mission did not reach COMPLETED within 15s (status=" +
+                        queue.get(mission.missionId)?.status + ", active=" + pool.activeCount() + ")",
+                )
+            }
 
-        val finalMission = queue.get(mission.missionId)!!
-        assertEquals(BotMissionStatus.COMPLETED, finalMission.status)
-        assertEquals(3, workerCalls)
-        assertEquals(1, architectCalls)
-        assertEquals("https://github.com/me/app/pull/42", finalMission.finalReport?.prUrl)
-        assertEquals(1, board.summary()[BoardTaskStatus.DONE])
-        assertTrue(mailbox.all().any { it.toBotId == "architect" })
-        assertTrue(mailbox.all().any { it.toBotId == "supervisor" })
+            val finalMission = queue.get(mission.missionId)!!
+            assertEquals(BotMissionStatus.COMPLETED, finalMission.status)
+            assertEquals(3, workerCalls.get())
+            assertEquals(1, architectCalls.get())
+            assertEquals("https://github.com/me/app/pull/42", finalMission.finalReport?.prUrl)
+            assertEquals(1, board.summary()[BoardTaskStatus.DONE])
+            assertTrue(mailbox.all().any { it.toBotId == "architect" })
+            assertTrue(mailbox.all().any { it.toBotId == "supervisor" })
+        } finally {
+            scope.cancel()
+        }
     }
 }

@@ -2,6 +2,8 @@ package com.suarez.coder.evolution
 
 import com.suarez.coder.llm.Http
 import com.suarez.coder.tools.GitHub
+import com.suarez.coder.util.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,7 +76,7 @@ class ProjectHealth(private val gh: GitHub, private val npmLatest: suspend (Stri
             }
         }.getOrDefault(emptyList())
 
-        suspend fun npmLatestVersion(name: String): String? = runCatching {
+        suspend fun npmLatestVersion(name: String): String? = runCatchingCancellable {
             val r = Http.execute(Request.Builder().url("https://registry.npmjs.org/${name.replace("/", "%2F")}/latest").build())
             if (r.code in 200..299) JSONObject(r.body).optString("version").ifBlank { null } else null
         }.getOrNull()
@@ -84,9 +86,9 @@ class ProjectHealth(private val gh: GitHub, private val npmLatest: suspend (Stri
         val info = JSONObject(gh.raw("GET", "/repos/$repo", null).substringAfter('\n'))
         val branch = info.optString("default_branch").ifBlank { "main" }
         val days = runCatching { Duration.between(Instant.parse(info.optString("pushed_at")), Instant.now()).toDays() }.getOrNull()
-        val runs = runCatching { JSONObject(gh.raw("GET", "/repos/$repo/actions/runs?branch=$branch&per_page=1", null).substringAfter('\n')) }.getOrNull()
+        val runs = runCatchingCancellable { JSONObject(gh.raw("GET", "/repos/$repo/actions/runs?branch=$branch&per_page=1", null).substringAfter('\n')) }.getOrNull()
         val ci = runs?.optJSONArray("workflow_runs")?.optJSONObject(0)?.let { r -> r.optString("conclusion").takeIf { !r.isNull("conclusion") && it.isNotBlank() } ?: r.optString("status") }
-        val prs = runCatching { gh.openPullRequests(repo).size }.getOrDefault(0)
+        val prs = runCatchingCancellable { gh.openPullRequests(repo).size }.getOrDefault(0)
         val outdated = ArrayList<String>()
         gh.readFileRaw(repo, "gradle/wrapper/gradle-wrapper.properties", branch)?.let { gradleWrapperVersion(it) }?.let { cur ->
             latestRelease("gradle/gradle")?.let { latest -> if (major(cur) != null && (major(latest) ?: 0) > major(cur)!!) outdated += "Gradle $cur → $latest" }
@@ -103,11 +105,14 @@ class ProjectHealth(private val gh: GitHub, private val npmLatest: suspend (Stri
             }
         }
         RepoHealth(repo, ci, prs, days, outdated.take(8))
+    } catch (ce: CancellationException) {
+        // Cooperative cancellation must propagate: a stopped health check must not be reported as a repo error.
+        throw ce
     } catch (e: Exception) {
         RepoHealth(repo, null, 0, null, emptyList(), e.message?.take(120))
     }
 
-    private suspend fun latestRelease(repo: String): String? = runCatching {
+    private suspend fun latestRelease(repo: String): String? = runCatchingCancellable {
         JSONObject(gh.raw("GET", "/repos/$repo/releases/latest", null).substringAfter('\n')).optString("tag_name").removePrefix("v").ifBlank { null }
     }.getOrNull()
 }

@@ -124,6 +124,9 @@ class GeminiCacheManager(private val settings: Settings) {
             skipped += key
             lastStatus = "Bağlam önbellek için çok küçük; otomatik önbellek kullanılıyor"
             null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // İptal edilen bir hazırlık "desteklenmiyor" olarak sınıflandırılmamalı; iptal yayılmalı.
+            throw e
         } catch (e: Exception) {
             if (e.message?.contains("not supported", true) == true) unsupportedModels += model
             lastStatus = "Açık önbellek kullanılamadı: ${e.message?.take(120)}"

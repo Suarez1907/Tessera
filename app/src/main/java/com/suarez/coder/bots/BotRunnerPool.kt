@@ -277,8 +277,9 @@ class BotRunnerPool(
                             pauseReason = breakerDecision.summary,
                             pauseOptions = breakerDecision.actions,
                         )
-                        queueStore.update(paused)
+                        // Board first, terminal queue status last (observers waiting on the status see the board).
                         boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                        queueStore.update(paused)
                         onMissionChanged?.invoke()
                         break
                     }
@@ -294,7 +295,8 @@ class BotRunnerPool(
 
                     when (outcome) {
                         is BotSupervisorEngine.SupervisorOutcome.CompleteWithReport -> {
-                            queueStore.update(latest.copy(ownerId = null))
+                            // The terminal queue status is published LAST: observers (UI, tests) that wait for
+                            // COMPLETED must see the board and mailbox writes too (they happened-before the status).
                             boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.DONE)) }
                             val donePacket = com.suarez.coder.mesh.HandoffPacket(
                                 taskId = latest.missionId,
@@ -303,12 +305,13 @@ class BotRunnerPool(
                                 rootCauseDigest = outcome.report.summary.take(240),
                             )
                             mailbox?.post("supervisor", safe.id, donePacket.toCompactPrompt(maxChars = 600), latest.missionId)
+                            queueStore.update(latest.copy(ownerId = null))
                             onMissionChanged?.invoke()
                             break
                         }
                         is BotSupervisorEngine.SupervisorOutcome.PauseForUser -> {
-                            queueStore.update(latest.copy(ownerId = null))
                             boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                            queueStore.update(latest.copy(ownerId = null))
                             onMissionChanged?.invoke()
                             break
                         }
@@ -342,7 +345,7 @@ class BotRunnerPool(
                                 rootCauseDigest = com.suarez.coder.mesh.FailureRootCauseExtractor.extract(outcome.question),
                             )
                             mailbox?.post("architect", safe.id, askPacket.toCompactPrompt(maxChars = 600), latest.missionId)
-                            val guidance = runCatching { architectResponder?.invoke(latest, safe, outcome.question) }.getOrNull().orEmpty().trim()
+                            val guidance = com.suarez.coder.util.runCatchingCancellable { architectResponder?.invoke(latest, safe, outcome.question) }.getOrNull().orEmpty().trim()
                             if (guidance.isNotBlank()) {
                                 latest = latest.copy(status = BotMissionStatus.RUNNING)
                                 queueStore.update(latest)
@@ -355,8 +358,8 @@ class BotRunnerPool(
                                     pauseReason = "Kilitli Mimar yanıtı bekleniyor: ${outcome.question}",
                                     pauseOptions = listOf("Devam Et", "Sohbeti Aç", "Durdur"),
                                 )
-                                queueStore.update(paused)
                                 boardTask = boardTask?.let { taskBoard?.update(it.copy(status = BoardTaskStatus.BLOCKED)) }
+                                queueStore.update(paused)
                                 onMissionChanged?.invoke()
                                 break
                             }
