@@ -30,6 +30,7 @@ import java.util.concurrent.Executors
  *  - `GET  /health`, `/v2/health`, `/v2/jobs/health`
  *        → `{"ok":true,"mode":"vps_persistent","engine":"kotlin_core","version":4,"activeJobs":N,"installedTools":[...]}`
  *  - `POST /v2/jobs`                      → `{"jobId":...,"status":"queued","branch":...}` (`baseBranch=main` OK; `newBranch=main/master` → 400)
+ *  - `GET  /v2/jobs?limit=N`              → `{"ok":true,"jobs":[...]}` newest-first iş özetleri (varsayılan 20, üst sınır 50)
  *  - `GET  /v2/jobs/{id}/events`          → `id: N\nevent: ...\ndata: ...\n\n` + `Last-Event-ID` replay + `: keepalive`
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
@@ -159,6 +160,10 @@ class VpsHttpServer(
             path == "/v2/jobs/ci-parity" && exchange.requestMethod == "GET" -> {
                 val ledger = (engine as? VpsWheelJobRunner)?.ciParity
                 sendJson(exchange, 200, (ledger?.summary() ?: JSONObject().put("repos", org.json.JSONArray())).put("ok", true))
+            }
+
+            path == "/v2/jobs" && exchange.requestMethod == "GET" -> {
+                listJobs(exchange)
             }
 
             path == "/v2/jobs" && exchange.requestMethod == "POST" -> {
@@ -542,6 +547,35 @@ class VpsHttpServer(
                 .put("activeJobs", registry.activeJobCount())
                 .put("installedTools", tools),
         )
+    }
+
+    /**
+     * `GET /v2/jobs?limit=N`: aktif + yakın zamanda sonlanmış işlerin newest-first özeti.
+     * Dışarıdan (MCP/bot) başlatılan işler de listede görünür. `limit` yoksa
+     * [VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT], `N<1` → varsayılan, üst sınır
+     * [VpsJobRegistry.MAX_JOBS_LIST_LIMIT], sayı olmayan değer → 400. Auth diğer `/v2`
+     * rotalarıyla aynıdır; `promptPreview` sunucu tarafında redakte edilir.
+     */
+    private fun listJobs(exchange: HttpExchange) {
+        val rawLimit =
+            exchange.requestURI.rawQuery
+                ?.split('&')
+                ?.firstOrNull { it.startsWith("limit=") }
+                ?.removePrefix("limit=")
+        val limit =
+            if (rawLimit.isNullOrBlank()) {
+                VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT
+            } else {
+                val parsed = runCatching { URLDecoder.decode(rawLimit, "UTF-8") }.getOrDefault(rawLimit).trim().toIntOrNull()
+                if (parsed == null) {
+                    sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "limit sayı olmalı"))
+                    return
+                }
+                if (parsed < 1) VpsJobRegistry.DEFAULT_JOBS_LIST_LIMIT else parsed.coerceAtMost(VpsJobRegistry.MAX_JOBS_LIST_LIMIT)
+            }
+        val arr = JSONArray()
+        registry.snapshot(limit).forEach { arr.put(it.toJson()) }
+        sendJson(exchange, 200, JSONObject().put("ok", true).put("jobs", arr))
     }
 
     private fun createJob(exchange: HttpExchange) {

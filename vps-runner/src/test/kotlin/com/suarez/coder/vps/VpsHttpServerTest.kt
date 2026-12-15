@@ -392,4 +392,128 @@ class VpsHttpServerTest {
         assertTrue(calls.any { it.firstOrNull() == "actionlint" && it.contains(".github/workflows/ci.yml") })
         assertTrue(calls.any { it.firstOrNull() == "ktlint" && it.contains("src/Committed.kt") })
     }
+
+    // ---- GET /v2/jobs (iş listesi) ----
+
+    private fun createAndWait(
+        s: VpsHttpServer,
+        body: String = jobBody(),
+    ): String {
+        val (code, raw) = post(s, "/v2/jobs", body)
+        assertEquals(200, code)
+        val jobId = JSONObject(raw).getString("jobId")
+        awaitTerminal(s, jobId)
+        return jobId
+    }
+
+    @Test
+    fun jobs_listesi_auth_gerekli() {
+        val s = start(idleEngine)
+        val (noAuthCode, noAuthBody) = get(s, "/v2/jobs", auth = null)
+        assertEquals(401, noAuthCode)
+        assertFalse("401 gövdesi iş listesi sızdırmamalı", noAuthBody.contains("\"jobs\""))
+        val (wrongCode, _) = get(s, "/v2/jobs", auth = "Bearer yanlis")
+        assertEquals(401, wrongCode)
+
+        val (code, body) = get(s, "/v2/jobs")
+        assertEquals(200, code)
+        val o = JSONObject(body)
+        assertTrue(o.getBoolean("ok"))
+        assertEquals(0, o.getJSONArray("jobs").length())
+    }
+
+    @Test
+    fun jobs_listesi_yeniden_eskiye_sirali_ve_tam_alanli() {
+        val s = start(idleEngine)
+        val ids =
+            (1..3).map { i ->
+                val id = createAndWait(s, JSONObject(jobBody()).put("prompt", "iş $i").toString())
+                // createdAtMs ayrışsın: aynı milisaniyede bile deterministik tie-break jobId desc.
+                Thread.sleep(15)
+                id
+            }
+
+        val (code, body) = get(s, "/v2/jobs")
+        assertEquals(200, code)
+        val jobs = JSONObject(body).getJSONArray("jobs")
+        assertEquals(3, jobs.length())
+        assertEquals(ids.reversed(), (0 until jobs.length()).map { jobs.getJSONObject(it).getString("jobId") })
+
+        val first = jobs.getJSONObject(0)
+        listOf(
+            "jobId",
+            "repo",
+            "baseBranch",
+            "newBranch",
+            "status",
+            "terminal",
+            "createdAtMs",
+            "startedAtMs",
+            "finishedAtMs",
+            "promptPreview",
+        ).forEach { field -> assertTrue("Alan eksik: $field", first.has(field)) }
+        assertEquals("Suarez1907/coder", first.getString("repo"))
+        assertEquals("completed", first.getString("status"))
+        assertTrue(first.getBoolean("terminal"))
+        assertTrue(first.getLong("finishedAtMs") >= first.getLong("startedAtMs"))
+        assertTrue(first.getLong("startedAtMs") >= first.getLong("createdAtMs"))
+        assertEquals("iş 3", first.getString("promptPreview"))
+
+        var prev = Long.MAX_VALUE
+        for (i in 0 until jobs.length()) {
+            val createdAt = jobs.getJSONObject(i).getLong("createdAtMs")
+            assertTrue("newest-first sıralama bozuldu", createdAt <= prev)
+            prev = createdAt
+        }
+    }
+
+    @Test
+    fun jobs_limit_clamp_ve_gecersiz_limit() {
+        val s = start(idleEngine)
+        repeat(3) { createAndWait(s) }
+
+        assertEquals(2, JSONObject(get(s, "/v2/jobs?limit=2").second).getJSONArray("jobs").length())
+        // limit > 50 → 50'ye clamp'lenir (elde 3 iş var; hepsi döner, hata yok).
+        val capped = JSONObject(get(s, "/v2/jobs?limit=999").second).getJSONArray("jobs")
+        assertEquals(3, capped.length())
+        assertTrue(capped.length() <= 50)
+        // limit < 1 → varsayılan (20): mevcut 3 işin tamamı döner.
+        assertEquals(3, JSONObject(get(s, "/v2/jobs?limit=0").second).getJSONArray("jobs").length())
+        // Sayı olmayan limit → 400.
+        assertEquals(400, get(s, "/v2/jobs?limit=abc").first)
+    }
+
+    @Test
+    fun jobs_promptPreview_sirlari_maskeler_ve_160_karakteri_asmaz() {
+        val s = start(idleEngine)
+        // Sentetik işaretleyici çalışma zamanında kurulur; diff'te sır-benzeri literal bırakılmaz.
+        val sahteHexDeger = "abcdef0123456789".repeat(2)
+        val promptMetni = "Deploy et: Bearer $sahteHexDeger " + "uzun bir prompt ".repeat(30)
+        createAndWait(s, JSONObject(jobBody()).put("prompt", promptMetni).toString())
+
+        val (code, body) = get(s, "/v2/jobs")
+        assertEquals(200, code)
+        val preview = JSONObject(body).getJSONArray("jobs").getJSONObject(0).getString("promptPreview")
+        assertTrue("Önizleme 160 karakteri aşamaz: ${preview.length}", preview.length <= 160)
+        assertFalse("Bearer token'ı sızdı", preview.contains(sahteHexDeger))
+        assertTrue("Prompt'un başlangıcı görünür olmalı", preview.startsWith("Deploy et:"))
+    }
+
+    @Test
+    fun registry_snapshot_spec_tokenini_promptPreview_icinde_maskeler() {
+        val registry = VpsJobRegistry()
+        val sahteDeger = "TEST-SENKRETIK-" + "1234567890"
+        val spec =
+            VpsJobSpec(
+                repo = "Suarez1907/coder",
+                baseBranch = "main",
+                newBranch = "feat/vps-preview",
+                prompt = "Deploy için $sahteDeger değerini kullan.",
+                githubToken = sahteDeger,
+            )
+        registry.create(spec, "job-preview1")
+        val preview = registry.snapshot(10).single().promptPreview
+        assertFalse("spec.githubToken önizlemede sızdı", preview.contains(sahteDeger))
+        assertTrue("Token maskelenmeli", preview.contains("REDACTED"))
+    }
 }
