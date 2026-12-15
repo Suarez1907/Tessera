@@ -40,6 +40,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraFacetSwitch
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import androidx.compose.runtime.Composable
@@ -245,6 +246,8 @@ fun BotEditorSheet(
             )
         }
 
+        // Gelişmiş: teknik çalıştırma limitleri varsayılan olarak kapalı bölümde (progressive disclosure).
+        DisclosureSection("Gelişmiş · tur, yükseltme ve CI limitleri") {
         // Max Supervisor Turns
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -300,6 +303,7 @@ fun BotEditorSheet(
             valueRange = BotProfile.MIN_CI_RETRIES.toFloat()..BotProfile.MAX_CI_RETRIES.toFloat(),
             steps = (BotProfile.MAX_CI_RETRIES - BotProfile.MIN_CI_RETRIES - 1).coerceAtLeast(0),
         )
+        }
 
         HorizontalDivider(color = rule)
         Text(stringResource(R.string.ui_vps_kalici_motor), style = MaterialTheme.typography.labelLarge, color = ink)

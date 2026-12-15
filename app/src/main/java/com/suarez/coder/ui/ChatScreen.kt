@@ -147,6 +147,9 @@ import com.suarez.coder.media.ImagePrep
 import com.suarez.coder.omni.OmniCapability
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.TaskStatus
+import com.suarez.coder.report.ReportStatus
+import com.suarez.coder.report.ResultSummaryFormatter
+import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraCircularProgressRing
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
@@ -207,6 +210,7 @@ private data class TurnImpact(
     val hasDiff: Boolean,
     val npuBadge: String? = null,
     val deliveryReport: VpsDeliveryReport? = null,
+    val changedFiles: List<String> = emptyList(),
 )
 
 private sealed class DItem {
@@ -408,6 +412,11 @@ private fun buildItems(
             val hasDiff =
                 toolSteps.any { diffFilesFor(it.call.name, it.call.args) != null } ||
                     steps.filterIsInstance<TraceStep.Notice>().any { !it.detail.isNullOrBlank() && it.detail.contains("@@") }
+            val changedFiles =
+                toolSteps
+                    .flatMap { s -> diffFilesFor(s.call.name, s.call.args)?.map { it.path } ?: emptyList() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
             val deliveryReport =
                 assistantEntries.lastOrNull()?.second?.deliveryReport as? VpsDeliveryReport
             turnImpact =
@@ -420,6 +429,7 @@ private fun buildItems(
                     hasDiff = hasDiff,
                     npuBadge = npuBadge,
                     deliveryReport = deliveryReport,
+                    changedFiles = changedFiles,
                 )
             val apkText =
                 toolSteps
@@ -1357,36 +1367,38 @@ private fun ChatBentoOverviewRow(vm: ChatViewModel) {
 @Composable
 private fun AutonomousImpactReportBlock(impact: TurnImpact) {
     val report = impact.deliveryReport
-    val metadata =
-        buildList {
-            add("${impact.stepCount} adım")
-            if (impact.toolCount > 0) add("${impact.toolCount} araç")
-            if (impact.hasDiff) add("Diff doğrulandı")
-            // Gerçek iş süresi (elapsedMs) varsa yerel UI süresinin yerine onu göster.
-            val duration = report?.durationLabel ?: impact.durationLabel
-            duration?.let { add(it) }
-            if (impact.costUsd > 0.0) add(Pricing.formatUsd(impact.costUsd))
-            impact.kvCachePercent?.let { add("KV %$it") }
-            if (report?.visualProof?.passed == true) add("Görsel Kanıt")
+    // Birincil yüzey: temiz Türkçe özet (Ne yapıldı / Değişen dosyalar / Sonuç·PR).
+    // Tüm teknik telemetri (KV-cache, model kırılımı, NPU rozeti, süre/maliyet ham dökümü)
+    // katlanık "Detaylar" bölümüne taşınır.
+    val clean =
+        remember(impact) {
+            val rawDetails =
+                buildString {
+                    appendLine("${impact.stepCount} adım · ${impact.toolCount} araç çağrısı")
+                    (report?.durationLabel ?: impact.durationLabel)?.let { appendLine("Süre: $it") }
+                    if (impact.costUsd > 0.0) appendLine("Maliyet: ${Pricing.formatUsd(impact.costUsd)}")
+                    impact.kvCachePercent?.let { appendLine("KV-cache %$it") }
+                    if (impact.hasDiff) appendLine("Diff doğrulandı")
+                    report?.modelBreakdown?.forEach { appendLine(it.displayLine()) }
+                    report?.visualProof?.let { appendLine(it.displayLine()) }
+                    impact.npuBadge?.let { appendLine(it) }
+                }.trim()
+            ResultSummaryFormatter.fromRun(
+                whatHappened =
+                    report?.whatWasDone?.takeIf { it.isNotBlank() }
+                        ?: if (impact.hasDiff) {
+                            "Kod değişikliği yapıldı ve çalışma özeti doğrulandı."
+                        } else {
+                            "Asistan bu turdaki işlemleri tamamladı."
+                        },
+                changedFiles = impact.changedFiles,
+                status = ReportStatus.SUCCESS,
+                rawDetails = rawDetails,
+            )
         }
-    val summary =
-        when {
-            report != null && report.whatWasDone.isNotBlank() -> report.whatWasDone.trim()
-            impact.hasDiff -> "Kod değişikliği ve çalışma özeti doğrulandı."
-            else -> "Asistanın bu turdaki işlem ve etki özeti."
-        }
-    val findings =
-        buildList {
-            report?.modelBreakdown?.forEach { add(it.displayLine()) }
-            report?.visualProof?.let { add(it.displayLine()) }
-            impact.npuBadge?.let { add(it) }
-        }
-    MessengerReportCard(
+    ResultSummaryCard(
+        report = clean,
         title = "Otonom Çözüm ve Etki Raporu",
-        icon = Icons.Rounded.CheckCircleOutline,
-        metadata = metadata,
-        summary = summary,
-        findings = findings,
     )
 }
 
@@ -1410,7 +1422,8 @@ private fun TraceCapsuleRow(
             if (item.costUsd > 0.0) {
                 append(" · ").append(Pricing.formatUsd(item.costUsd))
             }
-            item.kvCachePercent?.let { append(" · KV %").append(it) }
+            // KV-cache yüzdesi birincil yüzeyde gösterilmez; açık "Detaylar" panelindeki
+            // telemetri satırında kalır.
             append(if (expanded) " ▴" else " ▾")
         }
 
@@ -1456,6 +1469,27 @@ private fun TraceCapsuleRow(
                     Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // Teknik telemetri yalnızca açık detay panelinde görünür.
+                    val telemetryLine =
+                        buildString {
+                            item.durationLabel?.let { append("Süre: ").append(it) }
+                            if (item.costUsd > 0.0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Maliyet: ").append(Pricing.formatUsd(item.costUsd))
+                            }
+                            item.kvCachePercent?.let {
+                                if (isNotEmpty()) append(" · ")
+                                append("KV-cache %").append(it)
+                            }
+                        }
+                    if (telemetryLine.isNotBlank()) {
+                        Text(
+                            telemetryLine,
+                            style = Mono.tiny,
+                            color = coder.muted,
+                            modifier = Modifier.testTag("trace_telemetry_line"),
+                        )
+                    }
                     item.steps.forEach { step ->
                         when (step) {
                             is TraceStep.Route -> TraceRouteRow(step.m, step.isLatest, onOverrideArchitect)

@@ -35,6 +35,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.suarez.coder.execution.PersistentVpsRunnerClient
+import com.suarez.coder.report.CleanResultReport
+import com.suarez.coder.report.ReportStatus
+import com.suarez.coder.report.ResultSummaryFormatter
+import com.suarez.coder.ui.components.DisclosureSection
+import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
@@ -194,6 +199,44 @@ fun VpsJobsDialog(
     )
 }
 
+/**
+ * Terminal durumdaki iş için temiz sonuç raporu: birincil yüzeyde ResultSummaryCard,
+ * ham telemetri (jobId, prompt önizleme, durum) yalnızca "Detaylar" yükünde.
+ */
+internal fun vpsJobCleanReport(job: PersistentVpsRunnerClient.JobSummary): CleanResultReport {
+    val statusLower = job.status.lowercase(Locale.US)
+    val status =
+        when {
+            statusLower in setOf("completed", "done") -> ReportStatus.SUCCESS
+            statusLower in setOf("error", "failed") -> ReportStatus.FAILED
+            statusLower in setOf("cancelled", "canceled") -> ReportStatus.EMPTY
+            job.isTerminalState -> ReportStatus.SUCCESS
+            else -> ReportStatus.RUNNING
+        }
+    val repoLabel = job.repo.ifBlank { "VPS işi" }
+    val branchPhrase =
+        if (job.baseBranch.isNotBlank() && job.newBranch.isNotBlank()) " (${job.baseBranch} → ${job.newBranch})" else ""
+    val what =
+        when (status) {
+            ReportStatus.SUCCESS -> "VPS işi tamamlandı: $repoLabel$branchPhrase üzerinde çalışıldı."
+            ReportStatus.FAILED -> "VPS işi başarısız oldu: $repoLabel$branchPhrase."
+            ReportStatus.EMPTY -> "VPS işi iptal edildi; değişiklik teslim edilmedi: $repoLabel$branchPhrase."
+            ReportStatus.RUNNING -> "VPS işi çalışıyor: $repoLabel$branchPhrase."
+            ReportStatus.PARTIAL -> "VPS işi kısmen tamamlandı: $repoLabel$branchPhrase."
+        }
+    val details =
+        buildString {
+            appendLine("jobId: ${job.jobId}")
+            appendLine("Durum: ${job.status.ifBlank { "bilinmiyor" }}")
+            if (job.promptPreview.isNotBlank()) appendLine("Prompt: ${job.promptPreview}")
+        }.trim()
+    return ResultSummaryFormatter.fromRun(
+        whatHappened = what,
+        status = status,
+        rawDetails = details,
+    )
+}
+
 @Composable
 private fun VpsJobRow(
     job: PersistentVpsRunnerClient.JobSummary,
@@ -203,6 +246,15 @@ private fun VpsJobRow(
     onToggleAttach: () -> Unit,
     onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
 ) {
+    if (job.isTerminalState) {
+        // Bitmiş işin sonuç yüzeyi temiz rapor kartıdır; ham telemetri kartın "Detaylar" bölümünde kalır.
+        val report = remember(job) { vpsJobCleanReport(job) }
+        ResultSummaryCard(
+            report = report,
+            title = job.repo.ifBlank { "VPS İşi" },
+        )
+        return
+    }
     val status = if (attached && liveStatus.isNotBlank()) liveStatus else job.status
     Surface(
         modifier =
@@ -228,7 +280,7 @@ private fun VpsJobRow(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        job.repo.ifBlank { job.jobId },
+                        job.repo.ifBlank { "VPS İşi" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -243,42 +295,55 @@ private fun VpsJobRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                VpsJobStatusPill(label = status.ifBlank { "?" }, active = !job.isTerminalState)
-            }
-            if (job.promptPreview.isNotBlank()) {
-                Text(
-                    job.promptPreview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                VpsJobStatusPill(label = status.ifBlank { "?" }, active = true)
             }
             Text(
-                listOf(job.jobId, formatJobAge(job.createdAtMs)).filter { it.isNotBlank() }.joinToString(" · "),
+                formatJobAge(job.createdAtMs).ifBlank { "Çalışıyor…" },
                 style = Mono.micro,
                 color = coder.muted,
                 maxLines = 1,
             )
-            if (attached) {
+            // Ham iş kimliği, prompt önizlemesi ve SSE akışı birincil yüzeyde gösterilmez.
+            DisclosureSection(
+                title = "Detaylar",
+                stateKey = "vps_job_${job.jobId}",
+            ) {
                 Text(
-                    liveLine.ifBlank { "Canlı akış bekleniyor…" },
+                    "İş kimliği: ${job.jobId}",
                     style = Mono.micro,
-                    color = TesseraSpatialPalette.CockpitFg,
-                    maxLines = 3,
+                    color = coder.muted,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!job.isTerminalState) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.PAUSE) }) {
-                            Text("Duraklat")
-                        }
-                        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
-                            Text("Sürdür")
-                        }
-                        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.CANCEL) }) {
-                            Text("İptal")
-                        }
+                if (job.promptPreview.isNotBlank()) {
+                    Text(
+                        job.promptPreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (attached) {
+                    Text(
+                        liveLine.ifBlank { "Canlı akış bekleniyor…" },
+                        style = Mono.micro,
+                        color = TesseraSpatialPalette.CockpitFg,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (attached) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.PAUSE) }) {
+                        Text("Duraklat")
+                    }
+                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
+                        Text("Sürdür")
+                    }
+                    TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.CANCEL) }) {
+                        Text("İptal")
                     }
                 }
             } else {
