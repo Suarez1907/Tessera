@@ -508,6 +508,83 @@ class PersistentVpsRunnerClient(
     }
 
     /**
+     * `GET /v2/jobs` tel modeli: VPS koşucusundaki aktif + yakın zamanda sonlanmış işlerin özeti
+     * (telefon dışında — MCP/bot — başlatılanlar dahil). `promptPreview` sunucu tarafında redakte edilir.
+     */
+    data class JobSummary(
+        val jobId: String,
+        val repo: String = "",
+        val baseBranch: String = "",
+        val newBranch: String = "",
+        val status: String = "",
+        val terminal: Boolean = false,
+        val createdAtMs: Long = 0L,
+        val startedAtMs: Long = 0L,
+        val finishedAtMs: Long = 0L,
+        val promptPreview: String = "",
+    ) {
+        val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
+
+        companion object {
+            private val TERMINAL_JOB_STATUSES = setOf("completed", "cancelled", "canceled", "error", "done")
+
+            fun fromJson(o: JSONObject): JobSummary? {
+                val id = o.optString("jobId").trim().ifBlank { o.optString("job_id").trim() }
+                if (id.isBlank()) return null
+                return JobSummary(
+                    jobId = id,
+                    repo = o.optString("repo"),
+                    baseBranch = o.optString("baseBranch"),
+                    newBranch = o.optString("newBranch"),
+                    status = o.optString("status"),
+                    terminal = o.optBoolean("terminal", false),
+                    createdAtMs = o.optLong("createdAtMs", 0L),
+                    startedAtMs = o.optLong("startedAtMs", 0L),
+                    finishedAtMs = o.optLong("finishedAtMs", 0L),
+                    promptPreview = o.optString("promptPreview"),
+                )
+            }
+        }
+    }
+
+    /**
+     * `GET {sandboxUrl}/v2/jobs?limit=N`: iş özetlerini newest-first döner.
+     * Eski bir koşucu 404 dönerse `null` (liste desteklenmiyor); mevcut davranış %100 korunur.
+     * Diğer HTTP hataları [PersistentRunnerException] fırlatır.
+     */
+    suspend fun listJobs(limit: Int = 20): List<JobSummary>? {
+        if (cleanBaseUrl.isBlank()) return null
+        val safeLimit = limit.coerceIn(1, MAX_JOBS_LIST_LIMIT)
+        return withContext(Dispatchers.IO) {
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl/v2/jobs?limit=$safeLimit")
+                    .header("Accept", "application/json")
+                    .withAuth()
+                    .get()
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            val res = Http.execute(req, client)
+            if (res.code == 404) return@withContext null
+            if (res.code !in 200..299) {
+                throw PersistentRunnerException(res.code, "VPS /v2/jobs liste hatası (${res.code})")
+            }
+            val obj =
+                runCatching { JSONObject(res.body) }.getOrNull()
+                    ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs liste JSON yanıtı")
+            val arr = obj.optJSONArray("jobs") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(JobSummary::fromJson) }
+        }
+    }
+
+    /**
      * `GET {sandboxUrl}/v2/jobs/{jobId}/events`: `Last-Event-ID` başlığı destekli canlı SSE akışı.
      * Bağlantı koptuğunda (5G handoff / ekran kilidi / erken EOF) son `eventId` ile otomatik yeniden bağlanır.
      */
@@ -1317,6 +1394,9 @@ class PersistentVpsRunnerClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         const val CREATE_TIMEOUT_MS = 15_000L
         const val CONTROL_TIMEOUT_MS = 10_000L
+
+        /** `GET /v2/jobs?limit=N` üst sınırı (sunucu `VpsJobRegistry.MAX_JOBS_LIST_LIMIT` ile aynı). */
+        const val MAX_JOBS_LIST_LIMIT = 50
 
         // `vps_run_shell` accepts up to 600 seconds; allow the remote command to finish plus a small response margin.
         const val TOOL_TIMEOUT_MS = 11 * 60_000L

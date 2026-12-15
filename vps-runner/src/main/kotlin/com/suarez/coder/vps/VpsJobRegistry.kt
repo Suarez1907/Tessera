@@ -16,6 +16,15 @@ class VpsJobRegistry(
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
+
+        /** `GET /v2/jobs` varsayılan liste boyutu. */
+        const val DEFAULT_JOBS_LIST_LIMIT = 20
+
+        /** `GET /v2/jobs?limit=N` üst sınırı. */
+        const val MAX_JOBS_LIST_LIMIT = 50
+
+        /** `promptPreview` en fazla bu kadar karakter; redaksiyondan SONRA kırpılır. */
+        const val MAX_PROMPT_PREVIEW_CHARS = 160
     }
 
     data class StoredEvent(val id: Long, val type: String, val data: String, val terminal: Boolean)
@@ -24,6 +33,19 @@ class VpsJobRegistry(
         val monitor = Object()
         val events = ArrayList<StoredEvent>()
         private var nextId = 1L
+
+        /** İşin oluşturulma (kuyruğa giriş) anı; `GET /v2/jobs` listesini newest-first sıralar. */
+        val createdAtMs: Long = System.currentTimeMillis()
+
+        /** İş kuyruktan çıkıp çalışmaya başladığı an; başlamadıysa 0. */
+        @Volatile
+        var startedAtMs: Long = 0L
+            private set
+
+        /** Terminal olayın yazıldığı an; iş bitmediyse 0. */
+        @Volatile
+        var finishedAtMs: Long = 0L
+            private set
 
         @Volatile
         var status: String = "queued"
@@ -47,6 +69,7 @@ class VpsJobRegistry(
         /** Kuyruktan çıkan iş: duraklatılmışsa "paused" kalır, değilse "running". */
         fun markStarted() {
             started = true
+            if (startedAtMs == 0L) startedAtMs = System.currentTimeMillis()
             status = if (paused.get()) "paused" else "running"
         }
 
@@ -64,7 +87,10 @@ class VpsJobRegistry(
                 }
                 val evt = StoredEvent(nextId++, type, body.toString(), isTerminal)
                 events += evt
-                if (isTerminal) terminal = true
+                if (isTerminal) {
+                    terminal = true
+                    if (finishedAtMs == 0L) finishedAtMs = System.currentTimeMillis()
+                }
                 monitor.notifyAll()
                 return evt
             }
@@ -130,6 +156,81 @@ class VpsJobRegistry(
     }
 
     fun activeJobCount(): Int = jobs.values.count { !it.terminal }
+
+    /**
+     * `GET /v2/jobs` tel modeli: aktif + yakın zamanda bitmiş işlerin özeti.
+     * Sır içermez; [promptPreview] mevcut redaksiyondan geçirilmiş kısa önizlemedir.
+     */
+    data class JobSummary(
+        val jobId: String,
+        val repo: String,
+        val baseBranch: String,
+        val newBranch: String,
+        val status: String,
+        val terminal: Boolean,
+        val createdAtMs: Long,
+        val startedAtMs: Long,
+        val finishedAtMs: Long,
+        val promptPreview: String,
+    ) {
+        fun toJson(): JSONObject =
+            JSONObject()
+                .put("jobId", jobId)
+                .put("repo", repo)
+                .put("baseBranch", baseBranch)
+                .put("newBranch", newBranch)
+                .put("status", status)
+                .put("terminal", terminal)
+                .put("createdAtMs", createdAtMs)
+                .put("startedAtMs", startedAtMs)
+                .put("finishedAtMs", finishedAtMs)
+                .put("promptPreview", promptPreview)
+    }
+
+    /**
+     * İş özetleri newest-first (`createdAtMs` azalan; eşitlikte deterministik `jobId` azalan).
+     * [limit] her zaman `1..MAX_JOBS_LIST_LIMIT` aralığına clamp'lenir.
+     */
+    fun snapshot(limit: Int): List<JobSummary> {
+        val capped = limit.coerceIn(1, MAX_JOBS_LIST_LIMIT)
+        return jobs.values
+            .sortedWith(compareByDescending<Job> { it.createdAtMs }.thenByDescending { it.id })
+            .take(capped)
+            .map { job ->
+                JobSummary(
+                    jobId = job.id,
+                    repo = job.spec.repo,
+                    baseBranch = job.spec.baseBranch,
+                    newBranch = job.spec.newBranch,
+                    status = job.status,
+                    terminal = job.terminal,
+                    createdAtMs = job.createdAtMs,
+                    startedAtMs = job.startedAtMs,
+                    finishedAtMs = job.finishedAtMs,
+                    promptPreview = promptPreview(job.spec),
+                )
+            }
+    }
+
+    /**
+     * Prompt'un tek satıra indirgenmiş, mevcut sır redaksiyonundan (`VpsLocalTools.redactShellOutput` +
+     * spec'teki canlı token'lar) geçirilmiş en fazla [MAX_PROMPT_PREVIEW_CHARS] karakterlik önizlemesi.
+     * Önce redakte edilir, sonra kırpılır: kırpma bir token'ı asla yarım bırakıp sızdıramaz.
+     */
+    private fun promptPreview(spec: VpsJobSpec): String {
+        val secrets =
+            ArrayList<String>().apply {
+                if (spec.githubToken.isNotBlank()) add(spec.githubToken)
+                if (spec.apiKey.isNotBlank()) add(spec.apiKey)
+                spec.bindings.forEach { b -> if (b.apiKey.isNotBlank()) add(b.apiKey) }
+                spec.freeTierPool.forEach { ep -> if (ep.apiKey.isNotBlank()) add(ep.apiKey) }
+            }
+        return VpsLocalTools
+            .redactShellOutput(spec.prompt, secrets)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_PROMPT_PREVIEW_CHARS)
+    }
 
     /** Terminal olayı bir kez yazar; `completed` / `error` / `cancelled` akışı kapatır. */
     fun finish(job: Job, type: String, payload: JSONObject = JSONObject()) {

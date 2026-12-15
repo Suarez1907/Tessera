@@ -293,6 +293,8 @@ fun CockpitScreen(
 
                     RepoGardenerCard(vm = vm)
 
+                    VpsJobsCard(vm = vm)
+
                     FinOpsSevenDayAreaChartCard(
                         points = dailyHistory,
                     )

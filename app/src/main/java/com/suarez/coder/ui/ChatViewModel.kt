@@ -298,6 +298,9 @@ class ChatViewModel(
         CatalogController(getApplication(), viewModelScope, settings, { agent }, { refreshSettings() }, { checkPrices() })
     }
     val gardener by lazy { GardenerController(viewModelScope, settings, { gardenerClientOrNull() }, { repoNow() }) }
+
+    /** "VPS İşleri" dialog'u: `GET /v2/jobs` listesi + seçili işin canlı SSE akışı ve kontrolü. */
+    val vpsJobs by lazy { VpsJobsController(viewModelScope, { autopilotClientOrNull() }) }
     internal val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
 
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
