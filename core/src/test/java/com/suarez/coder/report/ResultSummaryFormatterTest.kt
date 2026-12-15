@@ -169,6 +169,41 @@ class ResultSummaryFormatterTest {
     }
 
     @Test
+    fun primaryTextCarriesNoPercentHttpOrJsonBrace() {
+        val report = ResultSummaryFormatter.fromDeliveryCard(deliveryCard)
+        val primaries = listOf(report.whatHappened, report.renderPlainTr(), report.changedFiles.joinToString("\n"))
+        for (t in primaries) {
+            assertFalse(t.contains("%"))
+            assertFalse(t.contains("http"))
+            assertFalse(t.contains("{"))
+            assertFalse(t.contains(sha))
+        }
+    }
+
+    @Test
+    fun detailsPayloadIsVerbatimWhenNoSecrets() {
+        val report =
+            ResultSummaryFormatter.fromRun(
+                whatHappened = "Derleme yeşil.",
+                rawDetails = "KV-cache %77\nhttps://host/log\n{\"step\":2}",
+            )
+        assertEquals("KV-cache %77\nhttps://host/log\n{\"step\":2}", report.detailsRaw)
+        assertFalse(report.redacted)
+    }
+
+    @Test
+    fun prLinkWithoutNumberRendersSchemelessInPlainText() {
+        val report =
+            ResultSummaryFormatter.fromRun(
+                whatHappened = "İş bitti.",
+                prUrl = "https://github.com/o/r/pulls", // PR no içermeyen bağ
+            )
+        val plain = report.renderPlainTr()
+        assertFalse(plain.contains("http"))
+        assertTrue(plain.contains("PR: github.com/o/r/pulls"))
+    }
+
+    @Test
     fun parseDiffStatFilesHandlesBinAndSummaryLines() {
         val stat =
             """

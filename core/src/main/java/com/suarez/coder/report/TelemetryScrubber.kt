@@ -23,8 +23,8 @@ object TelemetryScrubber {
     /** stickyRoute ve iç yönlendirme URL'leri. */
     private val STICKY_ROUTE = Regex("(?i)sticky[-_]?route")
 
-    /** SSE olay akışı satırları (data:/event:/retry:). */
-    private val SSE_LINE = Regex("^\\s*(data|event|retry)\\s*:")
+    /** SSE olay akışı satırları (data:/event:/retry:/id:). */
+    private val SSE_LINE = Regex("^\\s*(data|event|retry|id)\\s*:")
 
     /** Ham JSON döküm satırları. */
     private val JSON_LINE = Regex("^\\s*[{}\\[\\]]\\s*,?\\s*$|^\\s*\"[A-Za-z0-9_\\-.]+\"\\s*:")
@@ -45,6 +45,12 @@ object TelemetryScrubber {
             Regex("(?i)\\bönbellek\\s+isabet\\b.*"),
             Regex("(?i)\\b(prefix|snapshot)\\s+sha(-?256)?\\b.*"),
             Regex("(?i)\\bsticky[-_]?route\\b.*"),
+            // Tüm http(s) URL'leri (iç host/log/runner adresleri birincil özete sızmasın).
+            Regex("(?i)https?://\\S+"),
+            // İç araç parametreleri: key=value çiftleri.
+            Regex("\\b[A-Za-z_][A-Za-z0-9_.]*=\\S+"),
+            // Ham yüzde ifadeleri (%87, 87%).
+            Regex("%\\s*\\d+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?\\s*%"),
             SHA256_HEX,
         )
 
@@ -65,7 +71,9 @@ object TelemetryScrubber {
             STEP_DUMP.containsMatchIn(line) ||
             KV_CACHE.containsMatchIn(line) ||
             STICKY_ROUTE.containsMatchIn(line) ||
-            SHA256_HEX.containsMatchIn(line)
+            SHA256_HEX.containsMatchIn(line) ||
+            line.contains('{') ||
+            line.contains('}')
 
     /**
      * Telemetriyi birincil özet yüzeyinden temizler: SSE/JSON/adım satırları düşer,
@@ -96,7 +104,11 @@ object TelemetryScrubber {
     fun containsSecret(text: String): Boolean = SECRET_PATTERNS.any { it.containsMatchIn(text) }
 
     private fun isHardNoiseLine(line: String): Boolean =
-        SSE_LINE.containsMatchIn(line) || JSON_LINE.containsMatchIn(line) || STEP_DUMP.containsMatchIn(line)
+        SSE_LINE.containsMatchIn(line) ||
+            JSON_LINE.containsMatchIn(line) ||
+            STEP_DUMP.containsMatchIn(line) ||
+            line.contains('{') ||
+            line.contains('}')
 
     private fun cleanLine(line: String): String {
         if (!line.contains('·')) return stripSegment(line)

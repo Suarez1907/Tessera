@@ -189,7 +189,11 @@ object ResultSummaryFormatter {
             val outcome =
                 buildList {
                     add(report.statusLabelTr)
-                    report.prNumber?.let { add("PR #$it") } ?: report.prUrl?.let { add("PR: $it") }
+                    // Birincil düz metinde ham http URL'si görünmez: PR no varsa o, yoksa şemasız adres.
+                    report.prNumber?.let { add("PR #$it") }
+                        ?: report.prUrl?.let {
+                            add("PR: " + it.removePrefix("https://").removePrefix("http://"))
+                        }
                     report.testVerdict?.let { add("Test: $it") }
                     report.ciVerdict?.let { add("CI: $it") }
                 }

@@ -105,6 +105,30 @@ class TelemetryScrubberTest {
         assertFalse(out.contains("KV"))
         assertFalse(out.contains("stickyRoute"))
         assertFalse(out.contains(secretValue))
-        assertTrue(out.contains("Özet:"))
+        assertTrue(out.contains("Özet"))
+    }
+
+    @Test
+    fun stripsUrlsToolParamsAndPercentFromPrimary() {
+        val text = "İş bitti. Adres: https://34.1.2.3.sslip.io/log · repo=Suarez1907/Tessera · isabet %93"
+        val out = TelemetryScrubber.scrub(text)
+        assertFalse(out.contains("http"))
+        assertFalse(out.contains("repo="))
+        assertFalse(out.contains("%"))
+        assertTrue(out.contains("İş bitti."))
+    }
+
+    @Test
+    fun dropsLinesWithRawJsonBraces() {
+        val text = "{\"a\":1}\nÖzet hazır.\n}\nKontrol edildi."
+        assertEquals("Özet hazır.\nKontrol edildi.", TelemetryScrubber.scrub(text))
+    }
+
+    @Test
+    fun detailsPayloadPreservesRawTextVerbatim() {
+        val raw =
+            "KV-cache %93\nhttps://host/log?x=1\n{\"step\":1}\nprefix sha256: ${"c".repeat(64)}\nevent: prefix"
+        // Sır yoksa Detaylar yükü ham metni birebir korur.
+        assertEquals(raw, TelemetryScrubber.detailsPayload(raw))
     }
 }

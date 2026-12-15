@@ -158,7 +158,12 @@ fun ResultSummaryCard(
             }
 
             if (report.detailsRaw.isNotBlank()) {
-                DisclosureSection(title = "Detaylar") {
+                // Ham telemetri YALNIZ bu katlanık bölümde render edilir; varsayılan kapalı.
+                DisclosureSection(
+                    title = "Detaylar",
+                    initiallyExpanded = false,
+                    stateKey = "sonuc_detay_${report.hashCode()}",
+                ) {
                     Text(
                         report.detailsRaw.take(20_000),
                         style =

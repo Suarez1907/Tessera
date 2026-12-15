@@ -40,9 +40,11 @@ fun DisclosureSection(
     title: String,
     modifier: Modifier = Modifier,
     initiallyExpanded: Boolean = false,
+    stateKey: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by rememberSaveable(title, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    // Varsayılan KAPALI; açıklık durumu config change/process death sonrası korunur.
+    var expanded by rememberSaveable(stateKey ?: title, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     Column(
         modifier
             .fillMaxWidth()
