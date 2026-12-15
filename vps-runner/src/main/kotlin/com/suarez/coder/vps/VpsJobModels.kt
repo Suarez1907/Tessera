@@ -340,8 +340,8 @@ data class VpsJobSpec(
                 voiceTranscript = o.optString("voiceTranscript"),
                 visualProofEnabled = o.optBoolean("visualProofEnabled", false),
                 allowAutoMerge =
-                    o.optBoolean("allowAutoMerge", false) ||
-                        redLines.optBoolean("allowAutoMerge", false),
+                    strictBoolean(o, "allowAutoMerge") ||
+                        strictBoolean(redLines, "allowAutoMerge"),
                 autoRelease =
                     o.optBoolean("autoRelease", false) ||
                         redLines.optBoolean("autoRelease", false),
@@ -358,6 +358,16 @@ data class VpsJobSpec(
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
             )
         }
+
+        /**
+         * P0 sertleştirme: `allowAutoMerge` yalnızca literal JSON boolean kabul eder.
+         * `optBoolean`'ın gevşek dönüşümü (string `"true"`, sayı `1`) oto-merge'ü asla
+         * etkinleştiremez; alan yoksa/null/boş tipte ise güvenli varsayılan `false`'tur.
+         */
+        private fun strictBoolean(
+            o: JSONObject,
+            key: String,
+        ): Boolean = o.opt(key) as? Boolean ?: false
 
         /** Relative, non-escaping paths only; at most 50 files and 2 MB in total. */
         internal fun parseEvalFiles(o: JSONObject?): Map<String, String> {

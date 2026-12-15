@@ -61,12 +61,23 @@ class VpsAutopilotHealer(
         apiKey: String = "",
         baseUrl: String = "",
         model: String = "",
+        jobId: String = "",
     ): HealOutcome {
         val cleanRepo = repo.trim()
         if (cleanRepo.isBlank()) return HealOutcome.Invalid("repo alanı zorunlu")
         val base = baseBranch.trim().ifBlank { "main" }
         if (base.equals("master", true)) return HealOutcome.Invalid("baseBranch master olamaz; blockMain=true")
         val attempts = maxHealAttempts.coerceIn(1, 3)
+        // Async HTTP callers pre-generate the id so the 202 response can carry it; blank -> generate here.
+        val effectiveJobId =
+            jobId.trim().ifBlank {
+                "job-" +
+                    UUID
+                        .randomUUID()
+                        .toString()
+                        .replace("-", "")
+                        .take(12)
+            }
 
         var effectiveLog = log
         if (effectiveLog.isBlank() && commitSha.isNotBlank() && githubToken.isNotBlank()) {
@@ -88,14 +99,7 @@ class VpsAutopilotHealer(
         val diagnosis = AutopilotFailureClassifier.classify(effectiveLog, source)
         if (!diagnosis.healable) return HealOutcome.NotHealable(diagnosis)
 
-        val jobId =
-            "job-" +
-                UUID
-                    .randomUUID()
-                    .toString()
-                    .replace("-", "")
-                    .take(12)
-        when (val admission = ledger.tryAdmit(cleanRepo, diagnosis.fingerprint, jobId)) {
+        when (val admission = ledger.tryAdmit(cleanRepo, diagnosis.fingerprint, effectiveJobId)) {
             is AutopilotLedger.Admission.Paused -> return HealOutcome.Paused(admission.reason)
             is AutopilotLedger.Admission.Cooldown -> return HealOutcome.Cooldown(admission.retryAfterMs, diagnosis.fingerprint)
             is AutopilotLedger.Admission.QuotaExceeded -> return HealOutcome.QuotaExceeded(admission.activeCount, admission.maxActive)
@@ -121,11 +125,11 @@ class VpsAutopilotHealer(
         check(!spec.allowAutoMerge && spec.blockMain) { "red lines violated" }
         check(spec.newBranch != "main" && spec.newBranch != "master") { "blockMain violated" }
 
-        val job = registry.create(spec, jobId)
+        val job = registry.create(spec, effectiveJobId)
         job.emit(
             "autopilot_heal",
             JSONObject()
-                .put("jobId", jobId)
+                .put("jobId", effectiveJobId)
                 .put("repo", cleanRepo)
                 .put("branch", branch)
                 .put("baseBranch", base)
@@ -143,12 +147,12 @@ class VpsAutopilotHealer(
         try {
             jobStarter(job)
         } catch (ce: CancellationException) {
-            ledger.complete(cleanRepo, diagnosis.fingerprint, jobId, "cancelled")
+            ledger.complete(cleanRepo, diagnosis.fingerprint, effectiveJobId, "cancelled")
             throw ce
         } catch (_: Throwable) {
-            ledger.complete(cleanRepo, diagnosis.fingerprint, jobId, "error")
+            ledger.complete(cleanRepo, diagnosis.fingerprint, effectiveJobId, "error")
         }
-        return HealOutcome.Started(jobId, branch, diagnosis)
+        return HealOutcome.Started(effectiveJobId, branch, diagnosis)
     }
 
     companion object {

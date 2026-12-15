@@ -516,4 +516,104 @@ class VpsHttpServerTest {
         assertFalse("spec.githubToken önizlemede sızdı", preview.contains(sahteDeger))
         assertTrue("Token maskelenmeli", preview.contains("REDACTED"))
     }
+
+    // ---- P0-3: /v2/autopilot/heal async + repo/branch doğrulama ----
+
+    /** İzole ledger: paylaşılan /opt/workspaces yerine geçici toolWorkspacesRoot (testler arası cooldown sızıntısı olmaz). */
+    private fun startIsolated(engine: VpsJobEngine): VpsHttpServer {
+        val s =
+            VpsHttpServer(
+                requestedPort = 0,
+                host = "127.0.0.1",
+                token = "sekret",
+                engine = engine,
+                keepAliveMs = 100L,
+                toolWorkspacesRoot = java.nio.file.Files.createTempDirectory("vps-heal-").toFile(),
+            )
+        s.start()
+        server = s
+        return s
+    }
+
+    private fun healBody(
+        repo: String = "Suarez1907/coder",
+        baseBranch: String = "main",
+        log: String = "e: file:///x/Foo.kt:42:10 Unresolved reference: bar",
+    ): JSONObject =
+        JSONObject()
+            .put("repo", repo)
+            .put("baseBranch", baseBranch)
+            .put("log", log)
+
+    @Test
+    fun autopilot_heal_dogrulanmis_istegi_bloklamadan_202_ile_kabul_eder() {
+        val s = startIsolated(idleEngine)
+        val t0 = System.currentTimeMillis()
+        val (code, body) = post(s, "/v2/autopilot/heal", healBody().toString())
+        val elapsed = System.currentTimeMillis() - t0
+        assertEquals(202, code)
+        assertTrue("Yanıt ${elapsed}ms'de döndü; endpoint bloklamamalı", elapsed < 3_000)
+        val o = JSONObject(body)
+        assertTrue(o.getBoolean("ok"))
+        assertEquals("queued", o.getString("status"))
+        assertTrue(o.getString("jobId").startsWith("job-"))
+        assertEquals("Suarez1907/coder", o.getString("repo"))
+        assertEquals("main", o.getString("baseBranch"))
+        assertEquals("fix/autopilot-", o.getString("branchPrefix"))
+        assertEquals("/v2/jobs/${o.getString("jobId")}", o.getString("jobUrl"))
+        assertEquals("/v2/autopilot/status", o.getString("statusUrl"))
+        assertFalse(o.getBoolean("allowAutoMerge"))
+        assertTrue(o.getBoolean("blockMain"))
+        assertTrue(o.getBoolean("draftPr"))
+    }
+
+    @Test
+    fun autopilot_heal_async_sonuc_arka_planda_job_olarak_gorunur() {
+        val s = startIsolated(idleEngine)
+        val (code, body) =
+            post(
+                s,
+                "/v2/autopilot/heal",
+                healBody(repo = "testorg/async-heal", log = "e: file:///y/Bar.kt:7:3 Unresolved reference: baz").toString(),
+            )
+        assertEquals(202, code)
+        val jobId = JSONObject(body).getString("jobId")
+        val t0 = System.currentTimeMillis()
+        while (!s.registry.jobs.containsKey(jobId) && System.currentTimeMillis() - t0 < 5_000) Thread.sleep(20)
+        val job = s.registry.jobs[jobId]
+        assertTrue("Heal job'u arka planda oluşturulmadı", job != null)
+        assertTrue(job!!.spec.newBranch.startsWith("fix/autopilot-"))
+        assertFalse(job.spec.allowAutoMerge)
+        assertTrue(job.spec.blockMain)
+    }
+
+    @Test
+    fun autopilot_heal_gecersiz_repo_422() {
+        val s = startIsolated(idleEngine)
+        for (repo in listOf("", "   ", "tekparca", "a/b/c", "-x/repo", "owner/../../etc", "ow ner/repo")) {
+            val (code, body) = post(s, "/v2/autopilot/heal", healBody(repo = repo).toString())
+            assertEquals("repo='$repo' reddedilmeli", 422, code)
+            assertEquals("INVALID", JSONObject(body).getString("status"))
+            assertFalse(JSONObject(body).getBoolean("ok"))
+        }
+        assertTrue("Geçersiz repo job oluşturamaz", s.registry.jobs.isEmpty())
+    }
+
+    @Test
+    fun autopilot_heal_guvensiz_branch_422() {
+        val s = startIsolated(idleEngine)
+        for (branch in listOf("-flag", "feat/..", "feat/../../etc", "a b", "master", "MASTER", "feat~1", "feat^2", "refs/x", "a\\b")) {
+            val (code, body) = post(s, "/v2/autopilot/heal", healBody(baseBranch = branch).toString())
+            assertEquals("baseBranch='$branch' reddedilmeli", 422, code)
+            assertEquals("INVALID", JSONObject(body).getString("status"))
+        }
+        assertTrue("Güvensiz branch job oluşturamaz", s.registry.jobs.isEmpty())
+    }
+
+    @Test
+    fun autopilot_heal_auth_gerekli() {
+        val s = startIsolated(idleEngine)
+        val (code, _) = post(s, "/v2/autopilot/heal", healBody().toString(), auth = null)
+        assertEquals(401, code)
+    }
 }

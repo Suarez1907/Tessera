@@ -65,4 +65,22 @@ class VpsAutopilotHealerTest {
             val healer = VpsAutopilotHealer(VpsJobRegistry(), AutopilotLedger(clock = { 0L }))
             assertTrue(healer.heal(repo = " ", log = compileLog) is VpsAutopilotHealer.HealOutcome.Invalid)
         }
+
+    @Test fun jobStarterHatasi_ledgeri_uretilen_jobId_ile_kapatir() =
+        runBlocking {
+            val registry = VpsJobRegistry()
+            val ledger = AutopilotLedger(clock = { 0L })
+            val healer =
+                VpsAutopilotHealer(registry, ledger, jobStarter = { throw IllegalStateException("starter patladı") })
+            // jobId parametresi verilmez: heal kendi effectiveJobId'sini üretir.
+            val outcome = healer.heal(repo = "o/r", log = compileLog)
+            assertTrue(outcome is VpsAutopilotHealer.HealOutcome.Started)
+            val started = outcome as VpsAutopilotHealer.HealOutcome.Started
+            // Hata yolunda ledger admission'ı ÜRETİLEN kimlikle kapatılmalı; aksi halde
+            // giriş "active" kalır ve cooldown/quota fiilen delinir.
+            assertEquals(0, ledger.activeCount("o/r"))
+            val row = ledger.snapshot().getJSONArray("entries").getJSONObject(0)
+            assertEquals(started.jobId, row.getString("jobId"))
+            assertEquals("error", row.getString("status"))
+        }
 }
