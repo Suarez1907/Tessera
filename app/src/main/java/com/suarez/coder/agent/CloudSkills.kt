@@ -84,6 +84,8 @@ internal class CloudSkills(private val agent: Agent) : CloudOps {
                     val dir = runOnScratch(repo, base, CloudWorkflowTemplates.INDEX, JSONObject(), maxWaitMs = 15 * 60_000L)
                     File(dir, "index.json").takeIf { it.isFile }?.let { store.put(repo, it.readText()) }
                     dir.deleteRecursively()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) { /* the next use tries again */ } finally { building -= repo }
             }
         }

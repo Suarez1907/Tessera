@@ -140,19 +140,4 @@ class SpeculativeCheckpointStack(
 
     /** En son checkpoint'i döndürür (debug için). */
     fun peek(): Checkpoint? = checkpoints.lastOrNull()
-
-    companion object {
-        /** Hata sayısını hızlıca hesaplamak için yardımcı. */
-        suspend fun countErrors(toolRegistry: ToolRegistry, repo: String, branch: String): Int {
-            // QuickCheck veya SandboxPreflightGate kullanarak hata sayısını al
-            // Basit implementasyon: toolRegistry'ye bağlı olarak
-            return try {
-                // Gerçek implementasyonda QuickCheck çalıştırıp hata sayısını sayarız
-                // Şimdilik 0 döndürüyoruz, çağrı yeri override edebilir
-                0
-            } catch (e: Exception) {
-                0
-            }
-        }
-    }
 }

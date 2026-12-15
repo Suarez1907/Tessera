@@ -164,7 +164,9 @@ class SelfPrOrchestrator(private val agent: Agent, private val onStatus: (String
                 feedback = ci
             }
         } catch (e: Exception) {
-            cleanup(branch)
+            // Cleanup must run even when [e] is a CancellationException; otherwise the evo/ branch is left as
+            // garbage. NonCancellable lets the delete finish, and the original exception (including CE) is rethrown.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cleanup(branch) }
             throw e
         }
     }
