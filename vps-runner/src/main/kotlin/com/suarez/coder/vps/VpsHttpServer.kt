@@ -775,6 +775,15 @@ class VpsHttpServer(
             }
     }
 
+    /**
+     * P0: `/v2/autopilot/heal` asenkron ve doğrulamalıdır. `repo` (owner/repo) ve `baseBranch`
+     * (güvenli git ref: '-' ile başlayamaz, '..'/yol kaçışı/kontrol karakteri içeremez, master
+     * olamaz) iş oluşturulmadan ÖNCE reddedilir. Doğrulama geçince heal işlemi [scope] üzerinde
+     * arka plana alınır (CI log çekme/tanılama HTTP thread'ini bloklamaz) ve yanıt hemen
+     * `202 Accepted` + job/draft detayları ile döner. Sonuç `/v2/jobs/{jobId}` ve
+     * `/v2/autopilot/status` üzerinden izlenir; kırmızı çizgiler sabittir
+     * (`allowAutoMerge=false`, `blockMain=true`, yalnızca Draft PR).
+     */
     private fun autopilotHeal(exchange: HttpExchange) {
         val obj = readBoundedJson(exchange, MAX_JOB_BODY_BYTES) ?: return
         val repo = obj.optString("repo").trim()
@@ -782,102 +791,88 @@ class VpsHttpServer(
             sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "repo alanı zorunlu").put("status", "INVALID"))
             return
         }
+        if (!VpsLocalTools.isSafeRepository(repo)) {
+            sendJson(
+                exchange,
+                422,
+                JSONObject()
+                    .put("ok", false)
+                    .put("status", "INVALID")
+                    .put("error", "repo 'owner/repo' biçiminde olmalı (geçersiz karakter veya yol kaçışı reddedilir)"),
+            )
+            return
+        }
+        val baseBranch = obj.optString("baseBranch").trim().ifBlank { "main" }
+        if (!VpsLocalTools.isSafeBranch(baseBranch) || isMaster(baseBranch)) {
+            sendJson(
+                exchange,
+                422,
+                JSONObject()
+                    .put("ok", false)
+                    .put("status", "INVALID")
+                    .put("error", "baseBranch güvenli bir git ref değil ('-' ile başlayamaz, '..' veya yol kaçışı içeremez, master olamaz)"),
+            )
+            return
+        }
         val source =
             runCatching {
                 AutopilotFailureSource.valueOf(obj.optString("source", "CI_RUN").trim().uppercase())
             }.getOrDefault(AutopilotFailureSource.CI_RUN)
         val attemptsRaw = obj.optInt("maxHealAttempts", VpsAutopilotHealer.DEFAULT_MAX_HEAL_ATTEMPTS)
-        val outcome =
-            kotlinx.coroutines.runBlocking {
+        val log = obj.optString("log")
+        val commitSha = obj.optString("commitSha")
+        val githubToken =
+            VpsJobSpec.resolveGithubToken(
+                obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
+                envProvider,
+            )
+        val bindings = parseAutopilotBindings(obj)
+        val apiKey = obj.optString("apiKey")
+        val baseUrl = obj.optString("baseUrl")
+        val model = obj.optString("model")
+        val jobId =
+            "job-" +
+                UUID
+                    .randomUUID()
+                    .toString()
+                    .replace("-", "")
+                    .take(12)
+        // Async dispatch: heal() (CI log fetch, diagnosis, admission, job creation) runs in the
+        // background; the HTTP thread returns 202 immediately and is never blocked.
+        scope.launch {
+            runCatching {
                 autopilotHealer.heal(
                     repo = repo,
-                    baseBranch = obj.optString("baseBranch").trim().ifBlank { "main" },
-                    log = obj.optString("log"),
-                    commitSha = obj.optString("commitSha"),
-                    githubToken =
-                        VpsJobSpec.resolveGithubToken(
-                            obj.optString("githubToken").trim().ifBlank { obj.optString("ghToken").trim() },
-                            envProvider,
-                        ),
+                    baseBranch = baseBranch,
+                    log = log,
+                    commitSha = commitSha,
+                    githubToken = githubToken,
                     source = source,
                     maxHealAttempts = attemptsRaw,
-                    bindings = parseAutopilotBindings(obj),
-                    apiKey = obj.optString("apiKey"),
-                    baseUrl = obj.optString("baseUrl"),
-                    model = obj.optString("model"),
-                )
-            }
-        when (outcome) {
-            is VpsAutopilotHealer.HealOutcome.Started -> {
-                sendJson(
-                    exchange,
-                    202,
-                    JSONObject()
-                        .put("ok", true)
-                        .put("status", "queued")
-                        .put("jobId", outcome.jobId)
-                        .put("branch", outcome.branch)
-                        .put("fingerprint", outcome.diagnosis.fingerprint)
-                        .put("category", outcome.diagnosis.category.name)
-                        .put("allowAutoMerge", false)
-                        .put("blockMain", true)
-                        .put("draftPr", true),
-                )
-            }
-
-            is VpsAutopilotHealer.HealOutcome.NotHealable -> {
-                sendJson(
-                    exchange,
-                    422,
-                    JSONObject()
-                        .put("ok", false)
-                        .put("status", "NOT_HEALABLE")
-                        .put("category", outcome.diagnosis.category.name)
-                        .put("fingerprint", outcome.diagnosis.fingerprint)
-                        .put("error", outcome.diagnosis.summary),
-                )
-            }
-
-            is VpsAutopilotHealer.HealOutcome.Invalid -> {
-                sendJson(
-                    exchange,
-                    422,
-                    JSONObject().put("ok", false).put("status", "INVALID").put("error", outcome.message),
-                )
-            }
-
-            is VpsAutopilotHealer.HealOutcome.Paused -> {
-                sendJson(
-                    exchange,
-                    409,
-                    JSONObject().put("ok", false).put("status", "PAUSED").put("error", outcome.reason),
-                )
-            }
-
-            is VpsAutopilotHealer.HealOutcome.Cooldown -> {
-                sendJson(
-                    exchange,
-                    409,
-                    JSONObject()
-                        .put("ok", false)
-                        .put("status", "COOLDOWN")
-                        .put("fingerprint", outcome.fingerprint)
-                        .put("retryAfterMs", outcome.retryAfterMs),
-                )
-            }
-
-            is VpsAutopilotHealer.HealOutcome.QuotaExceeded -> {
-                sendJson(
-                    exchange,
-                    409,
-                    JSONObject()
-                        .put("ok", false)
-                        .put("status", "QUOTA_EXCEEDED")
-                        .put("activeCount", outcome.activeCount)
-                        .put("maxActive", outcome.maxActive),
+                    bindings = bindings,
+                    apiKey = apiKey,
+                    baseUrl = baseUrl,
+                    model = model,
+                    jobId = jobId,
                 )
             }
         }
+        sendJson(
+            exchange,
+            202,
+            JSONObject()
+                .put("ok", true)
+                .put("status", "queued")
+                .put("jobId", jobId)
+                .put("repo", repo)
+                .put("baseBranch", baseBranch)
+                .put("branchPrefix", "fix/autopilot-")
+                .put("jobUrl", "/v2/jobs/$jobId")
+                .put("statusUrl", "/v2/autopilot/status")
+                .put("allowAutoMerge", false)
+                .put("blockMain", true)
+                .put("draftPr", true),
+        )
     }
 
     /**

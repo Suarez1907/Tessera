@@ -845,6 +845,127 @@ def _extract_dom_summary(page) -> dict:
     return data
 
 
+_BROWSER_BLOCKED_HOSTS = {"localhost", "metadata", "metadata.google.internal", "ip6-localhost", "ip6-loopback"}
+
+# Python's ipaddress.is_private does not cover the CGNAT/shared address space on every
+# supported version; block it explicitly because cloud-internal services live there.
+_BROWSER_BLOCKED_NETWORKS = [ipaddress.ip_network("100.64.0.0/10")]
+
+
+def _is_blocked_ip(ip) -> bool:
+    """True for loopback/private/link-local/reserved/multicast/unspecified IPs (IPv4 and IPv6).
+
+    IPv4-mapped IPv6 addresses (::ffff:127.0.0.1) are checked against their mapped IPv4 form.
+    """
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return _is_blocked_ip(mapped)
+    if any(ip in net for net in _BROWSER_BLOCKED_NETWORKS if net.version == ip.version):
+        return True
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _is_unsafe_browser_url(url: str) -> str | None:
+    """Strict SSRF guard for POST /v1/browser. Returns an error string, or None when the URL is safe.
+
+    Rejects: non-http(s) schemes, empty/invalid hosts, localhost/metadata/.local/.internal
+    hostnames, literal loopback/private/link-local/reserved/multicast/unspecified IPs (IPv4 and
+    IPv6, including IPv4-mapped IPv6), and hostnames resolving to any such IP. DNS failures
+    fail closed (the URL is rejected).
+    """
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return "geçersiz URL"
+    if parsed.scheme not in ("http", "https"):
+        return "yalnızca http/https URL'leri desteklenir"
+    if not host:
+        return "URL host içermiyor"
+    if (
+        host in _BROWSER_BLOCKED_HOSTS
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        return f"yerel/metadata hedef engellendi: {host}"
+    # Browsers also accept decimal/hex IP encodings (http://2130706433, http://0x7f000001);
+    # reject them outright instead of relying on resolver behavior.
+    if host.isdigit() or (host.startswith("0x") and len(host) > 2 and all(c in "0123456789abcdef" for c in host[2:])):
+        return f"alternatif IP kodlaması engellendi: {host}"
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _is_blocked_ip(literal):
+            return f"özel/yerel IP adresine erişim engellendi: {literal}"
+        return None
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return f"host çözümlenemedi (fail-closed): {host}"
+    resolved = set()
+    for info in infos:
+        raw = str(info[4][0]).split("%")[0]
+        try:
+            resolved.add(ipaddress.ip_address(raw))
+        except ValueError:
+            return f"geçersiz çözümlenen IP: {raw}"
+    for ip in sorted(resolved, key=str):
+        if _is_blocked_ip(ip):
+            return f"özel/yerel IP adresine erişim engellendi: {ip}"
+    return None
+
+
+def _ssrf_route_guard(route) -> None:
+    """Playwright route handler: re-validates EVERY request/redirect hop against the SSRF guard.
+
+    Registered with ``page.route("**/*", ...)`` before any navigation, so a safe initial URL
+    cannot redirect (301/302/...) into an internal target: each hop is resolved and checked
+    again; unsafe hops are aborted. Fails closed on handler errors.
+    """
+    try:
+        target = route.request.url
+    except Exception:
+        target = ""
+    if _is_unsafe_browser_url(target):
+        try:
+            route.abort("blockedbyclient")
+        except Exception:
+            pass
+    else:
+        try:
+            route.continue_()
+        except Exception:
+            pass
+
+
+def _has_unsafe_redirect(response) -> bool:
+    """True if any hop in the redirect chain leading to ``response`` targets an unsafe URL.
+
+    Walks ``response.request.redirected_from``; fails closed (True) on handler errors.
+    """
+    try:
+        req = response.request
+        hops = 0
+        while req is not None and hops < 20:
+            if _is_unsafe_browser_url(req.url):
+                return True
+            req = req.redirected_from
+            hops += 1
+    except Exception:
+        return True
+    return False
+
+
 @app.post("/v1/browser")
 def browser_action(payload: dict, authorization: str | None = Header(default=None)):
     """Interactive Playwright headless Chromium session pinned to a single owner thread per session_id."""
@@ -877,14 +998,31 @@ def browser_action(payload: dict, authorization: str | None = Header(default=Non
             ex.shutdown(wait=False)
         return {"ok": True, "session_id": sid, "closed": bool(sess)}
 
+    if action == "open":
+        # Strict SSRF gate BEFORE any fetch/navigation path (Playwright and the HTTP fallback).
+        ssrf_error = _is_unsafe_browser_url(url)
+        if ssrf_error:
+            raise HTTPException(status_code=400, detail=f"SSRF koruması: {ssrf_error}")
+
     try:
         from playwright.sync_api import sync_playwright
     except Exception:
         # Lightweight HTTP fallback for read-only 'open' if Playwright isn't installed yet
         if action == "open" and url.startswith(("http://", "https://")):
             import urllib.request
+
+            class _SsrfRedirectGuard(urllib.request.HTTPRedirectHandler):
+                """Applies the same SSRF guard to every redirect target (fail-closed)."""
+
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    redirect_error = _is_unsafe_browser_url(newurl)
+                    if redirect_error:
+                        raise HTTPException(status_code=400, detail=f"SSRF koruması (ssrf_blocked): {redirect_error}")
+                    return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+            opener = urllib.request.build_opener(_SsrfRedirectGuard)
             req = urllib.request.Request(url, headers={"User-Agent": "CoderSandbox/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with opener.open(req, timeout=15) as r:
                 html = r.read(32_000).decode("utf-8", errors="replace")
             title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
             stripped = re.sub(r"<[^>]+>", " ", re.sub(r"<script.*?</script>", " ", html, flags=re.I | re.S))
@@ -908,6 +1046,8 @@ def browser_action(payload: dict, authorization: str | None = Header(default=Non
                 pw = sync_playwright().start()
                 browser = pw.chromium.launch(headless=True)
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
+                # SSRF: validate every request/redirect hop, not just the initial URL.
+                page.route("**/*", _ssrf_route_guard)
                 return pw, browser, page
             pw, browser, page = ex.submit(_init).result(timeout=30)
             sess = {"exec": ex, "pw": pw, "browser": browser, "page": page, "at": time.time()}
@@ -920,7 +1060,28 @@ def browser_action(payload: dict, authorization: str | None = Header(default=Non
         if action == "open":
             if not url.startswith(("http://", "https://")):
                 raise HTTPException(status_code=400, detail="url must start with http:// or https://")
-            page.goto(url, wait_until="domcontentloaded", timeout=25_000)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=25_000)
+            ssrf_error = None
+            if response is not None:
+                ssrf_error = _is_unsafe_browser_url(response.url)
+                if ssrf_error is None and _has_unsafe_redirect(response):
+                    ssrf_error = "redirect zinciri iç/private hedefe yöneldi"
+            if ssrf_error:
+                # Hard teardown: a session used for an SSRF attempt must not survive.
+                with BROWSER_LOCK:
+                    if BROWSER_SESSIONS.get(sid) is sess:
+                        BROWSER_SESSIONS.pop(sid, None)
+                for obj, fn in ((page, "close"), (sess.get("browser"), "close"), (sess.get("pw"), "stop")):
+                    try:
+                        if obj is not None:
+                            getattr(obj, fn)()
+                    except Exception:
+                        pass
+                try:
+                    sess["exec"].shutdown(wait=False)
+                except Exception:
+                    pass
+                raise HTTPException(status_code=400, detail=f"SSRF koruması (ssrf_blocked): {ssrf_error}")
             page.wait_for_timeout(500)
         elif action == "click":
             if selector:
