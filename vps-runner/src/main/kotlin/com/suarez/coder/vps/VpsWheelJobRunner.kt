@@ -119,6 +119,8 @@ class VpsWheelJobRunner(
      */
     private val speculativeCriticEnabled: Boolean = false,
 ) : VpsJobEngine {
+    private val toolCallLoopGuard = ToolCallLoopGuard()
+
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
         val inner: VpsModelBinding,
@@ -4634,6 +4636,8 @@ class VpsWheelJobRunner(
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
         }
+        // run_shell already has command-aware Git/Shell loop guards which must see every failing outcome.
+        if (normTool != "run_shell") toolCallLoopGuard.check(normTool, args)?.let { return it to false }
         if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
             tools.godotVerifier?.let { godot ->
                 if (!gradleGuard.shouldRun()) return gradleGuard.loopBreakerMessage() to false
@@ -4700,6 +4704,7 @@ class VpsWheelJobRunner(
                     }
                 val mutated = toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {
+                    toolCallLoopGuard.onFilesChanged()
                     notePotentialFileMutation(
                         tool = normTool,
                         output = out,
@@ -4791,6 +4796,7 @@ class VpsWheelJobRunner(
                 }
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
+                toolCallLoopGuard.onFilesChanged()
                 synchronized(readSearchLock) { invalidateReadSearchCache(readSearchCounts, path) }
                 readDeduplicator?.invalidatePath(path)
                 gradleGuard.onFilesChanged()
@@ -4856,7 +4862,11 @@ class VpsWheelJobRunner(
             }
 
             "write_file" -> {
-                tools.writeFile(a.optString("path"), a.optString("content"))
+                tools.writeFile(
+                    a.optString("path"),
+                    a.optString("content"),
+                    a.optBoolean("allow_destructive_shrink", a.optBoolean("allowDestructiveShrink", false)),
+                )
             }
 
             "delete_file" -> {
@@ -5278,8 +5288,7 @@ class VpsWheelJobRunner(
         const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
-        const val LOOP_BREAKER_WARNING =
-            "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
+        const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
@@ -6035,7 +6044,8 @@ class VpsWheelJobRunner(
                         "Dosyayı oluşturur veya üzerine yazar.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
-                            .put("content", JSONObject().put("type", "string")),
+                            .put("content", JSONObject().put("type", "string"))
+                            .put("allow_destructive_shrink", JSONObject().put("type", "boolean")),
                         listOf("path", "content"),
                     ),
                 ).put(
