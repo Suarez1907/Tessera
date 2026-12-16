@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -36,7 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,10 +90,20 @@ fun AgentRoomScreen(
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
     }
 
-    Scaffold(
+    Surface(
         modifier = modifier.fillMaxSize(),
-        topBar = {
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+        ) {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Column {
                         Text("Ajan Odası", fontWeight = FontWeight.SemiBold)
@@ -113,50 +125,6 @@ fun AgentRoomScreen(
                     }
                 },
             )
-        },
-        bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .imePadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("#${state.selectedRoom} kanalına yaz…") },
-                        minLines = 1,
-                        maxLines = 4,
-                        enabled = !state.sending,
-                    )
-                    IconButton(
-                        onClick = {
-                            roomViewModel.sendMessage(draft)
-                            if (draft.isNotBlank()) draft = ""
-                        },
-                        enabled = draft.isNotBlank() && !state.sending,
-                    ) {
-                        if (state.sending) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Outlined.Send, contentDescription = "Gönder")
-                        }
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-        ) {
             ChannelStrip(
                 state = state,
                 onSelect = roomViewModel::selectRoom,
@@ -215,6 +183,40 @@ fun AgentRoomScreen(
                             items(state.messages, key = { it.id.ifBlank { "${it.createdAtMs}:${it.sender}:${it.body}" } }) { message ->
                                 MessageBubble(message)
                             }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            Surface(tonalElevation = 3.dp) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("#${state.selectedRoom} kanalına yaz…") },
+                        minLines = 1,
+                        maxLines = 4,
+                        enabled = !state.sending,
+                    )
+                    IconButton(
+                        onClick = {
+                            roomViewModel.sendMessage(draft)
+                            if (draft.isNotBlank()) draft = ""
+                        },
+                        enabled = draft.isNotBlank() && !state.sending,
+                    ) {
+                        if (state.sending) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Send, contentDescription = "Gönder")
                         }
                     }
                 }

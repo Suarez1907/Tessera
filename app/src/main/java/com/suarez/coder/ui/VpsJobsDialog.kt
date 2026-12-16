@@ -23,8 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,15 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.report.CleanResultReport
 import com.suarez.coder.report.ReportStatus
 import com.suarez.coder.report.ResultSummaryFormatter
+import com.suarez.coder.ui.agentroom.AgentRoomScreen
 import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraSurfaceCard
-import com.suarez.coder.ui.agentroom.AgentRoomScreen
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.ui.vps.JobCardLabels
@@ -136,7 +136,7 @@ fun VpsJobsCard(
     if (agentRoomVisible) {
         Dialog(
             onDismissRequest = { agentRoomVisible = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             AgentRoomScreen(
                 baseUrl = vm.settings.sandboxUrl,
