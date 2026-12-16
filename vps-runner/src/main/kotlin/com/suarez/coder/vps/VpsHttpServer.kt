@@ -49,6 +49,7 @@ class VpsHttpServer(
     private val githubApiBase: String = "https://api.github.com",
     private val githubHttpClient: okhttp3.OkHttpClient = com.suarez.coder.llm.Http.client,
     private val jobStoreDir: File? = null,
+    val agentRoomStore: VpsAgentRoomStore = VpsAgentRoomStore(toolWorkspacesRoot, envProvider = envProvider),
 ) {
     val registry =
         VpsJobRegistry(
@@ -129,6 +130,7 @@ class VpsHttpServer(
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/gardener") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/pulls") { exchange -> handleSafely(exchange) }
@@ -142,6 +144,7 @@ class VpsHttpServer(
         server?.stop(0)
         server = null
         executor.shutdownNow()
+        agentRoomStore.close()
         scope.cancel()
     }
 
@@ -165,6 +168,10 @@ class VpsHttpServer(
             return
         }
         when {
+            path == "/v2/rooms/status" && exchange.requestMethod == "GET" -> {
+                sendJson(exchange, 200, agentRoomStore.statusJson())
+            }
+
             path == "/v2/jobs/health" && exchange.requestMethod == "GET" -> {
                 health(exchange)
             }
@@ -253,7 +260,21 @@ class VpsHttpServer(
                 val message = MESSAGES_PATH.matchEntire(path)
                 val report = REPORT_PATH.matchEntire(path)
                 val detail = DETAIL_PATH.matchEntire(path)
+                val roomMessages = ROOM_MESSAGES_PATH.matchEntire(path)
+                val roomEvents = ROOM_EVENTS_PATH.matchEntire(path)
                 when {
+                    roomMessages != null && exchange.requestMethod == "POST" -> {
+                        postRoomMessage(exchange, decode(roomMessages.groupValues[1]))
+                    }
+
+                    roomMessages != null && exchange.requestMethod == "GET" -> {
+                        getRoomMessages(exchange, decode(roomMessages.groupValues[1]))
+                    }
+
+                    roomEvents != null && exchange.requestMethod == "GET" -> {
+                        streamRoomEvents(exchange, decode(roomEvents.groupValues[1]))
+                    }
+
                     message != null && exchange.requestMethod == "POST" -> {
                         postUserMessage(exchange, decode(message.groupValues[1]))
                     }
@@ -1115,6 +1136,134 @@ class VpsHttpServer(
                     .mapNotNull { envProvider(it)?.takeIf(String::isNotBlank) },
             ).take(1_000)
 
+    private fun postRoomMessage(
+        exchange: HttpExchange,
+        room: String,
+    ) {
+        val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val sender = requiredString(body, "sender")
+        val role = requiredString(body, "role")
+        val text = requiredString(body, "body")
+        if (sender == null || role == null || text == null) {
+            badToolRequest(exchange, "sender, role ve body zorunludur")
+            return
+        }
+        val rawLockAction = body.opt("lockAction")
+        val rawLockResource = body.opt("lockResource")
+        if ((rawLockAction != null && rawLockAction != JSONObject.NULL && rawLockAction !is String) ||
+            (rawLockResource != null && rawLockResource != JSONObject.NULL && rawLockResource !is String)
+        ) {
+            badToolRequest(exchange, "lockAction ve lockResource metin olmalıdır")
+            return
+        }
+        try {
+            val message =
+                agentRoomStore.append(
+                    room = room,
+                    sender = sender,
+                    role = role,
+                    body = text,
+                    lockAction = rawLockAction as? String,
+                    lockResource = rawLockResource as? String,
+                )
+            sendJson(exchange, 201, JSONObject().put("ok", true).put("message", message.toJson()))
+        } catch (e: IllegalArgumentException) {
+            badToolRequest(exchange, e.message ?: "Geçersiz oda mesajı")
+        }
+    }
+
+    private fun getRoomMessages(
+        exchange: HttpExchange,
+        room: String,
+    ) {
+        try {
+            val query = queryParameters(exchange)
+            val limit = query["limit"]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("Geçersiz limit") } ?: 50
+            require(limit in 1..200) { "limit 1..200 olmalıdır" }
+            val sinceMs = query["sinceMs"]?.let { raw -> raw.toLongOrNull() ?: throw IllegalArgumentException("Geçersiz sinceMs") }
+            val messages =
+                agentRoomStore.messages(
+                    room = room,
+                    limit = limit,
+                    sinceId = query["sinceId"]?.takeIf { it.isNotBlank() },
+                    sinceMs = sinceMs,
+                )
+            sendJson(
+                exchange,
+                200,
+                JSONObject()
+                    .put("ok", true)
+                    .put("room", room)
+                    .put("messages", JSONArray(messages.map { it.toJson() })),
+            )
+        } catch (e: IllegalArgumentException) {
+            badToolRequest(exchange, e.message ?: "Geçersiz oda sorgusu")
+        }
+    }
+
+    private fun streamRoomEvents(
+        exchange: HttpExchange,
+        room: String,
+    ) {
+        val subscription =
+            try {
+                val query = queryParameters(exchange)
+                val tail = query["tail"]?.let { it.toIntOrNull() ?: throw IllegalArgumentException("Geçersiz tail") } ?: 0
+                require(tail in 0..200) { "tail 0..200 olmalıdır" }
+                agentRoomStore.subscribe(room) to tail
+            } catch (e: IllegalArgumentException) {
+                badToolRequest(exchange, e.message ?: "Geçersiz SSE isteği")
+                return
+            }
+        val tail = subscription.second
+        val subscriber = subscription.first
+        exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+        exchange.responseHeaders.add("Cache-Control", "no-cache")
+        exchange.responseHeaders.add("Connection", "keep-alive")
+        exchange.responseHeaders.add("X-Accel-Buffering", "no")
+        exchange.sendResponseHeaders(200, 0)
+        val out = exchange.responseBody.bufferedWriter(Charsets.UTF_8)
+        var lastId = 0L
+        try {
+            // Subscribe before reading the tail so a concurrent append cannot fall into a gap.
+            val replay = if (tail > 0) agentRoomStore.messages(room, limit = tail) else emptyList()
+            replay.forEach { message ->
+                out.write("id: ${message.id}\nevent: message\ndata: ${message.toJson()}\n\n")
+                lastId = maxOf(lastId, message.id.toLongOrNull() ?: lastId)
+            }
+            out.flush()
+            while (true) {
+                val message = subscriber.queue.poll(keepAliveMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (message == null) {
+                    out.write(": keepalive\n\n")
+                } else {
+                    val id = message.id.toLongOrNull() ?: 0L
+                    if (id > lastId) {
+                        out.write("id: ${message.id}\nevent: message\ndata: ${message.toJson()}\n\n")
+                        lastId = id
+                    }
+                }
+                out.flush()
+            }
+        } catch (_: IOException) {
+            // Client disconnected; the persistent history remains available via tail/messages.
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            subscriber.close()
+            runCatching { out.close() }
+        }
+    }
+
+    private fun queryParameters(exchange: HttpExchange): Map<String, String> =
+        exchange.requestURI.rawQuery
+            ?.split('&')
+            ?.filter { it.isNotBlank() }
+            ?.associate { part ->
+                val split = part.indexOf('=')
+                if (split < 0) decode(part) to "" else decode(part.substring(0, split)) to decode(part.substring(split + 1))
+            }.orEmpty()
+
     private fun streamEvents(
         exchange: HttpExchange,
         jobId: String,
@@ -1271,6 +1420,8 @@ class VpsHttpServer(
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")
+        private val ROOM_MESSAGES_PATH = Regex("^/v2/rooms/([^/]+)/messages$")
+        private val ROOM_EVENTS_PATH = Regex("^/v2/rooms/([^/]+)/events$")
         const val MAX_USER_MESSAGE_CHARS = 8_000
     }
 }
