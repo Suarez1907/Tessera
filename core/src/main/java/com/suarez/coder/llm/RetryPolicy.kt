@@ -12,6 +12,19 @@ object RetryPolicy {
     fun isTransientStatus(code: Int): Boolean = code == 408 || code == 429 || code == 529 || code in 500..599
 
     /**
+     * A 429 caused by an exhausted account/plan will not recover with back-off. Callers must rotate or escalate
+     * immediately instead of spending the job budget retrying the same provider.
+     */
+    fun isQuotaExhausted(code: Int, body: String): Boolean {
+        if (code != 429) return false
+        val text = body.lowercase()
+        return text.contains("insufficient_quota") ||
+            text.contains("quota has been exhausted") ||
+            text.contains("token-plan") ||
+            text.contains("billing")
+    }
+
+    /**
      * Retry-After as milliseconds, capped at [capMs]. Accepts whole or fractional seconds and the HTTP-date form
      * (RFC 9110). Null when absent, negative or unreadable, so the caller falls back to its own schedule.
      */

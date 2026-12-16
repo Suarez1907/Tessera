@@ -101,6 +101,7 @@ class VpsWheelJobRunner(
     private val envProvider: (String) -> String? = System::getenv,
     private val ciWatcher: VpsGitHubCiWatcher? = null,
     private val llmHeartbeatIntervalMs: Long = LLM_HEARTBEAT_INTERVAL_MS,
+    private val llmPerCallTimeoutMs: Long = LLM_PER_CALL_TIMEOUT_MS,
     private val criticReviewTimeoutMs: Long = CRITIC_REVIEW_TIMEOUT_MS,
     private val watchdogHardStopMs: Long = ExecutionWatchdog.VPS_STAGNATION_HARD_STOP_MS,
     private val watchdogClock: () -> Long = { System.currentTimeMillis() },
@@ -575,6 +576,8 @@ class VpsWheelJobRunner(
         val workerSummaries = ArrayList<String>()
         val allTouchedFiles = LinkedHashSet<String>()
         var verified = false
+        var verifiedHeadSha = ""
+        var zeroEditNudgeUsed = false
         var turn = 0
         var toolStep = 0
         var usedNativeToolCalls = false
@@ -1086,7 +1089,25 @@ class VpsWheelJobRunner(
                 }
                 heldSecurityBlocked = finalGate.blocked
                 heldSecurity = finalGate.checklist
-                runCriticGate(gear, snapshot, workerMessages, workerPrefix)?.let { return it }
+                val criticOutcome =
+                    withCriticStageTimeout(criticReviewTimeoutMs) {
+                        true to runCriticGate(gear, snapshot, workerMessages, workerPrefix)
+                    }
+                if (criticOutcome == null) {
+                    val warning = "Critic stage timed out after ${criticReviewTimeoutMs}ms; delivery continues in degraded mode."
+                    criticReviewSummary = "UNAVAILABLE_DEGRADED — $warning"
+                    ctx.emit(
+                        "critic_review",
+                        JSONObject()
+                            .put("status", "UNAVAILABLE_DEGRADED")
+                            .put("degraded", true)
+                            .put("reason", "stage_timeout")
+                            .put("warning", warning)
+                            .put("message", warning),
+                    )
+                } else {
+                    criticOutcome.second?.let { return it }
+                }
                 // ---- Mutation Kill Score kapısı (Killer-2, opt-in): yalnızca mutationGateEnabled == true ----
                 // Varsayılan (false) iken bu blok hiç çalışmaz → teslimat akışı %100 değişmez.
                 // Kapı yalnızca raporlar; survived mutant push'u engellemez (Draft PR gövdesine yazılır).
@@ -1204,6 +1225,19 @@ class VpsWheelJobRunner(
                 if (tools.lastDiffStat.isNotBlank()) heldDiff = tools.lastDiffStat
                 if (tools.lastHeadSha.isNotBlank()) heldSha = tools.lastHeadSha
                 heldPrNumber = VpsLocalTools.prNumberFromUrl(heldPrUrl)
+                if (pushedUrl != null && heldPrNumber > 0 && !spec.evalOnly && !spec.effectiveAllowAutoMerge()) {
+                    val ready =
+                        runCatching {
+                            tools.markPullRequestReadyForReview(spec.repo, heldPrNumber, spec.githubToken)
+                        }.getOrDefault(false)
+                    ctx.emit(
+                        "pull_request_ready",
+                        JSONObject()
+                            .put("ready", ready)
+                            .put("prNumber", heldPrNumber)
+                            .put("message", if (ready) "PR otomatik olarak Ready for Review yapıldı" else "PR Ready for Review yapılamadı; Draft olarak kaldı"),
+                    )
+                }
                 heldProof = proof.prSummary()
 
                 val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
@@ -1555,6 +1589,16 @@ class VpsWheelJobRunner(
                 when (rebase.kind) {
                     VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
                         forceWithLeasePush = false
+                        val currentHead = runCatching { tools.resolveHeadSha(tools.root) }.getOrDefault("")
+                        if (shouldSkipDuplicateGradle(rebase.kind.name, verifiedHeadSha, currentHead, tools.changedPaths().isEmpty())) {
+                            ctx.emit(
+                                "verify",
+                                JSONObject()
+                                    .put("skipped", true)
+                                    .put("headSha", currentHead)
+                                    .put("message", "Gradle verification skipped: HEAD unchanged after UP_TO_DATE rebase"),
+                            )
+                        }
                     }
 
                     VpsLocalTools.RebaseResult.Kind.CLEAN -> {
@@ -1958,6 +2002,28 @@ class VpsWheelJobRunner(
                 return TurnResult.STOP_DELIVERY
             }
 
+            val hasEdits = tools.changedPaths().isNotEmpty() || tools.hasCommitsAheadOf(spec.baseBranch)
+            when (zeroEditGuardAction(hasEdits, zeroEditNudgeUsed)) {
+                ZeroEditAction.NUDGE -> {
+                    zeroEditNudgeUsed = true
+                    val nudge =
+                        "ZERO-EDIT GUARD: Henüz hiçbir dosya değişmedi ve baseBranch üzerinde commit yok. " +
+                            "Görevi şimdi write_file/patch_file/apply_patch/delete_file araçlarıyla uygula; " +
+                            "yalnızca özet veya plan verme. Değişikliklerden sonra run_gradle ile doğrula."
+                    workerMessages += JSONObject().put("role", "user").put("content", nudge)
+                    ctx.emit("zero_edit_guard", JSONObject().put("action", "NUDGE").put("message", nudge))
+                    hasBackpressure = true
+                    return TurnResult.NEXT
+                }
+                ZeroEditAction.FAIL -> {
+                    ctx.emit(
+                        "zero_edit_guard",
+                        JSONObject().put("action", "FAIL").put("message", "NO_EDITS_APPLIED: düzeltme turu sonrası da değişiklik yok"),
+                    )
+                    throw StopException("NO_EDITS_APPLIED: Worker produced no file edits or commits after one corrective nudge.")
+                }
+                ZeroEditAction.NONE -> Unit
+            }
             return finalVerify(workerMessages)
         }
 
@@ -2334,6 +2400,7 @@ class VpsWheelJobRunner(
                 }
                 gateBlockFeedback = null
                 verified = true
+                verifiedHeadSha = runCatching { tools.resolveHeadSha(tools.root) }.getOrDefault("")
                 gradleSummary = passedSummary
                 handoffLedger.recordVerifiedFact("$verifierName geçti · $finalGradleTask · exit=0")
                 handoffLedger.clearOpenFailures("gradle")
@@ -4225,7 +4292,9 @@ class VpsWheelJobRunner(
         // Sırada beklemek ilerleme sayılmaz ama zaman aşımına da düşmez; watchdog yalnız
         // permit alındıktan sonraki gerçek LLM çağrısını izler.
         return LlmConcurrencyLimiter.shared.withPermit(activeBinding.baseUrl, activeBinding.model) {
-            awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
+            // Hard per-call bound: a wedged provider can no longer stall the whole job silently.
+            withTimeout(llmPerCallTimeoutMs.coerceAtLeast(1L)) {
+                awaitWithSseHeartbeat(llmHeartbeatIntervalMs, binding.role, sse) {
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
                 val strippedParams = HashSet<String>(2)
@@ -4327,6 +4396,26 @@ class VpsWheelJobRunner(
 
                     if (res.code !in 200..299) {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
+                        // Quota exhaustion never recovers with back-off: escalate/rotate immediately.
+                        if (isQuotaExhaustedLlmError(res.code, res.body)) {
+                            if (freeTier != null) {
+                                freeTier.router.markCooldown(freeTier.activeEndpointId, 30L)
+                                if (tryFreeTierRotate("insufficient_quota")) {
+                                    currentRequest = buildRequest(body)
+                                    continue
+                                }
+                            }
+                            sse?.invoke(
+                                "llm_quota_escalation",
+                                JSONObject()
+                                    .put("role", binding.role)
+                                    .put("code", res.code)
+                                    .put("reason", "insufficient_quota")
+                                    .put("message", "LLM HTTP 429 (${binding.role}): kota tükendi; yeniden deneme yerine " +
+                                        "bir sonraki yedek/escalation katmanına geçiliyor"),
+                            )
+                            throw IOException("LLM HTTP ${res.code} (${binding.role}): quota exhausted; escalate immediately")
+                        }
                         if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
                             if (tryFreeTierRotate("http_${res.code}")) {
                                 currentRequest = buildRequest(body)
@@ -4368,6 +4457,7 @@ class VpsWheelJobRunner(
                 }
                 @Suppress("UNREACHABLE_CODE")
                 error("unreachable")
+                }
             }
         }
     }
@@ -5192,6 +5282,7 @@ class VpsWheelJobRunner(
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
         const val LLM_HEARTBEAT_INTERVAL_MS = 20_000L
         const val CRITIC_REVIEW_TIMEOUT_MS = 180_000L
+        const val LLM_PER_CALL_TIMEOUT_MS = 120_000L
 
         /** The job did not wait for CI; [CiFollowUp] follows it after the job. */
         const val STATUS_CI_BACKGROUND = "BACKGROUND"
@@ -5238,7 +5329,39 @@ class VpsWheelJobRunner(
         const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
-        internal fun isTransientLlmHttpCode(code: Int): Boolean = code in TRANSIENT_HTTP_CODES
+        internal fun isQuotaExhaustedLlmError(code: Int, body: String): Boolean =
+            com.suarez.coder.llm.RetryPolicy.isQuotaExhausted(code, body)
+
+        internal fun isTransientLlmHttpCode(code: Int, body: String = ""): Boolean =
+            code in TRANSIENT_HTTP_CODES && !isQuotaExhaustedLlmError(code, body)
+
+        enum class ZeroEditAction { NONE, NUDGE, FAIL }
+
+        internal fun zeroEditGuardAction(hasEdits: Boolean, nudgeUsed: Boolean): ZeroEditAction =
+            when {
+                hasEdits -> ZeroEditAction.NONE
+                nudgeUsed -> ZeroEditAction.FAIL
+                else -> ZeroEditAction.NUDGE
+            }
+
+        internal fun shouldSkipDuplicateGradle(
+            rebaseKind: String,
+            verifiedHeadSha: String,
+            currentHeadSha: String,
+            workingTreeClean: Boolean,
+        ): Boolean =
+            rebaseKind == VpsLocalTools.RebaseResult.Kind.UP_TO_DATE.name &&
+                verifiedHeadSha.isNotBlank() &&
+                verifiedHeadSha.equals(currentHeadSha, ignoreCase = true) &&
+                workingTreeClean
+
+        /** Null means the bounded Critic stage timed out; callers degrade with a visible warning. */
+        internal suspend fun <T> withCriticStageTimeout(timeoutMs: Long, block: suspend () -> T): T? =
+            try {
+                withTimeout(timeoutMs.coerceAtLeast(1L)) { block() }
+            } catch (_: TimeoutCancellationException) {
+                null
+            }
 
         const val FREE_POOL_COOLDOWN_CAP_MS = 65_000L
         const val FREE_POOL_MAX_COOLDOWN_WAIT_MS = 10 * 60_000L

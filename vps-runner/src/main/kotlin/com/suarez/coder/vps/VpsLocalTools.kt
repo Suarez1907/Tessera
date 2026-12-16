@@ -2413,6 +2413,58 @@ class VpsLocalTools(
     }
 
     /**
+     * Marks a Draft PR ready through GitHub GraphQL. Already-ready PRs are a successful no-op.
+     * Transport/API failures return false and never expose the token in an exception/message.
+     */
+    suspend fun markPullRequestReadyForReview(
+        repo: String,
+        prNumber: Int,
+        githubToken: String,
+    ): Boolean {
+        val cleanRepo = repo.trim()
+        val token = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        if (!isSafeRepository(cleanRepo) || prNumber <= 0 || token.isBlank()) return false
+        val get =
+            Request.Builder()
+                .url("$githubApiBase/repos/$cleanRepo/pulls/$prNumber")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .get()
+                .build()
+        val pr = runCatching { Http.execute(get, httpClient) }.getOrNull() ?: return false
+        if (pr.code !in 200..299) return false
+        val body = runCatching { JSONObject(pr.body) }.getOrNull() ?: return false
+        if (!body.optBoolean("draft", false)) return true
+        val nodeId = body.optString("node_id").trim()
+        if (nodeId.isBlank()) return false
+        val mutation =
+            "mutation MarkReady(\$pullRequestId: ID!) { " +
+                "markPullRequestReadyForReview(input: {pullRequestId: \$pullRequestId}) " +
+                "{ pullRequest { isDraft } } }"
+        val payload =
+            JSONObject()
+                .put("query", mutation)
+                .put("variables", JSONObject().put("pullRequestId", nodeId))
+        val request =
+            Request.Builder()
+                .url("$githubApiBase/graphql")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .post(payload.toString().toRequestBody(Http.JSON))
+                .build()
+        val response = runCatching { Http.execute(request, httpClient) }.getOrNull() ?: return false
+        if (response.code !in 200..299) return false
+        val json = runCatching { JSONObject(response.body) }.getOrNull() ?: return false
+        if (json.optJSONArray("errors")?.length()?.let { it > 0 } == true) return false
+        return json.optJSONObject("data")
+            ?.optJSONObject("markPullRequestReadyForReview")
+            ?.optJSONObject("pullRequest")
+            ?.optBoolean("isDraft", true) == false
+    }
+
+    /**
      * GitHub squash merge: `PUT /repos/{repo}/pulls/{prNumber}/merge`.
      * Token yalnızca Authorization başlığında gider; hata mesajları redakte edilir.
      */
@@ -2429,6 +2481,8 @@ class VpsLocalTools(
         }
         if (prNumber <= 0) return MergePrResult(false, message = "prNumber geçersiz", httpCode = 422)
         if (effectiveToken.isBlank()) return MergePrResult(false, message = "githubToken yok", httpCode = 401)
+        // Draft PRs cannot be squash-merged (GitHub responds 405). Ready them first; already-ready is a no-op.
+        markPullRequestReadyForReview(cleanRepo, prNumber, effectiveToken)
         val payload =
             JSONObject()
                 .put("merge_method", "squash")

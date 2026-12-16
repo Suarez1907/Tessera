@@ -188,6 +188,7 @@ class VpsAutoMergeAndReleaseTest {
     @Test
     fun squashMergePullRequestSuccess() =
         runBlocking {
+            github.enqueue(MockResponse().setResponseCode(200).setBody("""{"draft":false,"node_id":"PR_42"}"""))
             github.enqueue(
                 MockResponse().setResponseCode(200).setBody("""{"merged":true,"sha":"abc1234merge"}"""),
             )
@@ -197,6 +198,7 @@ class VpsAutoMergeAndReleaseTest {
             assertTrue(result.merged)
             assertEquals("abc1234merge", result.sha)
             assertEquals(200, result.httpCode)
+            assertEquals("GET", github.takeRequest().method)
             val req = github.takeRequest()
             assertEquals("PUT", req.method)
             assertEquals("/repos/Suarez1907/Tessera/pulls/42/merge", req.path)
@@ -209,6 +211,7 @@ class VpsAutoMergeAndReleaseTest {
     @Test
     fun squashMergePullRequestFailureRedactsToken() =
         runBlocking {
+            github.enqueue(MockResponse().setResponseCode(200).setBody("""{"draft":false,"node_id":"PR_7"}"""))
             github.enqueue(
                 MockResponse().setResponseCode(405).setBody("""{"message":"Pull Request is not mergeable $fakeToken"}"""),
             )
@@ -338,6 +341,7 @@ class VpsAutoMergeAndReleaseTest {
     @Test
     fun httpMergeEndpointMergesAndRequiresAuth() {
         val s = startHttpServer()
+        github.enqueue(MockResponse().setResponseCode(200).setBody("""{"draft":false,"node_id":"PR_42"}"""))
         github.enqueue(MockResponse().setResponseCode(200).setBody("""{"merged":true,"sha":"deadbeef1"}"""))
         val (code, body) =
             postJson(
@@ -356,6 +360,7 @@ class VpsAutoMergeAndReleaseTest {
         assertTrue(o.getBoolean("merged"))
         assertEquals(42, o.getInt("prNumber"))
         assertEquals("deadbeef1", o.getString("mergeSha"))
+        github.takeRequest() // draft/ready preflight
         val req = github.takeRequest()
         assertEquals("/repos/Suarez1907/Tessera/pulls/42/merge", req.path)
 
@@ -488,6 +493,10 @@ class VpsAutoMergeAndReleaseTest {
                     .setResponseCode(201)
                     .setBody("""{"number":9,"html_url":"https://github.com/Suarez1907/Tessera/pull/9","draft":false}"""),
             )
+            if (!allowAutoMerge) {
+                // Auto-ready preflight happens before CI watch for Draft PR delivery.
+                github.enqueue(MockResponse().setResponseCode(200).setBody("""{"draft":false,"node_id":"PR_9"}"""))
+            }
             if (ciGreen) {
                 github.enqueue(
                     MockResponse()
@@ -504,6 +513,10 @@ class VpsAutoMergeAndReleaseTest {
                             """{"check_runs":[{"id":1,"name":"ci","status":"completed","conclusion":"failure"}]}""",
                         ),
                 )
+            }
+            if (allowAutoMerge) {
+                // squashMergePullRequest performs its own Draft preflight before PUT /merge.
+                github.enqueue(MockResponse().setResponseCode(200).setBody("""{"draft":false,"node_id":"PR_9"}"""))
             }
             github.enqueue(MockResponse().setResponseCode(200).setBody("""{"merged":true,"sha":"merge-sha-9"}"""))
             github.enqueue(
@@ -555,7 +568,11 @@ class VpsAutoMergeAndReleaseTest {
         assertEquals("completed", job.status)
         val events = job.events
         val terminal = JSONObject(events.last().data)
-        assertTrue("merged=true bekleniyordu: $terminal", terminal.getBoolean("merged"))
+        assertTrue(
+            "merged=true bekleniyordu: $terminal; autoMerge=" +
+                events.filter { it.type == "auto_merge" }.joinToString { it.data },
+            terminal.getBoolean("merged"),
+        )
         assertEquals("merge-sha-9", terminal.getString("mergeSha"))
         assertEquals(9, terminal.getInt("prNumber"))
         assertTrue(terminal.getBoolean("allowAutoMerge"))
