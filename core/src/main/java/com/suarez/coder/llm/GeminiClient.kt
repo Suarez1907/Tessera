@@ -321,7 +321,11 @@ class GeminiClient(
                 ) throw CacheRejectedException(errorMessage(res.body))
                 if (res.code !in 200..299) {
                     val partial = if (hops.isNotEmpty()) " (${hops.size} parça alındıktan sonra)" else ""
-                    throw LlmException("Gemini hatası (${res.code})$partial: ${errorMessage(res.body)}")
+                    throw LlmException(
+                        "Gemini hatası (${res.code})$partial: ${errorMessage(res.body)}",
+                        httpCode = res.code,
+                        retryAfter = res.retryAfter,
+                    )
                 }
                 val json = JSONObject(res.body)
                 hops += json
