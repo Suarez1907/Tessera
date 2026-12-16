@@ -1207,6 +1207,23 @@ class VpsWheelJobRunner(
                 heldProof = proof.prSummary()
 
                 val ciToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
+                if (pushedUrl != null && !spec.effectiveAllowAutoMerge() && heldPrNumber > 0) {
+                    val ready = tools.markPullRequestReadyForReview(tools.lastPrNodeId, ciToken)
+                    ctx.emit(
+                        "pr_ready",
+                        JSONObject()
+                            .put("status", if (ready) "READY" else "FAILED")
+                            .put("pr", heldPrNumber)
+                            .put(
+                                "message",
+                                if (ready) {
+                                    "Yerel doğrulama geçti; Draft PR incelemeye hazır işaretlendi."
+                                } else {
+                                    "Draft PR incelemeye hazır işaretlenemedi; teslimat Draft olarak korunuyor."
+                                },
+                            ),
+                    )
+                }
                 watchCiAndRepair(gear, snapshot, workerMessages, workerPrefix, ciToken)?.let { return it }
             }
             autoMergeIfAllowed()
@@ -1221,6 +1238,18 @@ class VpsWheelJobRunner(
             workerPrefix: ImmutablePrefix,
             ciToken: String,
         ): DeliveryStep? {
+            if (spec.effectiveWaitForCi() && !VpsLocalTools.hasGitHubWorkflows(tools.root)) {
+                heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+                heldStopNote = "Repoda .github/workflows/*.yml veya *.yaml bulunmadığı için GitHub Actions CI beklenmedi."
+                ctx.emit(
+                    "ci",
+                    JSONObject()
+                        .put("status", VpsGitHubCiWatcher.STATUS_SKIPPED)
+                        .put("reason", "no_workflows")
+                        .put("message", heldStopNote),
+                )
+                return null
+            }
             if (backgroundCi && ciToken.isNotBlank() && heldSha.isNotBlank() && heldPrNumber > 0) {
                 ciFollowUp.follow(spec, heldPrNumber, heldSha, ciToken)
                 heldCiStatus = STATUS_CI_BACKGROUND

@@ -451,6 +451,8 @@ class VpsAutoMergeAndReleaseTest {
         dir: File,
         gitLog: CopyOnWriteArrayList<List<String>>,
     ): VpsLocalTools {
+        File(dir, ".github/workflows").mkdirs()
+        File(dir, ".github/workflows/ci.yml").writeText("name: CI\non: [pull_request]\n")
         val runner =
             VpsLocalTools.CommandRunner { args, _ ->
                 gitLog += args
