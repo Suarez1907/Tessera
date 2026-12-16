@@ -467,6 +467,20 @@ class VpsWheelJobRunner(
             }
         }
 
+        init {
+            // Generate compact symbol map at job start (non-fatal, bounded)
+            runCatching {
+                val symbolMap = com.suarez.coder.vps.symbols.RepoSymbolMapGenerator.generate(
+                    rootPath = workdir.absolutePath,
+                    maxChars = 32_000,
+                )
+                if (symbolMap.isNotBlank()) {
+                    val contextMsg = "[SYMBOL_MAP]\n$symbolMap"
+                    history.add(com.suarez.coder.llm.ChatMessage.User(contextMsg))
+                }
+            }
+        }
+
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         var roles = resolveRoles(spec)
 
@@ -3074,6 +3088,20 @@ class VpsWheelJobRunner(
             persistedReport?.let { persisted ->
                 ctx.emit("readonly_report", ReportPersistence.toMetadata(persisted))
             }
+            // Before finalizing delivery, run deterministic zero-turn fixer on modified files (non-fatal)
+            runCatching {
+                val changed = tools.changedPaths()
+                if (changed.isNotEmpty()) {
+                    val paths = changed.mapNotNull { p ->
+                        val f = java.io.File(workdir, p)
+                        if (f.isFile) f.toPath() else null
+                    }
+                    if (paths.isNotEmpty()) {
+                        com.suarez.coder.vps.autofix.DeterministicZeroTurnFixer.fixFiles(paths)
+                    }
+                }
+            }
+
             val failingArr = JSONArray()
             heldFailingChecks.forEach { failingArr.put(it) }
             ctx.emit(
