@@ -23,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +44,7 @@ import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.ResultSummaryCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraSurfaceCard
+import com.suarez.coder.ui.agentroom.AgentRoomScreen
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.ui.vps.JobCardLabels
@@ -62,6 +65,7 @@ fun VpsJobsCard(
 ) {
     val vpsConfigured = vm.isVpsConfiguredForAutopilot()
     var dialogVisible by remember { mutableStateOf(false) }
+    var agentRoomVisible by remember { mutableStateOf(false) }
     val activeCount = vm.vpsJobs.jobs.count { !it.isTerminalState }
 
     TesseraSurfaceCard(modifier = modifier) {
@@ -107,11 +111,19 @@ fun VpsJobsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            FilledTonalButton(
-                onClick = { dialogVisible = true },
-                enabled = vpsConfigured,
-            ) {
-                Text("İşleri Görüntüle")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { dialogVisible = true },
+                    enabled = vpsConfigured,
+                ) {
+                    Text("İşleri Görüntüle")
+                }
+                FilledTonalButton(
+                    onClick = { agentRoomVisible = true },
+                    enabled = vpsConfigured,
+                ) {
+                    Text("Ajan Odası")
+                }
             }
         }
     }
@@ -120,6 +132,18 @@ fun VpsJobsCard(
             vm = vm,
             onDismiss = { dialogVisible = false },
         )
+    }
+    if (agentRoomVisible) {
+        Dialog(
+            onDismissRequest = { agentRoomVisible = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            AgentRoomScreen(
+                baseUrl = vm.settings.sandboxUrl,
+                token = vm.settings.sandboxToken,
+                onClose = { agentRoomVisible = false },
+            )
+        }
     }
 }
 
