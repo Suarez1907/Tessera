@@ -37,7 +37,10 @@ class PersistentJobQueue(
      * Returns null when [activeCount] already meets [maxConcurrent] or nothing is ready.
      */
     @Synchronized
-    fun dequeueNextReady(activeCount: Int, maxConcurrent: Int): Job? {
+    fun dequeueNextReady(
+        activeCount: Int,
+        maxConcurrent: Int,
+    ): Job? {
         if (activeCount >= maxConcurrent) return null
         val ready =
             jobs.values
@@ -61,7 +64,10 @@ class PersistentJobQueue(
     }
 
     @Synchronized
-    fun onPrMerged(repo: String, prNumber: Long) {
+    fun onPrMerged(
+        repo: String,
+        prNumber: Long,
+    ) {
         mergedPrs.add(repo to prNumber)
         persist()
     }
@@ -79,17 +85,18 @@ class PersistentJobQueue(
         val arr = root.optJSONArray("jobs") ?: JSONArray()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val job = Job(
-                id = o.getString("id"),
-                repo = o.getString("repo"),
-                branch = o.getString("branch"),
-                priority = o.getInt("priority"),
-                triggerType = TriggerType.valueOf(o.getString("triggerType")),
-                dependsOnJobId = o.optString("dependsOnJobId", "").ifBlank { null },
-                prNumber = if (o.has("prNumber") && !o.isNull("prNumber")) o.getLong("prNumber") else null,
-                enqueuedAtMs = o.getLong("enqueuedAtMs"),
-                status = JobStatus.valueOf(o.getString("status")),
-            )
+            val job =
+                Job(
+                    id = o.getString("id"),
+                    repo = o.getString("repo"),
+                    branch = o.getString("branch"),
+                    priority = o.getInt("priority"),
+                    triggerType = TriggerType.valueOf(o.getString("triggerType")),
+                    dependsOnJobId = o.optString("dependsOnJobId", "").ifBlank { null },
+                    prNumber = if (o.has("prNumber") && !o.isNull("prNumber")) o.getLong("prNumber") else null,
+                    enqueuedAtMs = o.getLong("enqueuedAtMs"),
+                    status = JobStatus.valueOf(o.getString("status")),
+                )
             jobs[job.id] = job
         }
         val done = root.optJSONArray("satisfiedJobIds") ?: JSONArray()
@@ -108,12 +115,16 @@ class PersistentJobQueue(
 
     private fun isTriggerSatisfied(job: Job): Boolean =
         when (job.triggerType) {
-            TriggerType.IMMEDIATE -> true
+            TriggerType.IMMEDIATE -> {
+                true
+            }
+
             TriggerType.ON_JOB_COMPLETED -> {
                 val dep = job.dependsOnJobId ?: return false
                 val depJob = jobs[dep]
                 depJob?.status == JobStatus.COMPLETED || dep in satisfiedJobIds
             }
+
             TriggerType.ON_PR_MERGED -> {
                 val n = job.prNumber ?: return false
                 (job.repo to n) in mergedPrs

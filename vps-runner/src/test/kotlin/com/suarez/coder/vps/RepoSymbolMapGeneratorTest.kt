@@ -20,7 +20,7 @@ class RepoSymbolMapGeneratorTest {
                 object Service
                 enum class Status { ACTIVE, INACTIVE }
                 fun getName(): String = "test"
-                """.trimIndent()
+                """.trimIndent(),
             )
             // Java
             File(tempDir, "JavaSample.java").writeText(
@@ -29,7 +29,7 @@ class RepoSymbolMapGeneratorTest {
                 public interface Handler {}
                 public enum Mode { DEV, PROD }
                 public static class Inner {}
-                """.trimIndent()
+                """.trimIndent(),
             )
             // TypeScript
             File(tempDir, "TsSample.ts").writeText(
@@ -39,7 +39,7 @@ class RepoSymbolMapGeneratorTest {
                 export enum Method { GET, POST }
                 export function fetchData() {}
                 export const BASE_URL = "http://example.com"
-                """.trimIndent()
+                """.trimIndent(),
             )
             // Python
             File(tempDir, "PySample.py").writeText(
@@ -48,7 +48,7 @@ class RepoSymbolMapGeneratorTest {
                     pass
                 def calculate():
                     pass
-                """.trimIndent()
+                """.trimIndent(),
             )
             // Rust
             File(tempDir, "RsSample.rs").writeText(
@@ -56,7 +56,7 @@ class RepoSymbolMapGeneratorTest {
                 pub struct Point { x: i32, y: i32 }
                 pub enum Color { Red, Blue }
                 pub fn main() {}
-                """.trimIndent()
+                """.trimIndent(),
             )
 
             val generator = RepoSymbolMapGenerator(tempDir.absolutePath)
@@ -68,12 +68,16 @@ class RepoSymbolMapGeneratorTest {
             assertTrue(result.contains("KotlinSample.kt::enum Status"))
             assertTrue(result.contains("KotlinSample.kt::fun getName"))
             assertTrue(result.contains("JavaSample.java::class Config"))
+            assertTrue(result.contains("JavaSample.java::enum Mode"))
             assertTrue(result.contains("TsSample.ts::class Api"))
+            assertTrue(result.contains("TsSample.ts::interface Request"))
+            assertTrue(result.contains("TsSample.ts::enum Method"))
             assertTrue(result.contains("TsSample.ts::function fetchData"))
             assertTrue(result.contains("TsSample.ts::const BASE_URL"))
             assertTrue(result.contains("PySample.py::class Model"))
             assertTrue(result.contains("PySample.py::def calculate"))
             assertTrue(result.contains("RsSample.rs::struct Point"))
+            assertTrue(result.contains("RsSample.rs::enum Color"))
             assertTrue(result.contains("RsSample.rs::fn main"))
         } finally {
             tempDir.deleteRecursively()
@@ -118,12 +122,39 @@ class RepoSymbolMapGeneratorTest {
                         append("class Class$it\n")
                         append("fun fun$it() {}\n")
                     }
-                }
+                },
             )
             val smallLimit = 50
             val generator = RepoSymbolMapGenerator(tempDir.absolutePath, maxChars = smallLimit)
             val result = generator.generate()
             assertTrue(result.length <= smallLimit)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `extracts only top-level python defs and is deterministic`() {
+        val tempDir = Files.createTempDirectory("symbols-py-top").toFile()
+        try {
+            File(tempDir, "nested.py").writeText(
+                """
+                class Outer:
+                    def inner(self):
+                        pass
+                def top():
+                    def nested():
+                        pass
+                    return nested
+                """.trimIndent(),
+            )
+            val first = RepoSymbolMapGenerator(tempDir.absolutePath).generate()
+            val second = RepoSymbolMapGenerator(tempDir.absolutePath).generate()
+            assertTrue(first.contains("nested.py::class Outer"))
+            assertTrue(first.contains("nested.py::def top"))
+            assertTrue(!first.contains("inner"))
+            assertTrue(!first.contains("nested.py::def nested"))
+            assertTrue(first == second)
         } finally {
             tempDir.deleteRecursively()
         }

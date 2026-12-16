@@ -10,7 +10,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 class DeterministicZeroTurnFixerTest {
-
     @Test
     fun stripTrailingSpaces() {
         val (out, rules) = DeterministicZeroTurnFixer.normalize("fun x() {  \n    val a = 1\t\n")
@@ -38,21 +37,23 @@ class DeterministicZeroTurnFixerTest {
 
     @Test
     fun deduplicateExactImportLinesPreservingOrder() {
-        val src = """
+        val src =
+            """
             import a.B
             import c.D
             import a.B
             import e.F
             import c.D
             class X
-        """.trimIndent()
+            """.trimIndent()
         val (out, rules) = DeterministicZeroTurnFixer.normalize(src)
-        val expected = """
+        val expected =
+            """
             import a.B
             import c.D
             import e.F
             class X
-        """.trimIndent() + "\n"
+            """.trimIndent() + "\n"
         assertEquals(expected, out)
         assertTrue(rules.contains(DeterministicZeroTurnFixer.RULE_DEDUP_IMPORTS))
         val importOrder = out.lines().filter { it.startsWith("import ") }

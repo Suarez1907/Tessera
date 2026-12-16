@@ -19,11 +19,12 @@ class WorktreeDiskHygieneTest {
         val fresh = tmp.newFolder("worktrees/job-fresh")
         val old = tmp.newFolder("worktrees/job-old")
         val protected = tmp.newFolder("worktrees/job-protected")
-        val now = 10_000L
-        active.setLastModified(now - 60_000L)
-        fresh.setLastModified(now - 60_000L)
-        old.setLastModified(now - 3L * 60L * 60L * 1000L)
-        protected.setLastModified(now - 3L * 60L * 60L * 1000L)
+        // File.setLastModified rejects negative epochs; keep `now` well above the fresh offset.
+        val now = 4L * 60L * 60L * 1000L
+        require(active.setLastModified(now - 60_000L))
+        require(fresh.setLastModified(now - 60_000L))
+        require(old.setLastModified(now - 3L * 60L * 60L * 1000L))
+        require(protected.setLastModified(now - 3L * 60L * 60L * 1000L))
         val cfg = WorktreeDiskHygieneConfig(ttlMs = 2L * 60L * 60L * 1000L, protectedPaths = setOf(protected.absolutePath))
         val h = WorktreeDiskHygiene(cfg, clock = { now })
         val report = h.cleanup(root, activeJobIds = setOf("job-active"))

@@ -14,12 +14,13 @@ object DeterministicZeroTurnFixer {
     const val RULE_SINGLE_TRAILING_NEWLINE = "single_trailing_newline"
     const val RULE_DEDUP_IMPORTS = "deduplicate_imports"
 
-    private val RULE_ORDER = listOf(
-        RULE_STRIP_TRAILING_SPACES,
-        RULE_COLLAPSE_BLANK_LINES,
-        RULE_SINGLE_TRAILING_NEWLINE,
-        RULE_DEDUP_IMPORTS,
-    )
+    private val RULE_ORDER =
+        listOf(
+            RULE_STRIP_TRAILING_SPACES,
+            RULE_COLLAPSE_BLANK_LINES,
+            RULE_SINGLE_TRAILING_NEWLINE,
+            RULE_DEDUP_IMPORTS,
+        )
 
     fun fixFiles(files: List<Path>): ZeroTurnFixReport {
         var filesModified = 0
