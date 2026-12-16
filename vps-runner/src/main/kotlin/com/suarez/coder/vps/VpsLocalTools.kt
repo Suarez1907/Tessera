@@ -1869,6 +1869,11 @@ class VpsLocalTools(
         val dirtyPaths = changedPaths()
         val hasCommittedAhead = hasCommitsAheadOf(baseBranch)
         if (dirtyPaths.isEmpty() && !hasCommittedAhead) return null
+        val reviewableDirty = dirtyPaths.filterNot { PrHygiene.shouldExcludeFromStaging(it) }
+        val junkVerdict = DiffGuard.inspect(root, reviewableDirty)
+        if (junkVerdict.blocked) {
+            throw IllegalStateException(junkVerdict.message())
+        }
         val diffStat =
             if (dirtyPaths.isNotEmpty()) {
                 val unstagedStat =
@@ -1951,7 +1956,7 @@ class VpsLocalTools(
         )
         lastHeadSha = normalizeHeadSha(commandRunner.run(listOf("git", "rev-parse", "HEAD"), root).output)
         if (effectiveToken.isBlank()) return null
-        val prTitle = message.lineSequence().first().take(120)
+        val prTitle = PrHygiene.sanitizeTitle(message)
         val prDescription =
             buildString {
                 appendLine(message.take(4_000))
@@ -2205,6 +2210,10 @@ class VpsLocalTools(
     private fun stageAllExcludingCaches() {
         checked(GIT_ADD_ALL_ARGS, root, "git add")
         runCatching { commandRunner.run(GIT_UNSTAGE_EXCLUDED_ARGS, root) }
+        val extra = PrHygiene.extraUnstageArgs(changedPaths())
+        if (extra.isNotEmpty()) {
+            runCatching { commandRunner.run(listOf("git", "reset", "-q", "--") + extra, root) }
+        }
     }
 
     /**
@@ -3047,6 +3056,9 @@ class VpsLocalTools(
             listOf(
                 "git", "reset", "-q", "--", ".local", ".gradle", "build", ".idea", ".kotlin",
                 ":(glob)**/.kotlin/**", ":(glob)**/.gradle/**",
+                "pr-body.md", ":(glob)**/pr-body.md",
+                ":(glob)**/*.tmp", ":(glob)**/.tessera-tmp*", ":(glob).tessera-tmp*",
+                ":(glob).local/state/gh/**",
             )
         internal const val ORPHAN_WORKTREE_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
         internal val DEFAULT_COMMAND_TIMEOUT_MS: Long = TimeUnit.MINUTES.toMillis(20)
