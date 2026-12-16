@@ -174,7 +174,7 @@ class VpsBulletproofCompletionTest {
             VpsLocalTools(
                 root = dir,
                 commandRunner = { _, _ ->
-                    VpsLocalTools.CommandResult(128, "fatal: could not read from https://x-access-token:$secretToken@github.com")
+                    VpsLocalTools.CommandResult(128, "fatal: could not read from ***REDACTED***github.com")
                 },
                 envProvider = { null },
             )
@@ -1004,6 +1004,10 @@ class VpsBulletproofCompletionTest {
                 ciWatcher = ciWatcher,
                 toolsFactory = { _, dir ->
                     dir.mkdirs()
+                    if (waitForCi) {
+                        File(dir, ".github/workflows").mkdirs()
+                        File(dir, ".github/workflows/ci.yml").writeText("name: CI\non: [pull_request]\n")
+                    }
                     markKtlintEnforced(dir)
                     VpsLocalTools(
                         root = dir,

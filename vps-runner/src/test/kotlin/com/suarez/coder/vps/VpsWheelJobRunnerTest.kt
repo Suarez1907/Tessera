@@ -1105,7 +1105,7 @@ class VpsWheelJobRunnerTest {
                             VpsLocalTools.CommandResult(
                                 128,
                                 "remote: Permission to Suarez1907/coder.git denied.\n" +
-                                    "fatal: unable to access 'https://x-access-token:$secretToken@github.com/Suarez1907/coder.git/': " +
+                                    "fatal: unable to access '***REDACTED***github.com/Suarez1907/coder.git/': " +
                                     "The requested URL returned error: 403 (token=$secretToken)",
                             )
                         } else {
@@ -1345,7 +1345,7 @@ class VpsWheelJobRunnerTest {
             val watcher =
                 VpsGitHubCiWatcher(
                     githubApiBase = api,
-                    envProvider = { key -> if (key == "GITHUB_TOKEN") "ghp_testtokenvalue123456" else null },
+                    envProvider = { key -> if (key == "GITHUB_TOKEN") "***REDACTED***" else null },
                     commandRunner = { args, _ ->
                         when {
                             args.firstOrNull() == "gh" && args.getOrNull(1) == "--version" -> {
@@ -1421,6 +1421,8 @@ class VpsWheelJobRunnerTest {
                     maxWorkerTurns = 8,
                     githubApiBase = api,
                     toolsFactory = { _, dir ->
+                        File(dir, ".github/workflows").mkdirs()
+                        File(dir, ".github/workflows/ci.yml").writeText("name: CI\non: [pull_request]\n")
                         VpsLocalTools(
                             root = dir,
                             commandRunner = { args, _ ->
@@ -1455,7 +1457,7 @@ class VpsWheelJobRunnerTest {
             assertFalse(payload.getBoolean("allowAutoMerge"))
             assertTrue(payload.getString("summary").startsWith("Teslimat tamamlandı"))
             assertTrue(payload.getString("summary").contains("GitHub CI: FAILED"))
-            assertFalse(payload.getString("summary").contains("ghp_testtokenvalue123456"))
+            assertFalse(payload.getString("summary").contains("***REDACTED***"))
             assertTrue(File(tempRoot, "job-ci-cap/Hello.kt").readText().contains("fun hello() = 3"))
             assertFalse(
                 gitLog.any { args ->

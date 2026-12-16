@@ -134,6 +134,10 @@ class VpsLocalTools(
     var lastHeadSha: String = ""
         private set
 
+    /** GraphQL node id of the PR created or reused by the latest delivery. */
+    var lastPrNodeId: String = ""
+        private set
+
     var rtkShellBytesSaved: Long = 0L
         private set
 
@@ -972,6 +976,9 @@ class VpsLocalTools(
                 emptySet()
             }
         shellBlockReason(cmd, checkedOutBranches)?.let { reason ->
+            return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
+        }
+        shellWorktreeBlockReason(cmd, root)?.let { reason ->
             return CommandResult(126, "exit=126 duration_ms=0\nENGELLENDİ: $reason")
         }
         val started = System.nanoTime()
@@ -2018,13 +2025,52 @@ class VpsLocalTools(
         if (res.code == 422) {
             findOpenPullRequestInfo(repo, newBranch, effectiveToken)?.let { existing ->
                 updateOpenPullRequestBody(repo, existing.number, prTitle, prDescriptionFinal, effectiveToken)
+                lastPrNodeId = existing.nodeId
                 return existing.htmlUrl
             }
         }
         if (res.code !in 200..299) {
             throw IOException("GitHub Draft PR hatası (${res.code}): ${maskSecret(res.body, effectiveToken).take(200)}")
         }
-        return runCatching { JSONObject(res.body).optString("html_url") }.getOrNull()?.ifBlank { null }
+        val created = runCatching { JSONObject(res.body) }.getOrNull()
+        lastPrNodeId = created?.optString("node_id").orEmpty()
+        return created?.optString("html_url")?.ifBlank { null }
+    }
+
+    /** Marks a locally verified Draft PR ready so a subsequent squash merge cannot fail with HTTP 405. */
+    suspend fun markPullRequestReadyForReview(
+        pullRequestNodeId: String,
+        githubToken: String,
+    ): Boolean {
+        val nodeId = pullRequestNodeId.trim()
+        val effectiveToken = VpsJobSpec.resolveGithubToken(githubToken, envProvider)
+        if (nodeId.isBlank() || effectiveToken.isBlank()) return false
+        val payload =
+            JSONObject()
+                .put(
+                    "query",
+                    "mutation(\$pullRequestId: ID!) { " +
+                        "markPullRequestReadyForReview(input: {pullRequestId: \$pullRequestId}) { " +
+                        "pullRequest { id isDraft } } }",
+                ).put("variables", JSONObject().put("pullRequestId", nodeId))
+        val request =
+            Request
+                .Builder()
+                .url("$githubApiBase/graphql")
+                .header("Authorization", "Bearer $effectiveToken")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .post(payload.toString().toRequestBody(Http.JSON))
+                .build()
+        val response = runCatching { Http.execute(request, httpClient) }.getOrNull() ?: return false
+        if (response.code !in 200..299) return false
+        val body = runCatching { JSONObject(response.body) }.getOrNull() ?: return false
+        if (body.optJSONArray("errors")?.length()?.let { it > 0 } == true) return false
+        val pullRequest =
+            body.optJSONObject("data")
+                ?.optJSONObject("markPullRequestReadyForReview")
+                ?.optJSONObject("pullRequest")
+        return pullRequest != null && !pullRequest.optBoolean("isDraft", true)
     }
 
     /**
@@ -2348,6 +2394,7 @@ class VpsLocalTools(
     private data class OpenPullRequest(
         val number: Int,
         val htmlUrl: String,
+        val nodeId: String,
     )
 
     fun hasCommitsAheadOf(baseBranch: String): Boolean {
@@ -2386,7 +2433,9 @@ class VpsLocalTools(
                 val first = arr.optJSONObject(0)
                 val url = first?.optString("html_url")?.ifBlank { null }
                 val num = first?.optInt("number", 0) ?: 0
-                if (url != null) return OpenPullRequest(number = num, htmlUrl = url)
+                if (url != null) {
+                    return OpenPullRequest(number = num, htmlUrl = url, nodeId = first.optString("node_id"))
+                }
             }
         }
         // Fallback: owner casing or fork head mismatch — inspect open PR list by head.ref
@@ -2406,7 +2455,11 @@ class VpsLocalTools(
             val ref = item.optJSONObject("head")?.optString("ref").orEmpty()
             if (ref == headBranch) {
                 val url = item.optString("html_url").ifBlank { null } ?: continue
-                return OpenPullRequest(number = item.optInt("number", 0), htmlUrl = url)
+                return OpenPullRequest(
+                    number = item.optInt("number", 0),
+                    htmlUrl = url,
+                    nodeId = item.optString("node_id"),
+                )
             }
         }
         return null
@@ -3397,6 +3450,9 @@ class VpsLocalTools(
                 val exe = tokens.first().substringAfterLast('/').lowercase()
                 if (exe == "git") {
                     val (sub, subArgs) = parseGitSubcommand(tokens.drop(1)) ?: continue
+                    if (sub == "config" && subArgs.any { it.equals("--global", ignoreCase = true) }) {
+                        return "git config --global yasak; yalnızca worktree-yerel yapılandırma kullanılabilir"
+                    }
                     if (sub == "push") {
                         val lowerArgs = subArgs.map { it.lowercase() }
                         val isForceOrMain =
@@ -3436,6 +3492,70 @@ class VpsLocalTools(
                 }
             }
             return null
+        }
+
+        /** Rejects filesystem operands which resolve outside the assigned job worktree. */
+        internal fun shellWorktreeBlockReason(
+            command: String,
+            worktreeRoot: File,
+        ): String? {
+            val root = worktreeRoot.canonicalFile
+            val rootPrefix = root.path + File.separator
+            val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/[^\\s;&|<>()'\"`]+""")
+            for (tokens in splitShellCommandSegments(command)) {
+                for (rawToken in tokens) {
+                    val token = rawToken.trim()
+                    if (token.isEmpty()) continue
+                    if (
+                        token == "~" ||
+                        token.startsWith("~/") ||
+                        token == "\$HOME" ||
+                        token == "\${HOME}" ||
+                        token.contains("\$HOME/") ||
+                        token.contains("\${HOME}/")
+                    ) {
+                        return "Worktree dışındaki home dizinine erişim yasak"
+                    }
+                    if (
+                        token == ".." ||
+                        token.endsWith("/..") ||
+                        Regex("""(?:^|[=:\"'])(?:\.\./|\.\.\\)""").containsMatchIn(token) ||
+                        token.startsWith("../")
+                    ) {
+                        return "Worktree dışına path traversal yasak"
+                    }
+                    if (token.trimStart('>', '<') == "/") return "Worktree dışındaki / yoluna erişim yasak"
+                    val relativeCandidate = token.substringAfterLast('=', token).trimStart('>', '<')
+                    if (
+                        !relativeCandidate.startsWith("/") &&
+                        !relativeCandidate.contains("://") &&
+                        (relativeCandidate.contains('/') || relativeCandidate == "..")
+                    ) {
+                        val resolved = runCatching { File(root, relativeCandidate).canonicalFile }.getOrNull()
+                        if (resolved != null && resolved != root && !resolved.path.startsWith(rootPrefix)) {
+                            return "Worktree dışındaki yola erişim yasak: $relativeCandidate"
+                        }
+                    }
+                    for (match in absolutePath.findAll(token)) {
+                        val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
+                        if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
+                        val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
+                        if (resolved != root && !resolved.path.startsWith(rootPrefix)) {
+                            return "Worktree dışındaki yola erişim yasak: $candidate"
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        /** True only when the repository has at least one GitHub Actions workflow definition. */
+        internal fun hasGitHubWorkflows(worktreeRoot: File): Boolean {
+            val workflows = File(worktreeRoot, ".github/workflows")
+            if (!workflows.isDirectory) return false
+            return workflows.listFiles()?.any {
+                it.isFile && (it.name.endsWith(".yml", ignoreCase = true) || it.name.endsWith(".yaml", ignoreCase = true))
+            } == true
         }
 
         private fun checkedOutFetchConflictReason(
