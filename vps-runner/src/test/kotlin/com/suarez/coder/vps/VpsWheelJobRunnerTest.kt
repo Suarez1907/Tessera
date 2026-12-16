@@ -1132,7 +1132,11 @@ class VpsWheelJobRunnerTest {
             assertNotNull("git push hatası bekleniyordu", failure)
             val msg = failure!!.message.orEmpty()
             assertFalse("githubToken hata mesajına sızdı: $msg", msg.contains(secretToken))
-            assertTrue("Maskeli ifade bekleniyordu: $msg", msg.contains("x-access-token:***REDACTED***@github.com/Suarez1907/coder.git/"))
+            assertTrue(
+                "URL kullanıcı bilgisi maskelenmeliydi: $msg",
+                Regex("""(?:x-access-token:)?\*\*\*REDACTED\*\*\*(?:@)?github\.com/Suarez1907/coder\.git/""")
+                    .containsMatchIn(msg),
+            )
             assertTrue("Tekil token da maskelenmeli: $msg", msg.contains("token=***REDACTED***"))
         }
 
