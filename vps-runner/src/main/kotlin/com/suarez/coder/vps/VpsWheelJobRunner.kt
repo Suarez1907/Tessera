@@ -1177,7 +1177,7 @@ class VpsWheelJobRunner(
                         null
                     } else {
                         tools.commitPushAndDraftPr(
-                            message = "feat(vps): ${spec.prompt.lineSequence().first().take(100)}",
+                            message = PrHygiene.sanitizeTitle("feat(vps): ${spec.prompt}"),
                             newBranch = spec.newBranch,
                             baseBranch = spec.baseBranch,
                             repo = spec.repo,
@@ -3023,6 +3023,7 @@ class VpsWheelJobRunner(
                     readOnly = spec.readOnly,
                 )
             val modelBreakdownText = formatModelUsageBreakdown(telemetry.modelBreakdownSnapshot())
+            val criticFull = tools.redactSensitiveText(criticReviewSummary)
             val summaryText =
                 VpsGitHubCiWatcher.renderDeliverySummary(
                     prUrl = heldPrUrl,
@@ -3040,7 +3041,39 @@ class VpsWheelJobRunner(
                     whatWasDone +
                     "\n\n## Model Kullanımı\n" +
                     modelBreakdownText +
-                    "\n\nAdversarial Critic Review:\n" + tools.redactSensitiveText(criticReviewSummary).take(1_000)
+                    "\n\nAdversarial Critic Review:\n" + criticFull.take(1_000)
+            val fullReportText =
+                VpsGitHubCiWatcher.renderDeliverySummary(
+                    prUrl = heldPrUrl,
+                    branch = spec.newBranch,
+                    headSha = heldSha,
+                    ciStatus = heldCiStatus,
+                    localTest = gradleSummary,
+                    diffStat = diffStat,
+                    securityGate = heldSecurity,
+                    npuSavings = npuSavings,
+                    telemetry = telemetryLine,
+                    failingChecks = heldFailingChecks,
+                    stopNote = heldStopNote,
+                ) + "\n\n" +
+                    whatWasDone +
+                    "\n\n## Model Kullanımı\n" +
+                    modelBreakdownText +
+                    "\n\nAdversarial Critic Review:\n" + criticFull
+            val persistedReport =
+                if (spec.readOnly) {
+                    runCatching {
+                        ReportPersistence.persistFullReport(
+                            reportsDir = File(workdir, "reports"),
+                            report = fullReportText,
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            persistedReport?.let { persisted ->
+                ctx.emit("readonly_report", ReportPersistence.toMetadata(persisted))
+            }
             val failingArr = JSONArray()
             heldFailingChecks.forEach { failingArr.put(it) }
             ctx.emit(
@@ -3058,7 +3091,9 @@ class VpsWheelJobRunner(
                     .put("branch", spec.newBranch)
                     .put("diffStat", diffStat)
                     .put("npuSavings", npuSavings)
-                    .put("adversarialCriticReview", tools.redactSensitiveText(criticReviewSummary).take(6_000)),
+                    .put("adversarialCriticReview", criticFull.take(6_000))
+                    .put("reportPath", persistedReport?.path ?: JSONObject.NULL)
+                    .put("reportSummary", persistedReport?.summary ?: JSONObject.NULL),
             )
             val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
             val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
@@ -3110,6 +3145,8 @@ class VpsWheelJobRunner(
                     .put("elapsedMs", elapsedMs)
                     .put("turns", telemetry.innerTurns + telemetry.outerTurns)
                     .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("reportPath", persistedReport?.path ?: JSONObject.NULL)
+                    .put("reportSummary", persistedReport?.summary ?: JSONObject.NULL)
                     .put("draft", heldPrUrl != null && !heldMerged)
                     .put("allowAutoMerge", spec.effectiveAllowAutoMerge())
                     .put("merged", heldMerged)
