@@ -97,6 +97,14 @@ android {
         unitTests.all {
             it.systemProperty("roborazzi.test.record", "true")
             it.systemProperty("tessera.updateReadmeShots", if (project.hasProperty("updateReadmeShots")) "true" else "false")
+            // Fast CI: ./gradlew :app:testDebugUnitTest -PskipVisualTests=true skips Roborazzi screenshot classes.
+            if (project.findProperty("skipVisualTests") == "true") {
+                it.filter {
+                    excludeTestsMatching("*Screenshot*")
+                    excludeTestsMatching("*ReadmeScreenshots*")
+                    excludeTestsMatching("com.suarez.coder.screens.*")
+                }
+            }
             // ~72 Robolectric classes: enough heap, and a fresh JVM every 40 classes so memory does not pile up.
             it.maxHeapSize = "3g"
             it.setForkEvery(40)
@@ -141,6 +149,7 @@ dependencies {
 
     testImplementation("org.yaml:snakeyaml:2.2")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     // Screenshot tests on the JVM (Robolectric + Roborazzi), used to check the UI without an emulator.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.32.2")
