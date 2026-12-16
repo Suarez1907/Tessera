@@ -811,7 +811,8 @@ class VpsLocalTools(
         val lines = f.readText().split('\n')
         val from = ((startLine ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val to = ((endLine ?: lines.size) - 1).coerceIn(from, (lines.size - 1).coerceAtLeast(0))
-        return lines.subList(from, to + 1).mapIndexed { i, l -> "${from + i + 1}: $l" }.joinToString("\n")
+        val output = lines.subList(from, to + 1).mapIndexed { i, l -> "${from + i + 1}: $l" }.joinToString("\n")
+        return if (to == lines.lastIndex) "$output\n[EOF - line ${to + 1} of ${lines.size}]" else output
     }
 
     /** Full current touched-file contents; deleted files fall back to their main/base version. */
@@ -858,9 +859,11 @@ class VpsLocalTools(
     fun writeFile(
         path: String,
         content: String,
+        allowDestructiveShrink: Boolean = false,
     ): String {
         val f = resolve(path)
         val before = if (f.isFile) f.readText() else null
+        WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw IOException(it) }
         f.parentFile?.mkdirs()
         f.writeText(content)
         staged.stage(path.trim().removePrefix("./"), before, content)
@@ -3528,9 +3531,23 @@ class VpsLocalTools(
             val rootPrefix = root.path + File.separator
             val absolutePath = Regex("""(?<![A-Za-z0-9_+.-]:)(?<![A-Za-z0-9_.:/-])/[^\\s;&|<>()'\"`]+""")
             for (tokens in splitShellCommandSegments(command)) {
-                for (rawToken in tokens) {
+                val leadingEnvCount = tokens.takeWhile { ENV_ASSIGN_REGEX.matches(it) }.size
+                for ((tokenIndex, rawToken) in tokens.withIndex()) {
                     val token = rawToken.trim()
-                    if (token.isEmpty()) continue
+                    if (
+                        token.isEmpty() ||
+                        tokenIndex < leadingEnvCount ||
+                        WorktreeShellAllowlist.isDevNullRedirection(tokens, tokenIndex)
+                    ) {
+                        continue
+                    }
+                    val dockerHost = WorktreeShellAllowlist.dockerVolumeHost(tokens, tokenIndex)
+                    if (dockerHost != null) {
+                        if (!WorktreeShellAllowlist.isDockerHostInsideWorktree(dockerHost, root)) {
+                            return "Docker volume host yolu worktree dışında: $dockerHost"
+                        }
+                        continue
+                    }
                     if (
                         token == "~" ||
                         token.startsWith("~/") ||
