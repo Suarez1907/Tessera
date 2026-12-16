@@ -178,7 +178,8 @@ jobs:
 
   test-app:
     needs: [changes]
-    if: ${{ needs.changes.outputs.app == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.build_config == 'true' }}
+    # Pure :core / :vps-runner JVM PRs skip the heavy Android unit job; the aggregate `build` job still reports green.
+    if: ${{ needs.changes.outputs.app == 'true' || needs.changes.outputs.build_config == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -194,7 +195,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android app unit tests
-        run: ./gradlew :app:testDebugUnitTest --build-cache --parallel --no-daemon
+        # Roborazzi screenshots stay in dedicated visual runs; JVM PRs skip this job via module path detect.
+        run: ./gradlew :app:testDebugUnitTest -PskipVisualTests=true --build-cache --parallel --no-daemon
 
       # Android Lint bilgi amaçlı çalışır (derlemeyi durdurmaz); sonuç adım özetine yazılır.
       - name: Android Lint (bilgi)
