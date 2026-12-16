@@ -201,6 +201,48 @@ class VpsHttpServer(
                 runToolSecurityGate(exchange)
             }
 
+            path == "/v2/queue" && exchange.requestMethod == "GET" -> {
+                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
+                queue.restart()
+                val jobs = queue.snapshot()
+                val arr = JSONArray()
+                jobs.forEach { job ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", job.id)
+                            .put("repo", job.repo)
+                            .put("branch", job.branch)
+                            .put("priority", job.priority)
+                            .put("triggerType", job.triggerType.name)
+                            .put("dependsOnJobId", job.dependsOnJobId ?: JSONObject.NULL)
+                            .put("prNumber", job.prNumber ?: JSONObject.NULL)
+                            .put("enqueuedAtMs", job.enqueuedAtMs)
+                            .put("status", job.status.name),
+                    )
+                }
+                sendJson(exchange, 200, JSONObject().put("ok", true).put("jobs", arr))
+            }
+
+            path == "/v2/queue/enqueue" && exchange.requestMethod == "POST" -> {
+                val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+                val job = com.suarez.coder.vps.queue.model.Job(
+                    id = body.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                    repo = body.getString("repo"),
+                    branch = body.getString("branch"),
+                    priority = body.optInt("priority", 0),
+                    triggerType = com.suarez.coder.vps.queue.model.TriggerType.valueOf(
+                        body.optString("triggerType", "IMMEDIATE").uppercase(),
+                    ),
+                    dependsOnJobId = body.optString("dependsOnJobId", "").ifBlank { null },
+                    prNumber = if (body.has("prNumber") && !body.isNull("prNumber")) body.getLong("prNumber") else null,
+                    enqueuedAtMs = body.optLong("enqueuedAtMs", System.currentTimeMillis()),
+                    status = com.suarez.coder.vps.queue.model.JobStatus.QUEUED,
+                )
+                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
+                queue.enqueue(job)
+                sendJson(exchange, 200, JSONObject().put("ok", true).put("jobId", job.id))
+            }
+
             path == "/v2/pulls/merge" && exchange.requestMethod == "POST" -> {
                 mergePullRequest(exchange)
             }

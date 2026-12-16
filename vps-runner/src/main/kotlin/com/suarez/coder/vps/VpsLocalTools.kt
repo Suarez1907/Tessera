@@ -910,8 +910,21 @@ class VpsLocalTools(
         task: String,
         extraArgs: List<String> = emptyList(),
         tests: String? = null,
+        enableConfigurationCache: Boolean? = null,
     ): GradleResult {
-        val cmd = buildGradleCommand(task, extraArgs, tests).let { c ->
+        val existingTokens =
+            (task.trim().split(Regex("\\s+")) + extraArgs.flatMap { it.trim().split(Regex("\\s+")) })
+                .filter { it.isNotBlank() }
+                .toSet()
+        val cacheArgs =
+            GradleCacheConfig.buildArgs(enableConfigurationCache = enableConfigurationCache).filterNot { arg ->
+                arg in existingTokens ||
+                    (arg == "--parallel" && "--no-parallel" in existingTokens) ||
+                    (arg == "--build-cache" && "--no-build-cache" in existingTokens) ||
+                    (arg == "--configuration-cache" && "--no-configuration-cache" in existingTokens)
+            }
+        val allExtraArgs = extraArgs + cacheArgs
+        val cmd = buildGradleCommand(task, allExtraArgs, tests).let { c ->
             val exe = gradleExecutable
             if (exe != null && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
         }
