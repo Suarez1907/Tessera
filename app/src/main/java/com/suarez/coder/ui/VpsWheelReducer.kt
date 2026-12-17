@@ -13,7 +13,57 @@ internal data class VpsWheelDelta(
     val cacheHitTokens: Long = 0L,
     val cachePctFallback: Int? = null,
     val parallelWorkerCount: Int? = null,
+    val failureSummary: VpsFailureSummary? = null,
 )
+
+/**
+ * VPS `job_summary` olayındaki yapılandırılmış Türkçe başarısızlık özeti (`failureSummary`).
+ * Saf UI modeli (Android/JSON bağımlılığı yok); eski payload'larda null kalır.
+ */
+data class VpsFailureSummary(
+    val paragraph: String = "",
+    val nextStep: String = "",
+    val category: String = "",
+    val resumable: Boolean = true,
+) {
+    val hasContent: Boolean
+        get() = paragraph.isNotBlank() || nextStep.isNotBlank()
+
+    /** `JobFailureSummaryFormatter.Category` tel anahtarını kısa Türkçe etikete çevirir. */
+    fun categoryLabelTr(): String? =
+        when (category.trim().lowercase(java.util.Locale.ROOT)) {
+            "cancelled", "canceled" -> "İptal edildi"
+            "auth" -> "Kimlik doğrulama / izin"
+            "quota" -> "Kota / kredi bitti"
+            "context_limit" -> "Bağlam sınırı"
+            "rate_limit" -> "İstek sınırı (429)"
+            "timeout" -> "Zaman aşımı"
+            "loop_breaker" -> "Döngü kesici"
+            "verify_failed" -> "Doğrulama başarısız"
+            "unknown" -> "Bilinmeyen hata"
+            else -> null
+        }
+
+    /**
+     * Tanı paragrafı: `nextStep` ayrı bir satırda gösterilecekse paragraf sonundaki
+     * yinelenen `Öneri: <nextStep>` ekini temizler; diğer biçimlerde paragrafı aynen korur.
+     */
+    fun diagnosisBody(): String {
+        val p = paragraph.trim()
+        val n = nextStep.trim()
+        if (p.isBlank() || n.isBlank()) return p
+        val suffix = "Öneri: $n"
+        return if (p.endsWith(suffix)) p.removeSuffix(suffix).trim() else p
+    }
+
+    /** Liste satırları için tek satıra indirilmiş kompakt önizleme. */
+    fun compactPreview(maxChars: Int = 140): String {
+        val src = diagnosisBody().ifBlank { nextStep.trim() }.replace(Regex("\\s+"), " ").trim()
+        if (src.isBlank()) return ""
+        val cap = maxChars.coerceAtLeast(2)
+        return if (src.length <= cap) src else src.take(cap - 1) + "…"
+    }
+}
 
 /** Teslim raporu kartı için tek model kullanım satırı (VPS `modelBreakdown` öğesi). */
 internal data class VpsModelUsageLine(
@@ -82,6 +132,7 @@ internal data class VpsDeliveryReport(
     val modelBreakdown: List<VpsModelUsageLine> = emptyList(),
     val elapsedMs: Long = 0L,
     val visualProof: VpsVisualProofSummary? = null,
+    val failureSummary: VpsFailureSummary? = null,
 ) {
     /** Kart özeti: gerçek özet varsa o, yoksa eski genel metin. */
     val summaryText: String
@@ -115,6 +166,7 @@ internal data class VpsWheelReduceResult(
     val cacheHitTokens: Long,
     val fromVps: Boolean,
     val failureChord: Boolean,
+    val failureSummary: VpsFailureSummary? = null,
 )
 
 /**
@@ -125,6 +177,7 @@ internal data class VpsWheelReduceResult(
  * - `failure_chord`: sayaç +1 ve halka `INNER_STRATEGY`.
  * - `swarm_plan` / `swarm_subtask` / `swarm_subtask_done`: işçi sayısı 1..3'e kırpılır; >1 ise halka dış halkaya geçer.
  * - `swarm_merge` / `swarm_integrated` / `swarm_fallback`: işçi sayısı 1'e döner.
+ * - `job_summary`: dolu `failureSummary` varsa state'e yazılır; yoksa (tamamlanan/eski payload) yumuşak biçimde korunur.
  * - Bilinmeyen tür: değişiklik yok.
  */
 internal fun reduceVpsWheelEvent(
@@ -133,6 +186,7 @@ internal fun reduceVpsWheelEvent(
     cacheHitTokens: Long,
     kind: String,
     delta: VpsWheelDelta,
+    previousFailureSummary: VpsFailureSummary? = null,
 ): VpsWheelReduceResult {
     val accInput = cacheInputTokens.coerceAtLeast(0L)
     val accHit = cacheHitTokens.coerceAtLeast(0L)
@@ -140,7 +194,14 @@ internal fun reduceVpsWheelEvent(
         "prefix" -> {
             val hash = delta.activePrefixHash?.trim().orEmpty()
             if (hash.isBlank()) {
-                VpsWheelReduceResult(current, accInput, accHit, fromVps = false, failureChord = false)
+                VpsWheelReduceResult(
+                    state = current,
+                    cacheInputTokens = accInput,
+                    cacheHitTokens = accHit,
+                    fromVps = false,
+                    failureChord = false,
+                    failureSummary = previousFailureSummary,
+                )
             } else {
                 VpsWheelReduceResult(
                     state = current.copy(activePrefixHash = hash),
@@ -148,6 +209,7 @@ internal fun reduceVpsWheelEvent(
                     cacheHitTokens = accHit,
                     fromVps = true,
                     failureChord = false,
+                    failureSummary = previousFailureSummary,
                 )
             }
         }
@@ -167,6 +229,7 @@ internal fun reduceVpsWheelEvent(
                 cacheHitTokens = nextHit,
                 fromVps = true,
                 failureChord = false,
+                failureSummary = previousFailureSummary,
             )
         }
 
@@ -181,6 +244,7 @@ internal fun reduceVpsWheelEvent(
                 cacheHitTokens = accHit,
                 fromVps = true,
                 failureChord = true,
+                failureSummary = previousFailureSummary,
             )
         }
 
@@ -196,6 +260,7 @@ internal fun reduceVpsWheelEvent(
                 cacheHitTokens = accHit,
                 fromVps = true,
                 failureChord = false,
+                failureSummary = previousFailureSummary,
             )
         }
 
@@ -206,11 +271,42 @@ internal fun reduceVpsWheelEvent(
                 cacheHitTokens = accHit,
                 fromVps = true,
                 failureChord = false,
+                failureSummary = previousFailureSummary,
             )
         }
 
+        "job_summary" -> {
+            val incoming = delta.failureSummary?.takeIf { it.hasContent }
+            if (incoming == null) {
+                VpsWheelReduceResult(
+                    state = current,
+                    cacheInputTokens = accInput,
+                    cacheHitTokens = accHit,
+                    fromVps = false,
+                    failureChord = false,
+                    failureSummary = previousFailureSummary,
+                )
+            } else {
+                VpsWheelReduceResult(
+                    state = current,
+                    cacheInputTokens = accInput,
+                    cacheHitTokens = accHit,
+                    fromVps = true,
+                    failureChord = false,
+                    failureSummary = incoming,
+                )
+            }
+        }
+
         else -> {
-            VpsWheelReduceResult(current, accInput, accHit, fromVps = false, failureChord = false)
+            VpsWheelReduceResult(
+                state = current,
+                cacheInputTokens = accInput,
+                cacheHitTokens = accHit,
+                fromVps = false,
+                failureChord = false,
+                failureSummary = previousFailureSummary,
+            )
         }
     }
 }
