@@ -16,27 +16,27 @@ class SpeculativeCheckpointManager(
     private val worktreeDir: File,
     private val jobId: String
 ) {
-    private val sanitizedJobId = sanitizeJobId(jobId)
-    private val refPrefix = "refs/tessera/speculative/$sanitizedJobId"
+    private val sanitizedJobId: String = sanitize(jobId)
     
     fun capture(label: String): SpeculativeSnapshot? {
         try {
-            val id = UUID.randomUUID().toString().substring(0, 8)
-            val refName = "$refPrefix/$id"
-            val timestamp = System.currentTimeMillis()
+            val id = UUID.randomUUID().toString().replace("-", "").substring(0, 12)
+            val refName = "refs/tessera/speculative/$sanitizedJobId/$id"
+            val ts = System.currentTimeMillis()
             
-            // Create a commit of the current working tree using a temporary index
-            val commitSha = createSnapshotCommit(label, timestamp) ?: return null
-            
-            // Store as a ref
-            runGit("update-ref", refName, commitSha)
+            // Try to create a commit of working tree without modifying HEAD
+            // Use git commit-tree approach with temporary index
+            val treeSha = createTreeFromWorkingTree() ?: return null
+            val parentSha = getHeadCommit() ?: ""
+            val commitSha = createCommit(treeSha, parentSha, label) ?: return null
+            updateRef(refName, commitSha) ?: return null
             
             return SpeculativeSnapshot(
                 id = id,
                 refName = refName,
                 commitSha = commitSha,
                 label = label,
-                createdAtMs = timestamp
+                createdAtMs = ts
             )
         } catch (e: Exception) {
             return null
@@ -45,13 +45,12 @@ class SpeculativeCheckpointManager(
     
     fun rollbackTo(snapshotId: String): Boolean {
         try {
-            val refName = "$refPrefix/$snapshotId"
-            val commitSha = getRefCommitSha(refName) ?: return false
+            val refName = "refs/tessera/speculative/$sanitizedJobId/$snapshotId"
+            val commitSha = getRef(refName) ?: return false
+            val treeSha = getCommitTree(commitSha) ?: return false
             
-            // Restore working tree to the snapshot commit
-            runGit("checkout", commitSha, "--", ".")
-            // Also clean untracked files
-            runGit("clean", "-fd")
+            // Restore working tree to treeSha
+            restoreWorkingTree(treeSha)
             return true
         } catch (e: Exception) {
             return false
@@ -60,102 +59,134 @@ class SpeculativeCheckpointManager(
     
     fun listSnapshots(): List<SpeculativeSnapshot> {
         try {
-            val output = runGitCapture("for-each-ref", "--format=%(refname)|%(objectname)|%(subject)|%(creatordate:unix)", refPrefix)
-            if (output.isBlank()) return emptyList()
-            
-            return output.lines()
-                .filter { it.isNotBlank() }
-                .mapNotNull { line ->
-                    val parts = line.split('|', limit = 4)
-                    if (parts.size >= 4) {
-                        val refName = parts[0]
-                        val commitSha = parts[1]
-                        val subject = parts[2]
-                        val createdAt = parts[3].toLongOrNull() ?: System.currentTimeMillis()
-                        val id = refName.substringAfterLast('/')
-                        SpeculativeSnapshot(
-                            id = id,
-                            refName = refName,
-                            commitSha = commitSha,
-                            label = subject,
-                            createdAtMs = createdAt * 1000
-                        )
-                    } else null
+            val snapshots = mutableListOf<SpeculativeSnapshot>()
+            val output = runGit("for-each-ref", "--format=%(refname) %(objectname) %(subject) %(creatordate:unix)", "refs/tessera/speculative/$sanitizedJobId")
+            if (output.isNullOrBlank()) return emptyList()
+            output.lines().forEach { line ->
+                if (line.isBlank()) return@forEach
+                val parts = line.split("\\s+".toRegex(), 4)
+                if (parts.size >= 4) {
+                    val ref = parts[0]
+                    val sha = parts[1]
+                    val subject = parts[2]
+                    val ts = parts[3].toLongOrNull() ?: System.currentTimeMillis()
+                    val id = ref.substringAfterLast('/')
+                    snapshots.add(SpeculativeSnapshot(id, ref, sha, subject, ts * 1000))
                 }
-                .sortedByDescending { it.createdAtMs }
+            }
+            return snapshots.sortedByDescending { it.createdAtMs }
         } catch (e: Exception) {
             return emptyList()
         }
     }
     
     fun pruneAll(): Int {
-        val snapshots = listSnapshots()
-        snapshots.forEach { snapshot ->
-            try {
-                runGit("update-ref", "-d", snapshot.refName)
-            } catch (e: Exception) {
-                // Ignore individual failures
-            }
-        }
-        return snapshots.size
-    }
-    
-    private fun createSnapshotCommit(label: String, timestamp: Long): String? {
         try {
-            // Use git stash create to create a commit without touching stash list
-            val stashCommit = runGitCapture("stash", "create")
-            if (stashCommit.isNotBlank()) {
-                // If stash create succeeded, that's our snapshot
-                val commitSha = stashCommit.trim()
-                // Create a proper commit with message
-                runGit("commit-tree", commitSha, "-m", label)
-                // Get the new commit
-                return runGitCapture("rev-parse", "HEAD").trim().takeIf { it.isNotBlank() }
-                    ?: commitSha
+            val snaps = listSnapshots()
+            var count = 0
+            snaps.forEach { snap ->
+                if (deleteRef(snap.refName)) count++
             }
-            // Fallback: add all and commit
-            runGit("add", "-A")
-            runGit("commit", "-m", label, "--allow-empty")
-            return runGitCapture("rev-parse", "HEAD").trim()
+            return count
         } catch (e: Exception) {
-            // Fallback: try using a different approach
-            try {
-                runGit("add", "-A")
-                runGit("commit", "-m", label, "--allow-empty")
-                return runGitCapture("rev-parse", "HEAD").trim()
-            } catch (e2: Exception) {
-                return null
-            }
+            return 0
         }
     }
     
-    private fun getRefCommitSha(refName: String): String? {
+    private fun sanitize(s: String): String {
+        return s.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
+    }
+    
+    private fun runGit(vararg args: String): String? {
         return try {
-            runGitCapture("rev-parse", refName).trim().takeIf { it.isNotBlank() }
+            val pb = ProcessBuilder("git", *args)
+                .directory(worktreeDir)
+                .redirectErrorStream(true)
+            val proc = pb.start()
+            proc.waitFor(30, TimeUnit.SECONDS)
+            val out = proc.inputStream.bufferedReader().readText()
+            if (proc.exitValue() == 0) out.trim() else null
         } catch (e: Exception) {
             null
         }
     }
     
-    private fun runGit(vararg args: String) {
-        val process = ProcessBuilder("git", *args)
-            .directory(worktreeDir)
-            .redirectErrorStream(true)
-            .start()
-        process.waitFor(30, TimeUnit.SECONDS)
+    private fun createTreeFromWorkingTree(): String? {
+        // Add all changes to a temporary index
+        val indexFile = File(worktreeDir, ".git/tessera_index_${UUID.randomUUID()}")
+        val env = mapOf("GIT_INDEX_FILE" to indexFile.absolutePath)
+        val addOut = runGitWithEnv(env, "add", "-A")
+        if (addOut == null && !indexFile.exists()) {
+            // fallback
+        }
+        val tree = runGitWithEnv(env, "write-tree")
+        // cleanup
+        indexFile.delete()
+        return tree
     }
     
-    private fun runGitCapture(vararg args: String): String {
-        val process = ProcessBuilder("git", *args)
-            .directory(worktreeDir)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().readText()
-        process.waitFor(30, TimeUnit.SECONDS)
-        return output
+    private fun getHeadCommit(): String? {
+        return runGit("rev-parse", "HEAD")
     }
     
-    private fun sanitizeJobId(jobId: String): String {
-        return jobId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    private fun createCommit(treeSha: String, parentSha: String, label: String): String? {
+        val msg = label.replace("\n", " ").replace("\r", " ")
+        val env = if (parentSha.isNotEmpty()) {
+            mapOf(
+                "GIT_AUTHOR_NAME" to "Tessera",
+                "GIT_AUTHOR_EMAIL" to "tessera@local",
+                "GIT_COMMITTER_NAME" to "Tessera",
+                "GIT_COMMITTER_EMAIL" to "tessera@local"
+            )
+        } else {
+            mapOf(
+                "GIT_AUTHOR_NAME" to "Tessera",
+                "GIT_AUTHOR_EMAIL" to "tessera@local",
+                "GIT_COMMITTER_NAME" to "Tessera",
+                "GIT_COMMITTER_EMAIL" to "tessera@local"
+            )
+        }
+        val args = if (parentSha.isNotEmpty()) {
+            arrayOf("commit-tree", treeSha, "-p", parentSha, "-m", msg)
+        } else {
+            arrayOf("commit-tree", treeSha, "-m", msg)
+        }
+        return runGitWithEnv(env, *args)
+    }
+    
+    private fun updateRef(refName: String, commitSha: String): String? {
+        return runGit("update-ref", refName, commitSha)
+    }
+    
+    private fun getRef(refName: String): String? {
+        return runGit("rev-parse", refName)
+    }
+    
+    private fun getCommitTree(commitSha: String): String? {
+        return runGit("rev-parse", "$commitSha^{tree}")
+    }
+    
+    private fun restoreWorkingTree(treeSha: String): String? {
+        return runGit("read-tree", "-u", "--reset", treeSha)
+    }
+    
+    private fun deleteRef(refName: String): Boolean {
+        val out = runGit("update-ref", "-d", refName)
+        return out != null
+    }
+    
+    private fun runGitWithEnv(env: Map<String, String>, vararg args: String): String? {
+        return try {
+            val pb = ProcessBuilder("git", *args)
+                .directory(worktreeDir)
+                .redirectErrorStream(true)
+            pb.environment().putAll(env)
+            val proc = pb.start()
+            proc.waitFor(30, TimeUnit.SECONDS)
+            val out = proc.inputStream.bufferedReader().readText()
+            if (proc.exitValue() == 0) out.trim() else null
+        } catch (e: Exception) {
+            null
+        }
     }
 }
