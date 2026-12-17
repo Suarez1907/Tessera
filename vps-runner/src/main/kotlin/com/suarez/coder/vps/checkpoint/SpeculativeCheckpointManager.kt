@@ -8,158 +8,92 @@ data class SpeculativeSnapshot(
     val refName: String,
     val commitSha: String,
     val label: String,
-    val createdAtMs: Long,
+    val createdAtMs: Long
 )
 
 class SpeculativeCheckpointManager(
     private val worktreeDir: File,
-    private val jobId: String,
+    private val jobId: String
 ) {
-    private val sanitizedJobId = sanitize(jobId)
+    private val sanitizedJobId = sanitizeJobId(jobId)
     private val refPrefix = "refs/tessera/speculative/$sanitizedJobId"
-
+    
     fun capture(label: String): SpeculativeSnapshot? {
         val id = UUID.randomUUID().toString()
         val refName = "$refPrefix/$id"
-        val createdAtMs = System.currentTimeMillis()
-
-        val commitSha = createSnapshotCommit() ?: return null
-
-        val updateRef = runGit("update-ref", refName, commitSha)
-        if (updateRef != 0) return null
-
-        return SpeculativeSnapshot(
-            id = id,
-            refName = refName,
-            commitSha = commitSha,
-            label = label,
-            createdAtMs = createdAtMs,
-        )
+        val createdAt = System.currentTimeMillis()
+        
+        // Try git stash create first (non-destructive)
+        val stashSha = runGit("stash", "create", "speculative-$id")
+        val commitSha = if (stashSha != null && stashSha.isNotBlank()) {
+            stashSha.trim()
+        } else {
+            // Fallback: use HEAD
+            runGit("rev-parse", "HEAD")?.trim() ?: return null
+        }
+        
+        // Store ref
+        val updateResult = runGit("update-ref", refName, commitSha)
+        if (updateResult == null) return null
+        
+        return SpeculativeSnapshot(id, refName, commitSha, label, createdAt)
     }
-
+    
     fun rollbackTo(snapshotId: String): Boolean {
         val refName = "$refPrefix/$snapshotId"
-        val sha = runGitOutput("rev-parse", refName) ?: return false
-
-        val checkout = runGit("checkout", sha, "--", ".")
-        if (checkout != 0) return false
-
-        val clean = runGit("clean", "-fd")
-        return clean == 0
+        val sha = runGit("rev-parse", refName)?.trim() ?: return false
+        
+        // Restore tracked files
+        val checkoutResult = runGit("checkout", sha, "--", ".")
+        if (checkoutResult == null) return false
+        
+        // Clean untracked files created after snapshot
+        runGit("clean", "-fd")
+        
+        return true
     }
-
+    
     fun listSnapshots(): List<SpeculativeSnapshot> {
-        val output = runGitOutput("for-each-ref", "--format=%(refname) %(objectname) %(creatordate:unix)", refPrefix)
+        val refs = runGit("for-each-ref", "--format=%(refname) %(objectname) %(creatordate:unix)", refPrefix)
             ?: return emptyList()
-        return output.lines()
-            .filter { it.isNotBlank() }
-            .mapNotNull { line ->
-                val parts = line.split(" ")
-                if (parts.size < 3) return@mapNotNull null
-                val refName = parts[0]
+        
+        return refs.lines().mapNotNull { line ->
+            val parts = line.trim().split(" ")
+            if (parts.size >= 3) {
+                val ref = parts[0]
                 val sha = parts[1]
-                val createdAtMs = parts[2].toLongOrNull()?.times(1000) ?: 0L
-                val id = refName.substringAfterLast('/')
-                SpeculativeSnapshot(
-                    id = id,
-                    refName = refName,
-                    commitSha = sha,
-                    label = "",
-                    createdAtMs = createdAtMs,
-                )
-            }
-            .sortedBy { it.createdAtMs }
+                val timestamp = parts[2].toLongOrNull() ?: 0L
+                val id = ref.substringAfterLast("/")
+                SpeculativeSnapshot(id, ref, sha, "", timestamp * 1000)
+            } else null
+        }
     }
-
+    
     fun pruneAll(): Int {
-        val refs = runGitOutput("for-each-ref", "--format=%(refname)", refPrefix)
-            ?.lines()
-            ?.filter { it.isNotBlank() }
-            ?: return 0
+        val snapshots = listSnapshots()
         var count = 0
-        for (ref in refs) {
-            if (runGit("update-ref", "-d", ref) == 0) {
-                count++
-            }
+        for (snap in snapshots) {
+            val result = runGit("update-ref", "-d", snap.refName)
+            if (result != null) count++
         }
         return count
     }
-
-    private fun createSnapshotCommit(): String? {
-        // Try git stash create first (non-destructive)
-        val stashSha = runGitOutput("stash", "create", "speculative-checkpoint")
-        if (!stashSha.isNullOrBlank()) {
-            return stashSha.trim()
-        }
-
-        // Fallback: create a temporary index and commit
-        val tempIndex = File(worktreeDir, ".git/tessera-temp-index-${UUID.randomUUID()}")
-        return try {
-            val env = mapOf("GIT_INDEX_FILE" to tempIndex.absolutePath)
-            runGitWithEnv(env, "add", "-A")
-            val tree = runGitOutputWithEnv(env, "write-tree") ?: return null
-            val parent = runGitOutput("rev-parse", "HEAD") ?: return null
-            val commit = runGitOutputWithEnv(env, "commit-tree", tree.trim(), "-p", parent.trim(), "-m", "speculative-checkpoint")
-            commit?.trim()
-        } finally {
-            tempIndex.delete()
-        }
-    }
-
-    private fun runGit(vararg args: String): Int {
-        return try {
-            val process = ProcessBuilder("git", *args)
-                .directory(worktreeDir)
-                .redirectErrorStream(true)
-                .start()
-            process.waitFor()
-        } catch (_: Exception) {
-            -1
-        }
-    }
-
-    private fun runGitOutput(vararg args: String): String? {
+    
+    private fun runGit(vararg args: String): String? {
         return try {
             val process = ProcessBuilder("git", *args)
                 .directory(worktreeDir)
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().readText()
-            val exit = process.waitFor()
-            if (exit == 0) output else null
-        } catch (_: Exception) {
+            val exitCode = process.waitFor()
+            if (exitCode == 0) output else null
+        } catch (e: Exception) {
             null
         }
     }
-
-    private fun runGitWithEnv(env: Map<String, String>, vararg args: String): Int {
-        return try {
-            val pb = ProcessBuilder("git", *args)
-                .directory(worktreeDir)
-                .redirectErrorStream(true)
-            pb.environment().putAll(env)
-            val process = pb.start()
-            process.waitFor()
-        } catch (_: Exception) {
-            -1
-        }
+    
+    private fun sanitizeJobId(id: String): String {
+        return id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
     }
-
-    private fun runGitOutputWithEnv(env: Map<String, String>, vararg args: String): String? {
-        return try {
-            val pb = ProcessBuilder("git", *args)
-                .directory(worktreeDir)
-                .redirectErrorStream(true)
-            pb.environment().putAll(env)
-            val process = pb.start()
-            val output = process.inputStream.bufferedReader().readText()
-            val exit = process.waitFor()
-            if (exit == 0) output else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun sanitize(input: String): String =
-        input.replace(Regex("[^A-Za-z0-9_-]"), "_")
 }
