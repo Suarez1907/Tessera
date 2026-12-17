@@ -3,6 +3,8 @@ package com.suarez.coder.vps
 import com.suarez.coder.swarm.SwarmDagPlan
 import com.suarez.coder.swarm.SwarmSubtask
 import com.suarez.coder.swarm.SwarmValidationResult
+import com.suarez.coder.vps.swarm.SwarmBranchTask
+import com.suarez.coder.vps.swarm.SwarmDagAuditor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -251,6 +253,37 @@ class VpsParallelSwarmRunner(
             )
         }
         val validation = plan.validate(maxBranches)
+        val audit =
+            SwarmDagAuditor.audit(
+                plan.subtasks.mapIndexed { index, subtask ->
+                    SwarmBranchTask(
+                        id = subtask.id,
+                        branch = subBranchName(spec.newBranch, index),
+                        dependsOn = subtask.dependsOn,
+                        ownedFiles = subtask.ownedPaths,
+                    )
+                },
+                maxBranches = maxBranches,
+            )
+        if (!audit.ok) {
+            val reason =
+                "Swarm DAG ön denetimi başarısız (${audit.violations.joinToString("; ").take(600)}); " +
+                    "tek-dal akışına geri dönülüyor."
+            ctx.emit(
+                "swarm_dag_audit",
+                audit.toJson()
+                    .put("fallbackToSingleBranch", true)
+                    .put("reason", reason),
+            )
+            emitFallback(ctx, reason, validation)
+            return SwarmRunResult(
+                attempted = true,
+                fallbackToSingleBranch = true,
+                fallbackReason = reason,
+                validation = validation,
+                plan = plan,
+            )
+        }
         if (!validation.ok) {
             val reason =
                 validation.fallbackReason
