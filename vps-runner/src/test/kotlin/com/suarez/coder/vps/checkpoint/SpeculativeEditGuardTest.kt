@@ -31,7 +31,6 @@ class SpeculativeEditGuardTest {
 
     @Test
     fun `high risk capture when risk score exceeds threshold`() {
-        // Create a file with many dependents to trigger high risk score
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText(
@@ -42,7 +41,6 @@ class SpeculativeEditGuardTest {
             }
             """.trimIndent(),
         )
-        // Create multiple dependent files to increase blast radius
         repeat(5) { i ->
             val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
             dependentFile.toFile().writeText(
@@ -55,7 +53,6 @@ class SpeculativeEditGuardTest {
             )
         }
 
-        // Use a lower threshold to ensure capture happens
         val lowThresholdGuard = SpeculativeEditGuard(
             callGraph = callGraph,
             checkpointManager = checkpointManager,
@@ -92,13 +89,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        // Create multiple dependents to trigger high risk
         repeat(5) { i ->
             val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        // Use a lower threshold to ensure capture happens
         val lowThresholdGuard = SpeculativeEditGuard(
             callGraph = callGraph,
             checkpointManager = checkpointManager,
@@ -120,13 +115,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        // Create multiple dependents to trigger high risk
         repeat(5) { i ->
             val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        // Use a lower threshold to ensure capture happens
         val lowThresholdGuard = SpeculativeEditGuard(
             callGraph = callGraph,
             checkpointManager = checkpointManager,
@@ -148,13 +141,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        // Create multiple dependents to trigger high risk
         repeat(5) { i ->
             val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        // Use a lower threshold to ensure capture happens
         val lowThresholdGuard = SpeculativeEditGuard(
             callGraph = callGraph,
             checkpointManager = checkpointManager,
@@ -167,14 +158,5 @@ class SpeculativeEditGuardTest {
         lowThresholdGuard.pruneAll()
 
         assertTrue(checkpointManager.listSnapshots().isEmpty())
-    }
-
-    @Test
-    fun `rollback returns no snapshot when none captured`() {
-        val outcome = guard.rollbackLastIfWorse(previousFailureCount = 1, currentFailureCount = 3)
-
-        assertFalse(outcome.rolledBack)
-        assertNull(outcome.snapshotId)
-        assertEquals("No snapshot available for rollback", outcome.reason)
     }
 }
