@@ -20,33 +20,7 @@ class FastVerifyPolicyTest {
     }
 
     @Test
-    fun `gradle inner loop targets matching test class`() {
-        val plan =
-            FastVerifyPolicy.createPlan(
-                changedFiles = listOf("vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt"),
-                buildSystem = "gradle",
-                isFinalGate = false,
-            )
-        assertEquals("./gradlew :vps-runner:test --tests \"FooTest\"", plan.innerLoopCommand)
-        assertEquals("./gradlew :vps-runner:test", plan.finalGateCommand)
-        assertEquals("targeted unit tests only", plan.skippedFullSuiteReason)
-        assertEquals(70, plan.estimatedSavingsPct)
-    }
-
-    @Test
-    fun `gradle inner loop handles test file directly`() {
-        val plan =
-            FastVerifyPolicy.createPlan(
-                changedFiles = listOf("vps-runner/src/test/kotlin/com/suarez/coder/vps/FooTest.kt"),
-                buildSystem = "gradle",
-                isFinalGate = false,
-            )
-        assertEquals("./gradlew :vps-runner:test --tests \"FooTest\"", plan.innerLoopCommand)
-        assertEquals("./gradlew :vps-runner:test", plan.finalGateCommand)
-    }
-
-    @Test
-    fun `gradle build config change forces full suite`() {
+    fun `build gradle kts changed returns full gradle`() {
         val plan =
             FastVerifyPolicy.createPlan(
                 changedFiles = listOf("vps-runner/build.gradle.kts"),
@@ -60,7 +34,7 @@ class FastVerifyPolicyTest {
     }
 
     @Test
-    fun `gradle settings change forces full suite`() {
+    fun `settings gradle kts changed returns full gradle`() {
         val plan =
             FastVerifyPolicy.createPlan(
                 changedFiles = listOf("settings.gradle.kts"),
@@ -74,21 +48,7 @@ class FastVerifyPolicyTest {
     }
 
     @Test
-    fun `cargo inner loop targets crate`() {
-        val plan =
-            FastVerifyPolicy.createPlan(
-                changedFiles = listOf("vps-runner/src/main/kotlin/com/suarez/coder/vps/Bar.rs"),
-                buildSystem = "cargo",
-                isFinalGate = false,
-            )
-        assertEquals("cargo test -p vps-runner --lib", plan.innerLoopCommand)
-        assertEquals("cargo test --workspace", plan.finalGateCommand)
-        assertEquals("targeted crate tests only", plan.skippedFullSuiteReason)
-        assertEquals(60, plan.estimatedSavingsPct)
-    }
-
-    @Test
-    fun `cargo toml change forces full workspace`() {
+    fun `cargo toml changed returns full cargo`() {
         val plan =
             FastVerifyPolicy.createPlan(
                 changedFiles = listOf("Cargo.toml"),
@@ -102,7 +62,49 @@ class FastVerifyPolicyTest {
     }
 
     @Test
-    fun `multiple files produce combined test filter`() {
+    fun `intermediate gradle with isolated source kt returns inner loop with tests`() {
+        val plan =
+            FastVerifyPolicy.createPlan(
+                changedFiles = listOf("vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt"),
+                buildSystem = "gradle",
+                isFinalGate = false,
+            )
+        assertEquals("./gradlew :vps-runner:test --tests *FooTest", plan.innerLoopCommand)
+        assertEquals("./gradlew :vps-runner:test", plan.finalGateCommand)
+        assertEquals("isolated source/test changes", plan.skippedFullSuiteReason)
+        assertEquals(50, plan.estimatedSavingsPct)
+    }
+
+    @Test
+    fun `intermediate gradle with isolated test kt returns inner loop targeting test`() {
+        val plan =
+            FastVerifyPolicy.createPlan(
+                changedFiles = listOf("vps-runner/src/test/kotlin/com/suarez/coder/vps/FooTest.kt"),
+                buildSystem = "gradle",
+                isFinalGate = false,
+            )
+        assertEquals("./gradlew :vps-runner:test --tests *FooTest", plan.innerLoopCommand)
+        assertEquals("./gradlew :vps-runner:test", plan.finalGateCommand)
+        assertEquals("isolated source/test changes", plan.skippedFullSuiteReason)
+        assertEquals(50, plan.estimatedSavingsPct)
+    }
+
+    @Test
+    fun `intermediate cargo isolated source returns crate lib and workspace final`() {
+        val plan =
+            FastVerifyPolicy.createPlan(
+                changedFiles = listOf("vps-runner/src/main/kotlin/com/suarez/coder/vps/Bar.rs"),
+                buildSystem = "cargo",
+                isFinalGate = false,
+            )
+        assertEquals("cargo test -p vps-runner --lib", plan.innerLoopCommand)
+        assertEquals("cargo test --workspace", plan.finalGateCommand)
+        assertEquals("isolated source/test changes", plan.skippedFullSuiteReason)
+        assertEquals(50, plan.estimatedSavingsPct)
+    }
+
+    @Test
+    fun `multiple changed files isolated returns correct test targeting`() {
         val plan =
             FastVerifyPolicy.createPlan(
                 changedFiles =
@@ -113,9 +115,12 @@ class FastVerifyPolicyTest {
                 buildSystem = "gradle",
                 isFinalGate = false,
             )
-        val inner = plan.innerLoopCommand
-        assert(inner.contains("--tests"))
-        assert(inner.contains("FooTest"))
-        assert(inner.contains("BarTest"))
+        val innerCmd = plan.innerLoopCommand
+        assert(innerCmd.contains("--tests"))
+        assert(innerCmd.contains("*FooTest"))
+        assert(innerCmd.contains("*BarTest"))
+        assertEquals("./gradlew :vps-runner:test", plan.finalGateCommand)
+        assertEquals("isolated source/test changes", plan.skippedFullSuiteReason)
+        assertEquals(50, plan.estimatedSavingsPct)
     }
 }
