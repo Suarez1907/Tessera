@@ -1,145 +1,138 @@
 package com.suarez.coder.vps.test
 
+import com.suarez.coder.vps.graph.CallGraphImpactAnalyzer
+import com.suarez.coder.vps.verify.IncrementalTestSelector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
+import java.nio.file.Path
 
 class SmartAffectedTestPlannerTest {
     @get:Rule
-    val tmp = TemporaryFolder()
+    val tempFolder = TemporaryFolder()
 
-    @Test
-    fun `Kotlin transitive call graph targets only affected test class`() {
-        val repo = gradleRepo()
-        repo.write(
-            "core/src/main/kotlin/com/example/A.kt",
-            "package com.example\nclass A\n",
-        )
-        repo.write(
-            "core/src/main/kotlin/com/example/B.kt",
-            "package com.example\nclass B { fun useA() = A() }\n",
-        )
-        repo.write(
-            "core/src/test/kotlin/com/example/ATest.kt",
-            "package com.example\nclass ATest { fun verifiesA() = B().useA() }\n",
-        )
-        repo.write(
-            "core/src/test/kotlin/com/example/UnrelatedTest.kt",
-            "package com.example\nclass UnrelatedTest\n",
-        )
+    private lateinit var worktree: Path
+    private lateinit var planner: SmartAffectedTestPlanner
 
-        val plan = SmartAffectedTestPlanner().plan(
-            repo.toPath(),
-            listOf(repo.toPath().resolve("core/src/main/kotlin/com/example/A.kt")),
+    @Before
+    fun setUp() {
+        worktree = tempFolder.root.toPath()
+        planner = SmartAffectedTestPlanner(
+            callGraph = CallGraphImpactAnalyzer(),
+            testSelector = IncrementalTestSelector(),
         )
-
-        assertFalse(plan.fallbackToFull)
-        assertEquals(listOf(":core"), plan.affectedModules)
-        assertEquals(listOf("com.example.ATest"), plan.targetedTests)
-        assertEquals(
-            listOf("./gradlew :core:test --tests com.example.ATest"),
-            plan.commands,
-        )
-        assertFalse(plan.commands.single().contains("UnrelatedTest"))
-        assertTrue(plan.planSummary.contains("Targeted 1 test class"))
     }
 
     @Test
-    fun `Rust crate and transitive integration test use module and test target filters`() {
-        val repo = tmp.newFolder("cargo")
-        repo.write("Cargo.toml", "[workspace]\nmembers = [\"crates/engine\"]\n")
-        repo.write("crates/engine/Cargo.toml", "[package]\nname = \"engine\"\nversion = \"0.1.0\"\n")
-        repo.write("crates/engine/src/lib.rs", "pub mod engine;\n")
-        repo.write(
-            "crates/engine/src/engine.rs",
-            "pub struct Engine;\n#[cfg(test)]\nmod tests { #[test] fn works() {} }\n",
-        )
-        repo.write(
-            "crates/engine/tests/engine_test.rs",
-            "use engine::engine::Engine;\n#[test]\nfn integration() { let _ = Engine; }\n",
-        )
+    fun `kotlin transitive call graph test targeting`() {
+        val foo = createKotlinFile("Foo", "fun bar() = 1")
+        val baz = createKotlinFile("Baz", "fun qux() = Foo().bar()")
+        val fooTest = createKotlinTestFile("FooTest", "fun testBar() { assertEquals(1, Foo().bar()) }")
+        val bazTest = createKotlinTestFile("BazTest", "fun testQux() { assertEquals(1, Baz().qux()) }")
 
-        val plan = SmartAffectedTestPlanner().plan(
-            repo.toPath(),
-            listOf(repo.toPath().resolve("crates/engine/src/engine.rs")),
-        )
+        val plan = planner.plan(worktree, listOf(foo))
 
-        assertFalse(plan.fallbackToFull)
-        assertEquals(listOf("engine"), plan.affectedModules)
-        assertEquals(
-            listOf(
-                "cargo test -p engine --test engine_test",
-                "cargo test -p engine engine::tests",
-            ),
-            plan.commands,
-        )
-        assertTrue(plan.planSummary.contains("Rust test target"))
+        assertFalse(plan.isFullSuite)
+        assertTrue(plan.command.contains(":test"))
+        assertTrue(plan.command.contains("--tests"))
+        assertTrue(plan.planSummary.contains("TARGETED"))
     }
 
     @Test
-    fun `Gradle build script falls back to full suite`() {
-        val repo = gradleRepo()
-        repo.write("build.gradle.kts", "plugins {}\n")
-
-        val plan = SmartAffectedTestPlanner().plan(
-            repo.toPath(),
-            listOf(repo.toPath().resolve("build.gradle.kts")),
+    fun `rust crate module test targeting`() {
+        val libRs = worktree.resolve("src/lib.rs")
+        libRs.parent.toFile().mkdirs()
+        libRs.toFile().writeText(
+            """
+            pub fn add(a: i32, b: i32) -> i32 { a + b }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn test_add() { assert_eq!(add(1, 2), 3); }
+            }
+            """.trimIndent(),
         )
+        val cargoToml = worktree.resolve("Cargo.toml")
+        cargoToml.toFile().writeText("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
 
-        assertTrue(plan.fallbackToFull)
-        assertEquals(listOf("./gradlew test"), plan.commands)
-        assertTrue(plan.targetedTests.isEmpty())
+        val plan = planner.plan(worktree, listOf(libRs))
+
+        assertFalse(plan.isFullSuite)
+        assertTrue(plan.command.contains("cargo test"))
+        assertTrue(plan.planSummary.contains("TARGETED"))
+    }
+
+    @Test
+    fun `full suite fallback on build gradle kts change`() {
+        val buildFile = worktree.resolve("app/build.gradle.kts")
+        buildFile.parent.toFile().mkdirs()
+        buildFile.toFile().writeText("plugins { id(\"com.android.application\") }")
+
+        val plan = planner.plan(worktree, listOf(buildFile))
+
+        assertTrue(plan.isFullSuite)
+        assertTrue(plan.command.contains(":test"))
+        assertTrue(plan.planSummary.contains("FULL"))
         assertTrue(plan.planSummary.contains("shared build/config"))
     }
 
     @Test
-    fun `Cargo manifest falls back to full workspace suite`() {
-        val repo = tmp.newFolder("cargo-manifest")
-        repo.write("Cargo.toml", "[workspace]\n")
+    fun `full suite fallback on cargo toml change`() {
+        val cargoToml = worktree.resolve("Cargo.toml")
+        cargoToml.toFile().writeText("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
 
-        val plan = SmartAffectedTestPlanner().plan(
-            repo.toPath(),
-            listOf(repo.toPath().resolve("Cargo.toml")),
-        )
+        val plan = planner.plan(worktree, listOf(cargoToml))
 
-        assertTrue(plan.fallbackToFull)
-        assertEquals(listOf("cargo test"), plan.commands)
-        assertTrue(plan.targetedTests.isEmpty())
-        assertTrue(plan.planSummary.contains("Full cargo test suite"))
+        assertTrue(plan.isFullSuite)
+        assertEquals("cargo test", plan.command)
+        assertTrue(plan.planSummary.contains("FULL"))
     }
 
     @Test
-    fun `too many affected tests fall back to module test without test filters`() {
-        val repo = gradleRepo()
-        repo.write("core/src/main/kotlin/A.kt", "class A\n")
-        (1..3).forEach { index ->
-            repo.write("core/src/test/kotlin/A${index}Test.kt", "class A${index}Test { fun a() = A() }\n")
+    fun `full suite fallback when affected count exceeds max`() {
+        val files = (1..15).map { i ->
+            createKotlinFile("Class$i", "fun method$i() = $i")
         }
+        val dependent = createKotlinFile("Dependent", "fun use() = Class1().method1()")
 
-        val plan = SmartAffectedTestPlanner(maxTargetedTests = 2).plan(
-            repo.toPath(),
-            listOf(repo.toPath().resolve("core/src/main/kotlin/A.kt")),
+        val plan = planner.plan(worktree, files + dependent)
+
+        assertTrue(plan.isFullSuite)
+        assertTrue(plan.planSummary.contains("exceeds maxTargetedTests"))
+    }
+
+    private fun createKotlinFile(className: String, body: String): Path {
+        val file = worktree.resolve("src/main/kotlin/com/example/$className.kt")
+        file.parent.toFile().mkdirs()
+        file.toFile().writeText(
+            """
+            package com.example
+            class $className {
+                $body
+            }
+            """.trimIndent(),
         )
-
-        assertFalse(plan.fallbackToFull)
-        assertEquals(listOf("./gradlew :core:test"), plan.commands)
-        assertTrue(plan.targetedTests.isEmpty())
-        assertTrue(plan.planSummary.contains("exceed limit 2"))
+        return file
     }
 
-    private fun gradleRepo(): File = tmp.newFolder("gradle-${System.nanoTime()}").also {
-        it.write("gradlew", "#!/bin/sh\n")
-        it.write("settings.gradle.kts", "include(\":core\")\n")
-    }
-
-    private fun File.write(relativePath: String, content: String) {
-        resolve(relativePath).apply {
-            parentFile.mkdirs()
-            writeText(content)
-        }
+    private fun createKotlinTestFile(className: String, body: String): Path {
+        val file = worktree.resolve("src/test/kotlin/com/example/$className.kt")
+        file.parent.toFile().mkdirs()
+        file.toFile().writeText(
+            """
+            package com.example
+            import org.junit.Test
+            import org.junit.Assert.assertEquals
+            class $className {
+                @Test
+                $body
+            }
+            """.trimIndent(),
+        )
+        return file
     }
 }

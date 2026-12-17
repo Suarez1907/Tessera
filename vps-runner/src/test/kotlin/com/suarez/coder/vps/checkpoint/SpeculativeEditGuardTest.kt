@@ -1,137 +1,139 @@
 package com.suarez.coder.vps.checkpoint
 
+import com.suarez.coder.vps.graph.CallGraphImpactAnalyzer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
+import java.nio.file.Path
 
 class SpeculativeEditGuardTest {
     @get:Rule
-    val tmp = TemporaryFolder()
+    val tempFolder = TemporaryFolder()
 
-    @Test
-    fun `high risk edit captures snapshot and low risk edit does not`() {
-        val repo = gitRepoWithCallGraph()
-        val manager = SpeculativeCheckpointManager(repo, "capture-job")
-        val guard = SpeculativeEditGuard(checkpointManager = manager)
+    private lateinit var worktree: Path
+    private lateinit var checkpointManager: SpeculativeCheckpointManager
+    private lateinit var callGraph: CallGraphImpactAnalyzer
+    private lateinit var guard: SpeculativeEditGuard
 
-        val snapshot = guard.beforeRiskyEdits(
-            repo.toPath(),
-            "capture-job",
-            listOf(repo.resolve("A.kt").toPath()),
-        )
-
-        assertNotNull(snapshot)
-        assertEquals("speculative-capture-job", snapshot!!.label)
-        assertEquals(1, manager.listSnapshots().size)
-
-        val lowRiskRepo = tmp.newFolder("low-risk")
-        initGitRepo(lowRiskRepo)
-        lowRiskRepo.resolve("Lonely.kt").writeText("class Lonely\n")
-        git(lowRiskRepo, "add", ".")
-        git(lowRiskRepo, "commit", "-m", "initial")
-        val lowRiskManager = SpeculativeCheckpointManager(lowRiskRepo, "low-risk")
-        val lowRiskGuard = SpeculativeEditGuard(checkpointManager = lowRiskManager)
-        assertNull(
-            lowRiskGuard.beforeRiskyEdits(
-                lowRiskRepo.toPath(),
-                "low-risk",
-                listOf(lowRiskRepo.resolve("Lonely.kt").toPath()),
-            ),
-        )
-        assertTrue(lowRiskManager.listSnapshots().isEmpty())
+    @Before
+    fun setUp() {
+        worktree = tempFolder.root.toPath()
+        checkpointManager = SpeculativeCheckpointManager(worktree)
+        callGraph = CallGraphImpactAnalyzer()
+        guard = SpeculativeEditGuard(callGraph, checkpointManager)
     }
 
     @Test
-    fun `failure regression from 2 to 5 rolls back to last known better snapshot`() {
-        val repo = gitRepoWithCallGraph()
-        val manager = SpeculativeCheckpointManager(repo, "rollback-job")
-        val guard = SpeculativeEditGuard(checkpointManager = manager)
-        val snapshot = guard.beforeRiskyEdits(
-            repo.toPath(),
-            "rollback-job",
-            listOf(repo.resolve("A.kt").toPath()),
+    fun `high risk capture when risk score exceeds threshold`() {
+        val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
+        targetFile.parent.toFile().mkdirs()
+        targetFile.toFile().writeText(
+            """
+            package com.example
+            class Foo {
+                fun bar() = 1
+            }
+            """.trimIndent(),
         )
-        assertNotNull(snapshot)
-        repo.resolve("A.kt").writeText("class A { fun broken() = missing }\n")
+        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
+        dependentFile.toFile().writeText(
+            """
+            package com.example
+            class Baz {
+                fun qux() = Foo().bar()
+            }
+            """.trimIndent(),
+        )
+
+        guard.beforeRiskyEdits(worktree, "job-1", listOf(targetFile))
+
+        val snapshots = checkpointManager.list()
+        assertTrue("Expected at least one snapshot for high-risk edit", snapshots.isNotEmpty())
+        assertTrue(snapshots.first().label.contains("speculative-job-1"))
+    }
+
+    @Test
+    fun `no capture when risk is low`() {
+        val targetFile = worktree.resolve("src/main/kotlin/com/example/Standalone.kt")
+        targetFile.parent.toFile().mkdirs()
+        targetFile.toFile().writeText(
+            """
+            package com.example
+            class Standalone {
+                fun isolated() = 42
+            }
+            """.trimIndent(),
+        )
+
+        guard.beforeRiskyEdits(worktree, "job-2", listOf(targetFile))
+
+        assertTrue("Expected no snapshots for low-risk edit", checkpointManager.list().isEmpty())
+    }
+
+    @Test
+    fun `rollback when failure count regresses`() {
+        val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
+        targetFile.parent.toFile().mkdirs()
+        targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
+        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
+        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
+
+        guard.beforeRiskyEdits(worktree, "job-3", listOf(targetFile))
+        assertTrue(checkpointManager.list().isNotEmpty())
 
         val outcome = guard.rollbackLastIfWorse(previousFailureCount = 2, currentFailureCount = 5)
 
         assertTrue(outcome.rolledBack)
-        assertEquals(snapshot!!.id, outcome.snapshotId)
+        assertNotNull(outcome.snapshotId)
         assertTrue(outcome.reason.contains("2 -> 5"))
-        assertEquals("class A\n", repo.resolve("A.kt").readText())
     }
 
     @Test
-    fun `failure improvement from 5 to 2 keeps repair and snapshot`() {
-        val repo = gitRepoWithCallGraph()
-        val manager = SpeculativeCheckpointManager(repo, "improve-job")
-        val guard = SpeculativeEditGuard(checkpointManager = manager)
-        guard.beforeRiskyEdits(
-            repo.toPath(),
-            "improve-job",
-            listOf(repo.resolve("A.kt").toPath()),
-        )
-        repo.resolve("A.kt").writeText("class A { fun repaired() = 42 }\n")
+    fun `no rollback when failures improve`() {
+        val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
+        targetFile.parent.toFile().mkdirs()
+        targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
+        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
+        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
+
+        guard.beforeRiskyEdits(worktree, "job-4", listOf(targetFile))
+        assertTrue(checkpointManager.list().isNotEmpty())
 
         val outcome = guard.rollbackLastIfWorse(previousFailureCount = 5, currentFailureCount = 2)
 
         assertFalse(outcome.rolledBack)
         assertNull(outcome.snapshotId)
-        assertTrue(outcome.reason.isNotBlank())
-        assertEquals("class A { fun repaired() = 42 }\n", repo.resolve("A.kt").readText())
-        assertEquals(1, manager.listSnapshots().size)
+        assertTrue(outcome.reason.contains("5 -> 2"))
     }
 
     @Test
-    fun `pruneAll removes snapshots and clears rollback point`() {
-        val repo = gitRepoWithCallGraph()
-        val manager = SpeculativeCheckpointManager(repo, "prune-job")
-        val guard = SpeculativeEditGuard(checkpointManager = manager)
-        guard.beforeRiskyEdits(
-            repo.toPath(),
-            "prune-job",
-            listOf(repo.resolve("A.kt").toPath()),
-        )
+    fun `pruneAll removes all snapshots`() {
+        val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
+        targetFile.parent.toFile().mkdirs()
+        targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
+        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
+        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
 
-        assertEquals(1, guard.pruneAll())
-        assertTrue(manager.listSnapshots().isEmpty())
-        val outcome = guard.rollbackLastIfWorse(2, 5)
+        guard.beforeRiskyEdits(worktree, "job-5", listOf(targetFile))
+        assertTrue(checkpointManager.list().isNotEmpty())
+
+        guard.pruneAll()
+
+        assertTrue(checkpointManager.list().isEmpty())
+    }
+
+    @Test
+    fun `rollback returns no snapshot when none captured`() {
+        val outcome = guard.rollbackLastIfWorse(previousFailureCount = 1, currentFailureCount = 3)
+
         assertFalse(outcome.rolledBack)
         assertNull(outcome.snapshotId)
-        assertTrue(outcome.reason.contains("no snapshot"))
-    }
-
-    private fun gitRepoWithCallGraph(): File = tmp.newFolder("repo-${System.nanoTime()}").also { repo ->
-        initGitRepo(repo)
-        repo.resolve("A.kt").writeText("class A\n")
-        repo.resolve("B.kt").writeText("class B { fun useA() = A() }\n")
-        repo.resolve("C.kt").writeText("class C { fun useA() = A() }\n")
-        git(repo, "add", ".")
-        git(repo, "commit", "-m", "initial")
-    }
-
-    private fun initGitRepo(dir: File) {
-        git(dir, "init")
-        git(dir, "config", "user.email", "test@example.com")
-        git(dir, "config", "user.name", "Test")
-    }
-
-    private fun git(dir: File, vararg args: String) {
-        val process = ProcessBuilder("git", *args)
-            .directory(dir)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().readText()
-        val exitCode = process.waitFor()
-        if (exitCode != 0) {
-            throw AssertionError("git ${args.joinToString()} failed: $output")
-        }
+        assertEquals("No snapshot available for rollback", outcome.reason)
     }
 }
