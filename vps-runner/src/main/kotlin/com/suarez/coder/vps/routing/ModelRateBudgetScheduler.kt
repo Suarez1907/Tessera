@@ -1,0 +1,196 @@
+package com.suarez.coder.vps.routing
+
+import com.suarez.coder.vps.VpsModelBinding
+import java.util.ArrayDeque
+import java.util.Locale
+import kotlin.math.ceil
+
+/** Result of model-aware pre-call routing. */
+data class SelectionResult(
+    val binding: VpsModelBinding,
+    val routed: Boolean = false,
+    val reason: String? = null,
+    val message: String = "",
+) {
+    val selected: VpsModelBinding get() = binding
+}
+
+/**
+ * Thread-safe, per-provider/model rolling TPM/RPM budget and cooldown tracker.
+ * Unknown models deliberately receive very high limits so existing/test bindings keep their behavior.
+ */
+class ModelRateBudgetScheduler(
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private data class UsageEvent(
+        val atMs: Long,
+        val tokens: Long,
+    )
+
+    private class ModelState {
+        val usage = ArrayDeque<UsageEvent>()
+        var tokens: Long = 0L
+        var cooldownUntilMs: Long = 0L
+    }
+
+    private data class Limits(
+        val tpm: Long,
+        val rpm: Long,
+    )
+
+    private val lock = Any()
+    private val states = HashMap<String, ModelState>()
+
+    fun estimateTokens(
+        systemPrompt: String,
+        userPrompt: String,
+        maxOutputTokens: Int = 2048,
+    ): Int {
+        val input = ceil((systemPrompt.length + userPrompt.length) / 3.5).toLong()
+        return (input + maxOutputTokens.coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    fun recordUsage(
+        provider: String,
+        model: String,
+        inputTokens: Long,
+        outputTokens: Long,
+    ) {
+        val total = inputTokens.coerceAtLeast(0L).saturatingAdd(outputTokens.coerceAtLeast(0L))
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            evict(state, now)
+            state.usage.addLast(UsageEvent(now, total))
+            state.tokens = state.tokens.saturatingAdd(total)
+        }
+    }
+
+    fun recordFailure(
+        provider: String,
+        model: String,
+        httpStatus: Int,
+        retryAfterSec: Long? = null,
+    ) {
+        val cooldownSec =
+            when (httpStatus) {
+                429 -> retryAfterSec?.coerceIn(5L, 180L) ?: 45L
+                500, 502, 503, 504 -> 20L
+                else -> return
+            }
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec * 1_000L))
+        }
+    }
+
+    fun selectCandidate(
+        primary: VpsModelBinding,
+        candidates: List<VpsModelBinding>,
+        estimatedTokens: Int,
+    ): SelectionResult {
+        val estimate = estimatedTokens.coerceAtLeast(0).toLong()
+        synchronized(lock) {
+            val now = clockMs()
+            val primaryState = states[key(primary.provider, primary.model)]
+            val primaryReason = unavailableReason(primary, primaryState, estimate, now)
+            if (primaryReason == null) return SelectionResult(primary)
+
+            val primaryKey = key(primary.provider, primary.model)
+            for (candidate in candidates) {
+                if (key(candidate.provider, candidate.model) == primaryKey) continue
+                val state = states[key(candidate.provider, candidate.model)]
+                if (unavailableReason(candidate, state, estimate, now) == null) {
+                    return SelectionResult(
+                        binding = candidate,
+                        routed = true,
+                        reason = primaryReason,
+                        message =
+                            "${primary.model} için $primaryReason nedeniyle bütçe uygun değil; " +
+                                "${candidate.model} modeline yönlendirildi (tahmini $estimate token).",
+                    )
+                }
+            }
+            // Routing is best-effort: an exhausted pool must never make the LLM call fail by itself.
+            return SelectionResult(primary)
+        }
+    }
+
+    private fun unavailableReason(
+        binding: VpsModelBinding,
+        state: ModelState?,
+        estimatedTokens: Long,
+        nowMs: Long,
+    ): String? {
+        if (state != null) {
+            evict(state, nowMs)
+            if (state.cooldownUntilMs > nowMs) return "cooldown"
+        }
+        val limits = limitsFor(binding.model)
+        val usedTokens = state?.tokens ?: 0L
+        val usedRequests = state?.usage?.size?.toLong() ?: 0L
+        if (estimatedTokens > tpmCeiling(limits.tpm) - usedTokens) return "tpm_headroom"
+        if (usedRequests >= limits.rpm) return "rpm_headroom"
+        return null
+    }
+
+    private fun evict(
+        state: ModelState,
+        nowMs: Long,
+    ) {
+        val cutoff = nowMs - WINDOW_MS
+        while (true) {
+            val first = state.usage.peekFirst() ?: break
+            if (first.atMs > cutoff) break
+            state.usage.removeFirst()
+            state.tokens = (state.tokens - first.tokens).coerceAtLeast(0L)
+        }
+    }
+
+    private fun key(
+        provider: String,
+        model: String,
+    ): String = "${provider.trim().lowercase(Locale.ROOT)}:${model.trim().lowercase(Locale.ROOT)}"
+
+    private fun limitsFor(model: String): Limits {
+        val normalized = model.trim().lowercase(Locale.ROOT)
+        val known =
+            when {
+                normalized.contains("kimi-k2.7-code") -> {
+                    Limits(tpm = 20_000L, rpm = DEFAULT_RPM)
+                }
+
+                normalized.contains("grok-4.6") || normalized.contains("grok-4-1-fast-reasoning") -> {
+                    Limits(tpm = 50_000L, rpm = DEFAULT_RPM)
+                }
+
+                normalized.contains("kimi-k3.1-pro") -> {
+                    Limits(tpm = 100_000L, rpm = DEFAULT_RPM)
+                }
+
+                normalized.contains("mai-thinking-1") -> {
+                    Limits(tpm = 500_000L, rpm = DEFAULT_RPM)
+                }
+
+                normalized.contains("deepseek-v4-pro") -> {
+                    Limits(tpm = DEFAULT_UNKNOWN_TPM, rpm = 20L)
+                }
+
+                else -> {
+                    null
+                }
+            }
+        return known ?: Limits(tpm = DEFAULT_UNKNOWN_TPM, rpm = DEFAULT_RPM)
+    }
+
+    private fun tpmCeiling(limit: Long): Long = if (limit >= Long.MAX_VALUE / 10L) Long.MAX_VALUE else limit * 9L / 10L
+
+    private fun Long.saturatingAdd(other: Long): Long = if (other > 0L && this > Long.MAX_VALUE - other) Long.MAX_VALUE else this + other
+
+    private companion object {
+        const val WINDOW_MS = 60_000L
+        const val DEFAULT_RPM = 10_000L
+        const val DEFAULT_UNKNOWN_TPM = 100_000_000L
+    }
+}

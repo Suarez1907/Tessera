@@ -49,6 +49,7 @@ import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,6 +127,7 @@ class VpsWheelJobRunner(
     private val roleTimeoutGuard: RoleTimeoutGuard = RoleTimeoutGuard(),
     private val checkpointStore: JobCheckpointStore =
         JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
+    private val rateBudgetScheduler: ModelRateBudgetScheduler = ModelRateBudgetScheduler(),
 ) : VpsJobEngine {
     private val toolCallLoopGuard = ToolCallLoopGuard()
 
@@ -3763,6 +3765,7 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
+                escalationCandidates = listOf(roles.inner),
             ).also {
                 telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage, roleOverride = "implementer")
             } to roles.outer
@@ -4432,12 +4435,34 @@ class VpsWheelJobRunner(
         immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
         freeTier: FreeTierCallContext? = null,
+        escalationCandidates: List<VpsModelBinding> = emptyList(),
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
-        var activeBinding = binding
-        var url = resolveChatCompletionsUrl(binding.baseUrl)
+        val systemPrompt =
+            messages
+                .filter { it.optString("role") == "system" }
+                .joinToString("\n") { it.optString("content") }
+        val userPrompt =
+            messages
+                .filter { it.optString("role") != "system" }
+                .joinToString("\n") { it.optString("content") }
+        val estimatedTokens = rateBudgetScheduler.estimateTokens(systemPrompt, userPrompt)
+        val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens)
+        var activeBinding = budgetSelection.binding
+        if (budgetSelection.routed) {
+            sse?.invoke(
+                "model_budget_routed",
+                JSONObject()
+                    .put("message", budgetSelection.message.ifBlank { "Model bütçesi nedeniyle ${activeBinding.model} modeline yönlendirildi" })
+                    .put("fromModel", binding.model)
+                    .put("toModel", activeBinding.model)
+                    .put("reason", budgetSelection.reason ?: "budget")
+                    .put("estimatedTokens", estimatedTokens),
+            )
+        }
+        var url = resolveChatCompletionsUrl(activeBinding.baseUrl)
         var outgoingMessages =
             if (secretMasker != null) {
                 secretMasker.maskAppendOnlyMessages(messages, immutablePrefixCount = immutablePrefixCount)
@@ -4454,8 +4479,8 @@ class VpsWheelJobRunner(
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
         var body = buildBody(activeBinding, outgoingMessages)
-        if (binding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
-            binding.provider.trim().equals("openrouter", ignoreCase = true)
+        if (activeBinding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
+            activeBinding.provider.trim().equals("openrouter", ignoreCase = true)
         ) {
             body.put("usage", JSONObject().put("include", true))
         }
@@ -4465,7 +4490,7 @@ class VpsWheelJobRunner(
         // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
         // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
         if (decision.allowTemperature) body.put("temperature", 0.2)
-        if (GeminiClient.isGemini4(binding.model)) {
+        if (GeminiClient.isGemini4(activeBinding.model)) {
             body.put(
                 "reasoning_effort",
                 GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
@@ -4656,6 +4681,42 @@ class VpsWheelJobRunner(
 
                     if (res.code !in 200..299) {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
+                        if (res.code == 429 || res.code in 500..599) {
+                            rateBudgetScheduler.recordFailure(
+                                activeBinding.provider,
+                                activeBinding.model,
+                                res.code,
+                                retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
+                            )
+                            val failedBinding = activeBinding
+                            val failover =
+                                rateBudgetScheduler.selectCandidate(
+                                    failedBinding,
+                                    escalationCandidates,
+                                    estimatedTokens,
+                                )
+                            if (failover.routed) {
+                                activeBinding = failover.binding
+                                url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                                body = buildBody(activeBinding, outgoingMessages)
+                                if (includeTools) body.put("tools", workerToolDefinitions(readOnly))
+                                body.put("reasoning_effort", decision.wireValue)
+                                currentRequest = buildRequest(body)
+                                val reason = if (res.code == 429) "instant_failover_429" else "instant_failover_5xx"
+                                sse?.invoke(
+                                    "model_budget_routed",
+                                    JSONObject()
+                                        .put(
+                                            "message",
+                                            "${failedBinding.model} HTTP ${res.code} döndürdü; ${activeBinding.model} modeline anında geçildi",
+                                        ).put("fromModel", failedBinding.model)
+                                        .put("toModel", activeBinding.model)
+                                        .put("reason", reason)
+                                        .put("estimatedTokens", estimatedTokens),
+                                )
+                                continue
+                            }
+                        }
                         if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
                             if (tryFreeTierRotate("http_${res.code}")) {
                                 currentRequest = buildRequest(body)
@@ -4680,6 +4741,12 @@ class VpsWheelJobRunner(
                             res.code,
                             res.rateLimitHeaders,
                             tokensUsed = parsed.response.usage.input + parsed.response.usage.output,
+                        )
+                        rateBudgetScheduler.recordUsage(
+                            activeBinding.provider,
+                            activeBinding.model,
+                            parsed.response.usage.input,
+                            parsed.response.usage.output,
                         )
                         return@awaitWithSseHeartbeat parsed.response
                     }
