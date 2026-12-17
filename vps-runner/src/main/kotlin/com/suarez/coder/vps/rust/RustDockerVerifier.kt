@@ -5,6 +5,7 @@ import java.io.File
 /**
  * Detects a Rust workspace (`Cargo.toml` at repo root or `backend/Cargo.toml`) and
  * runs fmt/clippy/test inside `rust:1.92-slim-bookworm` with the worktree mounted at `/src`.
+ * The fmt and clippy steps add their rustup component first, because the slim image has neither.
  */
 class RustDockerVerifier(
     private val runner: CommandRunner = CommandRunner { cmd, cwd ->
@@ -30,9 +31,13 @@ class RustDockerVerifier(
                 "-w", "/src",
                 image,
             ) + args
+        // The slim image ships without rustfmt and clippy ("'cargo-fmt' is not installed for the
+        // toolchain"), so the step that needs one installs it first inside its own container.
+        fun withComponent(component: String, cargoCmd: String): List<String> =
+            cargo("sh", "-c", "rustup component add $component >/dev/null 2>&1 || true; exec $cargoCmd")
         return listOf(
-            cargo("cargo", "fmt", "--check"),
-            cargo("cargo", "clippy", "--", "-D", "warnings"),
+            withComponent("rustfmt", "cargo fmt --check"),
+            withComponent("clippy", "cargo clippy -- -D warnings"),
             cargo("cargo", "test"),
         )
     }
