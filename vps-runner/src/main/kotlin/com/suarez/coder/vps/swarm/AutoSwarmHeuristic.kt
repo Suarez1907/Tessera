@@ -38,8 +38,7 @@ object AutoSwarmHeuristic {
         }
 
         val branches = if (groups.size == 2) 2 else 3
-        val optIn = if (explicitOptIn) " (explicit opt-in)" else ""
-        return SwarmDecision(true, branches, "${groups.size} disjoint groups detected$optIn")
+        return SwarmDecision(true, branches, "disjoint work detected")
     }
 
     private fun groupFor(path: String): String {
