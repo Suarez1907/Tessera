@@ -4967,8 +4967,6 @@ class VpsWheelJobRunner(
                 error("unreachable")
             }
         }
-        // Record the binding that actually served this call (may differ after budget routing/failover)
-        return parsed.response.copy(servedBy = activeBinding)
     }
 
     private fun parseLlmHttpBody(
