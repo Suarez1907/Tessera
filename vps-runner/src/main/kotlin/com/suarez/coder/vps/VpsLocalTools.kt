@@ -3,6 +3,7 @@ package com.suarez.coder.vps
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
+import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
 import kotlinx.coroutines.Dispatchers
@@ -882,13 +883,16 @@ class VpsLocalTools(
         val f = resolve(path)
         if (!f.isFile) throw IOException("Dosya bulunamadı: $path")
         val before = f.readText()
-        val count = countOccurrences(before, oldBlock)
-        if (count == 0) throw IOException("patch_file: old_block bulunamadı ($path)")
-        if (count > 1) throw IOException("patch_file: old_block $count kez geçiyor; benzersiz bağlam ekle ($path)")
-        val after = before.replace(oldBlock, newBlock)
-        f.writeText(after)
-        staged.stage(path.trim().removePrefix("./"), before, after)
-        return "patch_file OK: $path"
+        val after =
+            when (val m = TolerantBlockMatcher.replaceOnce(before, oldBlock, newBlock)) {
+                is TolerantBlockMatcher.Result.NotFound -> throw IOException("patch_file: old_block bulunamadı ($path)")
+                is TolerantBlockMatcher.Result.Ambiguous ->
+                    throw IOException("patch_file: old_block ${m.count} kez geçiyor; benzersiz bağlam ekle ($path)")
+                is TolerantBlockMatcher.Result.Applied -> m
+            }
+        f.writeText(after.text)
+        staged.stage(path.trim().removePrefix("./"), before, after.text)
+        return "patch_file OK: $path" + matchNote(after.strategy)
     }
 
     fun deleteFile(path: String): String {
@@ -1068,21 +1072,26 @@ class VpsLocalTools(
         if (!f.isFile) return "apply_patch ROLLBACK: dosya bulunamadı ($path)"
         val original = f.readText()
         var current = original
+        val tolerated = mutableListOf<String>()
         for ((index, hunk) in patches.withIndex()) {
             if (hunk.oldBlock.isEmpty()) {
                 return "apply_patch ROLLBACK hunk#$index: old_block boş; dosya değişmedi ($path)"
             }
-            val count = countOccurrences(current, hunk.oldBlock)
-            if (count != 1) {
-                return mismatchContext(current, hunk.oldBlock, index, path, count)
+            when (val m = TolerantBlockMatcher.replaceOnce(current, hunk.oldBlock, hunk.newBlock)) {
+                is TolerantBlockMatcher.Result.NotFound -> return mismatchContext(current, hunk.oldBlock, index, path, 0)
+                is TolerantBlockMatcher.Result.Ambiguous -> return mismatchContext(current, hunk.oldBlock, index, path, m.count)
+                is TolerantBlockMatcher.Result.Applied -> {
+                    current = m.text
+                    if (m.strategy != TolerantBlockMatcher.Strategy.EXACT) tolerated += "hunk#$index ${m.strategy.label}"
+                }
             }
-            current = current.replace(hunk.oldBlock, hunk.newBlock)
         }
         if (current != original) {
             f.writeText(current)
             staged.stage(path.trim().removePrefix("./"), original, current)
         }
-        return "apply_patch OK: $path (${patches.size} hunk)"
+        val note = if (tolerated.isEmpty()) "" else "; toleranslı eşleşme: ${tolerated.joinToString(", ")}"
+        return "apply_patch OK: $path (${patches.size} hunk$note)"
     }
 
     /** `status` | `diff` | `log` | `show_stat` inside the worktree, for self-review before a Draft PR. */
@@ -3011,19 +3020,9 @@ class VpsLocalTools(
         return parseLsRemoteSha(res.output, ref)
     }
 
-    private fun countOccurrences(
-        text: String,
-        needle: String,
-    ): Int {
-        var idx = 0
-        var n = 0
-        while (true) {
-            val found = text.indexOf(needle, idx)
-            if (found < 0) return n
-            n++
-            idx = found + needle.length
-        }
-    }
+    /** Tells the model its old_block only matched loosely, so it copies the file's exact text next time. */
+    private fun matchNote(strategy: TolerantBlockMatcher.Strategy): String =
+        if (strategy == TolerantBlockMatcher.Strategy.EXACT) "" else " (toleranslı eşleşme: ${strategy.label})"
 
     companion object {
         private val X_ACCESS_TOKEN_REGEX = Regex("""x-access-token:[^@\s]+@""")

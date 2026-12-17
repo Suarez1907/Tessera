@@ -1,0 +1,87 @@
+package com.suarez.coder.vps.edit
+
+import com.suarez.coder.vps.edit.TolerantBlockMatcher.Result
+import com.suarez.coder.vps.edit.TolerantBlockMatcher.Strategy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TolerantBlockMatcherTest {
+    private fun applied(r: Result): Result.Applied {
+        assertTrue("expected Applied, got $r", r is Result.Applied)
+        return r as Result.Applied
+    }
+
+    @Test
+    fun exactMatchIsUsedFirstAndUnchanged() {
+        val r = applied(TolerantBlockMatcher.replaceOnce("a\nb\nc\n", "b\n", "B\n"))
+        assertEquals("a\nB\nc\n", r.text)
+        assertEquals(Strategy.EXACT, r.strategy)
+    }
+
+    @Test
+    fun exactDuplicateIsAmbiguousAndNeverGuessed() {
+        val r = TolerantBlockMatcher.replaceOnce("x = 1\nx = 1\n", "x = 1", "x = 2")
+        assertEquals(Result.Ambiguous(2, Strategy.EXACT), r)
+    }
+
+    @Test
+    fun crlfFileMatchesLfBlockAndKeepsCrlf() {
+        val file = "fn a() {\r\n    one();\r\n}\r\nfn b() {}\r\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "fn a() {\n    one();\n}\n", "fn a() {\n    two();\n}\n"))
+        assertEquals(Strategy.LINE_ENDINGS, r.strategy)
+        assertEquals("fn a() {\r\n    two();\r\n}\r\nfn b() {}\r\n", r.text)
+    }
+
+    @Test
+    fun trailingSpacesInFileDoNotBreakTheMatch() {
+        val file = "val a = 1   \nval b = 2\nval c = 3\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "val a = 1\nval b = 2", "val a = 10\nval b = 20"))
+        assertEquals(Strategy.TRAILING_WHITESPACE, r.strategy)
+        assertEquals("val a = 10\nval b = 20\nval c = 3\n", r.text)
+    }
+
+    @Test
+    fun underIndentedBlockIsReindentedKeepingRelativeIndent() {
+        val file = "class A {\n    fun f() {\n        call()\n    }\n}\n"
+        val old = "fun f() {\n    call()\n}\n"
+        val new = "fun f() {\n    call()\n    other()\n}\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, old, new))
+        assertEquals(Strategy.INDENTATION, r.strategy)
+        assertEquals("class A {\n    fun f() {\n        call()\n        other()\n    }\n}\n", r.text)
+    }
+
+    @Test
+    fun overIndentedBlockIsDedented() {
+        val file = "pub mod a;\npub mod b;\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "    pub mod b;", "    pub mod b;\n    pub mod c;"))
+        assertEquals(Strategy.INDENTATION, r.strategy)
+        assertEquals("pub mod a;\npub mod b;\npub mod c;\n", r.text)
+    }
+
+    @Test
+    fun inconsistentIndentShiftIsNotAMatch() {
+        val file = "if x {\n    a()\n        b()\n}\n"
+        val r = TolerantBlockMatcher.replaceOnce(file, "a()\nb()", "c()")
+        assertTrue("got $r", r is Result.NotFound)
+    }
+
+    @Test
+    fun looseMatchThatFitsTwoPlacesIsAmbiguous() {
+        val file = "  a()\n  b()\n    a()\n    b()\n"
+        val r = TolerantBlockMatcher.replaceOnce(file, "a()\nb()", "c()")
+        assertEquals(Result.Ambiguous(2, Strategy.INDENTATION), r)
+    }
+
+    @Test
+    fun missingBlockIsNotFound() {
+        assertTrue(TolerantBlockMatcher.replaceOnce("a\nb\n", "zzz", "y") is Result.NotFound)
+    }
+
+    @Test
+    fun blockWithoutTrailingNewlineKeepsFileNewline() {
+        val file = "a  \nb\nc\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "a\nb", "A\nB"))
+        assertEquals("A\nB\nc\n", r.text)
+    }
+}
