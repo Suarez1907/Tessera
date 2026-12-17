@@ -3,6 +3,8 @@ package com.suarez.coder.vps
 import com.suarez.coder.harness.StagedTransaction
 import com.suarez.coder.llm.Http
 import com.suarez.coder.prompt.RtkOutputCompressor
+import com.suarez.coder.vps.sandbox.OsSandboxConfig
+import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -4187,8 +4189,22 @@ class VpsLocalTools(
                     environment: Map<String, String>,
                 ): CommandResult {
                     val timeoutMs = timeoutSec.toLong().coerceAtLeast(1L) * 1_000L
+                    val sandboxedCommand =
+                        OsWorktreeSandbox.wrapCommand(
+                            rawCommand = listOf("bash", "-lc", command),
+                            config =
+                                OsSandboxConfig(
+                                    enabled = OsWorktreeSandbox.isEnabledFromEnv(),
+                                    worktreeDir = workdir,
+                                    writableCacheDirs =
+                                        listOfNotNull(
+                                            System.getenv("GRADLE_USER_HOME")?.let(::File),
+                                            System.getenv("CARGO_HOME")?.let(::File),
+                                        ),
+                                ),
+                        )
                     return runProcessWithTimeout(
-                        args = listOf("bash", "-lc", command),
+                        args = sandboxedCommand.command,
                         workdir = workdir,
                         environment = environment,
                         timeoutMs = timeoutMs,
