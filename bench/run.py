@@ -49,6 +49,13 @@ DEFAULT_AGENTS = {
         "parse": "gemini_json",
         "price_env": "BENCH_GEMINI_PRICE",
     },
+    # Antigravity's CLI on the subscription that Gemini uses on the VPS ($0 per run). It needs $HOME for its state.
+    "agy": {
+        "cmd": "HOME=${HOME:-/root} agy -p \"$(cat {prompt_file})\" --dangerously-skip-permissions --mode accept-edits"
+               + " --add-dir {workdir} --output-format json --print-timeout 0s ${BENCH_AGY_MODEL:+--model $BENCH_AGY_MODEL}",
+        "parse": "agy_json",
+        "price_env": "BENCH_AGY_PRICE",
+    },
     "tessera": {"kind": "tessera_vps"},
     # A/B variant: same harness with the SpinBreaker allowed to hand off / stop instead of only logging.
     "tessera-spin": {"kind": "tessera_vps", "spec": {"spinBreakerEnforce": True}},
@@ -151,6 +158,24 @@ def parse_gemini_json(stdout):
     return dict(input_tokens=inp or None, output_tokens=out or None, cached_tokens=cached or None)
 
 
+def parse_agy_json(stdout):
+    """`agy -p --output-format json`: {"status", "num_turns", "usage": {input_tokens, output_tokens, thinking_tokens,
+    cache_read_tokens}}; the last JSON line wins."""
+    o = None
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            o = json.loads(line)
+            break
+        except Exception:
+            continue
+    if not isinstance(o, dict):
+        return {}
+    u = o.get('usage') or {}
+    out = (u.get('output_tokens') or 0) + (u.get('thinking_tokens') or 0)
+    return dict(input_tokens=u.get('input_tokens'), output_tokens=out or None, cached_tokens=u.get('cache_read_tokens'),
+                turns=o.get('num_turns'), agent_status=o.get('status'))
+
+
 def price_from_tokens(meta, env_name, force=False):
     """Price from "input,output,cached" USD per 1M tokens in env_name: for agents that report tokens but no USD,
     or (force) to put every agent on the same price list when one model runs under several harnesses."""
@@ -166,7 +191,7 @@ def price_from_tokens(meta, env_name, force=False):
     meta['cost_usd'] = round((fresh * p_in + cached * p_cached + (meta.get('output_tokens') or 0) * p_out) / 1e6, 6)
 
 
-PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, 'gemini_json': parse_gemini_json}
+PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, 'gemini_json': parse_gemini_json, 'agy_json': parse_agy_json}
 
 
 def run_cli_agent(spec, task, d, timeout, repo='.'):
