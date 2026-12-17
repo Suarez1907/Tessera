@@ -1,125 +1,206 @@
 package com.suarez.coder.vps
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class SymbolDeletionGuardTest {
+    
     @Test
     fun `catches dropped pub mod league_report in small lib rs`() {
-        val guard = SymbolDeletionGuard()
         val oldContent = """
+            pub mod api;
             pub mod league_report;
-            pub mod standings;
+            pub mod models;
         """.trimIndent()
+        
         val newContent = """
-            pub mod standings;
+            pub mod api;
+            pub mod models;
         """.trimIndent()
-
-        val result = guard.check("src/lib.rs", oldContent, newContent)
-        assertTrue(result.shouldBlock)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("rust", result.removedSymbols[0].language)
-        assertEquals("mod", result.removedSymbols[0].kind)
-        assertEquals("league_report", result.removedSymbols[0].name)
-        assertNotNull(result.blockMessage)
-        assertTrue(result.blockMessage!!.contains("league_report"))
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/lib.rs",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("league_report"))
+        assertTrue(result.contains("pub mod"))
+        assertTrue(result.contains("Rust"))
     }
-
+    
     @Test
-    fun `does not block when symbols preserved`() {
-        val guard = SymbolDeletionGuard()
+    fun `allows legitimate modification without dropping symbols`() {
         val oldContent = """
+            pub mod api;
             pub mod league_report;
-            pub mod standings;
+            pub mod models;
         """.trimIndent()
-        val newContent = oldContent
-
-        val result = guard.check("src/lib.rs", oldContent, newContent)
-        assertFalse(result.shouldBlock)
+        
+        val newContent = """
+            pub mod api;
+            pub mod league_report;
+            pub mod models;
+            pub mod utils;
+        """.trimIndent()
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/lib.rs",
+            oldContent,
+            newContent
+        )
+        
+        assertNull(result)
     }
-
+    
     @Test
-    fun `detects rust mod without pub`() {
-        val guard = SymbolDeletionGuard()
+    fun `detects dropped mod in rust`() {
         val oldContent = """
             mod internal;
             pub mod api;
         """.trimIndent()
+        
         val newContent = """
             pub mod api;
         """.trimIndent()
-
-        val result = guard.check("src/lib.rs", oldContent, newContent)
-        assertTrue(result.shouldBlock)
-        assertEquals("internal", result.removedSymbols[0].name)
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "lib.rs",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("internal"))
+        assertTrue(result.contains("mod"))
     }
-
+    
     @Test
-    fun `detects typescript export function`() {
-        val guard = SymbolDeletionGuard()
+    fun `detects dropped typescript export function`() {
         val oldContent = """
-            export function helper() {}
-            export class Manager {}
+            export function processData() {}
+            export class DataProcessor {}
         """.trimIndent()
+        
         val newContent = """
-            export class Manager {}
+            export class DataProcessor {}
         """.trimIndent()
-
-        val result = guard.check("src/utils.ts", oldContent, newContent)
-        assertTrue(result.shouldBlock)
-        assertEquals("tsjs", result.removedSymbols[0].language)
-        assertEquals("function", result.removedSymbols[0].kind)
-        assertEquals("helper", result.removedSymbols[0].name)
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/utils.ts",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("processData"))
+        assertTrue(result.contains("function"))
     }
-
+    
     @Test
-    fun `detects typescript export default class`() {
-        val guard = SymbolDeletionGuard()
+    fun `detects dropped typescript export default class`() {
         val oldContent = """
-            export default class App {}
+            export default class Main {}
+            export const VERSION = "1.0.0";
         """.trimIndent()
+        
         val newContent = """
-            // removed
+            export const VERSION = "1.0.0";
         """.trimIndent()
-
-        val result = guard.check("src/App.ts", oldContent, newContent)
-        assertTrue(result.shouldBlock)
-        assertEquals("class", result.removedSymbols[0].kind)
-        assertEquals("App", result.removedSymbols[0].name)
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "Main.tsx",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("Main"))
     }
-
+    
     @Test
-    fun `detects kotlin top level class`() {
-        val guard = SymbolDeletionGuard()
+    fun `detects dropped kotlin top level class`() {
         val oldContent = """
-            class DataProcessor
+            class DataProcessor {
+                fun process() {}
+            }
             object Config
         """.trimIndent()
+        
         val newContent = """
             object Config
         """.trimIndent()
-
-        val result = guard.check("src/DataProcessor.kt", oldContent, newContent)
-        assertTrue(result.shouldBlock)
-        assertEquals("kotlin", result.removedSymbols[0].language)
-        assertEquals("class", result.removedSymbols[0].kind)
-        assertEquals("DataProcessor", result.removedSymbols[0].name)
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/DataProcessor.kt",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("DataProcessor"))
+        assertTrue(result.contains("class"))
     }
-
+    
+    @Test
+    fun `detects dropped kotlin interface`() {
+        val oldContent = """
+            interface Repository
+            class RepoImpl : Repository
+        """.trimIndent()
+        
+        val newContent = """
+            class RepoImpl : Repository
+        """.trimIndent()
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "Repository.kt",
+            oldContent,
+            newContent
+        )
+        
+        assertNotNull(result)
+        assertTrue(result!!.contains("Repository"))
+        assertTrue(result.contains("interface"))
+    }
+    
     @Test
     fun `skips test files`() {
-        val guard = SymbolDeletionGuard()
         val oldContent = """
             pub mod league_report;
+            pub mod api;
         """.trimIndent()
+        
+        val newContent = """
+            pub mod api;
+        """.trimIndent()
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/test/kotlin/LeagueReportTest.kt",
+            oldContent,
+            newContent
+        )
+        
+        assertNull(result)
+    }
+    
+    @Test
+    fun `skips test directories`() {
+        val oldContent = """
+            export class Processor {}
+        """.trimIndent()
+        
         val newContent = """
             // removed
         """.trimIndent()
-
-        val result = guard.check("src/lib_test.rs", oldContent, newContent)
-        assertFalse(result.shouldBlock)
+        
+        val result = SymbolDeletionGuard.checkForAccidentalSymbolRemoval(
+            "src/test/Processor.spec.ts",
+            oldContent,
+            newContent
+        )
+        
+        assertNull(result)
     }
 }
