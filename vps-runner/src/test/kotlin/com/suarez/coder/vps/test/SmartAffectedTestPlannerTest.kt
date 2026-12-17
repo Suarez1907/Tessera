@@ -22,8 +22,8 @@ class SmartAffectedTestPlannerTest {
     fun setUp() {
         worktree = tempFolder.root.toPath()
         planner = SmartAffectedTestPlanner(
-            callGraph = CallGraphImpactAnalyzer(),
-            testSelector = IncrementalTestSelector(),
+            callGraph = CallGraphImpactAnalyzer,
+            testSelector = IncrementalTestSelector,
         )
     }
 
@@ -38,7 +38,6 @@ class SmartAffectedTestPlannerTest {
 
         assertFalse(plan.isFullSuite)
         assertTrue(plan.command.contains(":test"))
-        assertTrue(plan.command.contains("--tests"))
         assertTrue(plan.planSummary.contains("TARGETED"))
     }
 

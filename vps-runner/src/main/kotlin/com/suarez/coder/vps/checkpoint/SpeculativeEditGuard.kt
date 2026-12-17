@@ -1,6 +1,7 @@
 package com.suarez.coder.vps.checkpoint
 
 import com.suarez.coder.vps.graph.CallGraphImpactAnalyzer
+import java.io.File
 import java.nio.file.Path
 
 /**
@@ -22,10 +23,14 @@ class SpeculativeEditGuard(
         jobId: String,
         targetFiles: List<Path>,
     ) {
-        val blastRadius = callGraph.analyze(worktree, targetFiles)
+        val repoRoot = worktree.toFile()
+        val changedFiles = targetFiles.map { repoRoot.toPath().relativize(it).toString() }
+        val impact = callGraph.analyzeImpact(repoRoot, changedFiles)
+        val affectedCount = (impact.directCallers.size + impact.transitiveDependents.size + changedFiles.size)
+        val riskScore = impact.riskScore / 100.0
         val isHighRisk =
-            blastRadius.riskScore >= riskThresholdScore ||
-                blastRadius.affectedFiles.size >= riskAffectedFileCount
+            riskScore >= riskThresholdScore ||
+                affectedCount >= riskAffectedFileCount
         if (isHighRisk) {
             checkpointManager.capture(label = "speculative-$jobId")
         }
@@ -46,26 +51,27 @@ class SpeculativeEditGuard(
                 reason = "Failure count did not regress ($previousFailureCount -> $currentFailureCount)",
             )
         }
-        val snapshot = checkpointManager.latest()
-        if (snapshot == null) {
+        val snapshots = checkpointManager.listSnapshots()
+        val latest = snapshots.maxByOrNull { it.createdAtMs }
+        if (latest == null) {
             return RollbackOutcome(
                 rolledBack = false,
                 snapshotId = null,
                 reason = "No snapshot available for rollback",
             )
         }
-        val success = checkpointManager.rollback(snapshot.id)
+        val success = checkpointManager.rollbackTo(latest.id)
         return if (success) {
             RollbackOutcome(
                 rolledBack = true,
-                snapshotId = snapshot.id,
-                reason = "Rolled back to snapshot ${snapshot.id} due to failure regression ($previousFailureCount -> $currentFailureCount)",
+                snapshotId = latest.id,
+                reason = "Rolled back to snapshot ${latest.id} due to failure regression ($previousFailureCount -> $currentFailureCount)",
             )
         } else {
             RollbackOutcome(
                 rolledBack = false,
-                snapshotId = snapshot.id,
-                reason = "Rollback to snapshot ${snapshot.id} failed",
+                snapshotId = latest.id,
+                reason = "Rollback to snapshot ${latest.id} failed",
             )
         }
     }

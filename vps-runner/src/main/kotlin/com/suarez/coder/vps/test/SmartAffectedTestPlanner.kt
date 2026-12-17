@@ -26,7 +26,8 @@ class SmartAffectedTestPlanner(
         worktree: Path,
         modifiedFiles: List<Path>,
     ): TestPlan {
-        val relativePaths = modifiedFiles.map { worktree.relativize(it).toString() }
+        val repoRoot = worktree.toFile()
+        val relativePaths = modifiedFiles.map { repoRoot.toPath().relativize(it).toString() }
         val hasSharedConfigChange = relativePaths.any { path ->
             path.endsWith("build.gradle.kts") ||
                 path.endsWith("Cargo.toml") ||
@@ -36,25 +37,25 @@ class SmartAffectedTestPlanner(
             return fullSuitePlan(worktree, relativePaths, "shared build/config file modified")
         }
 
-        val blastRadius = callGraph.analyze(worktree, modifiedFiles)
-        val affectedFiles = blastRadius.affectedFiles
+        val impact = callGraph.analyzeImpact(repoRoot, relativePaths)
+        val affectedFiles = (impact.directCallers + impact.transitiveDependents + relativePaths).distinct()
         if (affectedFiles.size > maxTargetedTests) {
             return fullSuitePlan(worktree, relativePaths, "affected file count (${affectedFiles.size}) exceeds maxTargetedTests ($maxTargetedTests)")
         }
 
-        val selection = testSelector.select(worktree, modifiedFiles)
-        return when (selection.mode) {
-            IncrementalTestSelector.Mode.FULL -> fullSuitePlan(worktree, relativePaths, selection.reason)
-            IncrementalTestSelector.Mode.SKIP -> TestPlan(
+        val selection = testSelector.selectPlan(relativePaths, repoRoot)
+        return when {
+            selection.fallbackToFull -> fullSuitePlan(worktree, relativePaths, "fallback to full suite")
+            selection.commands.isEmpty() -> TestPlan(
                 command = "",
-                planSummary = "SKIP: ${selection.reason}",
+                planSummary = "SKIP: no test commands generated",
                 isFullSuite = false,
             )
-            IncrementalTestSelector.Mode.TARGETED -> {
-                val command = buildTargetedCommand(worktree, selection.targets)
+            else -> {
+                val command = selection.commands.joinToString(" && ")
                 TestPlan(
                     command = command,
-                    planSummary = "TARGETED: ${selection.targets.size} test(s) — ${selection.reason}",
+                    planSummary = "TARGETED: ${selection.commands.size} command(s) for ${selection.affectedModules.size} module(s)",
                     isFullSuite = false,
                 )
             }
@@ -81,27 +82,5 @@ class SmartAffectedTestPlanner(
             planSummary = "FULL: $reason",
             isFullSuite = true,
         )
-    }
-
-    private fun buildTargetedCommand(
-        worktree: Path,
-        targets: List<IncrementalTestSelector.TestTarget>,
-    ): String {
-        val isRust = targets.any { it.file.endsWith(".rs") }
-        return if (isRust) {
-            val filters = targets.joinToString(" ") { target ->
-                target.testClass?.let { "$it::${target.testMethod ?: ""}".trimEnd(':') }
-                    ?: target.file.substringAfterLast('/').removeSuffix(".rs")
-            }
-            "cargo test $filters"
-        } else {
-            val module = targets.firstOrNull()?.file?.substringBefore("/")?.let { ":$it" } ?: ""
-            val tests = targets.joinToString(" ") { target ->
-                val className = target.testClass ?: target.file.substringAfterLast('/').removeSuffix(".kt")
-                val method = target.testMethod?.let { ".$it" } ?: ""
-                "--tests \"$className$method\""
-            }
-            "./gradlew ${module}:test $tests"
-        }
     }
 }

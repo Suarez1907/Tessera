@@ -24,8 +24,8 @@ class SpeculativeEditGuardTest {
     @Before
     fun setUp() {
         worktree = tempFolder.root.toPath()
-        checkpointManager = SpeculativeCheckpointManager(worktree)
-        callGraph = CallGraphImpactAnalyzer()
+        checkpointManager = SpeculativeCheckpointManager(worktree.toFile(), "test-job")
+        callGraph = CallGraphImpactAnalyzer
         guard = SpeculativeEditGuard(callGraph, checkpointManager)
     }
 
@@ -53,7 +53,7 @@ class SpeculativeEditGuardTest {
 
         guard.beforeRiskyEdits(worktree, "job-1", listOf(targetFile))
 
-        val snapshots = checkpointManager.list()
+        val snapshots = checkpointManager.listSnapshots()
         assertTrue("Expected at least one snapshot for high-risk edit", snapshots.isNotEmpty())
         assertTrue(snapshots.first().label.contains("speculative-job-1"))
     }
@@ -73,7 +73,7 @@ class SpeculativeEditGuardTest {
 
         guard.beforeRiskyEdits(worktree, "job-2", listOf(targetFile))
 
-        assertTrue("Expected no snapshots for low-risk edit", checkpointManager.list().isEmpty())
+        assertTrue("Expected no snapshots for low-risk edit", checkpointManager.listSnapshots().isEmpty())
     }
 
     @Test
@@ -85,7 +85,7 @@ class SpeculativeEditGuardTest {
         dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
 
         guard.beforeRiskyEdits(worktree, "job-3", listOf(targetFile))
-        assertTrue(checkpointManager.list().isNotEmpty())
+        assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
         val outcome = guard.rollbackLastIfWorse(previousFailureCount = 2, currentFailureCount = 5)
 
@@ -103,7 +103,7 @@ class SpeculativeEditGuardTest {
         dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
 
         guard.beforeRiskyEdits(worktree, "job-4", listOf(targetFile))
-        assertTrue(checkpointManager.list().isNotEmpty())
+        assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
         val outcome = guard.rollbackLastIfWorse(previousFailureCount = 5, currentFailureCount = 2)
 
@@ -121,11 +121,11 @@ class SpeculativeEditGuardTest {
         dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
 
         guard.beforeRiskyEdits(worktree, "job-5", listOf(targetFile))
-        assertTrue(checkpointManager.list().isNotEmpty())
+        assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
         guard.pruneAll()
 
-        assertTrue(checkpointManager.list().isEmpty())
+        assertTrue(checkpointManager.listSnapshots().isEmpty())
     }
 
     @Test
