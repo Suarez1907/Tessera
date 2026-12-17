@@ -57,6 +57,10 @@ class JobCheckpointStore(
                 phase = phase.ifBlank { prev?.phase.orEmpty() },
                 updatedAtMs = clock(),
                 worktreePath = worktreePath.ifBlank { prev?.worktreePath.orEmpty() },
+                baseBranch = prev?.baseBranch ?: "main",
+                headSha = prev?.headSha.orEmpty(),
+                turn = prev?.turn ?: 0,
+                prompt = prev?.prompt.orEmpty(),
             ),
         )
     }
