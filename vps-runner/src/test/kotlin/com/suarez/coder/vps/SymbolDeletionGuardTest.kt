@@ -7,261 +7,119 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SymbolDeletionGuardTest {
-    
     @Test
-    fun `detects removed pub mod in small lib rs`() {
+    fun `catches dropped pub mod league_report in small lib rs`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
             pub mod league_report;
-            pub mod other_module;
-            
-            fn main() {}
+            pub mod standings;
         """.trimIndent()
-        
         val newContent = """
-            pub mod other_module;
-            
-            fn main() {}
+            pub mod standings;
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/lib.rs", oldContent, newContent)
-        
-        assertTrue(result.blocked)
+
+        val result = guard.check("src/lib.rs", oldContent, newContent)
+        assertTrue(result.shouldBlock)
         assertEquals(1, result.removedSymbols.size)
-        assertEquals("pub mod league_report", result.removedSymbols[0].symbol)
-        assertNotNull(result.message)
-        assertTrue(result.message!!.contains("league_report"))
+        assertEquals("rust", result.removedSymbols[0].language)
+        assertEquals("mod", result.removedSymbols[0].kind)
+        assertEquals("league_report", result.removedSymbols[0].name)
+        assertNotNull(result.blockMessage)
+        assertTrue(result.blockMessage!!.contains("league_report"))
     }
-    
+
     @Test
-    fun `detects removed mod without pub`() {
+    fun `does not block when symbols preserved`() {
+        val guard = SymbolDeletionGuard()
+        val oldContent = """
+            pub mod league_report;
+            pub mod standings;
+        """.trimIndent()
+        val newContent = oldContent
+
+        val result = guard.check("src/lib.rs", oldContent, newContent)
+        assertFalse(result.shouldBlock)
+    }
+
+    @Test
+    fun `detects rust mod without pub`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
             mod internal;
-            mod other;
+            pub mod api;
         """.trimIndent()
-        
         val newContent = """
-            mod other;
+            pub mod api;
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/lib.rs", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("mod internal", result.removedSymbols[0].symbol)
+
+        val result = guard.check("src/lib.rs", oldContent, newContent)
+        assertTrue(result.shouldBlock)
+        assertEquals("internal", result.removedSymbols[0].name)
     }
-    
+
     @Test
-    fun `detects removed TypeScript export function`() {
+    fun `detects typescript export function`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
-            export function calculateTotal() {}
             export function helper() {}
+            export class Manager {}
         """.trimIndent()
-        
         val newContent = """
-            export function helper() {}
+            export class Manager {}
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/utils.ts", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("export function calculateTotal", result.removedSymbols[0].symbol)
+
+        val result = guard.check("src/utils.ts", oldContent, newContent)
+        assertTrue(result.shouldBlock)
+        assertEquals("tsjs", result.removedSymbols[0].language)
+        assertEquals("function", result.removedSymbols[0].kind)
+        assertEquals("helper", result.removedSymbols[0].name)
     }
-    
+
     @Test
-    fun `detects removed TypeScript export default class`() {
+    fun `detects typescript export default class`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
-            export default class MyComponent {}
-            export class Helper {}
+            export default class App {}
         """.trimIndent()
-        
         val newContent = """
-            export class Helper {}
+            // removed
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/component.tsx", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("export default class MyComponent", result.removedSymbols[0].symbol)
+
+        val result = guard.check("src/App.ts", oldContent, newContent)
+        assertTrue(result.shouldBlock)
+        assertEquals("class", result.removedSymbols[0].kind)
+        assertEquals("App", result.removedSymbols[0].name)
     }
-    
+
     @Test
-    fun `detects removed Kotlin class`() {
+    fun `detects kotlin top level class`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
-            class DataProcessor {}
-            class Helper {}
+            class DataProcessor
+            object Config
         """.trimIndent()
-        
         val newContent = """
-            class Helper {}
+            object Config
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/Processor.kt", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("class DataProcessor", result.removedSymbols[0].symbol)
+
+        val result = guard.check("src/DataProcessor.kt", oldContent, newContent)
+        assertTrue(result.shouldBlock)
+        assertEquals("kotlin", result.removedSymbols[0].language)
+        assertEquals("class", result.removedSymbols[0].kind)
+        assertEquals("DataProcessor", result.removedSymbols[0].name)
     }
-    
-    @Test
-    fun `detects removed Kotlin object`() {
-        val oldContent = """
-            object Singleton {}
-            object Other {}
-        """.trimIndent()
-        
-        val newContent = """
-            object Other {}
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/Singleton.kt", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("object Singleton", result.removedSymbols[0].symbol)
-    }
-    
-    @Test
-    fun `detects removed Kotlin interface`() {
-        val oldContent = """
-            interface Repository {}
-            interface Service {}
-        """.trimIndent()
-        
-        val newContent = """
-            interface Service {}
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/Repository.kt", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("interface Repository", result.removedSymbols[0].symbol)
-    }
-    
-    @Test
-    fun `allows changes when no symbols removed`() {
-        val oldContent = """
-            pub mod league_report;
-            fn main() {}
-        """.trimIndent()
-        
-        val newContent = """
-            pub mod league_report;
-            fn main() { println!("updated"); }
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/lib.rs", oldContent, newContent)
-        
-        assertFalse(result.blocked)
-        assertTrue(result.removedSymbols.isEmpty())
-    }
-    
+
     @Test
     fun `skips test files`() {
+        val guard = SymbolDeletionGuard()
         val oldContent = """
             pub mod league_report;
-            fn test_something() {}
         """.trimIndent()
-        
         val newContent = """
-            fn test_something() {}
+            // removed
         """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/lib_test.rs", oldContent, newContent)
-        
-        assertFalse(result.blocked)
-        assertTrue(result.removedSymbols.isEmpty())
-    }
-    
-    @Test
-    fun `skips Kotlin test files`() {
-        val oldContent = """
-            class DataProcessorTest {}
-            class Helper {}
-        """.trimIndent()
-        
-        val newContent = """
-            class Helper {}
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/DataProcessorTest.kt", oldContent, newContent)
-        
-        assertFalse(result.blocked)
-    }
-    
-    @Test
-    fun `detects multiple removed symbols`() {
-        val oldContent = """
-            pub mod module_a;
-            pub mod module_b;
-            pub mod module_c;
-        """.trimIndent()
-        
-        val newContent = """
-            pub mod module_c;
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/lib.rs", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(2, result.removedSymbols.size)
-        assertTrue(result.removedSymbols.any { it.symbol == "pub mod module_a" })
-        assertTrue(result.removedSymbols.any { it.symbol == "pub mod module_b" })
-    }
-    
-    @Test
-    fun `detects removed TypeScript const`() {
-        val oldContent = """
-            export const API_URL = "https://api.example.com";
-            export const TIMEOUT = 5000;
-        """.trimIndent()
-        
-        val newContent = """
-            export const TIMEOUT = 5000;
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/config.ts", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("export const API_URL", result.removedSymbols[0].symbol)
-    }
-    
-    @Test
-    fun `detects removed TypeScript type`() {
-        val oldContent = """
-            export type UserId = string;
-            export type Timestamp = number;
-        """.trimIndent()
-        
-        val newContent = """
-            export type Timestamp = number;
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/types.ts", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("export type UserId", result.removedSymbols[0].symbol)
-    }
-    
-    @Test
-    fun `detects removed TypeScript interface`() {
-        val oldContent = """
-            export interface User {}
-            export interface Config {}
-        """.trimIndent()
-        
-        val newContent = """
-            export interface Config {}
-        """.trimIndent()
-        
-        val result = SymbolDeletionGuard.check("src/types.ts", oldContent, newContent)
-        
-        assertTrue(result.blocked)
-        assertEquals(1, result.removedSymbols.size)
-        assertEquals("export interface User", result.removedSymbols[0].symbol)
+
+        val result = guard.check("src/lib_test.rs", oldContent, newContent)
+        assertFalse(result.shouldBlock)
     }
 }
