@@ -158,4 +158,44 @@ class ModelRateBudgetSchedulerTest {
         assertFalse(result.routed)
         assertEquals(primary, result.binding)
     }
+    @Test
+    fun pacingWaitIsZeroWhenCallFitsOrModelIsUnknown() {
+        val kimi = binding("Kimi-K3.1-Pro")
+        assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 50_000))
+        scheduler.recordUsage(kimi.provider, kimi.model, inputTokens = 30_000, outputTokens = 0)
+        assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 50_000))
+
+        val unknown = binding("gpt-5.4")
+        scheduler.recordUsage(unknown.provider, unknown.model, inputTokens = 5_000_000, outputTokens = 0)
+        assertEquals(0L, scheduler.waitMsBeforeCall(unknown, estimatedTokens = 500_000))
+    }
+
+    @Test
+    fun pacingWaitsUntilEnoughTokensAgeOutOfTheMinuteWindow() {
+        val kimi = binding("Kimi-K3.1-Pro") // 100K TPM -> 90K ceiling
+        scheduler.recordUsage(kimi.provider, kimi.model, inputTokens = 40_000, outputTokens = 0) // t=0
+        nowMs += 20_000
+        scheduler.recordUsage(kimi.provider, kimi.model, inputTokens = 40_000, outputTokens = 0) // t=20s
+        nowMs += 10_000 // t=30s, 80K used in window
+
+        // 30K more does not fit; the first call (40K) leaves the window at t=60s.
+        assertEquals(30_000L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 30_000))
+        // 60K needs both earlier calls gone: second leaves at t=80s.
+        assertEquals(50_000L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 60_000))
+        // A call bigger than the whole ceiling can never fit; do not wait for nothing.
+        assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 95_000))
+
+        nowMs += 30_000 // t=60s, first call aged out
+        assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 30_000))
+    }
+
+    @Test
+    fun pacingHonorsCooldownAfter429AndIsCapped() {
+        val kimi = binding("Kimi-K3.1-Pro")
+        scheduler.recordFailure(kimi.provider, kimi.model, httpStatus = 429, retryAfterSec = 30)
+        assertEquals(30_000L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 1_000))
+        assertEquals(10_000L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 1_000, maxWaitMs = 10_000))
+        nowMs += 30_000
+        assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 1_000))
+    }
 }

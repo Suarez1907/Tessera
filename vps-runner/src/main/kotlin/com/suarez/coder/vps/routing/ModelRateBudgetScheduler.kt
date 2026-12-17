@@ -117,6 +117,45 @@ class ModelRateBudgetScheduler(
         }
     }
 
+    /**
+     * How long a call to [binding] should wait so it lands inside the model's own TPM/RPM window
+     * instead of drawing a 429. Used only when no other candidate could take the call.
+     * Returns 0 when the call fits now, when it could never fit (bigger than the whole ceiling),
+     * or for models without known limits; the result is capped at [maxWaitMs].
+     */
+    fun waitMsBeforeCall(
+        binding: VpsModelBinding,
+        estimatedTokens: Int,
+        maxWaitMs: Long = MAX_PACING_WAIT_MS,
+    ): Long {
+        val estimate = estimatedTokens.coerceAtLeast(0).toLong()
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states[key(binding.provider, binding.model)] ?: return 0L
+            evict(state, now)
+            var waitUntil = now
+            if (state.cooldownUntilMs > now) waitUntil = state.cooldownUntilMs
+            val limits = limitsFor(binding.model)
+            val ceiling = tpmCeiling(limits.tpm)
+            if (estimate <= ceiling && state.tokens + estimate > ceiling) {
+                // Walk the window from the oldest call until enough tokens have aged out.
+                var remaining = state.tokens
+                for (event in state.usage) {
+                    remaining -= event.tokens
+                    if (remaining + estimate <= ceiling) {
+                        waitUntil = maxOf(waitUntil, event.atMs + WINDOW_MS)
+                        break
+                    }
+                }
+            }
+            if (state.usage.size.toLong() >= limits.rpm) {
+                val idx = (state.usage.size.toLong() - limits.rpm).toInt()
+                state.usage.elementAtOrNull(idx)?.let { waitUntil = maxOf(waitUntil, it.atMs + WINDOW_MS) }
+            }
+            return (waitUntil - now).coerceIn(0L, maxWaitMs.coerceAtLeast(0L))
+        }
+    }
+
     private fun unavailableReason(
         binding: VpsModelBinding,
         state: ModelState?,
@@ -192,5 +231,6 @@ class ModelRateBudgetScheduler(
         const val WINDOW_MS = 60_000L
         const val DEFAULT_RPM = 10_000L
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L
+        const val MAX_PACING_WAIT_MS = 60_000L
     }
 }

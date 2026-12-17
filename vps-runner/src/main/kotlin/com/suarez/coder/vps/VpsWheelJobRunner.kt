@@ -4645,6 +4645,22 @@ class VpsWheelJobRunner(
                     .put("estimatedTokens", estimatedTokens),
             )
         }
+        if (!budgetSelection.routed) {
+            // No other model can take this call: pace it into the model's own TPM/RPM window
+            // instead of sending it now and drawing a 429 (Azure deployments have hard per-minute limits).
+            val paceMs = rateBudgetScheduler.waitMsBeforeCall(activeBinding, estimatedTokens)
+            if (paceMs > 0L) {
+                sse?.invoke(
+                    "model_budget_wait",
+                    JSONObject()
+                        .put("message", "${activeBinding.model} dakikalık token sınırına yakın; ${(paceMs + 999L) / 1000L} sn bekleniyor")
+                        .put("model", activeBinding.model)
+                        .put("waitMs", paceMs)
+                        .put("estimatedTokens", estimatedTokens),
+                )
+                delay(paceMs)
+            }
+        }
         var url = resolveChatCompletionsUrl(activeBinding.baseUrl)
         var outgoingMessages =
             if (secretMasker != null) {
