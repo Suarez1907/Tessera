@@ -20,12 +20,13 @@ object AutoSwarmHeuristic {
         if (readOnly) return SwarmDecision(false, 0, "readOnly mode")
         if (activeJobs >= maxConcurrentJobs) return SwarmDecision(false, 0, "capacity limit")
 
-        val independentFiles = plannedFiles
-            .asSequence()
-            .map { it.replace('\\', '/').removePrefix("./") }
-            .filter { it.isNotBlank() && it.substringAfterLast('/') !in hubFiles }
-            .distinct()
-            .toList()
+        val independentFiles =
+            plannedFiles
+                .asSequence()
+                .map { it.replace('\\', '/').removePrefix("./") }
+                .filter { it.isNotBlank() && it.substringAfterLast('/') !in hubFiles }
+                .distinct()
+                .toList()
 
         if (independentFiles.size < 3) {
             return SwarmDecision(false, 0, "insufficient independent scope")
@@ -44,16 +45,18 @@ object AutoSwarmHeuristic {
     private fun groupFor(path: String): String {
         val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
         val sourceRoot = parts.indexOfLast { it == "kotlin" || it == "java" }
-        val module = when {
-            sourceRoot > 0 -> parts.subList(0, sourceRoot - 1).joinToString("/")
-            parts.size > 1 -> parts.first()
-            else -> ""
-        }
-        val packagePath = if (sourceRoot >= 0) {
-            parts.subList(sourceRoot + 1, parts.size - 1).joinToString("/")
-        } else {
-            parts.drop(1).dropLast(1).joinToString("/")
-        }
+        val module =
+            when {
+                sourceRoot > 0 -> parts.subList(0, sourceRoot - 1).joinToString("/")
+                parts.size > 1 -> parts.first()
+                else -> ""
+            }
+        val packagePath =
+            if (sourceRoot >= 0) {
+                parts.subList(sourceRoot + 1, parts.size - 1).joinToString("/")
+            } else {
+                parts.drop(1).dropLast(1).joinToString("/")
+            }
         return "$module|$packagePath"
     }
 }

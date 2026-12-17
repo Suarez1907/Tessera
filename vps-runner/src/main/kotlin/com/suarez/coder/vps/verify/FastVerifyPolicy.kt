@@ -4,7 +4,7 @@ data class FastVerifyPlan(
     val innerLoopCommand: String,
     val finalGateCommand: String,
     val skippedFullSuiteReason: String?,
-    val estimatedSavingsPct: Int?
+    val estimatedSavingsPct: Int?,
 )
 
 object FastVerifyPolicy {
@@ -15,7 +15,7 @@ object FastVerifyPolicy {
     fun createPlan(
         changedFiles: List<String>,
         buildSystem: String,
-        isFinalGate: Boolean
+        isFinalGate: Boolean,
     ): FastVerifyPlan {
         val hasBuildConfigChange = hasBuildConfigChanges(changedFiles, buildSystem)
 
@@ -24,39 +24,50 @@ object FastVerifyPolicy {
                 innerLoopCommand = getFullCommand(buildSystem),
                 finalGateCommand = getFullCommand(buildSystem),
                 skippedFullSuiteReason = null,
-                estimatedSavingsPct = null
+                estimatedSavingsPct = null,
             )
         }
 
         return createFastPlan(changedFiles, buildSystem)
     }
 
-    private fun hasBuildConfigChanges(changedFiles: List<String>, buildSystem: String): Boolean {
-        return when (buildSystem.lowercase()) {
-            "gradle" -> changedFiles.any { file ->
-                val fileName = file.substringAfterLast('/')
-                GRADLE_BUILD_FILES.contains(fileName) || file.contains("build.gradle.kts") || file.contains("settings.gradle.kts")
+    private fun hasBuildConfigChanges(
+        changedFiles: List<String>,
+        buildSystem: String,
+    ): Boolean =
+        when (buildSystem.lowercase()) {
+            "gradle" -> {
+                changedFiles.any { file ->
+                    val fileName = file.substringAfterLast('/')
+                    GRADLE_BUILD_FILES.contains(fileName) || file.contains("build.gradle.kts") || file.contains("settings.gradle.kts")
+                }
             }
-            "cargo" -> changedFiles.any { file ->
-                file.contains("Cargo.toml")
-            }
-            else -> false
-        }
-    }
 
-    private fun getFullCommand(buildSystem: String): String {
-        return when (buildSystem.lowercase()) {
+            "cargo" -> {
+                changedFiles.any { file ->
+                    file.contains("Cargo.toml")
+                }
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    private fun getFullCommand(buildSystem: String): String =
+        when (buildSystem.lowercase()) {
             "cargo" -> CARGO_FULL_COMMAND
             else -> GRADLE_FULL_COMMAND
         }
-    }
 
-    private fun createFastPlan(changedFiles: List<String>, buildSystem: String): FastVerifyPlan {
-        return when (buildSystem.lowercase()) {
+    private fun createFastPlan(
+        changedFiles: List<String>,
+        buildSystem: String,
+    ): FastVerifyPlan =
+        when (buildSystem.lowercase()) {
             "cargo" -> createCargoFastPlan(changedFiles)
             else -> createGradleFastPlan(changedFiles)
         }
-    }
 
     private fun createGradleFastPlan(changedFiles: List<String>): FastVerifyPlan {
         val testClasses = mutableSetOf<String>()
@@ -67,18 +78,19 @@ object FastVerifyPolicy {
             }
         }
 
-        val innerLoopCommand = if (testClasses.isEmpty()) {
-            GRADLE_FULL_COMMAND
-        } else {
-            val testsArg = testClasses.joinToString(",") { "*$it" }
-            "$GRADLE_FULL_COMMAND --tests $testsArg"
-        }
+        val innerLoopCommand =
+            if (testClasses.isEmpty()) {
+                GRADLE_FULL_COMMAND
+            } else {
+                val testsArg = testClasses.joinToString(",") { "*$it" }
+                "$GRADLE_FULL_COMMAND --tests $testsArg"
+            }
 
         return FastVerifyPlan(
             innerLoopCommand = innerLoopCommand,
             finalGateCommand = GRADLE_FULL_COMMAND,
             skippedFullSuiteReason = "isolated source/test changes",
-            estimatedSavingsPct = 50
+            estimatedSavingsPct = 50,
         )
     }
 
@@ -95,17 +107,18 @@ object FastVerifyPolicy {
 
     private fun createCargoFastPlan(changedFiles: List<String>): FastVerifyPlan {
         val crateName = inferCargoCrate(changedFiles)
-        val innerLoopCommand = if (crateName != null) {
-            "cargo test -p $crateName --lib"
-        } else {
-            CARGO_FULL_COMMAND
-        }
+        val innerLoopCommand =
+            if (crateName != null) {
+                "cargo test -p $crateName --lib"
+            } else {
+                CARGO_FULL_COMMAND
+            }
 
         return FastVerifyPlan(
             innerLoopCommand = innerLoopCommand,
             finalGateCommand = CARGO_FULL_COMMAND,
             skippedFullSuiteReason = "isolated source/test changes",
-            estimatedSavingsPct = 50
+            estimatedSavingsPct = 50,
         )
     }
 
