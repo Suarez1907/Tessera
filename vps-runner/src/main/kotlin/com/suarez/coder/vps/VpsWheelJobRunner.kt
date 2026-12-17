@@ -207,10 +207,15 @@ class VpsWheelJobRunner(
      * `run_shell` loop-breaker: dosya düzenlemesi (`patch_file`/`write_file`/`apply_patch`/`delete_file`)
      * olmadan art arda [threshold] (varsayılan 12) `run_shell` çağrısı yapılırsa işçiye sistem yönlendirmesi
      * verir; [hardStopThreshold] (varsayılan 24) aşılırsa döngüyü durdurur.
+     *
+     * Yalnızca keşif sayılır: derleme/test/lint komutları (her düzenlemesiz seride en fazla
+     * [maxFreeVerifyCalls] kez) sayacı artırmaz; kabuktan yapılan değişiklikler (`git commit`, `git apply`,
+     * `sed -i`, dosyaya yönlendirme…) ve aynı komutun exit kodunun değişmesi ilerleme sayılıp sayacı sıfırlar.
      */
     class RunShellLoopGuard(
         private val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
         private val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
+        private val maxFreeVerifyCalls: Int = MAX_FREE_VERIFY_SHELL_CALLS,
     ) {
         enum class Action(
             val severity: Int,
@@ -229,16 +234,41 @@ class VpsWheelJobRunner(
         var consecutiveShellCalls: Int = 0
             private set
 
+        private var freeVerifyCalls = 0
+        private val lastExitByCommand = HashMap<String, Int>()
+
+        private fun resetProgress(): Decision {
+            consecutiveShellCalls = 0
+            freeVerifyCalls = 0
+            return Decision(Action.NONE, 0)
+        }
+
         fun onToolCall(
             toolName: String,
             didEditFile: Boolean,
+            command: String = "",
+            exitCode: Int? = null,
         ): Decision {
             val norm = toolName.trim()
             if (norm in FILE_EDIT_TOOLS && didEditFile) {
-                consecutiveShellCalls = 0
-                return Decision(Action.NONE, 0)
+                return resetProgress()
             }
             if (norm == "run_shell") {
+                val cmd = command.trim().replace(Regex("\\s+"), " ")
+                if (cmd.isNotEmpty() && exitCode != null) {
+                    val previous = lastExitByCommand.put(cmd, exitCode)
+                    // Same command, different outcome: the worktree changed under it, so this is progress.
+                    if (previous != null && previous != exitCode) return resetProgress()
+                }
+                // A failed or blocked mutation (e.g. "nothing to commit", exit 1/126/127) is not progress.
+                val mutationSucceeded = exitCode == null || exitCode !in setOf(1, 126, 127)
+                if (cmd.isNotEmpty() && mutationSucceeded && SHELL_MUTATION_REGEX.containsMatchIn(cmd)) {
+                    return resetProgress()
+                }
+                if (cmd.isNotEmpty() && SHELL_VERIFY_REGEX.containsMatchIn(cmd) && freeVerifyCalls < maxFreeVerifyCalls) {
+                    freeVerifyCalls++
+                    return Decision(Action.NONE, consecutiveShellCalls)
+                }
                 consecutiveShellCalls++
                 if (consecutiveShellCalls >= hardStopThreshold) {
                     return Decision(
@@ -264,6 +294,23 @@ class VpsWheelJobRunner(
                 return Decision(Action.NONE, consecutiveShellCalls)
             }
             return Decision(Action.NONE, consecutiveShellCalls)
+        }
+
+        companion object {
+            /** Build/test/lint runs: verification, not exploration. */
+            val SHELL_VERIFY_REGEX =
+                Regex(
+                    """(^|[;&|(]\s*)(\./gradlew|gradle|cargo (build|check|test|clippy|fmt|nextest)|npm (test|run (test|build|lint|typecheck))|""" +
+                        """pnpm (test|build|lint)|yarn (test|build|lint)|npx (tsc|jest|vitest|eslint)|tsc\b|pytest|python3? -m (pytest|unittest)|""" +
+                        """go (build|test|vet)|make( |$)|mvn |ruff|mypy|ktlint|shellcheck|flutter (test|analyze)|dotnet (build|test))""",
+                )
+
+            /** Shell commands that change the repository: progress, like a file edit. */
+            val SHELL_MUTATION_REGEX =
+                Regex(
+                    """(^|[;&|(]\s*)(git (commit|apply|am|cherry-pick|merge|rebase|mv|rm|restore|checkout -- )|patch |sed -i|perl -pi|""" +
+                        """mv |cp |rm |tee )|(^|[^0-9&>])>>?\s*(?!&|/dev/null|/tmp/)[\w./-]""",
+                )
         }
     }
 
@@ -2256,7 +2303,8 @@ class VpsWheelJobRunner(
                         }
                     }
                 }
-                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                val shellDecision =
+                    shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, if (normName == "run_shell") parseExitCode(safeOut) else null)
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
@@ -2911,7 +2959,8 @@ class VpsWheelJobRunner(
                             }
                         }
                     }
-                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit)
+                    val shellDecision =
+                        shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, if (normName == "run_shell") parseExitCode(safeOut) else null)
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
@@ -5671,6 +5720,7 @@ class VpsWheelJobRunner(
 
         const val MAX_CONSECUTIVE_RUN_SHELL = 12
         const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
+        const val MAX_FREE_VERIFY_SHELL_CALLS = 8
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
         const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING

@@ -141,6 +141,45 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
     }
 
     @Test
+    fun runShellLoopGuardDoesNotCountVerificationAndTreatsCommitAsProgress() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard()
+        repeat(10) { guard.onToolCall("run_shell", didEditFile = false, command = "rg -n foo src", exitCode = 0) }
+        assertEquals(10, guard.consecutiveShellCalls)
+        // Field case (job-153ad8ba4180): a full test run and a commit were counted as exploration.
+        guard.onToolCall("run_shell", didEditFile = false, command = "cargo test --all", exitCode = 0)
+        guard.onToolCall("run_shell", didEditFile = false, command = "cd core && ./gradlew :core:test", exitCode = 0)
+        assertEquals(10, guard.consecutiveShellCalls)
+        val commit = guard.onToolCall("run_shell", didEditFile = false, command = "git add -A && git commit -m wip", exitCode = 0)
+        assertEquals(VpsWheelJobRunner.RunShellLoopGuard.Action.NONE, commit.action)
+        assertEquals(0, guard.consecutiveShellCalls)
+        // "nothing to commit" (exit 1) is not progress.
+        guard.onToolCall("run_shell", didEditFile = false, command = "ls", exitCode = 0)
+        guard.onToolCall("run_shell", didEditFile = false, command = "git commit -m again", exitCode = 1)
+        assertEquals(2, guard.consecutiveShellCalls)
+    }
+
+    @Test
+    fun runShellLoopGuardCapsFreeVerificationRunsAndIgnoresLogRedirects() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard(threshold = 12, hardStopThreshold = 24, maxFreeVerifyCalls = 2)
+        repeat(5) { guard.onToolCall("run_shell", didEditFile = false, command = "cargo build", exitCode = 101) }
+        assertEquals(3, guard.consecutiveShellCalls)
+        guard.onToolCall("run_shell", didEditFile = false, command = "rg foo > /tmp/hits.txt 2>&1", exitCode = 0)
+        guard.onToolCall("run_shell", didEditFile = false, command = "cat a.txt > /dev/null", exitCode = 0)
+        assertEquals(5, guard.consecutiveShellCalls)
+        guard.onToolCall("run_shell", didEditFile = false, command = "printf 'x' > src/new.rs", exitCode = 0)
+        assertEquals(0, guard.consecutiveShellCalls)
+    }
+
+    @Test
+    fun runShellLoopGuardResetsWhenSameCommandChangesExitCode() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard()
+        repeat(4) { guard.onToolCall("run_shell", didEditFile = false, command = "grep -c TODO a.rs", exitCode = 0) }
+        assertEquals(4, guard.consecutiveShellCalls)
+        guard.onToolCall("run_shell", didEditFile = false, command = "grep -c TODO a.rs", exitCode = 1)
+        assertEquals(0, guard.consecutiveShellCalls)
+    }
+
+    @Test
     fun runShellLoopGuardSteersAt12CallsResetsOnEditAndIgnoresReadOnlyCalls() {
         val guard = VpsWheelJobRunner.RunShellLoopGuard()
         repeat(11) { idx ->
