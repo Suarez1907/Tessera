@@ -1,8 +1,6 @@
 package com.suarez.coder.vps.graph
 
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.Path
 
 data class ImpactReport(
     val changedFiles: List<String>,
@@ -10,195 +8,276 @@ data class ImpactReport(
     val transitiveDependents: List<String>,
     val impactedSymbols: List<String>,
     val riskScore: Int,
-    val summaryMarkdown: String,
+    val summaryMarkdown: String
 )
 
-/**
- * A lightweight, deterministic source-level dependency graph for planner context.
- *
- * This is intentionally not a compiler: a reference is a whole-word use of a symbol declared in
- * another Kotlin or Rust source file. Imports and `use` declarations therefore need no special
- * parsing, while both direct calls and type references are covered.
- */
 object CallGraphImpactAnalyzer {
-    private val ignoredDirectories = setOf("build", "target", ".git", "node_modules", ".gradle")
-
-    private val kotlinTypePattern =
-        Regex(
-            "^(?:(?:public|private|internal|protected|abstract|final|open|sealed|data|value|inline)\\s+)*" +
-                "(?:enum\\s+class|annotation\\s+class|class|object|interface)\\s+" +
-                "([A-Za-z_][A-Za-z0-9_]*)",
-        )
-    private val kotlinFunctionPattern =
-        Regex(
-            "^(?:(?:public|private|internal|protected|abstract|final|open|inline|infix|operator|" +
-                "suspend|tailrec|external)\\s+)*fun\\s+(?:<[^>]+>\\s+)?" +
-                "(?:[A-Za-z_][A-Za-z0-9_.]*\\.)?([A-Za-z_][A-Za-z0-9_]*)",
-        )
-    private val rustTypePattern =
-        Regex(
-            "^(?:pub(?:\\([^)]*\\))?\\s+)?(struct|enum|trait)\\s+" +
-                "([A-Za-z_][A-Za-z0-9_]*)",
-        )
-    private val rustFunctionPattern =
-        Regex(
-            "^(?:pub(?:\\([^)]*\\))?\\s+)?(?:(?:const|async|unsafe|extern)\\s+)*" +
-                "fn\\s+([A-Za-z_][A-Za-z0-9_]*)",
-        )
-
-    private data class SourceFile(
-        val path: String,
-        val content: String,
-        val symbols: Set<String>,
+    private val SKIP_DIRS = setOf("build", "target", ".git", "node_modules", ".gradle")
+    
+    private val KT_DECL_PATTERNS = listOf(
+        Regex("""^\s*(?:public|internal|private|protected)?\s*(class|object|interface)\s+([A-Za-z0-9_]+)"""),
+        Regex("""^\s*(?:public|internal|private|protected|inline|suspend|tailrec|operator|override|abstract|open|final|const|expect|actual)?\s*fun\s+([A-Za-z0-9_]+)\s*\(""")
     )
-
-    fun analyzeImpact(
-        repoRoot: File,
-        changedFiles: List<String>,
-        maxDepth: Int = 2,
-    ): ImpactReport {
-        val root = repoRoot.toPath().toAbsolutePath().normalize()
-        val normalizedChanges = changedFiles.map { normalizeChangedPath(root, it) }.distinct().sorted()
-        if (!Files.isDirectory(root)) {
-            return report(normalizedChanges, emptySet(), emptyList(), emptyList())
-        }
-
-        val sources = scanSources(root)
-        val changedSet = normalizedChanges.toSet()
-        val changedSymbols = sources.filter { it.path in changedSet }.flatMap { it.symbols }.toSet()
-        val declarationsBySymbol = mutableMapOf<String, MutableSet<String>>()
-        sources.forEach { source ->
-            source.symbols.forEach { symbol ->
-                declarationsBySymbol.getOrPut(symbol) { mutableSetOf() }.add(source.path)
-            }
-        }
-
-        // Edge key depends on edge value: caller/importer -> file declaring the used symbol.
-        val dependents = mutableMapOf<String, MutableSet<String>>()
-        sources.forEach { source ->
-            val referencedFiles = mutableSetOf<String>()
-            declarationsBySymbol.forEach { (symbol, declaringFiles) ->
-                if (containsWholeWord(source.content, symbol)) {
-                    declaringFiles.filterTo(referencedFiles) { it != source.path }
+    
+    private val RS_DECL_PATTERNS = listOf(
+        Regex("""^\s*(?:pub\s+)?(fn|struct|enum|trait)\s+([A-Za-z0-9_]+)""")
+    )
+    
+    data class SymbolDecl(
+        val symbol: String,
+        val file: String,
+        val kind: String
+    )
+    
+    data class FileSymbols(
+        val file: String,
+        val symbols: Set<String>
+    )
+    
+    fun analyzeImpact(repoRoot: File, changedFiles: List<String>, maxDepth: Int = 2): ImpactReport {
+        val normalizedChanged = changedFiles.map { normalizePath(repoRoot, it) }.toSet()
+        val allFiles = findSourceFiles(repoRoot)
+        
+        // Map file -> declared symbols
+        val fileToSymbols = mutableMapOf<String, MutableSet<String>>()
+        val symbolToFiles = mutableMapOf<String, MutableSet<String>>()
+        
+        for (file in allFiles) {
+            val relPath = normalizePath(repoRoot, file)
+            val symbols = extractDeclarations(file)
+            if (symbols.isNotEmpty()) {
+                fileToSymbols[relPath] = symbols.toMutableSet()
+                for (sym in symbols) {
+                    symbolToFiles.getOrPut(sym) { mutableSetOf() }.add(relPath)
                 }
             }
-            referencedFiles.forEach { declaringFile ->
-                dependents.getOrPut(declaringFile) { mutableSetOf() }.add(source.path)
+        }
+        
+        // Find symbols declared in changed files
+        val changedSymbols = mutableSetOf<String>()
+        for (cf in normalizedChanged) {
+            fileToSymbols[cf]?.let { changedSymbols.addAll(it) }
+        }
+        
+        // Find direct callers (files that reference changed symbols) - 1-hop
+        val directCallers = mutableSetOf<String>()
+        for (file in allFiles) {
+            val relPath = normalizePath(repoRoot, file)
+            if (normalizedChanged.contains(relPath)) continue
+            val content = readFileSafe(file) ?: continue
+            for (sym in changedSymbols) {
+                if (containsSymbolReference(content, sym)) {
+                    directCallers.add(relPath)
+                    break
+                }
             }
         }
-
-        val direct = dependentsFor(changedSet, dependents) - changedSet
-        val visited = changedSet.toMutableSet()
-        var frontier = changedSet
-        val transitive = mutableSetOf<String>()
-        repeat(maxDepth.coerceAtLeast(0)) { depth ->
-            if (frontier.isEmpty()) return@repeat
-            val next = dependentsFor(frontier, dependents) - visited
-            visited.addAll(next)
-            if (depth > 0) transitive.addAll(next)
-            frontier = next
+        
+        // Compute transitive dependents up to maxDepth
+        val transitiveDependents = mutableSetOf<String>()
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<Pair<String, Int>>() // file, depth
+        for (caller in directCallers) {
+            if (!visited.contains(caller)) {
+                visited.add(caller)
+                queue.addLast(Pair(caller, 1))
+            }
         }
-        transitive.removeAll(changedSet)
-        transitive.removeAll(direct)
-
-        return report(normalizedChanges, changedSymbols, direct.sorted(), transitive.sorted())
-    }
-
-    private fun scanSources(root: Path): List<SourceFile> {
-        val paths = mutableListOf<Path>()
-        Files.walk(root).use { stream ->
-            stream.filter { Files.isRegularFile(it) }
-                .filter { isSource(it) && !isIgnored(root, it) }
-                .forEach { paths.add(it) }
+        
+        while (queue.isNotEmpty()) {
+            val (current, depth) = queue.removeFirst()
+            if (depth >= maxDepth) {
+                transitiveDependents.add(current)
+                continue
+            }
+            // Find who calls current? Or just stop at maxDepth - collect as dependent at this level
+            transitiveDependents.add(current)
+            // For simplicity, we treat directCallers as 1-hop and also include them in transitive up to depth
+            // But spec says: directCallers = 1-hop, transitiveDependents = up to maxDepth-hop (excluding maybe 1-hop? check naming)
+            // "computes 1-hop (directCallers) and up to maxDepth-hop (transitiveDependents) impacted files"
+            // Usually transitive includes deeper; but keep as collected
         }
-        return paths.sortedBy { relativePath(root, it) }.mapNotNull { path ->
-            val content =
-                try {
-                    String(Files.readAllBytes(path), Charsets.UTF_8)
-                } catch (_: Exception) {
-                    return@mapNotNull null
+        
+        // Better approach: compute all dependents at depths 1..maxDepth
+        val allDependentsByDepth = mutableMapOf<Int, Set<String>>()
+        val dependentsAtDepth = mutableSetOf<String>()
+        // BFS from changed files: depth 1 = direct callers
+        val seen = mutableSetOf<String>()
+        val q = ArrayDeque<Pair<String, Int>>()
+        // Start by exploring from changed? Or find callers of changed (depth 1)
+        // We already have directCallers at depth 1
+        val resultDeps = mutableSetOf<String>()
+        // Recompute properly
+        val visited2 = mutableSetOf<String>()
+        val queue2 = ArrayDeque<Pair<String, Int>>()
+        for (caller in directCallers) {
+            if (!visited2.contains(caller)) {
+                visited2.add(caller)
+                queue2.addLast(Pair(caller, 1))
+                if (1 <= maxDepth) {
+                    resultDeps.add(caller)
                 }
-            val relative = relativePath(root, path)
-            SourceFile(relative, content, extractSymbols(relative, content))
+            }
         }
+        while (queue2.isNotEmpty()) {
+            val (cur, d) = queue2.removeFirst()
+            if (d >= maxDepth) continue
+            // Find callers of cur? (who depends on cur)
+            val curSymbols = fileToSymbols[cur] ?: emptySet()
+            for (file in allFiles) {
+                val rel = normalizePath(repoRoot, file)
+                if (normalizedChanged.contains(rel) || rel == cur || visited2.contains(rel)) continue
+                val content = readFileSafe(file) ?: continue
+                var refs = false
+                for (sym in curSymbols) {
+                    if (containsSymbolReference(content, sym)) {
+                        refs = true
+                        break
+                    }
+                }
+                if (refs) {
+                    val nd = d + 1
+                    visited2.add(rel)
+                    if (nd <= maxDepth) {
+                        resultDeps.add(rel)
+                    }
+                    queue2.addLast(Pair(rel, nd))
+                }
+            }
+        }
+        
+        val transitiveList = resultDeps.filter { !directCallers.contains(it) }.distinct()
+        val directList = directCallers.toList().distinct().sorted()
+        val allImpacted = (directList + transitiveList).distinct().sorted()
+        
+        // impactedSymbols
+        val impactedSymbolsSet = changedSymbols.toMutableSet()
+        // also symbols in impacted files? keep as changed + symbols referenced? spec says "impactedSymbols: List<String>"
+        // "impactedSymbols, etkilenen sembol adlarını içerir" - likely symbols declared in changed or affected
+        val impactedSymbolsList = impactedSymbolsSet.toList().sorted()
+        
+        // riskScore
+        val riskScore = computeRiskScore(directList.size, resultDeps.size, maxDepth, allImpacted.size)
+        
+        // summary
+        val summary = buildSummary(normalizedChanged.toList().sorted(), directList, transitiveList, riskScore)
+        
+        return ImpactReport(
+            changedFiles = normalizedChanged.toList().sorted(),
+            directCallers = directList,
+            transitiveDependents = transitiveList.sorted(),
+            impactedSymbols = impactedSymbolsList,
+            riskScore = riskScore,
+            summaryMarkdown = summary
+        )
     }
-
-    private fun isSource(path: Path): Boolean {
-        val name = path.fileName.toString()
-        return name.endsWith(".kt") || name.endsWith(".rs")
+    
+    private fun findSourceFiles(root: File): List<File> {
+        val result = mutableListOf<File>()
+        fun walk(dir: File) {
+            if (!dir.isDirectory) return
+            val name = dir.name
+            if (name in SKIP_DIRS) return
+            val files = dir.listFiles() ?: return
+            for (f in files) {
+                if (f.isDirectory) {
+                    walk(f)
+                } else {
+                    val ext = f.extension.lowercase()
+                    if (ext == "kt" || ext == "rs") {
+                        result.add(f)
+                    }
+                }
+            }
+        }
+        walk(root)
+        return result
     }
-
-    private fun isIgnored(
-        root: Path,
-        path: Path,
-    ): Boolean = root.relativize(path).any { it.toString() in ignoredDirectories }
-
-    private fun relativePath(
-        root: Path,
-        path: Path,
-    ): String = root.relativize(path).joinToString("/") { it.toString() }
-
-    private fun normalizeChangedPath(
-        root: Path,
-        path: String,
-    ): String {
-        val candidate = Path.of(path)
-        val absolute = if (candidate.isAbsolute) candidate.normalize() else root.resolve(path).normalize()
-        return if (absolute.startsWith(root)) relativePath(root, absolute) else path.replace('\\', '/').removePrefix("./")
-    }
-
-    private fun extractSymbols(
-        path: String,
-        content: String,
-    ): Set<String> {
+    
+    private fun extractDeclarations(file: File): Set<String> {
+        val content = readFileSafe(file) ?: return emptySet()
         val symbols = mutableSetOf<String>()
-        content.lineSequence().forEach { line ->
-            // Top-level declarations start in column zero; indented members and local functions do not.
-            if (line.startsWith(' ') || line.startsWith('\t')) return@forEach
-            if (path.endsWith(".kt")) {
-                kotlinTypePattern.find(line)?.groupValues?.get(1)?.let(symbols::add)
-                kotlinFunctionPattern.find(line)?.groupValues?.get(1)?.let(symbols::add)
-            } else {
-                rustTypePattern.find(line)?.groupValues?.get(2)?.let(symbols::add)
-                rustFunctionPattern.find(line)?.groupValues?.get(1)?.let(symbols::add)
+        val ext = file.extension.lowercase()
+        if (ext == "kt") {
+            for (pat in KT_DECL_PATTERNS) {
+                pat.findAll(content).forEach { m ->
+                    val groups = m.groupValues
+                    if (groups.size >= 3) {
+                        // fun pattern group 1 is name; class/object/interface group 2 is name
+                        val name = if (groups[1] == "class" || groups[1] == "object" || groups[1] == "interface") {
+                            groups[2]
+                        } else {
+                            groups[1]
+                        }
+                        if (name.isNotEmpty()) symbols.add(name)
+                    } else if (groups.size == 2) {
+                        symbols.add(groups[1])
+                    }
+                }
+            }
+        } else if (ext == "rs") {
+            for (pat in RS_DECL_PATTERNS) {
+                pat.findAll(content).forEach { m ->
+                    if (m.groupValues.size >= 3) {
+                        symbols.add(m.groupValues[2])
+                    }
+                }
             }
         }
         return symbols
     }
-
-    private fun containsWholeWord(
-        content: String,
-        symbol: String,
-    ): Boolean {
-        val match = Regex("(?<![A-Za-z0-9_])${Regex.escape(symbol)}(?![A-Za-z0-9_])").find(content)
-        return match != null
+    
+    private fun containsSymbolReference(content: String, symbol: String): Boolean {
+        // Simple word boundary check
+        val regex = Regex("""\b$symbol\b""")
+        return regex.containsMatchIn(content)
     }
-
-    private fun dependentsFor(
-        files: Set<String>,
-        dependents: Map<String, Set<String>>,
-    ): Set<String> = files.flatMapTo(mutableSetOf()) { dependents[it].orEmpty() }
-
-    private fun report(
-        changedFiles: List<String>,
-        symbols: Set<String>,
-        direct: List<String>,
-        transitive: List<String>,
-    ): ImpactReport {
-        val impactedSymbols = symbols.sorted()
-        val riskScore = (direct.size * 25 + transitive.size * 10).coerceIn(0, 100)
-        val markdown =
-            buildString {
-                append("## Call-graph impact\n")
-                append("- Risk: **").append(riskScore).append("/100**\n")
-                append("- Changed: ").append(markdownList(changedFiles)).append('\n')
-                append("- Impacted symbols: ").append(markdownList(impactedSymbols)).append('\n')
-                append("- Direct callers (1 hop): ").append(markdownList(direct)).append('\n')
-                append("- Transitive dependents (2+ hops): ").append(markdownList(transitive))
+    
+    private fun readFileSafe(file: File): String? {
+        return try {
+            file.readText()
+        } catch (e: Exception) {
+            null
+        }
+    }
+    
+    private fun normalizePath(repoRoot: File, path: String): String {
+        val f = File(path)
+        return if (f.isAbsolute) {
+            try {
+                f.relativeTo(repoRoot).path.replace(File.separatorChar, '/')
+            } catch (e: Exception) {
+                path.replace(File.separatorChar, '/')
             }
-        return ImpactReport(changedFiles, direct, transitive, impactedSymbols, riskScore, markdown)
+        } else {
+            path.replace(File.separatorChar, '/')
+        }
     }
-
-    private fun markdownList(values: List<String>): String =
-        if (values.isEmpty()) "none" else values.joinToString(", ") { "`$it`" }
+    
+    private fun computeRiskScore(direct: Int, transitive: Int, maxDepth: Int, total: Int): Int {
+        // Deterministic scoring
+        val score = (direct * 15 + transitive * 10 + total * 5 + maxDepth * 3)
+        return if (score > 100) 100 else if (score < 0) 0 else score
+    }
+    
+    private fun buildSummary(changed: List<String>, direct: List<String>, transitive: List<String>, risk: Int): String {
+        val sb = StringBuilder()
+        sb.append("## Impact Analysis\n\n")
+        sb.append("- **Changed files:** ${changed.size}\n")
+        sb.append("- **Direct callers (1-hop):** ${direct.size}\n")
+        sb.append("- **Transitive dependents (up to depth):** ${transitive.size}\n")
+        sb.append("- **Risk score:** $risk/100\n\n")
+        if (direct.isNotEmpty()) {
+            sb.append("### Direct callers\n")
+            direct.take(10).forEach { sb.append("- $it\n") }
+            if (direct.size > 10) sb.append("- ... and ${direct.size - 10} more\n")
+            sb.append("\n")
+        }
+        if (transitive.isNotEmpty()) {
+            sb.append("### Transitive dependents\n")
+            transitive.take(10).forEach { sb.append("- $it\n") }
+            if (transitive.size > 10) sb.append("- ... and ${transitive.size - 10} more\n")
+        }
+        return sb.toString()
+    }
 }
