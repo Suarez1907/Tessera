@@ -833,13 +833,15 @@ class VpsLocalTools(
                 throw AdversarialDiffUnavailableException("Required Critic context file could not be read: $path")
             }
         }
-        val result = commandRunner.run(listOf("git", "show", "$baseBranch:$path"), root)
+        val resolvedBase = resolveDiffBaseRef(baseBranch)
+        if (resolvedBase == EMPTY_TREE_HASH) return ""
+        val result = commandRunner.run(listOf("git", "show", "$resolvedBase:$path"), root)
         if (result.exitCode != 0) {
             val stagedEdit = staged.edit(normalizeChangedPath(path))
             if (stagedEdit != null && stagedEdit.after == null) return ""
             // Neither on disk nor in the base: a file the job created and then removed again (seen in a field run, a
             // test file rewritten via rm + write). There is nothing left to review, which is not a collection failure.
-            if (!file.exists() && !existsInBase(baseBranch, path)) return ""
+            if (!file.exists() && !existsInBase(resolvedBase, path)) return ""
             throw AdversarialDiffUnavailableException(
                 "Required Critic context collection failed: base file $path (exit=${result.exitCode})",
             )
@@ -1454,12 +1456,67 @@ class VpsLocalTools(
 
     internal fun runCommand(args: List<String>): CommandResult = commandRunner.run(args, root)
 
+    /**
+     * Resolves a usable git base ref for Critic diff and changed-path inspection.
+     *
+     * Checks [baseBranch] (and `origin/<baseBranch>` when unqualified) via `git rev-parse --verify`.
+     * When the configured ref does not exist (e.g. `evalOnly` detached, shallow, or history-isolated worktrees),
+     * gracefully falls back in order: `HEAD~1` -> initial root commit (`git rev-list --max-parents=0 HEAD`) ->
+     * [EMPTY_TREE_HASH].
+     */
+    fun resolveDiffBaseRef(baseBranch: String): String {
+        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val candidates =
+            buildList {
+                add(baseBranch)
+                if (!baseBranch.startsWith("origin/")) add("origin/$baseBranch")
+            }
+        for (candidate in candidates) {
+            if (gitRefResolves(candidate)) return candidate
+        }
+        if (gitRefResolves("HEAD~1")) return "HEAD~1"
+        val rootCommit =
+            runCatching {
+                val res = commandRunner.run(listOf("git", "rev-list", "--max-parents=0", "HEAD"), root)
+                if (res.exitCode == 0) {
+                    res.output
+                        .lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotBlank() && Regex("^[0-9a-fA-F]{7,64}$").matches(it) }
+                } else {
+                    null
+                }
+            }.getOrNull()
+        if (rootCommit != null) return rootCommit
+        return EMPTY_TREE_HASH
+    }
+
+    private fun gitRefResolves(ref: String): Boolean =
+        runCatching {
+            commandRunner.run(listOf("git", "rev-parse", "--verify", "--quiet", "$ref^{commit}"), root).exitCode == 0
+        }.getOrDefault(false)
+
+    private fun baseDiffCommand(
+        resolvedBase: String,
+        extraArgs: List<String> = emptyList(),
+    ): Pair<String, List<String>> =
+        if (resolvedBase == EMPTY_TREE_HASH) {
+            if (gitRefResolves("HEAD")) {
+                "$resolvedBase HEAD" to (listOf("git", "diff") + extraArgs + listOf(resolvedBase, "HEAD", "--"))
+            } else {
+                resolvedBase to (listOf("git", "diff") + extraArgs + listOf(resolvedBase, "--"))
+            }
+        } else {
+            "$resolvedBase...HEAD" to (listOf("git", "diff") + extraArgs + listOf("$resolvedBase...HEAD", "--"))
+        }
+
     /** Read-only full diff package for the independent pre-PR reviewer. */
     fun adversarialDiff(baseBranch: String): String {
-        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val resolvedBase = resolveDiffBaseRef(baseBranch)
+        val (baseRangeLabel, baseRangeArgs) = baseDiffCommand(resolvedBase)
         val commands =
             listOf(
-                "git diff $baseBranch...HEAD" to listOf("git", "diff", "$baseBranch...HEAD", "--"),
+                "git diff $baseRangeLabel" to baseRangeArgs,
                 "git diff --cached" to listOf("git", "diff", "--cached", "--"),
                 "git diff (worktree)" to listOf("git", "diff", "--"),
             )
@@ -1580,11 +1637,12 @@ class VpsLocalTools(
 
     /** Includes committed base...HEAD changes as well as cached, worktree, staged, and untracked files. */
     fun adversarialChangedPaths(baseBranch: String): List<String> {
-        require(isSafeBranch(baseBranch)) { "Adversarial review base branch is invalid." }
+        val resolvedBase = resolveDiffBaseRef(baseBranch)
+        val (_, baseChangedArgs) = baseDiffCommand(resolvedBase, extraArgs = listOf("--name-only", "-z"))
         val paths = LinkedHashSet<String>()
         val diffCommands =
             listOf(
-                "base...HEAD" to listOf("git", "diff", "--name-only", "-z", "$baseBranch...HEAD", "--"),
+                "base...HEAD" to baseChangedArgs,
                 "index" to listOf("git", "diff", "--cached", "--name-only", "-z", "--"),
                 "worktree" to listOf("git", "diff", "--name-only", "-z", "--"),
             )
@@ -3165,6 +3223,8 @@ class VpsLocalTools(
                 seg.isNotBlank() && seg.lowercase(Locale.ROOT) in EXCLUDED_TOOL_CACHE_SEGMENTS
             }
         }
+
+        const val EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
         const val PLAYWRIGHT_ABSENT_MESSAGE =
             "verify_web_ui UNAVAILABLE: Playwright/Chromium yok. Headless Chromium (playwright) PATH'te değil " +
