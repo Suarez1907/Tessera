@@ -213,12 +213,14 @@ data class KonseyConfig(
             Provider.QWEN,
             Provider.DEEPSEEK,
             Provider.NVIDIA_NIM,
+            Provider.AMD_TOKENLAB,
         )
 
         private val SEAT_PROVIDER_ORDER = listOf(
             Provider.AWS_BEDROCK,
             Provider.QWEN,
             Provider.NVIDIA_NIM,
+            Provider.AMD_TOKENLAB,
             Provider.GEMINI,
             Provider.AZURE_AI,
             Provider.OPENROUTER,
@@ -230,6 +232,7 @@ data class KonseyConfig(
             Provider.AWS_BEDROCK to listOf("global.amazon.ergo-1.0", "amazon.nova-pro-v1:0", "anthropic.claude-sonnet-4-6"),
             Provider.QWEN to listOf("qwen4-max", "qwen3-coder-plus", "qwen3-max"),
             Provider.NVIDIA_NIM to listOf("nemotron-3-ultra-550b", "nvidia/llama-3.3-nemotron-super-49b-v1.5", "nvidia/llama-3.1-nemotron-ultra-253b-v1"),
+            Provider.AMD_TOKENLAB to listOf("DeepSeek-V4.1-Flash", "Gemma-4-31B-IT"),
             Provider.GEMINI to listOf("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-pro"),
             Provider.AZURE_AI to listOf("gpt-5.4", "gpt-5.4-pro", "o3", "DeepSeek-R1"),
             Provider.OPENROUTER to listOf("anthropic/claude-sonnet-4.6", "openai/gpt-5.4", "deepseek/deepseek-v4-pro"),
@@ -246,6 +249,8 @@ data class KonseyConfig(
                 bare.contains("nova-pro", ignoreCase = true) -> "Nova Pro"
                 bare.equals("gemini-4-hydrogen", ignoreCase = true) -> "Gemini 4 Hydrogen"
                 bare.equals("gemini-4-neon", ignoreCase = true) -> "Gemini 4 Neon"
+                bare.equals("deepseek-v4.1-flash", ignoreCase = true) -> "DeepSeek V4.1 Flash"
+                bare.equals("gemma-4-31b-it", ignoreCase = true) -> "Gemma 4 31B IT"
                 else -> bare.take(28)
             }
         }

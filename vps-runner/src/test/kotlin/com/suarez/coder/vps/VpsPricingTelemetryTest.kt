@@ -150,11 +150,13 @@ class VpsPricingTelemetryTest {
 
             // 2) Zero-cost exemptions remain $0
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://integrate.api.nvidia.com/v1"))
+            assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://api.tokenlab.amd.com/v1"))
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"))
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://openrouter.ai/api/v1", "qwen/qwen3-coder:free"))
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://api.example.com/v1", "qwen4-max"))
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://api.example.com/v1", "coarena/model"))
             assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://custom.example/v1", "meta/llama-3", "nvidia_nim"))
+            assertTrue(VpsWheelJobRunner.isZeroMarginalCostEndpoint("https://custom.example/v1", "DeepSeek-V4.1-Flash", "amd_tokenlab"))
             assertFalse(
                 VpsWheelJobRunner.isZeroMarginalCostEndpoint(
                     "https://bedrock-mantle.us-east-1.api.aws/v1",

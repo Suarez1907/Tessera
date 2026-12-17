@@ -8,6 +8,7 @@ enum class Provider(val label: String) {
     ANTHROPIC("Claude"),
     QWEN("Qwen"),
     NVIDIA_NIM("NVIDIA NIM"),
+    AMD_TOKENLAB("AMD Token Lab"),
     AWS_BEDROCK("AWS Bedrock"),
     AZURE_AI("Azure AI"),
 }

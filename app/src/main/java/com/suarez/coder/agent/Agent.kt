@@ -448,11 +448,11 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
     internal val runCompletedFiles = LinkedHashSet<String>()
     internal val runFailedDigests = ArrayList<String>()
 
-    /** True when [ref] is a free model (`:free` tag, NVIDIA NIM free tier, or $0 input/output price). */
+    /** True when [ref] is a free model (`:free` tag, NVIDIA NIM / AMD Token Lab free tier, or $0 input/output price). */
     fun isFreeModel(ref: ModelRef): Boolean =
         com.suarez.coder.llm.RoleBindingResolver.isFreeEndpoint(settings, ref.provider, ref.model)
 
-    /** Available free models with configured API keys from catalog, OpenRouter metadata and NVIDIA NIM. */
+    /** Available free models with configured API keys from catalog, OpenRouter metadata, NVIDIA NIM and AMD Token Lab. */
     fun freeCandidates(): List<ModelRef> {
         val fromCatalog = settings.modelCatalog.mapNotNull { ModelRef.parse(it) }
         val fromOr = openRouterModels().keys.map { ModelRef(Provider.OPENROUTER, it) }
@@ -463,7 +463,14 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
                 .distinct()
                 .map { ModelRef(Provider.NVIDIA_NIM, it) }
         } else emptyList()
-        return (fromCatalog + fromOr + fromNim)
+        val fromAmd = if (settings.amdTokenLabKey.isNotBlank()) {
+            (listOf(settings.amdTokenLabModel.ifBlank { com.suarez.coder.llm.AmdTokenLabProvider.DEFAULT_MODEL }) +
+                settings.amdTokenLabCatalog +
+                com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS)
+                .distinct()
+                .map { ModelRef(Provider.AMD_TOKENLAB, it) }
+        } else emptyList()
+        return (fromCatalog + fromOr + fromNim + fromAmd)
             .distinctBy { it.key }
             .filter { settings.keyFor(it.provider).isNotBlank() && isFreeModel(it) }
     }
@@ -868,6 +875,7 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
         Provider.ANTHROPIC -> "anthropic"
         Provider.QWEN -> "qwen"
         Provider.NVIDIA_NIM -> "nvidia_nim"
+        Provider.AMD_TOKENLAB -> "amd_tokenlab"
         Provider.AWS_BEDROCK -> "aws_bedrock"
         Provider.AZURE_AI -> "azure_ai"
     }
@@ -901,6 +909,9 @@ class Agent(val settings: Settings, internal val filesDir: java.io.File? = null)
         Provider.ANTHROPIC -> true
         Provider.QWEN -> ref.model.contains("vl", ignoreCase = true)
         Provider.NVIDIA_NIM -> ref.model.contains("vision", ignoreCase = true) || ref.model.contains("-vl", ignoreCase = true)
+        Provider.AMD_TOKENLAB -> ref.model.contains("vision", ignoreCase = true) ||
+            ref.model.contains("-vl", ignoreCase = true) ||
+            ref.model.contains("gemma-4", ignoreCase = true)
         Provider.AWS_BEDROCK -> com.suarez.coder.llm.RoleBindingResolver.isBedrockClaudeModel(ref.model) ||
             ref.model.contains("nova", ignoreCase = true) || ref.model.contains("vision", ignoreCase = true)
         Provider.AZURE_AI -> ref.model.contains("gpt-4", ignoreCase = true) ||

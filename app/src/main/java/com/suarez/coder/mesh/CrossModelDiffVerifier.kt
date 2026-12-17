@@ -61,7 +61,12 @@ object CrossModelDiffVerifier {
         val crossFamily = candidates.filter { modelFamily(it.key) != writerFamily }
         if (crossFamily.isEmpty()) return null
         return crossFamily.firstOrNull { it.model.contains(":free", ignoreCase = true) }
-            ?: crossFamily.firstOrNull { it.provider == Provider.DEEPSEEK || it.provider == Provider.QWEN || it.provider == Provider.NVIDIA_NIM }
+            ?: crossFamily.firstOrNull {
+                it.provider == Provider.DEEPSEEK ||
+                    it.provider == Provider.QWEN ||
+                    it.provider == Provider.NVIDIA_NIM ||
+                    it.provider == Provider.AMD_TOKENLAB
+            }
             ?: crossFamily.first()
     }
 

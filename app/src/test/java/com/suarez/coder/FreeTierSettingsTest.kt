@@ -21,6 +21,7 @@ class FreeTierSettingsTest {
             freeTierIncludeQwenFlatRate = true
             freeTierCustomEndpointsJson = "[]"
             nvidiaNimKey = ""
+            amdTokenLabKey = ""
             geminiKey = ""
             openrouterKey = ""
             qwenKey = ""
@@ -40,10 +41,11 @@ class FreeTierSettingsTest {
         val s = fresh()
         s.freeTierModeEnabled = true
         s.nvidiaNimKey = "nim-fake"
+        s.amdTokenLabKey = "amd-fake"
         s.geminiKey = "gem-fake"
         s.qwenKey = "qwen-fake"
         val pool = s.buildFreeTierPool()
-        assertEquals(listOf("NVIDIA_NIM", "GEMINI", "QWEN"), pool.map { it.provider })
+        assertEquals(listOf("NVIDIA_NIM", "AMD_TOKENLAB", "GEMINI", "QWEN"), pool.map { it.provider })
     }
 
     @Test

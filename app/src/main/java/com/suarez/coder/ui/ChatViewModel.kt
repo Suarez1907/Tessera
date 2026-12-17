@@ -2015,6 +2015,12 @@ class ChatViewModel(
                     .distinct()
                     .map { "nvidia_nim/$it" }
         }
+        if (settings.amdTokenLabKey.isNotBlank() || settings.amdTokenLabCatalog.isNotEmpty()) {
+            keys +=
+                (settings.amdTokenLabCatalog + com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS)
+                    .distinct()
+                    .map { "amd_tokenlab/$it" }
+        }
         if (settings.awsBedrockKey.isNotBlank() || settings.awsBedrockCatalog.isNotEmpty()) {
             keys +=
                 (settings.awsBedrockCatalog + com.suarez.coder.llm.ModelPresetRegistry.BEDROCK_CURATED_MODELS)
@@ -2037,6 +2043,7 @@ class ChatViewModel(
                 agent.singleRef(Provider.ANTHROPIC).key,
                 agent.singleRef(Provider.QWEN).key,
                 agent.singleRef(Provider.NVIDIA_NIM).key,
+                agent.singleRef(Provider.AMD_TOKENLAB).key,
                 agent.singleRef(Provider.AWS_BEDROCK).key,
                 agent.singleRef(Provider.AZURE_AI).key,
                 settings.architectModel,
@@ -2050,6 +2057,7 @@ class ChatViewModel(
         val extra =
             when (provider) {
                 Provider.NVIDIA_NIM -> settings.nvidiaNimCatalog + com.suarez.coder.llm.NvidiaNimProvider.CURATED_MODELS
+                Provider.AMD_TOKENLAB -> settings.amdTokenLabCatalog + com.suarez.coder.llm.AmdTokenLabProvider.CURATED_MODELS
                 Provider.ANTHROPIC -> listOf("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5-20251001")
                 Provider.QWEN -> listOf("qwen3-coder-plus", "qwen3-coder-flash", "qwen3-max")
                 Provider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
@@ -2077,7 +2085,11 @@ class ChatViewModel(
     }
 
     fun priceLabel(ref: ModelRef): String {
-        val p = agent.price(ref.model)
+        val p = if (ref.provider == Provider.AMD_TOKENLAB && agent.isFreeModel(ref)) {
+            com.suarez.coder.cost.Price(0.0, 0.0, 0.0)
+        } else {
+            agent.price(ref.model)
+        }
         return String.format(java.util.Locale.US, "$%.2f / $%.2f 1M", p.input, p.output) + if (agent.supportsVision(ref)) " · 🖼" else ""
     }
 

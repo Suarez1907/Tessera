@@ -507,6 +507,7 @@ class SystemIntegrationAuditTest {
         // First-class NVIDIA NIM + Per-Role & Per-Bot API/Model Lock Matrix zero-orphan live wiring
         val settingsKt = File(root, "data/Settings.kt").readText()
         val nvidiaNimKt = File(root, "llm/NvidiaNimProvider.kt").readText()
+        val amdTokenLabKt = File(root, "llm/AmdTokenLabProvider.kt").readText()
         val openAiCompatKt = File(root, "llm/OpenAiCompatClient.kt").readText()
         val presetRegKt = File(coreSrc, "llm/ModelPresetRegistry.kt").readText()
         val roleMatrixKt = File(coreSrc, "data/RoleRoutingMatrix.kt").readText()
@@ -517,10 +518,12 @@ class SystemIntegrationAuditTest {
         val crossVerifierKt = File(root, "mesh/CrossModelDiffVerifier.kt").readText()
         val botIdProfileKt = File(root, "bots/BotIdentityProfile.kt").readText()
 
-        assertTrue(settingsKt.contains("NVIDIA_NIM") && settingsKt.contains("roleRoutingMatrix"))
+        assertTrue(settingsKt.contains("NVIDIA_NIM") && settingsKt.contains("AMD_TOKENLAB") && settingsKt.contains("roleRoutingMatrix"))
         assertTrue(nvidiaNimKt.contains("https://integrate.api.nvidia.com/v1") && nvidiaNimKt.contains("CredentialPoolManager"))
+        assertTrue(amdTokenLabKt.contains("https://api.tokenlab.amd.com/v1") && amdTokenLabKt.contains("CredentialPoolManager"))
         assertTrue(openAiCompatKt.contains("tryRotateKey") && openAiCompatKt.contains("CredentialPoolManager"))
         assertTrue(presetRegKt.contains("normalizeNvidiaNimId") && presetRegKt.contains("nvidia_nim/"))
+        assertTrue(presetRegKt.contains("normalizeAmdTokenLabId") && presetRegKt.contains("amd_tokenlab/"))
         assertTrue(roleMatrixKt.contains("RoleEndpointBinding") && roleMatrixKt.contains("ARCHITECT"))
         assertTrue(roleResolverKt.contains("resolveForBot") && roleResolverKt.contains("buildClient"))
         assertTrue(agentKt.contains("RoleBindingResolver") && architectEditorKt.contains("RoleBindingResolver"))

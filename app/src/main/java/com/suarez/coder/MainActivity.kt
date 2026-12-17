@@ -295,6 +295,7 @@ class MainActivity : ComponentActivity() {
             com.suarez.coder.data.Provider.ANTHROPIC -> s.anthropicKey.isBlank()
             com.suarez.coder.data.Provider.QWEN -> s.qwenKey.isBlank()
             com.suarez.coder.data.Provider.NVIDIA_NIM -> s.nvidiaNimKey.isBlank()
+            com.suarez.coder.data.Provider.AMD_TOKENLAB -> s.amdTokenLabKey.isBlank()
             com.suarez.coder.data.Provider.AWS_BEDROCK -> s.awsBedrockKey.isBlank()
             com.suarez.coder.data.Provider.AZURE_AI -> s.azureAiKey.isBlank()
             else -> noClassic

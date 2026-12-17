@@ -1385,13 +1385,16 @@ object ModelPresetRegistry {
         "Mistral-Large-2411",
     )
 
-    /** Normalizes provider prefixes (`openrouter/`, `nvidia_nim/`, `aws_bedrock/`, `azure_ai/`, `models/`, `:free`, `:thinking` tags) for lookup. */
+    /** Normalizes provider prefixes (`openrouter/`, `nvidia_nim/`, `amd_tokenlab/`, `aws_bedrock/`, `azure_ai/`, `models/`, `:free`, `:thinking` tags) for lookup. */
     fun normalize(modelId: String): String =
         modelId.trim().lowercase()
             .removePrefix("openrouter/")
             .removePrefix("nvidia_nim/")
             .removePrefix("nvidia-nim/")
             .removePrefix("nim/")
+            .removePrefix("amd_tokenlab/")
+            .removePrefix("amd-tokenlab/")
+            .removePrefix("tokenlab/")
             .removePrefix("aws_bedrock/")
             .removePrefix("aws-bedrock/")
             .removePrefix("bedrock/")
@@ -1438,6 +1441,24 @@ object ModelPresetRegistry {
         return base.copy(
             id = norm.ifBlank { "nvidia/nemotron-3-ultra" },
             displayName = modelId.trim().ifBlank { "NVIDIA NIM" },
+        )
+    }
+
+    /** AMD Token Lab model kimliklerini (`amd_tokenlab/`, `amd-tokenlab/`, `tokenlab/`) normalleştirir. */
+    fun normalizeAmdTokenLabId(modelId: String): String = normalize(modelId)
+
+    /** Bilinmeyen bir AMD Token Lab modeli için güvenli varsayılan önayar üretir. */
+    fun defaultAmdTokenLabPreset(modelId: String): ModelPreset {
+        val norm = normalizeAmdTokenLabId(modelId)
+        val base = PRESETS.first { it.id == "deepseek/deepseek-v4.1-flash" }
+        return base.copy(
+            id = norm.ifBlank { "deepseek/deepseek-v4.1-flash" },
+            displayName = modelId.trim().ifBlank { "AMD Token Lab" },
+            editorTemperature = 0.1,
+            architectTemperature = 0.2,
+            thinkingMode = if (norm.contains("deepseek") && norm.contains("v4")) base.thinkingMode else ThinkingMode.NONE,
+            defaultArchitectThinking = if (norm.contains("deepseek") && norm.contains("v4")) base.defaultArchitectThinking else null,
+            defaultEditorThinking = if (norm.contains("deepseek") && norm.contains("v4")) base.defaultEditorThinking else null,
         )
     }
 
@@ -1526,6 +1547,8 @@ object ModelPresetRegistry {
             PRESETS.first { it.id == "mistralai/devstral-medium" }.copy(id = norm, displayName = norm)
         norm.contains("nemotron") || norm.startsWith("nvidia/") ->
             defaultNvidiaNimPreset(norm)
+        norm.contains("gemma") ->
+            defaultAmdTokenLabPreset(norm)
         norm.contains("llama") || norm.startsWith("meta-llama/") || norm.startsWith("meta/") ->
             PRESETS.first { it.id == "meta-llama/llama-3.3-70b-instruct" }.copy(id = norm, displayName = norm)
         else ->

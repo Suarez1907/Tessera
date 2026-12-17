@@ -276,6 +276,17 @@ class PricingTest {
         assertEquals(0.0, nimZero.input, 1e-9)
         assertEquals(0.0, nimZero.output, 1e-9)
         assertTrue(Pricing.isFreeModel("nvidia/nemotron-3-ultra-550b", nimZero))
+
+        // AMD Token Lab free-points tier models are $0
+        val amdDs = Pricing.defaultFor("amd_tokenlab/DeepSeek-V4.1-Flash")
+        assertEquals(0.0, amdDs.input, 1e-9)
+        assertEquals(0.0, amdDs.output, 1e-9)
+        assertTrue(Pricing.isFreeModel("amd_tokenlab/DeepSeek-V4.1-Flash", amdDs))
+
+        val amdGemma = Pricing.defaultFor("amd-tokenlab/Gemma-4-31B-IT")
+        assertEquals(0.0, amdGemma.input, 1e-9)
+        assertEquals(0.0, amdGemma.output, 1e-9)
+        assertTrue(Pricing.isFreeModel("amd-tokenlab/Gemma-4-31B-IT", amdGemma))
     }
 
     @Test

@@ -4,6 +4,7 @@ import com.suarez.coder.data.Provider
 import com.suarez.coder.data.Settings
 import com.suarez.coder.llm.ModelPresetRegistry
 import com.suarez.coder.llm.ModelRef
+import com.suarez.coder.llm.AmdTokenLabProvider
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.OpenRouterCatalog
 import java.io.File
@@ -88,6 +89,11 @@ object KonseyConfigSeeder {
                 settings.nvidiaNimCatalog +
                 listOf(settings.nvidiaNimModel) +
                 NvidiaNimProvider.CURATED_MODELS
+            )
+        Provider.AMD_TOKENLAB -> (
+            settings.amdTokenLabCatalog +
+                listOf(settings.amdTokenLabModel) +
+                AmdTokenLabProvider.CURATED_MODELS
             )
         Provider.GEMINI -> (
             listOf("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-pro", settings.geminiModel)

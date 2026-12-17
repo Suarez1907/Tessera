@@ -58,6 +58,8 @@ class CostController(
                                     (m.startsWith("nvidia/") || m.startsWith("meta/") || m.startsWith("deepseek-ai/"))
                             ) -> com.suarez.coder.data.Provider.NVIDIA_NIM
 
+                        m.startsWith("amd_tokenlab/") || m.startsWith("amd-tokenlab/") || m.startsWith("tokenlab/") -> com.suarez.coder.data.Provider.AMD_TOKENLAB
+
                         m.startsWith("aws_bedrock/") || m.startsWith("bedrock/") -> com.suarez.coder.data.Provider.AWS_BEDROCK
 
                         m.startsWith("azure_ai/") || m.startsWith("azure/") -> com.suarez.coder.data.Provider.AZURE_AI

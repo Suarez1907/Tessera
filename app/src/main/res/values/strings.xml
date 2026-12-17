@@ -204,6 +204,7 @@
     <string name="ui_anahtar_al_dashscope_console_aliyun_com">Anahtar al: dashscope.console.aliyun.com</string>
     <string name="ui_nvidia_nim_anahtarlari_genellikle_nvapi">NVIDIA NIM anahtarları genellikle \'nvapi-\' ile başlar.</string>
     <string name="ui_anahtar_al_build_nvidia_com">Anahtar al: build.nvidia.com</string>
+    <string name="ui_anahtar_al_tokenlab_amd_com">Anahtar al: tokenlab.amd.com</string>
     <string name="ui_tum_baglantilari_test_et">Tüm bağlantıları test et</string>
     <string name="ui_model_ara_or_claude_gemini_4_neon_gpt_5">Model ara (ör. claude, gemini-4-neon, gpt-5.4, deepseek)</string>
     <string name="ui_ucretsiz">Ücretsiz</string>
