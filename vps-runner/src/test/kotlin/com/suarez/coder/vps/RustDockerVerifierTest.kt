@@ -41,6 +41,21 @@ class RustDockerVerifierTest {
     }
 
     @Test
+    fun fmtAndClippyStepsInstallTheirComponentBecauseSlimImageLacksThem() {
+        val cmds = RustDockerVerifier(image = "rust:1.92-slim-bookworm").dockerVerifyCommands("/w")
+        val fmt = cmds[0]
+        val clippy = cmds[1]
+        // image, then sh -c "<install>; exec <cargo>"
+        assertEquals(listOf("sh", "-c"), fmt.subList(fmt.indexOf("rust:1.92-slim-bookworm") + 1, fmt.indexOf("rust:1.92-slim-bookworm") + 3))
+        assertTrue(fmt.last().startsWith("rustup component add rustfmt"))
+        assertTrue(fmt.last().endsWith("exec cargo fmt --check"))
+        assertTrue(clippy.last().startsWith("rustup component add clippy"))
+        assertTrue(clippy.last().endsWith("exec cargo clippy -- -D warnings"))
+        // cargo test needs neither component and stays a plain command.
+        assertEquals(listOf("cargo", "test"), cmds[2].takeLast(2))
+    }
+
+    @Test
     fun verifyRunsAllCommandsAndFailsOnFirstNonZero() {
         val root = tmp.newFolder("rust")
         java.io.File(root, "Cargo.toml").writeText("[package]\n")
