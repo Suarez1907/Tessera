@@ -1360,6 +1360,10 @@ class ChatViewModel(
     var wheelTelemetryFromVps by mutableStateOf(false)
         private set
 
+    /** Aktif/son VPS işinin `job_summary` olayından gelen yapılandırılmış Türkçe başarısızlık özeti. */
+    var lastVpsFailureSummary by mutableStateOf<VpsFailureSummary?>(null)
+        internal set
+
     // ---- Overnight Red-Team & Repo Gardener (Killer #5 Part 2) ----
     val gardenerStatus: PersistentVpsRunnerClient.GardenerStatusSnapshot? get() = gardener.status
     val gardenerReports: List<PersistentVpsRunnerClient.GardenerReportSnapshot> get() = gardener.reports
@@ -1421,6 +1425,12 @@ class ChatViewModel(
                     VpsWheelDelta(parallelWorkerCount = active.coerceIn(1, 3))
                 }
 
+                "job_summary" -> {
+                    VpsWheelDelta(
+                        failureSummary = PersistentVpsRunnerClient.parseFailureSummary(json)?.toVpsFailureSummary(),
+                    )
+                }
+
                 else -> {
                     VpsWheelDelta()
                 }
@@ -1432,10 +1442,12 @@ class ChatViewModel(
                 cacheHitTokens = vpsCacheHitTokens,
                 kind = normalized,
                 delta = delta,
+                previousFailureSummary = lastVpsFailureSummary,
             )
         wheelTelemetry = result.state
         vpsCacheInputTokens = result.cacheInputTokens
         vpsCacheHitTokens = result.cacheHitTokens
+        lastVpsFailureSummary = result.failureSummary
         if (result.fromVps) wheelTelemetryFromVps = true
         if (result.failureChord) {
             agent.npuImpact.recordFailureChordEpisodicHit()
@@ -1446,6 +1458,7 @@ class ChatViewModel(
     internal fun resetVpsWheelCacheAccumulators() {
         vpsCacheInputTokens = 0L
         vpsCacheHitTokens = 0L
+        lastVpsFailureSummary = null
     }
 
     /**

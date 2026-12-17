@@ -2,6 +2,7 @@
 
 package com.suarez.coder.ui.vps
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,25 +11,35 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.report.CleanResultReport
 import com.suarez.coder.report.ReportStatus
 import com.suarez.coder.report.ResultSummaryFormatter
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.VpsFailureSummary
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.ResultSummaryCard
+import com.suarez.coder.ui.toVpsFailureSummary
 import com.suarez.coder.vps.VpsJobDetail
 import com.suarez.coder.vps.VpsJobStatus
 
@@ -80,6 +91,7 @@ fun VpsJobDetailPane(
     onRetry: () -> Unit,
     onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
     modifier: Modifier = Modifier,
+    failureSummary: VpsFailureSummary? = null,
 ) {
     val isRunning =
         when {
@@ -87,6 +99,8 @@ fun VpsJobDetailPane(
             fallback != null -> !fallback.isTerminalState
             else -> false
         }
+    val resolvedFailureSummary =
+        (failureSummary ?: fallback?.failureSummary?.toVpsFailureSummary())?.takeIf { it.hasContent }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -127,7 +141,123 @@ fun VpsJobDetailPane(
         if (isRunning) {
             RunningJobPane(detail = detail, liveStatus = liveStatus, liveLine = liveLine, onControl = onControl)
         } else {
-            TerminalJobPane(detail = detail, fallbackLastError = fallback?.lastError.orEmpty(), onControl = onControl)
+            TerminalJobPane(
+                detail = detail,
+                fallbackLastError = fallback?.lastError.orEmpty(),
+                failureSummary = resolvedFailureSummary,
+                onControl = onControl,
+            )
+        }
+    }
+}
+
+/**
+ * Yapılandırılmış Türkçe başarısızlık özeti kartı (`failureSummary`):
+ * tek paragraf tanı, isteğe bağlı kategori rozeti, vurgulanmış "Sonraki Adım" önerisi ve
+ * (uygunsa) tek dokunuşla "Devam Et" düğmesi.
+ */
+@Composable
+fun VpsFailureSummaryCallout(
+    summary: VpsFailureSummary,
+    modifier: Modifier = Modifier,
+    onResume: (() -> Unit)? = null,
+) {
+    val accent = MaterialTheme.colorScheme.error
+    val categoryLabel = summary.categoryLabelTr()
+    val diagnosis = summary.diagnosisBody()
+    val nextStep = summary.nextStep.trim()
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("vps_failure_summary_callout"),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Hata Özeti",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!categoryLabel.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = accent.copy(alpha = 0.14f),
+                        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = categoryLabel,
+                            style = Mono.micro,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            if (diagnosis.isNotBlank()) {
+                Text(
+                    text = diagnosis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 18.sp,
+                )
+            }
+            if (nextStep.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "SONRAKİ ADIM",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = nextStep,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+            }
+            if (onResume != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(onClick = onResume) {
+                        Text("Devam Et")
+                    }
+                }
+            }
         }
     }
 }
@@ -136,6 +266,7 @@ fun VpsJobDetailPane(
 private fun TerminalJobPane(
     detail: VpsJobDetail,
     fallbackLastError: String,
+    failureSummary: VpsFailureSummary?,
     onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
 ) {
     val report = androidx.compose.runtime.remember(detail) { vpsDetailReport(detail) }
@@ -143,19 +274,27 @@ private fun TerminalJobPane(
         report = report,
         title = detail.repo.ifBlank { "VPS İşi" },
     )
-    if (fallbackLastError.isNotBlank()) {
-        Text(
-            fallbackLastError,
-            style = Mono.micro,
-            color = MaterialTheme.colorScheme.error,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
     val st = detail.status.name.lowercase(java.util.Locale.US)
-    if (detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")) {
-        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
-            Text("Devam Et")
+    val canResume = detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")
+    if (failureSummary != null && failureSummary.hasContent) {
+        VpsFailureSummaryCallout(
+            summary = failureSummary,
+            onResume = if (canResume) ({ onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) else null,
+        )
+    } else {
+        if (fallbackLastError.isNotBlank()) {
+            Text(
+                fallbackLastError,
+                style = Mono.micro,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (canResume) {
+            TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
+                Text("Devam Et")
+            }
         }
     }
     MetricsSection(detail = detail)

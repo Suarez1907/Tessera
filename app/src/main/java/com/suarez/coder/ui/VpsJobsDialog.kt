@@ -48,6 +48,7 @@ import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.ui.vps.JobCardLabels
+import com.suarez.coder.ui.vps.VpsFailureSummaryCallout
 import com.suarez.coder.ui.vps.VpsJobDetailPane
 import com.suarez.coder.ui.vps.VpsJobFilter
 import com.suarez.coder.ui.vps.vpsJobFilterMatches
@@ -185,8 +186,14 @@ fun VpsJobsDialog(
             val selectedId = ctl.selectedJobId
             if (selectedId != null) {
                 val fallback = ctl.jobs.firstOrNull { it.jobId == selectedId }
+                val selectedFailure = ctl.failureSummaryFor(selectedId, fallback)
                 if (ctl.detail == null && !ctl.detailLoading && fallback != null && fallback.isTerminalState) {
                     // Eski koşucu (detay endpoint'i yok): temiz rapor kartı doğrudan dialog'da.
+                    val fallbackStatus = VpsJobStatus.from(fallback.status, fallback.isTerminalState)
+                    val canResumeFallback =
+                        fallbackStatus == VpsJobStatus.FAILED ||
+                            fallbackStatus == VpsJobStatus.CANCELLED ||
+                            fallback.status.lowercase(Locale.US) in setOf("error", "failed", "cancelled", "canceled")
                     Column(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -197,6 +204,17 @@ fun VpsJobsDialog(
                             report = report,
                             title = fallback.repo.ifBlank { "VPS İşi" },
                         )
+                        if (selectedFailure != null && selectedFailure.hasContent) {
+                            VpsFailureSummaryCallout(
+                                summary = selectedFailure,
+                                onResume =
+                                    if (canResumeFallback) {
+                                        { ctl.resumeJob(selectedId) }
+                                    } else {
+                                        null
+                                    },
+                            )
+                        }
                     }
                 } else {
                     VpsJobDetailPane(
@@ -210,6 +228,7 @@ fun VpsJobsDialog(
                         onRetry = { ctl.openJob(selectedId) },
                         onControl = { action -> ctl.control(selectedId, action) },
                         modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                        failureSummary = selectedFailure,
                     )
                 }
             } else {
@@ -271,6 +290,7 @@ private fun VpsJobsListPane(ctl: VpsJobsController) {
         visible.forEach { job ->
             VpsJobRow(
                 job = job,
+                failureSummary = ctl.failureSummaryFor(job.jobId, job),
                 onOpen = { ctl.openJob(job.jobId) },
                 onResume = { ctl.resumeJob(job.jobId) },
             )
@@ -351,6 +371,7 @@ internal fun vpsJobCleanReport(job: PersistentVpsRunnerClient.JobSummary): Clean
 @Composable
 private fun VpsJobRow(
     job: PersistentVpsRunnerClient.JobSummary,
+    failureSummary: VpsFailureSummary?,
     onOpen: () -> Unit,
     onResume: () -> Unit,
 ) {
@@ -421,7 +442,13 @@ private fun VpsJobRow(
             )
             // KIRMIZI KURAL: terminal iş kartında canlı akış ipucu gösterilemez; ipucu
             // JobCardLabels.tapHint'ten gelir (terminal → "Raporu görmek için dokun").
-            if (job.lastError.isNotBlank() && (status == VpsJobStatus.FAILED || status == VpsJobStatus.CANCELLED || job.status.lowercase(java.util.Locale.US) in setOf("error","failed","cancelled","canceled"))) {
+            val isFailureOrCancelled =
+                status == VpsJobStatus.FAILED ||
+                    status == VpsJobStatus.CANCELLED ||
+                    job.status.lowercase(Locale.US) in setOf("error", "failed", "cancelled", "canceled")
+            if (isFailureOrCancelled && failureSummary != null && failureSummary.hasContent) {
+                VpsFailureSummaryCompactPreview(summary = failureSummary)
+            } else if (job.lastError.isNotBlank() && isFailureOrCancelled) {
                 Text(
                     job.lastError,
                     style = Mono.micro,
@@ -430,7 +457,7 @@ private fun VpsJobRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (job.isTerminalState && (status == VpsJobStatus.FAILED || status == VpsJobStatus.CANCELLED || job.status.lowercase(java.util.Locale.US) in setOf("error","failed","cancelled","canceled"))) {
+            if (job.isTerminalState && isFailureOrCancelled) {
                 TextButton(onClick = onResume) {
                     Text("Devam Et")
                 }
@@ -462,6 +489,55 @@ private fun VpsJobRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Liste satırı için kompakt Türkçe başarısızlık önizlemesi (`failureSummary`). */
+@Composable
+private fun VpsFailureSummaryCompactPreview(summary: VpsFailureSummary) {
+    val accent = MaterialTheme.colorScheme.error
+    val categoryLabel = summary.categoryLabelTr()
+    val preview = summary.compactPreview()
+    val nextStep = summary.nextStep.trim()
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.08f),
+        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.25f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!categoryLabel.isNullOrBlank()) {
+                Text(
+                    categoryLabel,
+                    style = Mono.micro,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (preview.isNotBlank()) {
+                Text(
+                    preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (nextStep.isNotBlank()) {
+                Text(
+                    "Sonraki adım: $nextStep",
+                    style = Mono.micro,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

@@ -212,6 +212,21 @@ class PersistentVpsRunnerClient(
         val dimensionMismatch: Boolean,
     )
 
+    /**
+     * VPS `job_summary` olayındaki yapılandırılmış Türkçe başarısızlık özeti (`failureSummary`).
+     * Alan adları `JobFailureSummaryFormatter.Summary.toJson()` ile 1:1 eşleşir:
+     * `paragraph`, `nextStep`, isteğe bağlı `category` ve `resumable`.
+     */
+    data class FailureSummary(
+        val paragraph: String = "",
+        val nextStep: String = "",
+        val category: String = "",
+        val resumable: Boolean = true,
+    ) {
+        val hasContent: Boolean
+            get() = paragraph.isNotBlank() || nextStep.isNotBlank()
+    }
+
     data class TelemetrySnapshot(
         val durationMs: Long = 0L,
         val inputTokens: Long = 0L,
@@ -225,6 +240,7 @@ class PersistentVpsRunnerClient(
         val whatWasDone: String = "",
         val modelBreakdown: List<ModelUsageEntry> = emptyList(),
         val visualProof: VisualProofSummary? = null,
+        val failureSummary: FailureSummary? = null,
         // Safe auto-merge / release outcome (server `completed` + `auto_merge`/`release_published` SSE).
         val merged: Boolean = false,
         val mergeSha: String = "",
@@ -238,7 +254,7 @@ class PersistentVpsRunnerClient(
         val hasAny: Boolean
             get() =
                 durationMs > 0L || elapsedMs > 0L || hasUsage || footer.isNotBlank() || whatWasDone.isNotBlank() ||
-                    modelBreakdown.isNotEmpty() || visualProof != null || merged || prNumber > 0 ||
+                    modelBreakdown.isNotEmpty() || visualProof != null || failureSummary != null || merged || prNumber > 0 ||
                     releaseUrl.isNotBlank() || releaseTag.isNotBlank()
 
         /** Gerçek iş süresi: önce `elapsedMs`, yoksa eski `durationMs`. */
@@ -276,6 +292,12 @@ class PersistentVpsRunnerClient(
         val telemetry: TelemetrySnapshot?
             get() = parseTelemetry(json)
 
+        val isJobSummary: Boolean
+            get() = effectiveType == "job_summary"
+
+        val failureSummary: FailureSummary?
+            get() = parseFailureSummary(json)
+
         val isStalled: Boolean
             get() = effectiveType in STALLED_EVENT_TYPES || effectiveStatus in STALLED_EVENT_TYPES
 
@@ -287,9 +309,13 @@ class PersistentVpsRunnerClient(
 
         val isTerminal: Boolean
             get() =
-                json?.optBoolean("terminal", false) == true ||
-                    effectiveType in TERMINAL_EVENT_TYPES ||
-                    effectiveStatus in TERMINAL_EVENT_TYPES
+                if (effectiveType == "job_summary") {
+                    json?.optBoolean("terminal", false) == true
+                } else {
+                    json?.optBoolean("terminal", false) == true ||
+                        effectiveType in TERMINAL_EVENT_TYPES ||
+                        effectiveStatus in TERMINAL_EVENT_TYPES
+                }
     }
 
     data class ControlResult(
@@ -528,6 +554,7 @@ class PersistentVpsRunnerClient(
         val cacheHitPct: Int = 0,
         val model: String = "",
         val lastError: String = "",
+        val failureSummary: FailureSummary? = null,
     ) {
         val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
 
@@ -555,6 +582,7 @@ class PersistentVpsRunnerClient(
                     cacheHitPct = o.optInt("cacheHitPct", 0),
                     model = o.optString("model"),
                     lastError = o.optString("lastError", "").trim(),
+                    failureSummary = parseFailureSummary(o),
                 )
             }
         }
@@ -633,6 +661,109 @@ class PersistentVpsRunnerClient(
                 runCatching { JSONObject(res.body) }.getOrNull()
                     ?: throw PersistentRunnerException(res.code, "Geçersiz /v2/jobs detay JSON yanıtı")
             VpsJobDetail.fromEnvelope(obj) ?: VpsJobDetail.fromJson(obj)
+        }
+    }
+
+    /**
+     * `GET {sandboxUrl}/v2/jobs/{jobId}/events` akışından `job_summary` olayındaki
+     * `failureSummary` alanını tek seferde okur (terminal işlerin kalıcı olay tekrarı dahil).
+     * Eski koşucular (404), ağ hataları veya özet içermeyen işler için sessizce `null` döner.
+     */
+    suspend fun fetchJobFailureSummary(jobId: String): FailureSummary? {
+        if (cleanBaseUrl.isBlank()) return null
+        val id = jobId.trim()
+        if (id.isBlank()) return null
+        return withContext(Dispatchers.IO) {
+            val encodedId = URLEncoder.encode(id, "UTF-8")
+            val req =
+                Request
+                    .Builder()
+                    .url("$cleanBaseUrl/v2/jobs/$encodedId/events")
+                    .header("Accept", "text/event-stream")
+                    .header("Cache-Control", "no-cache")
+                    .withAuth()
+                    .get()
+                    .build()
+            val client =
+                http
+                    .newBuilder()
+                    .readTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .callTimeout(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code !in 200..299) return@use null
+                    val bodyStream = resp.body?.byteStream() ?: return@use null
+                    val reader = BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8))
+                    var curType = ""
+                    val curData = StringBuilder()
+                    var found: FailureSummary? = null
+
+                    fun inspectEvent(): Boolean {
+                        if (curData.isEmpty() && curType.isBlank()) return false
+                        val dataStr = curData.toString().trimEnd('\n')
+                        val evtType = curType.lowercase(Locale.ROOT)
+                        curType = ""
+                        curData.setLength(0)
+                        val obj =
+                            runCatching {
+                                if (dataStr.trimStart().startsWith("{")) JSONObject(dataStr) else null
+                            }.getOrNull() ?: return false
+                        val resolvedType = evtType.ifBlank { obj.optString("type").lowercase(Locale.ROOT) }
+                        if (resolvedType == "job_summary" || obj.has("failureSummary")) {
+                            parseFailureSummary(obj)?.let { found = it }
+                        }
+                        if (resolvedType == "job_summary") {
+                            return obj.optBoolean("terminal", false)
+                        }
+                        val status = obj.optString("status").lowercase(Locale.ROOT)
+                        return obj.optBoolean("terminal", false) ||
+                            resolvedType in TERMINAL_EVENT_TYPES ||
+                            status in TERMINAL_EVENT_TYPES
+                    }
+
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.isEmpty() -> {
+                                val isTerminal = inspectEvent()
+                                if (found != null || isTerminal) break
+                            }
+
+                            line.startsWith(":") -> {
+                                Unit
+                            }
+
+                            line.startsWith("event:") -> {
+                                curType = line.removePrefix("event:").trim()
+                            }
+
+                            line.startsWith("data:") -> {
+                                val piece =
+                                    line.removePrefix("data:").let {
+                                        if (it.startsWith(" ")) it.substring(1) else it
+                                    }
+                                if (curData.isNotEmpty()) curData.append('\n')
+                                curData.append(piece)
+                            }
+
+                            line.trimStart().startsWith("{") -> {
+                                if (curData.isNotEmpty()) curData.append('\n')
+                                curData.append(line)
+                            }
+                        }
+                    }
+                    if (found == null) inspectEvent()
+                    found
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -1530,6 +1661,7 @@ class PersistentVpsRunnerClient(
                     whatWasDone = whatWasDone,
                     modelBreakdown = parseModelBreakdown(json.optJSONArray("modelBreakdown")),
                     visualProof = parseVisualProof(json),
+                    failureSummary = parseFailureSummary(json),
                     merged = json.optBoolean("merged", false),
                     mergeSha = json.optString("mergeSha").trim(),
                     prNumber = json.optInt("prNumber", 0).coerceAtLeast(0),
@@ -1559,6 +1691,36 @@ class PersistentVpsRunnerClient(
                 dimensionMismatch = src.optBoolean("dimensionMismatch", false),
             )
         }
+
+        /**
+         * `job_summary` SSE yükündeki `failureSummary` nesnesini (`paragraph`, `nextStep`,
+         * isteğe bağlı `category` ve `resumable`) güvenli ve geriye uyumlu biçimde ayrıştırır.
+         * Eski payload'larda alan yoksa veya içerik boşsa `null` döner.
+         */
+        fun parseFailureSummary(json: JSONObject?): FailureSummary? {
+            if (json == null) return null
+            val nested = json.optJSONObject("failureSummary")
+            val src =
+                nested
+                    ?: json.takeIf { it.has("paragraph") || it.has("nextStep") }
+                    ?: return null
+            val paragraph = optCleanString(src, "paragraph")
+            val nextStep = optCleanString(src, "nextStep")
+            val category = optCleanString(src, "category")
+            if (paragraph.isBlank() && nextStep.isBlank()) return null
+            val resumable = if (src.has("resumable") && !src.isNull("resumable")) src.optBoolean("resumable", true) else true
+            return FailureSummary(
+                paragraph = paragraph,
+                nextStep = nextStep,
+                category = category,
+                resumable = resumable,
+            )
+        }
+
+        private fun optCleanString(
+            obj: JSONObject,
+            key: String,
+        ): String = if (!obj.has(key) || obj.isNull(key)) "" else obj.optString(key, "").trim()
 
         /** VPS `modelBreakdown` JSONArray'sini güvenli biçimde ayrıştırır; bozuk öğeler atlanır. */
         fun parseModelBreakdown(arr: org.json.JSONArray?): List<ModelUsageEntry> {

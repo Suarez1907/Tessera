@@ -1464,6 +1464,30 @@ internal suspend fun ChatViewModel.streamVpsJobEvents(
                         agentUi.meaningfulProgress(now)
                     }
 
+                    "job_summary" -> {
+                        evt.json?.let { applyVpsWheelEvent(kind, it) }
+                        val summary = evt.failureSummary
+                        if (summary != null && summary.hasContent) {
+                            vpsJobs.recordFailureSummary(jobId, summary)
+                            val noticeText =
+                                buildString {
+                                    append(summary.paragraph)
+                                    if (summary.nextStep.isNotBlank() && !summary.paragraph.contains(summary.nextStep)) {
+                                        if (isNotEmpty()) append("\n")
+                                        append("Sonraki adım: ").append(summary.nextStep)
+                                    }
+                                }
+                            if (noticeText.isNotBlank()) {
+                                work += ChatMessage.Notice(noticeText, isError = true)
+                                agentUi.update()
+                            }
+                        } else if (!evt.isTerminal && text.isNotBlank()) {
+                            work += ChatMessage.Notice(text)
+                            agentUi.update()
+                        }
+                        agentUi.meaningfulProgress(now)
+                    }
+
                     "mutation_kill_score" -> {
                         // Canlı Mutation Kill Score durumu (Kokpit kartı). Yalnızca sayılar + survived konumları okunur.
                         evt.json?.let { applyMutationEvent(kind, it) }
@@ -1758,7 +1782,7 @@ internal fun ChatViewModel.applyVpsTerminalOutcome(
 /** VPS telemetri anlık görüntüsünden kart raporunu kurar; alan yoksa null döner. */
 internal fun ChatViewModel.deliveryReportFromSnapshot(snap: PersistentVpsRunnerClient.TelemetrySnapshot): VpsDeliveryReport? {
     if (snap.whatWasDone.isBlank() && snap.modelBreakdown.isEmpty() && snap.effectiveElapsedMs <= 0L &&
-        snap.visualProof == null
+        snap.visualProof == null && snap.failureSummary == null
     ) {
         return null
     }
@@ -1787,6 +1811,7 @@ internal fun ChatViewModel.deliveryReportFromSnapshot(snap: PersistentVpsRunnerC
                     dimensionMismatch = it.dimensionMismatch,
                 )
             },
+        failureSummary = snap.failureSummary?.toVpsFailureSummary(),
     )
 }
 

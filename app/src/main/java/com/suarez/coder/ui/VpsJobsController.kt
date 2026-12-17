@@ -6,11 +6,20 @@ import androidx.compose.runtime.setValue
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.ui.vps.VpsJobFilter
 import com.suarez.coder.vps.VpsJobDetail
+import com.suarez.coder.vps.VpsJobStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun PersistentVpsRunnerClient.FailureSummary.toVpsFailureSummary(): VpsFailureSummary =
+    VpsFailureSummary(
+        paragraph = paragraph,
+        nextStep = nextStep,
+        category = category,
+        resumable = resumable,
+    )
 
 /**
  * "VPS İşleri" durumu: VPS koşucusundaki aktif + yakın zamanda sonlanmış işler
@@ -56,8 +65,32 @@ class VpsJobsController(
     var detailNotice by mutableStateOf("")
         private set
 
+    /** İş bazlı yapılandırılmış Türkçe başarısızlık özeti (`job_summary` / `failureSummary`). */
+    var failureSummaries by mutableStateOf<Map<String, VpsFailureSummary>>(emptyMap())
+        private set
+
     private var streamJob: Job? = null
     private var detailJob: Job? = null
+    private var failureSummaryJob: Job? = null
+
+    /** Belirli bir işin yapılandırılmış başarısızlık özetini bellek içi haritaya yazar. */
+    fun recordFailureSummary(
+        jobId: String,
+        summary: PersistentVpsRunnerClient.FailureSummary?,
+    ) {
+        val id = jobId.trim()
+        val ui = summary?.toVpsFailureSummary()?.takeIf { it.hasContent } ?: return
+        if (id.isBlank()) return
+        failureSummaries = failureSummaries + (id to ui)
+    }
+
+    /** Haritada veya `JobSummary` üzerinde varsa bu işin başarısızlık özetini döner. */
+    fun failureSummaryFor(
+        jobId: String,
+        summary: PersistentVpsRunnerClient.JobSummary? = null,
+    ): VpsFailureSummary? =
+        failureSummaries[jobId]
+            ?: summary?.failureSummary?.toVpsFailureSummary()?.takeIf { it.hasContent }
 
     /** İş listesini arka planda yeniler; 404 → [unsupported], diğer hatalar kısa [notice]. */
     fun refresh() {
@@ -81,6 +114,18 @@ class VpsJobsController(
                         } else {
                             unsupported = false
                             jobs = list
+                            val fromList =
+                                buildMap {
+                                    list.forEach { item ->
+                                        item.failureSummary
+                                            ?.toVpsFailureSummary()
+                                            ?.takeIf { it.hasContent }
+                                            ?.let { put(item.jobId, it) }
+                                    }
+                                }
+                            if (fromList.isNotEmpty()) {
+                                failureSummaries = failureSummaries + fromList
+                            }
                             notice = ""
                             attachedJobId?.let { id ->
                                 list.firstOrNull { it.jobId == id }?.let { attachedStatus = it.status }
@@ -110,6 +155,7 @@ class VpsJobsController(
         val terminal = summary?.isTerminalState ?: false
         if (!terminal && attachedJobId != jobId) attach(jobId)
         detailJob?.cancel()
+        failureSummaryJob?.cancel()
         detailJob =
             scope.launch(Dispatchers.IO) {
                 val result = runCatching { c.fetchJobDetail(jobId) }
@@ -122,10 +168,41 @@ class VpsJobsController(
                                 detailNotice = "Bu koşucu sürümü iş detayını desteklemiyor (GET /v2/jobs/{id} → 404)."
                             } else {
                                 detail = d
+                                if (d.isTerminal && d.status != VpsJobStatus.COMPLETED &&
+                                    failureSummaryFor(jobId, summary) == null
+                                ) {
+                                    fetchFailureSummaryAsync(c, jobId)
+                                }
                             }
                         }.onFailure { t ->
                             detailNotice = "Detay alınamadı: ${t.message?.take(160).orEmpty()}"
                         }
+                }
+            }
+        val summaryStatus = summary?.let { VpsJobStatus.from(it.status, it.isTerminalState) }
+        if (terminal && summaryStatus != VpsJobStatus.COMPLETED && failureSummaryFor(jobId, summary) == null) {
+            fetchFailureSummaryAsync(c, jobId)
+        }
+    }
+
+    private fun fetchFailureSummaryAsync(
+        c: PersistentVpsRunnerClient,
+        jobId: String,
+    ) {
+        if (failureSummaryJob?.isActive == true) return
+        failureSummaryJob =
+            scope.launch(Dispatchers.IO) {
+                val parsed =
+                    try {
+                        c.fetchJobFailureSummary(jobId)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@launch
+                if (!parsed.hasContent) return@launch
+                withContext(Dispatchers.Main) {
+                    recordFailureSummary(jobId, parsed)
                 }
             }
     }
@@ -134,6 +211,8 @@ class VpsJobsController(
     fun closeDetail() {
         detailJob?.cancel()
         detailJob = null
+        failureSummaryJob?.cancel()
+        failureSummaryJob = null
         selectedJobId = null
         detail = null
         detailLoading = false
@@ -172,6 +251,7 @@ class VpsJobsController(
                                     ?.optString("status")
                                     ?.takeIf { it.isNotBlank() }
                                     ?.let { attachedStatus = it }
+                                evt.failureSummary?.let { recordFailureSummary(jobId, it) }
                                 if (line.isNotBlank()) attachedLive = line
                             }
                         })
