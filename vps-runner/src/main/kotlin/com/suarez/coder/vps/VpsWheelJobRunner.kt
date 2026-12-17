@@ -469,20 +469,6 @@ class VpsWheelJobRunner(
             }
         }
 
-        init {
-            // Generate compact symbol map at job start (non-fatal, bounded)
-            runCatching {
-                val symbolMap = com.suarez.coder.vps.symbols.RepoSymbolMapGenerator.generate(
-                    rootPath = workdir.absolutePath,
-                    maxChars = 32_000,
-                )
-                if (symbolMap.isNotBlank()) {
-                    val contextMsg = "[SYMBOL_MAP]\n$symbolMap"
-                    history.add(com.suarez.coder.llm.ChatMessage.User(contextMsg))
-                }
-            }
-        }
-
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
         var roles = resolveRoles(spec)
 
@@ -540,6 +526,10 @@ class VpsWheelJobRunner(
         var godotPlan: GodotToolchain.Plan? = null
         var godotSkipped = false
         val history = mutableListOf<ChatMessage>()
+        var repoRulesBlock = ""
+        var rateLimit429Count = 0
+        var loopBreakerHits = 0
+        var jobSummaryEmitted = false
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
 
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
@@ -656,6 +646,49 @@ class VpsWheelJobRunner(
             )
         }
 
+        fun emitVerifierResult(
+            tool: String,
+            command: String,
+            buildRoot: File?,
+            exitCode: Int,
+            output: String,
+        ) {
+            ctx.emit(
+                "verifier_result",
+                JSONObject()
+                    .put("tool", tool)
+                    .put("command", command)
+                    .put("buildRoot", BuildRootDetector.displayPath(workdir, buildRoot))
+                    .put("exitCode", exitCode)
+                    .put("passed", exitCode == 0)
+                    .put("summary", output.take(1_000)),
+            )
+        }
+
+        fun emitJobSummary(
+            status: String,
+            elapsedMs: Long,
+            lastError: String? = null,
+            timedOut: Boolean = false,
+        ) {
+            if (jobSummaryEmitted) return
+            jobSummaryEmitted = true
+            val modified = (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct()
+            ctx.emit(
+                "job_summary",
+                JobOutcomeSummary(
+                    status = status,
+                    lastError = lastError,
+                    rateLimit429Count = rateLimit429Count,
+                    loopBreakerHits = loopBreakerHits,
+                    timedOut = timedOut,
+                    modifiedFiles = modified,
+                    durationMs = elapsedMs,
+                    costUsd = telemetry.estimatedUsd,
+                ).toJson(),
+            )
+        }
+
         suspend fun execute() {
             try {
                 swarmIntegrationSummaryHolder = ""
@@ -714,6 +747,16 @@ class VpsWheelJobRunner(
                     val iso = tools.isolateHistoryForEval()
                     if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
                 }
+                // Generate compact symbol map and inherit repository rules after the worktree exists (non-fatal, bounded).
+                runCatching {
+                    val symbolMap = com.suarez.coder.vps.symbols.RepoSymbolMapGenerator.generate(
+                        rootPath = workdir.absolutePath,
+                        maxChars = 32_000,
+                    )
+                    if (symbolMap.isNotBlank()) history.add(ChatMessage.User("[SYMBOL_MAP]\n$symbolMap"))
+                }
+                repoRulesBlock = runCatching { RepoRulesLoader.load(workdir) }.getOrDefault("")
+                if (repoRulesBlock.isNotBlank()) history.add(ChatMessage.User(repoRulesBlock))
                 ctx.emit(
                     "worktree",
                     JSONObject()
@@ -1193,7 +1236,7 @@ class VpsWheelJobRunner(
                         null
                     } else {
                         tools.commitPushAndDraftPr(
-                            message = PrHygiene.sanitizeTitle("feat(vps): ${spec.prompt}"),
+                            message = PrHygiene.sanitizeTitle("feat(vps): ${spec.prompt}", branchName = spec.newBranch),
                             newBranch = spec.newBranch,
                             baseBranch = spec.baseBranch,
                             repo = spec.repo,
@@ -2068,6 +2111,7 @@ class VpsWheelJobRunner(
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
+                if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
                 history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, safeOut)
                 val toolPayload =
                     JSONObject()
@@ -2187,6 +2231,11 @@ class VpsWheelJobRunner(
             return VpsLocalTools.GradleResult(r.exitCode, r.output)
         }
 
+        fun runCargoChecks(): VpsLocalTools.GradleResult {
+            val result = com.suarez.coder.vps.rust.RustDockerVerifier().verify(workdir)
+            return VpsLocalTools.GradleResult(result.exitCode, result.log.ifBlank { result.message })
+        }
+
         /** Blind auditor: final Gradle verification of the turn's work, repairs, then verified state. */
         /** A critic review started while the final Gradle run works, keyed by the diff it saw. */
         private var speculativeCritic: Pair<String, kotlinx.coroutines.Deferred<VpsAdversarialReviewer.Result?>>? = null
@@ -2254,8 +2303,10 @@ class VpsWheelJobRunner(
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
-            val godot = if (tools.hasGradleWrapper()) null else godotPlan
-            if (!tools.hasGradleWrapper() && godot == null) {
+            val hasGradle = tools.hasGradleWrapper()
+            val godot = if (hasGradle) null else godotPlan
+            val cargoRoot = BuildRootDetector.cargoRoot(workdir)
+            if (!hasGradle && godot == null && cargoRoot == null) {
                 ctx.emit(
                     "verify",
                     JSONObject()
@@ -2276,13 +2327,21 @@ class VpsWheelJobRunner(
             val finalGradleTask =
                 if (godot != null) {
                     "godot"
-                } else {
+                } else if (hasGradle) {
                     resolveFinalGradleTask(
                         gradleTask,
                         currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
                     )
+                } else {
+                    "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
                 }
-            val verifierName = if (godot != null) "Godot" else "Gradle"
+            val verifierName =
+                when {
+                    godot != null -> "Godot"
+                    hasGradle && cargoRoot != null -> "Gradle+Cargo"
+                    hasGradle -> "Gradle"
+                    else -> "Cargo"
+                }
             ctx.emit(
                 "verify",
                 JSONObject()
@@ -2291,16 +2350,49 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
-            val rawGradle = if (godot != null) runGodotChecks(godot) else tools.runGradle(finalGradleTask)
+            val rawGradle =
+                when {
+                    godot != null -> runGodotChecks(godot)
+                    hasGradle -> tools.runGradle(finalGradleTask)
+                    else -> VpsLocalTools.GradleResult(0, "")
+                }
+            if (godot != null || hasGradle) {
+                emitVerifierResult(
+                    tool = if (godot != null) "godot" else "gradle",
+                    command = if (godot != null) "godot --headless" else "./gradlew $finalGradleTask",
+                    buildRoot = if (godot != null) workdir else BuildRootDetector.gradleRoot(workdir),
+                    exitCode = rawGradle.exitCode,
+                    output = rawGradle.output,
+                )
+            }
+            val rawCargo = cargoRoot?.let { runCargoChecks() }
+            if (rawCargo != null) {
+                emitVerifierResult(
+                    tool = "cargo",
+                    command = "cargo fmt --check && cargo clippy -- -D warnings && cargo test",
+                    buildRoot = cargoRoot,
+                    exitCode = rawCargo.exitCode,
+                    output = rawCargo.output,
+                )
+            }
+            val combinedRaw =
+                if (rawCargo == null) {
+                    rawGradle
+                } else {
+                    VpsLocalTools.GradleResult(
+                        if (rawGradle.exitCode != 0) rawGradle.exitCode else rawCargo.exitCode,
+                        listOf(rawGradle.output, rawCargo.output).filter { it.isNotBlank() }.joinToString("\n"),
+                    )
+                }
             val compressedGradle =
                 RtkOutputCompressor.compress(
-                    raw = rawGradle.output,
-                    command = "gradlew $finalGradleTask",
-                    exitCode = rawGradle.exitCode,
+                    raw = combinedRaw.output,
+                    command = if (hasGradle) "gradlew $finalGradleTask" else finalGradleTask,
+                    exitCode = combinedRaw.exitCode,
                     config = RtkOutputCompressor.Config(onEmpty = ""),
                 )
             telemetry.recordRtkGradleSavings(compressedGradle.bytesSaved, compressedGradle.estimatedTokensSaved)
-            val gradle = VpsLocalTools.GradleResult(rawGradle.exitCode, compressedGradle.output)
+            val gradle = VpsLocalTools.GradleResult(combinedRaw.exitCode, compressedGradle.output)
             mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
             ctx.emit(
                 "gradle",
@@ -2643,6 +2735,7 @@ class VpsWheelJobRunner(
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
+                    if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
                     history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
                     // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                     workerMessages +=
@@ -2678,6 +2771,7 @@ class VpsWheelJobRunner(
             mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
             when (batchShellDecision.action) {
                 RunShellLoopGuard.Action.HARD_STOP -> {
+                    loopBreakerHits++
                     ctx.emit(
                         "loop_breaker",
                         JSONObject()
@@ -2690,6 +2784,7 @@ class VpsWheelJobRunner(
                 }
 
                 RunShellLoopGuard.Action.STEER -> {
+                    loopBreakerHits++
                     ctx.emit(
                         "loop_breaker",
                         JSONObject()
@@ -3140,6 +3235,7 @@ class VpsWheelJobRunner(
                     rtkShellBytesSaved = tools.rtkShellBytesSaved,
                 )
             }
+            runCatching { emitJobSummary(status = "completed", elapsedMs = elapsedMs) }
             ctx.complete(
                 "completed",
                 JSONObject()
@@ -3226,6 +3322,9 @@ class VpsWheelJobRunner(
                 if (!telemetryFlushed) {
                     runCatching { ctx.emit("telemetry", telPayload) }
                     telemetryFlushed = true
+                }
+                runCatching {
+                    emitJobSummary(status = "cancelled", elapsedMs = elapsedMs, lastError = t.message)
                 }
                 throw t
             }
@@ -3345,6 +3444,14 @@ class VpsWheelJobRunner(
                     terminalType = terminalType,
                     prUrl = benchmarkPrUrl,
                     rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                )
+            }
+            runCatching {
+                emitJobSummary(
+                    status = terminalType,
+                    elapsedMs = elapsedMs,
+                    lastError = rawReason,
+                    timedOut = t is TimeoutCancellationException || t is StreamIdleTimeoutException,
                 )
             }
             runCatching { ctx.complete(terminalType, errorPayload) }
@@ -5190,6 +5297,7 @@ class VpsWheelJobRunner(
             if (graphBlock.isNotBlank()) {
                 appendLine(graphBlock.take(1_800))
             }
+            if (repoRulesBlock.isNotBlank()) appendLine(repoRulesBlock)
             appendLine("Görev:")
             append(spec.prompt.take(MAX_TASK_PROMPT_CHARS))
         }
@@ -5211,6 +5319,7 @@ class VpsWheelJobRunner(
             if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
+            if (repoRulesBlock.isNotBlank()) appendLine(repoRulesBlock)
             if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
             if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
         }

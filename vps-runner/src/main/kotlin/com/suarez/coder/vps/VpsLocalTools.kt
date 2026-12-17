@@ -900,7 +900,8 @@ class VpsLocalTools(
     }
 
     /** False for repositories without a Gradle wrapper (Godot, web, Python …): there is nothing to run `./gradlew` on. */
-    fun hasGradleWrapper(): Boolean = gradleRunner != null || File(root, "gradlew").isFile || gradleExecutable != null
+    fun hasGradleWrapper(): Boolean =
+        gradleRunner != null || BuildRootDetector.gradleRoot(root) != null || gradleExecutable != null
 
     /**
      * A `gradle` binary the runner provisioned for a repository with a Gradle build but no `gradlew` script
@@ -927,9 +928,10 @@ class VpsLocalTools(
                     (arg == "--configuration-cache" && "--no-configuration-cache" in existingTokens)
             }
         val allExtraArgs = extraArgs + cacheArgs
+        val buildRoot = BuildRootDetector.gradleRoot(root) ?: root
         val cmd = buildGradleCommand(task, allExtraArgs, tests).let { c ->
             val exe = gradleExecutable
-            if (exe != null && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
+            if (exe != null && buildRoot == root && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
         }
         gradleRunner?.let {
             val effectiveTask =
@@ -940,7 +942,7 @@ class VpsLocalTools(
                 }
             return it(effectiveTask)
         }
-        val result = commandRunner.run(cmd, root)
+        val result = commandRunner.run(cmd, buildRoot)
         return GradleResult(result.exitCode, result.output)
     }
 
