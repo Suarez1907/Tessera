@@ -6,6 +6,9 @@ import com.suarez.coder.gardener.GardenerRunConfig
 import com.suarez.coder.gardener.GardenerRunMode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.suarez.coder.vps.benchmark.BenchmarkScorecard
+import com.suarez.coder.vps.benchmark.BenchmarkScorecardAggregator
+import com.suarez.coder.vps.benchmark.BenchmarkSuiteCatalog
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.resume.JobResumeService
 import kotlinx.coroutines.CancellationException
@@ -55,6 +58,7 @@ class VpsHttpServer(
     val checkpointStore: JobCheckpointStore = JobCheckpointStore(File(toolWorkspacesRoot, "job-checkpoints.json")),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
+    private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
 
     val registry =
         VpsJobRegistry(
@@ -138,6 +142,7 @@ class VpsHttpServer(
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/gardener") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/benchmarks") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/pulls") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/releases") { exchange -> handleSafely(exchange) }
         s.executor = executor
@@ -270,6 +275,14 @@ class VpsHttpServer(
                 sendJson(exchange, 200, autopilotLedger.snapshot())
             }
 
+            path == "/v2/benchmarks/catalog" && exchange.requestMethod == "GET" -> {
+                benchmarkCatalog(exchange)
+            }
+
+            path == "/v2/benchmarks/scorecard" && exchange.requestMethod == "POST" -> {
+                benchmarkScorecard(exchange)
+            }
+
             path == "/v2/gardener/run" && exchange.requestMethod == "POST" -> {
                 gardenerRun(exchange)
             }
@@ -352,6 +365,38 @@ class VpsHttpServer(
                     }
                 }
             }
+        }
+    }
+
+    private fun benchmarkCatalog(exchange: HttpExchange) {
+        try {
+            val query = queryParameters(exchange)
+            val tasks =
+                benchmarkCatalog.filter(
+                    repo = query["repo"]?.takeIf { it.isNotBlank() },
+                    category = query["category"]?.takeIf { it.isNotBlank() },
+                    difficulty = query["difficulty"]?.takeIf { it.isNotBlank() },
+                )
+            sendJson(exchange, 200, benchmarkCatalog.toJson(tasks))
+        } catch (e: IllegalArgumentException) {
+            badToolRequest(exchange, e.message ?: "Geçersiz benchmark sorgusu")
+        }
+    }
+
+    private fun benchmarkScorecard(exchange: HttpExchange) {
+        val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        try {
+            val outcomesJson = body.optJSONArray("outcomes") ?: throw IllegalArgumentException("outcomes dizisi zorunludur")
+            val outcomes = BenchmarkScorecardAggregator.outcomesFromJson(outcomesJson)
+            val scorecard = BenchmarkScorecardAggregator.aggregate(outcomes)
+            val response = JSONObject().put("ok", true).put("scorecard", scorecard.toJson())
+            if (body.has("baseline") && !body.isNull("baseline")) {
+                val baseline = BenchmarkScorecard.fromJson(body.getJSONObject("baseline"))
+                response.put("delta", scorecard.compareToBaseline(baseline).toJson())
+            }
+            sendJson(exchange, 200, response)
+        } catch (e: IllegalArgumentException) {
+            badToolRequest(exchange, e.message ?: "Geçersiz benchmark scorecard")
         }
     }
 
