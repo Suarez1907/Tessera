@@ -87,6 +87,31 @@ object TurnContextCompactor {
     private val urlPattern = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     private val lineSuffixPattern = Regex(":\\d+(?:-\\d+)?$")
 
+    const val DEFAULT_HIGH_WATERMARK_TOKENS = 32_000
+    const val DEFAULT_TARGET_TOKENS = 18_000
+    const val DEFAULT_EMERGENCY_TOKENS = 60_000
+    const val DEFAULT_COOLDOWN_TURNS = 3
+
+    /**
+     * Hysteresis + cooldown guard so context compaction does not thrash every turn and destroy KV-cache.
+     * - Bypasses cooldown when [effectiveTokens] >= [emergencyTokens] (60K).
+     * - Skips compaction when [effectiveTokens] < [highWatermarkTokens] (32K).
+     * - Enforces at least [cooldownTurns] (3) turns since [lastCompactedTurn].
+     */
+    fun shouldCompact(
+        effectiveTokens: Int,
+        currentTurn: Int,
+        lastCompactedTurn: Int,
+        highWatermarkTokens: Int = DEFAULT_HIGH_WATERMARK_TOKENS,
+        emergencyTokens: Int = DEFAULT_EMERGENCY_TOKENS,
+        cooldownTurns: Int = DEFAULT_COOLDOWN_TURNS,
+    ): Boolean {
+        if (effectiveTokens >= emergencyTokens) return true
+        if (effectiveTokens < highWatermarkTokens) return false
+        if (lastCompactedTurn < 0) return true
+        return (currentTurn - lastCompactedTurn) >= cooldownTurns
+    }
+
     fun estimateTokens(chars: Int): Int = ceil(max(0, chars) / CHARS_PER_TOKEN).toInt()
 
     fun compact(

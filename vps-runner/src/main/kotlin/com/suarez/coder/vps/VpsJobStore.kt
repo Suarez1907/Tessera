@@ -59,6 +59,7 @@ class VpsJobStore(
         val cacheHitPct: Int = 0,
         val rateLimits429: Int = 0,
         val errorsCount: Int = 0,
+        val lastError: String = "",
     ) {
         /** KV-cache isabet yüzdesi: açıkça verildiyse o, yoksa cached/input'tan hesaplanır. */
         val effectiveCacheHitPct: Int
@@ -110,6 +111,7 @@ class VpsJobStore(
                 .put("cacheHitPct", effectiveCacheHitPct)
                 .put("rateLimits429", rateLimits429)
                 .put("errorsCount", errorsCount)
+                .put("lastError", lastError)
 
         companion object {
             /** Tolerant parse: eksik/bozuk alan → default; `jobId` boşsa null. */
@@ -152,6 +154,7 @@ class VpsJobStore(
                     cacheHitPct = o.optInt("cacheHitPct", 0),
                     rateLimits429 = o.optInt("rateLimits429", 0),
                     errorsCount = o.optInt("errorsCount", 0),
+                    lastError = o.optString("lastError"),
                 )
             }
         }
