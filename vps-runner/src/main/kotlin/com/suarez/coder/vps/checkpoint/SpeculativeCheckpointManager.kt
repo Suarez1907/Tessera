@@ -74,7 +74,7 @@ class SpeculativeCheckpointManager(
         val worktree = worktreeDir.canonicalFile
         val baseRef = "refs/tessera/speculative/$sanitizedJobId"
         return try {
-            val out = runGitCapture(worktree, "for-each-ref", "--format=%(refname)|%(objectname)|%(creatordate:unixepoch)|%(subject)", baseRef)
+            val out = runGitCapture(worktree, "for-each-ref", "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(subject)", baseRef)
             if (out.isBlank()) return emptyList()
             out.lineSequence()
                 .filter { it.isNotBlank() }
@@ -113,6 +113,7 @@ class SpeculativeCheckpointManager(
     private fun createCommitWithTempIndex(worktree: File, label: String, ts: Long): String? {
         // Use GIT_INDEX_FILE temp
         val tmpIndex = File.createTempFile("git-index-spec", ".idx")
+        tmpIndex.delete()
         tmpIndex.deleteOnExit()
         val env = mapOf("GIT_INDEX_FILE" to tmpIndex.absolutePath)
         // Add all files
@@ -131,8 +132,8 @@ class SpeculativeCheckpointManager(
             "GIT_AUTHOR_EMAIL" to "spec@tessera.local",
             "GIT_COMMITTER_NAME" to "tessera-spec",
             "GIT_COMMITTER_EMAIL" to "spec@tessera.local",
-            "GIT_AUTHOR_DATE" to ts.toString(),
-            "GIT_COMMITTER_DATE" to ts.toString(),
+            "GIT_AUTHOR_DATE" to "@${ts / 1000L} +0000",
+            "GIT_COMMITTER_DATE" to "@${ts / 1000L} +0000",
         )
         val commit = if (parent.isNotEmpty() && parent.startsWith("commit") || parent.length == 40) {
             // check if valid
@@ -161,8 +162,8 @@ class SpeculativeCheckpointManager(
                 "GIT_AUTHOR_EMAIL" to "spec@tessera.local",
                 "GIT_COMMITTER_NAME" to "tessera-spec",
                 "GIT_COMMITTER_EMAIL" to "spec@tessera.local",
-                "GIT_AUTHOR_DATE" to ts.toString(),
-                "GIT_COMMITTER_DATE" to ts.toString(),
+                "GIT_AUTHOR_DATE" to "@${ts / 1000L} +0000",
+                "GIT_COMMITTER_DATE" to "@${ts / 1000L} +0000",
             )
             runGitCapture(worktree, env, "commit-tree", tree, "-m", label).trim().ifEmpty { null }
         }

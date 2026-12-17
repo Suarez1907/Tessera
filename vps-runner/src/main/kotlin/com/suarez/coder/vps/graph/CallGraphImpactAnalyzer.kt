@@ -19,7 +19,7 @@ object CallGraphImpactAnalyzer {
         Pattern.MULTILINE,
     )
     private val rsDeclPattern = Pattern.compile(
-        """^\s*(?:pub(?:\([^)]*\))?\s+)?(fn|struct|enum|trait|type|const|static|mod)\b""",
+        """(?:^|[;\s])(?:pub(?:\([^)]*\))?\s+)?(fn|struct|enum|trait|type|const|static|mod)\b""",
         Pattern.MULTILINE,
     )
 
@@ -91,7 +91,6 @@ object CallGraphImpactAnalyzer {
         while (queue.isNotEmpty()) {
             val (cur, depth) = queue.pollFirst()
             if (depth >= maxDepth) {
-                transitiveSet.add(cur)
                 continue
             }
             // find who calls cur? callers are files referencing symbols declared in cur
@@ -124,7 +123,7 @@ object CallGraphImpactAnalyzer {
         val transitiveDependents = (transitiveSet - directCallersSet).sorted()
 
         // riskScore: deterministic 0..100 based on fan-out, impacted file count, depth
-        val impactedFileCount = (directCallersSet.size + transitiveSet.size).coerceAtLeast(0)
+        val impactedFileCount = (directCallersSet.size + transitiveDependents.size).coerceAtLeast(0)
         val fanOut = impactedFileCount.toDouble()
         val depthFactor = (maxDepth.coerceAtLeast(1)).toDouble()
         val changedCount = changed.size.toDouble()
