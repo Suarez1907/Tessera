@@ -160,6 +160,7 @@ class VpsWheelJobRunner(
         val rawMessage: JSONObject,
         val toolCalls: List<ToolCallSpec>,
         val usage: Usage,
+        val servedBy: VpsModelBinding? = null,
     )
 
     private data class ReadSearchEntry(
@@ -2065,12 +2066,13 @@ class VpsWheelJobRunner(
                     freeTier = freeTierCtx,
                 )
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
-            val usedRoute = stickyRouteKey(usedBinding)
+            val servedBinding = llmResp.servedBy ?: usedBinding
+            val usedRoute = stickyRouteKey(servedBinding)
             stickyCacheTracker.recordTurn(
                 sessionKey = affinityKey,
                 routeKey = usedRoute,
-                model = usedBinding.model,
-                provider = usedBinding.provider,
+                model = servedBinding.model,
+                provider = servedBinding.provider,
                 inputTokens = llmResp.usage.input,
                 cachedReadTokens = llmResp.usage.cached,
                 implicitWrite = true,
@@ -4947,7 +4949,7 @@ class VpsWheelJobRunner(
                             parsed.response.usage.input,
                             parsed.response.usage.output,
                         )
-                        return@awaitWithSseHeartbeat parsed.response
+                        return@awaitWithSseHeartbeat parsed.response.copy(servedBy = activeBinding)
                     }
                     recordFreeResponse(res.code, res.rateLimitHeaders)
                     if (parsed.retryable &&
@@ -4999,7 +5001,14 @@ class VpsWheelJobRunner(
             return ParsedLlmBody(errorMessage = "LLM boş yanıt ($role)", retryable = true)
         }
         val usage = parseUsage(json.optJSONObject("usage"))
-        return ParsedLlmBody(response = LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage))
+        return ParsedLlmBody(
+            response = LlmResponse(
+                text = text,
+                rawMessage = rawMsg,
+                toolCalls = toolCalls,
+                usage = usage,
+            ),
+        )
     }
 
     private data class ParsedLlmBody(
