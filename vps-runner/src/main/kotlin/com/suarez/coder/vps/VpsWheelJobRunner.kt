@@ -55,6 +55,7 @@ import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
+import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -86,6 +87,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Python `persistent_runner.py` servisinin yerini alan, `:core` üzerindeki TEK kod tabanlı
@@ -495,8 +497,15 @@ class VpsWheelJobRunner(
         }
     }
 
+    private val activeJobCount = AtomicInteger(0)
+
     override suspend fun run(ctx: VpsJobContext) {
-        JobRun(ctx).execute()
+        activeJobCount.incrementAndGet()
+        try {
+            JobRun(ctx).execute()
+        } finally {
+            activeJobCount.decrementAndGet()
+        }
     }
 
     private enum class TurnResult { NEXT, STOP_DELIVERY }
@@ -1126,11 +1135,18 @@ class VpsWheelJobRunner(
                 )
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "plan")
 
-                // ---- Paralel Swarm DAG (Killer-1, opt-in): yalnızca parallelSwarmEnabled == true ----
-                // Varsayılan (false) iken bu blok hiç çalışmaz → tek-dal akışı %100 değişmez.
+                // ---- Paralel Swarm DAG v2: açık opt-in veya AutoSwarmHeuristic çok-paketli kararla ----
                 // Architect DAG üretemezse veya doğrulama düşerse `swarm_fallback` yayınıp akış aynen sürer.
                 var swarmTouchedFiles: List<String> = emptyList()
-                if (spec.effectiveParallelSwarmEnabled()) {
+                val swarmActivation =
+                    FastVerifyWiring.resolveSwarmActivation(
+                        spec = spec,
+                        plan = plan,
+                        activeJobs = activeJobCount.get(),
+                        maxConcurrentJobs = VpsJobScheduler.resolveMaxConcurrentJobs(envProvider),
+                    )
+                ctx.emit("swarm_decision", swarmActivation.toSsePayload(spec.parallelSwarmEnabled))
+                if (swarmActivation.enabled) {
                     val swarmResult =
                         runParallelSwarmIfEnabled(
                             ctx = ctx,
@@ -1144,6 +1160,7 @@ class VpsWheelJobRunner(
                             secretMasker = secretMasker,
                             freeRouter = freeRouter,
                             plan = plan,
+                            autoSwarmApproved = swarmActivation.autoEnabled,
                         )
                     if (swarmResult != null) {
                         swarmTouchedFiles =
@@ -2339,6 +2356,7 @@ class VpsWheelJobRunner(
                         currentToolStep = nextToolStep,
                         telemetry = telemetry,
                         readSearchLock = readSearchLock,
+                        emitEvent = ctx::emit,
                     )
                 val safeOut = secretMasker.mask(out)
                 toolStep = nextToolStep
@@ -2592,10 +2610,12 @@ class VpsWheelJobRunner(
                 if (godot != null) {
                     "godot"
                 } else if (hasGradle) {
-                    resolveFinalGradleTask(
-                        gradleTask,
-                        currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
-                    )
+                    FastVerifyWiring.resolveFastVerifyGradle(
+                        configuredTask = gradleTask,
+                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                        isFinalGate = true,
+                        resolveFinalTask = ::resolveFinalGradleTask,
+                    ).task
                 } else {
                     "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
                 }
@@ -2973,6 +2993,7 @@ class VpsWheelJobRunner(
                                                 currentToolStep = batchStartStep + 1 + offset,
                                                 telemetry = telemetry,
                                                 readSearchLock = readSearchLock,
+                                                emitEvent = ctx::emit,
                                             )
                                         }
                                     }
@@ -2993,6 +3014,7 @@ class VpsWheelJobRunner(
                                 currentToolStep = batchStartStep + 1,
                                 telemetry = telemetry,
                                 readSearchLock = readSearchLock,
+                                emitEvent = ctx::emit,
                             ),
                         )
                     }
@@ -4072,8 +4094,9 @@ class VpsWheelJobRunner(
         secretMasker: InMemorySecretMasker,
         freeRouter: FreeTierPoolRouter? = null,
         plan: String = "",
+        autoSwarmApproved: Boolean = false,
     ): VpsParallelSwarmRunner.SwarmRunResult? {
-        if (!spec.effectiveParallelSwarmEnabled()) return null
+        if (!spec.effectiveParallelSwarmEnabled() && !autoSwarmApproved) return null
         val architect = roles.architect
         if (architect.model.isBlank() || architect.baseUrl.isBlank()) {
             ctx.emit(
@@ -5156,6 +5179,7 @@ class VpsWheelJobRunner(
         currentToolStep: Int = 1,
         telemetry: JobTelemetry? = null,
         readSearchLock: Any = readSearchCounts,
+        emitEvent: ((String, JSONObject) -> Unit)? = null,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
@@ -5189,20 +5213,36 @@ class VpsWheelJobRunner(
                 val taskName = args.optString("task").ifBlank { gradleTask }
                 val testsFilter =
                     args.optString("tests").ifBlank { args.optString("testFilter") }.trim()
-                val g =
-                    if (testsFilter.isBlank()) {
-                        tools.runGradle(taskName)
+                val fastRes =
+                    FastVerifyWiring.resolveFastVerifyGradle(
+                        configuredTask = taskName,
+                        explicitTests = testsFilter,
+                        changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
+                        isFinalGate = false,
+                        resolveFinalTask = ::resolveFinalGradleTask,
+                    )
+                if (fastRes.narrowed) emitEvent?.invoke("fast_verify", fastRes.toSsePayload())
+                var effectiveTask = fastRes.task
+                var effectiveTests = fastRes.testsFilter.orEmpty()
+                var g =
+                    if (effectiveTests.isBlank()) {
+                        tools.runGradle(effectiveTask)
                     } else {
-                        tools.runGradle(taskName, tests = testsFilter)
+                        tools.runGradle(effectiveTask, tests = effectiveTests)
                     }
+                if (fastRes.narrowed && g.exitCode != 0 && g.output.contains("No tests found for given includes", ignoreCase = true)) {
+                    effectiveTask = taskName
+                    effectiveTests = ""
+                    g = tools.runGradle(effectiveTask)
+                }
                 val compressed =
                     RtkOutputCompressor.compress(
                         raw = g.output,
                         command =
-                            if (testsFilter.isBlank()) {
-                                "gradlew $taskName"
+                            if (effectiveTests.isBlank()) {
+                                "gradlew $effectiveTask"
                             } else {
-                                "gradlew $taskName --tests $testsFilter"
+                                "gradlew $effectiveTask --tests $effectiveTests"
                             },
                         exitCode = g.exitCode,
                         config = RtkOutputCompressor.Config(onEmpty = ""),

@@ -1,0 +1,133 @@
+package com.suarez.coder.vps.verify
+
+import com.suarez.coder.vps.VpsJobSpec
+import com.suarez.coder.vps.VpsLocalTools
+import com.suarez.coder.vps.swarm.AutoSwarmHeuristic
+import com.suarez.coder.vps.swarm.SwarmDecision
+import org.json.JSONObject
+
+data class FastVerifyResolution(
+    val task: String,
+    val testsFilter: String?,
+    val narrowed: Boolean,
+    val plan: FastVerifyPlan,
+) {
+    fun toSsePayload(): JSONObject =
+        JSONObject()
+            .put("task", task)
+            .put("tests", testsFilter.orEmpty())
+            .put("innerLoopCommand", plan.innerLoopCommand)
+            .put("finalGateCommand", plan.finalGateCommand)
+            .put("reason", plan.skippedFullSuiteReason.orEmpty())
+            .put("estimatedSavingsPct", plan.estimatedSavingsPct ?: 0)
+            .put(
+                "message",
+                "FastVerify · hedefli iç-döngü doğrulaması: $task --tests ${testsFilter.orEmpty()}" +
+                    (plan.skippedFullSuiteReason?.let { " ($it)" } ?: ""),
+            )
+}
+
+data class SwarmActivation(
+    val enabled: Boolean,
+    val autoEnabled: Boolean,
+    val plannedFiles: List<String>,
+    val decision: SwarmDecision,
+    val message: String,
+) {
+    fun toSsePayload(explicitOptIn: Boolean): JSONObject =
+        JSONObject()
+            .put("enabled", enabled)
+            .put("autoEnabled", autoEnabled)
+            .put("explicitOptIn", explicitOptIn)
+            .put("recommendedBranches", decision.recommendedBranches)
+            .put("plannedFileCount", plannedFiles.size)
+            .put("reason", decision.reason)
+            .put("message", message)
+}
+
+object FastVerifyWiring {
+    private val testTokenRegex = Regex("[A-Za-z0-9._-]+")
+    private val urlStripRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+    private val plannedFileRegex =
+        Regex("(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\\.[A-Za-z][A-Za-z0-9]{0,11})(?::\\d+(?:-\\d+)?)?")
+
+    fun resolveFastVerifyGradle(
+        configuredTask: String,
+        explicitTests: String = "",
+        changedPaths: List<String>,
+        isFinalGate: Boolean,
+        resolveFinalTask: (String, List<String>) -> String = { task, paths ->
+            if (task.trim() == "testDebugUnitTest") {
+                VpsLocalTools.resolveAffectedGradleTask(paths, "testDebugUnitTest")
+            } else {
+                task
+            }
+        },
+    ): FastVerifyResolution {
+        val plan = FastVerifyPolicy.createPlan(changedFiles = changedPaths, buildSystem = "gradle", isFinalGate = isFinalGate)
+        val resolvedTask = resolveFinalTask(configuredTask, changedPaths)
+        if (isFinalGate) return FastVerifyResolution(resolvedTask, null, false, plan)
+        val explicit = explicitTests.trim()
+        if (explicit.isNotBlank()) return FastVerifyResolution(configuredTask, explicit, false, plan)
+        if (plan.skippedFullSuiteReason == null || plan.innerLoopCommand == plan.finalGateCommand) {
+            return FastVerifyResolution(configuredTask, null, false, plan)
+        }
+        val tests =
+            plan.innerLoopCommand
+                .substringAfter("--tests ", "")
+                .split(',')
+                .map { it.trim().removePrefix("*") }
+                .filter { it.isNotBlank() && testTokenRegex.matches(it) }
+                .distinct()
+        val targetTask =
+            when {
+                !resolvedTask.contains(' ') -> resolvedTask
+                changedPaths.all { it.replace('\\', '/').removePrefix("./").startsWith("core/") } -> ":core:test"
+                else -> null
+            }
+        return if (tests.isEmpty() || targetTask == null) {
+            FastVerifyResolution(configuredTask, null, false, plan)
+        } else {
+            FastVerifyResolution(targetTask, tests.joinToString(" --tests "), true, plan)
+        }
+    }
+
+    fun extractPlannedFiles(
+        plan: String,
+        prompt: String = "",
+    ): List<String> =
+        plannedFileRegex
+            .findAll(urlStripRegex.replace("$plan\n$prompt", " "))
+            .map { it.groupValues[1].replace('\\', '/').removePrefix("./") }
+            .filter { it.isNotBlank() && !it.contains("..") }
+            .distinct()
+            .toList()
+
+    fun resolveSwarmActivation(
+        spec: VpsJobSpec,
+        plan: String,
+        activeJobs: Int,
+        maxConcurrentJobs: Int,
+    ): SwarmActivation {
+        val plannedFiles = extractPlannedFiles(plan, spec.prompt)
+        val decision =
+            AutoSwarmHeuristic.shouldEnableSwarm(
+                planSummary = plan,
+                plannedFiles = plannedFiles,
+                explicitOptIn = spec.parallelSwarmEnabled,
+                readOnly = spec.readOnly,
+                activeJobs = activeJobs,
+                maxConcurrentJobs = maxConcurrentJobs,
+            )
+        val explicitEnabled = spec.effectiveParallelSwarmEnabled()
+        val enabled = explicitEnabled || decision.enabled
+        val autoEnabled = !explicitEnabled && decision.enabled
+        val message =
+            when {
+                autoEnabled -> "AutoSwarm · Paralel Swarm DAG v2 otomatik etkinleştirildi (${decision.recommendedBranches} dal · ${decision.reason})"
+                explicitEnabled -> "Swarm · Paralel Swarm DAG v2 açık opt-in ile etkinleştirildi (${decision.reason})"
+                else -> "AutoSwarm · tek-dal akışı seçildi (${decision.reason})"
+            }
+        return SwarmActivation(enabled, autoEnabled, plannedFiles, decision, message)
+    }
+}
