@@ -77,6 +77,29 @@ comparison are priced alike (the runner's own table may not know every Bedrock o
 
 Each run spends real API money: about tasks × agents × the agent's cost per task.
 
+### Rust (Cargo) tasks from another repository
+
+The 68 tasks above are all Kotlin/Gradle. Tessera also works on Rust repositories, so `mine_tasks.py --lang rust` mines
+tasks from a Cargo workspace the same way: a commit that changed `<crate>/src/**/*.rs` and integration tests in
+`<crate>/tests/*.rs` becomes a task, the hidden tests are those test files, the verify command is
+`cargo test --manifest-path <crate>/Cargo.toml --test <name> -q`, and a task is kept only if the hidden tests fail on
+the parent and pass on the commit. The prompt lists the `#[test]` functions that must pass and the new `pub` items the
+tests call (signatures and public fields only, bodies omitted). Tests inside `#[cfg(test)]` modules of source files
+cannot be hidden from the agent, so those commits are skipped.
+
+```bash
+# Mine (a shared target dir makes validation much faster)
+CARGO_TARGET_DIR=/tmp/rust-target python3 bench/mine_tasks.py --lang rust --repo ../my-rust-repo \
+    --repo-name owner/my-rust-repo --module backend/crates/my-crate --max 10 --out ~/bench-private/my-rust-repo
+# Harness check, then real agents; --repo must point at a clone of the task repository
+python3 bench/run.py --repo ../my-rust-repo --tasks ~/bench-private/my-rust-repo --agents noop,oracle --out /tmp/rust.jsonl
+python3 bench/report.py /tmp/rust.jsonl
+```
+
+Tasks mined from a **private** repository contain its commit messages, test names and signatures. Keep them outside
+this public repository (as `--out` above does) and never commit them here. Checked on a private Rust workspace:
+3 tasks mined and validated, `noop` 0/3 and `oracle` 3/3.
+
 ### Which layers earn their cost
 
 Each `tessera-*` variant differs from `tessera` in one switch. Run it next to `tessera` on the same tasks

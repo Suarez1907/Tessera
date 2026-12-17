@@ -9,6 +9,15 @@ A task is a commit on the default branch that changed production code and tests 
 A candidate is kept only if it is valid: the hidden tests FAIL on the parent and PASS on the commit.
 
 Usage: bench/mine_tasks.py --repo . --module core --max 20 [--skip-validate]
+
+Rust (Cargo) repositories: pass --lang rust and the crate directory as --module, for example
+  bench/mine_tasks.py --lang rust --repo ../taktikx --repo-name owner/taktikx \
+      --module backend/crates/taktikx-core --out ~/bench-private/taktikx
+A Rust task is a commit that changed `<crate>/src/**/*.rs` and integration tests in `<crate>/tests/*.rs`; the verify
+command is `cargo test --manifest-path <crate>/Cargo.toml --test <name> ...`. Tests inside `#[cfg(test)]` modules of
+source files cannot be hidden from the agent, so those commits are skipped.
+Tasks mined from a private repository carry its commit messages and signatures: write them outside this public
+repository (--out) and never commit them here.
 """
 import argparse, json, os, re, subprocess, sys, tempfile, shutil, hashlib
 
@@ -51,6 +60,138 @@ def candidates(repo, module, branch, limit):
         if len(out) >= limit:
             break
     return out
+
+
+def crate_name(repo, module, sha):
+    """Package name from `<crate>/Cargo.toml` at a commit (falls back to the directory name)."""
+    r = sh(['git', 'show', f'{sha}:{module}/Cargo.toml'], repo, check=False)
+    m = re.search(r'^\s*name\s*=\s*"([^"]+)"', r.stdout, re.M) if r.returncode == 0 else None
+    return m.group(1) if m else os.path.basename(module.rstrip('/'))
+
+
+def rust_test_target(path, module):
+    m = re.match(rf'{re.escape(module)}/tests/([^/]+)\.rs$', path)
+    return m.group(1) if m else None
+
+
+def rust_candidates(repo, module, branch, limit):
+    out = []
+    revs = sh(['git', 'log', branch, '--no-merges', '--format=%H', '-n', '6000'], repo).stdout.split()
+    for c in revs:
+        if not sh(['git', 'rev-parse', '-q', '--verify', f'{c}^'], repo, check=False).stdout.strip():
+            continue  # root commit, or the edge of a shallow clone
+        files = sh(['git', 'diff-tree', '--no-commit-id', '--name-only', '--diff-filter=AM', '-r', c], repo).stdout.split()
+        main = [f for f in files if f.startswith(f'{module}/src/') and f.endswith('.rs')]
+        tests = [f for f in files if rust_test_target(f, module)]
+        if not main or not tests or len(main) > 6:
+            continue
+        msg = sh(['git', 'log', '-1', '--format=%B', c], repo).stdout
+        msg = TRAILER.sub('', msg).strip()
+        if len(msg) < 20 or msg.lower().startswith(('style', 'chore', 'revert', 'merge')):
+            continue
+        stat = sh(['git', 'diff', '--shortstat', f'{c}^', c, '--', *main], repo).stdout
+        lines = sum(int(x) for x in re.findall(r'(\d+) (?:insertion|deletion)', stat))
+        if lines > 1500:
+            continue
+        out.append(dict(fix_sha=c, base_sha=sh(['git', 'rev-parse', f'{c}^'], repo).stdout.strip(),
+                        test_files=tests, test_classes=[rust_test_target(t, module) for t in tests], src_files=main,
+                        lines_changed=lines, message=msg))
+        if len(out) >= limit:
+            break
+    return out
+
+
+RUST_DECL = re.compile(r'^(\s*)pub(?:\([^)]*\))?\s+(?:(?:async|const|unsafe|extern\s+"[^"]*")\s+)*'
+                       r'(fn|struct|enum|trait|type|const|static|mod)\s+(\w+)')
+
+
+def rust_interface_for(repo, base, fix, src_files, test_files):
+    """Public Rust items the fix added and the hidden tests use: signatures only, bodies omitted."""
+    used = set()
+    for t in test_files:
+        used |= set(re.findall(r'\b[A-Za-z_]\w*\b', sh(['git', 'show', f'{fix}:{t}'], repo).stdout))
+    blocks = []
+    for f in src_files:
+        after = sh(['git', 'show', f'{fix}:{f}'], repo).stdout.split('\n')
+        before_r = sh(['git', 'show', f'{base}:{f}'], repo, check=False)
+        before = set(x.strip() for x in before_r.stdout.split('\n')) if before_r.returncode == 0 else set()
+        sigs = []
+        i = 0
+        while i < len(after):
+            m = RUST_DECL.match(after[i])
+            if not m or m.group(3) not in used or after[i].strip() in before or m.group(2) == 'mod':
+                i += 1
+                continue
+            head, j, depth = [], i, 0
+            while j < min(i + 30, len(after)):
+                ln, cut = after[j], -1
+                for k, ch in enumerate(ln):
+                    if ch in '([<':
+                        depth += 1
+                    elif ch in ')]>' and not (ch == '>' and k and ln[k - 1] == '-'):
+                        depth -= 1
+                    elif depth <= 0 and (ch in '{;' or (ch == '=' and m.group(2) in ('const', 'static', 'type'))):
+                        cut = k
+                        break
+                if cut >= 0:
+                    head.append(ln[:cut].rstrip())
+                    break
+                head.append(ln.rstrip())
+                j += 1
+            sig = '\n'.join(head).strip()
+            if m.group(2) == 'struct' and after[j][cut:cut + 1] == '{':
+                fields = []
+                for k in range(j + 1, min(j + 80, len(after))):
+                    c = after[k].strip()
+                    if c.startswith('}'):
+                        break
+                    if re.match(r'^pub(?:\([^)]*\))?\s+\w+\s*:', c):
+                        fields.append('    ' + c.rstrip(','))
+                if fields:
+                    sig += ' {\n' + ',\n'.join(fields) + ',\n}'
+            if m.group(2) == 'enum':
+                variants = []
+                for k in range(j + 1, min(j + 60, len(after))):
+                    c = after[k].strip()
+                    if c.startswith('}'):
+                        break
+                    vm = re.match(r'^([A-Z]\w*)\b', c)
+                    if vm:
+                        variants.append(vm.group(1))
+                if variants:
+                    sig += ' { ' + ', '.join(variants) + ' }'
+            sigs.append(sig)
+            i = j + 1
+        if sigs:
+            blocks.append(f"// {f}\n" + '\n'.join(sigs))
+    return '\n\n'.join(blocks)
+
+
+def rust_hidden_test_names(repo, base, fix, test_files):
+    """Test functions the fix added or changed in the integration-test files."""
+    names = []
+    for t in test_files:
+        diff = sh(['git', 'diff', base, fix, '--', t], repo).stdout
+        target = os.path.basename(t)[:-3]
+        attr = False
+        for ln in diff.split('\n'):
+            if not ln[:1] in ('+', ' ') or ln.startswith('+++'):
+                continue
+            body = ln[1:].strip()
+            if re.match(r'^#\[(?:\w+::)?test\b', body):
+                attr = True
+                continue
+            if body.startswith('#[') or not body:
+                continue
+            fm = re.match(r'^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(', body)
+            if fm and attr and ln.startswith('+'):
+                names.append(f"{target}: {fm.group(1)}")
+            attr = False
+    return names
+
+
+def rust_verify_cmd(module, targets):
+    return f"cargo test --manifest-path {module}/Cargo.toml " + " ".join(f"--test {t}" for t in targets) + " -q"
 
 
 DECL = re.compile(r'^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|open|abstract|sealed|data|enum|inline|value|'
@@ -189,13 +330,13 @@ def hidden_test_names(repo, base, fix, test_files):
     return names
 
 
-def build_prompt(message, interface, tests=()):
+def build_prompt(message, interface, tests=(), lang='kotlin'):
     msg = message.strip()
     if tests:
         msg += "\n\nAfter your change these tests (hidden from you now) must pass:\n" + "\n".join(f"- {t}" for t in list(tests)[:40])
     if interface:
         msg += ("\n\nThe change must provide at least this interface (signatures only; hidden tests call it, "
-                "bodies are yours to write):\n```kotlin\n" + interface[:6000] + "\n```")
+                f"bodies are yours to write):\n```{lang}\n" + interface[:6000] + "\n```")
     return msg[:9000]
 
 
@@ -224,11 +365,14 @@ def main():
     ap.add_argument('--max', type=int, default=20)
     ap.add_argument('--out', default='bench/tasks')
     ap.add_argument('--skip-validate', action='store_true')
+    ap.add_argument('--lang', choices=('kotlin', 'rust'), default='kotlin')
     ap.add_argument('--refresh-prompts', action='store_true',
                     help='rewrite the prompts of the tasks already in --out (message + interface) and exit')
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
     if a.refresh_prompts:
+        if a.lang != 'kotlin':
+            sys.exit('--refresh-prompts supports Kotlin tasks only')
         for fn in sorted(os.listdir(a.out)):
             if not fn.endswith('.json'):
                 continue
@@ -249,13 +393,16 @@ def main():
     workroot = tempfile.mkdtemp(prefix='bench-mine-')
     # --max is the total for this module: tasks already in --out count, and their commits are not re-validated.
     existing = {fn[:-5] for fn in os.listdir(a.out) if fn.endswith('.json')}
-    kept = sum(1 for t in existing if t.startswith(f"{a.module}-"))
-    for c in candidates(repo, a.module, a.branch, a.max * 4):
+    rust = a.lang == 'rust'
+    prefix = f"rust-{crate_name(repo, a.module, a.branch)}" if rust else a.module
+    kept = sum(1 for t in existing if t.startswith(f"{prefix}-"))
+    found = (rust_candidates if rust else candidates)(repo, a.module, a.branch, a.max * 4)
+    for c in found:
         if kept >= a.max:
             break
-        if f"{a.module}-{c['fix_sha'][:10]}" in existing:
+        if f"{prefix}-{c['fix_sha'][:10]}" in existing:
             continue
-        cmd = verify_cmd(a.module, c['test_classes'])
+        cmd = rust_verify_cmd(a.module, c['test_classes']) if rust else verify_cmd(a.module, c['test_classes'])
         if not a.skip_validate:
           try:
             fails_before = not run_hidden(repo, c['base_sha'], c['fix_sha'], c['test_files'], cmd, workroot)
@@ -266,12 +413,12 @@ def main():
           except Exception as e:
             print(f"{c['fix_sha'][:10]} skipped: {str(e)[:200]}", flush=True)
             continue
-        tid = f"{a.module}-{c['fix_sha'][:10]}"
+        tid = f"{prefix}-{c['fix_sha'][:10]}"
+        iface = (rust_interface_for if rust else interface_for)(repo, c['base_sha'], c['fix_sha'], c['src_files'], c['test_files'])
+        tests = (rust_hidden_test_names if rust else hidden_test_names)(repo, c['base_sha'], c['fix_sha'], c['test_files'])
         task = dict(
-            id=tid, repo=a.repo_name, base_sha=c['base_sha'], fix_sha=c['fix_sha'],
-            prompt=build_prompt(c['message'],
-                                interface_for(repo, c['base_sha'], c['fix_sha'], c['src_files'], c['test_files']),
-                                hidden_test_names(repo, c['base_sha'], c['fix_sha'], c['test_files'])),
+            id=tid, repo=a.repo_name, lang=a.lang, base_sha=c['base_sha'], fix_sha=c['fix_sha'],
+            prompt=build_prompt(c['message'], iface, tests, a.lang),
             hidden_test_files=c['test_files'], verify=cmd,
             difficulty=1 if c['lines_changed'] < 60 else 2 if c['lines_changed'] < 300 else 3,
             lines_changed=c['lines_changed'], validated=not a.skip_validate,

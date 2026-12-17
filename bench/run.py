@@ -15,10 +15,12 @@ Agents (bench/agents.json can add more; a command template gets {workdir} and {p
                still has the full history: see bench/README.md for that difference.
 
 Usage: bench/run.py --agents claude-code,codex,tessera [--tasks bench/tasks] [--limit 10] [--timeout 2700] --out results.jsonl
+Tasks mined from another repository (for example Rust tasks, see mine_tasks.py) run with --repo pointing at a clone of
+that repository and --tasks at their directory.
 """
 import argparse, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.request
 
-PROMPT_TEMPLATE = """You are working in a Kotlin/Gradle repository checked out in the current directory.
+PROMPT_TEMPLATE = """You are working in a {stack} repository checked out in the current directory.
 
 Task:
 {task}
@@ -57,8 +59,15 @@ DEFAULT_AGENTS = {
     "tessera-mutation": {"kind": "tessera_vps", "spec": {"mutationGateEnabled": True}},
     # Sanity agents for the harness itself: noop must solve nothing, oracle (the real fix) must solve everything.
     "noop": {"cmd": "true"},
-    "oracle": {"cmd": "git -C {repo} diff --binary {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' ':(exclude)docs/*' | git apply --whitespace=nowarn"},
+    "oracle": {"cmd": "git -C {repo} diff --binary {base_sha} {fix_sha} -- . ':(exclude)*/src/test/*' ':(exclude)docs/*' {exclude_hidden} | git apply --whitespace=nowarn"},
 }
+
+
+STACKS = {'kotlin': 'Kotlin/Gradle', 'rust': 'Rust/Cargo'}
+
+
+def prompt_for(task):
+    return PROMPT_TEMPLATE.format(stack=STACKS.get(task.get('lang', 'kotlin'), 'software'), task=task['prompt'])
 
 
 def sh(cmd, cwd=None, timeout=None, env=None):
@@ -148,9 +157,10 @@ PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, '
 def run_cli_agent(spec, task, d, timeout, repo='.'):
     pf = os.path.join(d, '.bench_prompt.txt')
     with open(pf, 'w') as f:
-        f.write(PROMPT_TEMPLATE.format(task=task['prompt']))
+        f.write(prompt_for(task))
     cmd = (spec['cmd'].replace('{prompt_file}', shlex.quote(pf)).replace('{workdir}', shlex.quote(d))
-           .replace('{repo}', shlex.quote(repo)).replace('{base_sha}', task['base_sha']).replace('{fix_sha}', task['fix_sha']))
+           .replace('{repo}', shlex.quote(repo)).replace('{base_sha}', task['base_sha']).replace('{fix_sha}', task['fix_sha'])
+           .replace('{exclude_hidden}', ' '.join(shlex.quote(f':(exclude){f}') for f in task['hidden_test_files'])))
     t0 = time.time()
     try:
         r = subprocess.run(['bash', '-lc', cmd], cwd=d, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -164,15 +174,16 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
     return meta
 
 
-def run_tessera(task, timeout, extra=None):
+def run_tessera(task, timeout, extra=None, repo='.'):
     url = os.environ['TESSERA_VPS_URL'].rstrip('/')
     token = os.environ['TESSERA_VPS_TOKEN']
     # The runner cuts the worktree's git history in evaluation mode (the answer is a later commit), so the hidden
     # tests travel with the job and are written right before the verify command.
     verify = task['verify']
-    eval_files = {f: subprocess.run(['git', 'show', f"{task['fix_sha']}:{f}"], capture_output=True, text=True, check=True).stdout
+    eval_files = {f: subprocess.run(['git', 'show', f"{task['fix_sha']}:{f}"], cwd=repo, capture_output=True, text=True,
+                                    check=True).stdout
                   for f in task['hidden_test_files']}
-    body = dict(repo=task['repo'], baseBranch='main', prompt=PROMPT_TEMPLATE.format(task=task['prompt']),
+    body = dict(repo=task['repo'], baseBranch='main', prompt=prompt_for(task),
                 modelBindings=json.loads(os.environ.get('TESSERA_MODEL_BINDINGS', '[]')),
                 redLines=dict(allowAutoMerge=False, blockMain=True),
                 newBranch=f"bench/{task['id']}-{int(time.time()) % 100000}", autoRebase=False, waitForCi=False,
@@ -255,7 +266,7 @@ def main():
             rec = dict(agent=name, task=t['id'], difficulty=t.get('difficulty'), at=int(time.time()))
             try:
                 if spec.get('kind') == 'tessera_vps':
-                    meta = run_tessera(t, a.timeout, spec.get('spec'))
+                    meta = run_tessera(t, a.timeout, spec.get('spec'), repo)
                     # Same price list as the rival on the same model, instead of the runner's own estimate.
                     price_from_tokens(meta, 'BENCH_TESSERA_PRICE', force=True)
                     rec.update(meta, passed=bool(meta.get('passed_remote')))
