@@ -1,105 +1,134 @@
 package com.suarez.coder.vps.checkpoint
 
-import org.junit.Assert.*
-import org.junit.Test
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
-import java.nio.file.Files
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class SpeculativeCheckpointManagerTest {
     
+    @TempDir
+    lateinit var tempDir: File
+    
     @Test
-    fun `capture before risky edit and rollback restores exact content`() {
-        val tempDir = Files.createTempDirectory("checkpoint-test").toFile()
-        try {
-            // Initialize git repo
-            runGit(tempDir, "init")
-            runGit(tempDir, "config", "user.email", "test@test.com")
-            runGit(tempDir, "config", "user.name", "Test")
-            
-            val testFile = File(tempDir, "test.txt")
-            testFile.writeText("original content")
-            runGit(tempDir, "add", "test.txt")
-            runGit(tempDir, "commit", "-m", "initial")
-            
-            val manager = SpeculativeCheckpointManager(tempDir, "job-123")
-            
-            // Capture snapshot
-            val snapshot = manager.capture("before risky edit")
-            assertNotNull(snapshot)
-            assertTrue(snapshot!!.refName.contains("refs/tessera/speculative/job-123"))
-            
-            // Mutate file
-            testFile.writeText("modified content")
-            
-            // Rollback
-            val rollbackResult = manager.rollbackTo(snapshot.id)
-            assertTrue(rollbackResult)
-            assertEquals("original content", testFile.readText())
-        } finally {
-            tempDir.deleteRecursively()
-        }
+    fun `test capture before risky edit and rollback restores exact content`() {
+        // Initialize git repo
+        initGitRepo(tempDir)
+        
+        // Create initial file
+        val testFile = File(tempDir, "test.txt")
+        testFile.writeText("original content")
+        
+        // Commit initial state
+        runGit(tempDir, "add", ".")
+        runGit(tempDir, "commit", "-m", "Initial commit")
+        
+        val manager = SpeculativeCheckpointManager(tempDir, "test-job-123")
+        
+        // Capture snapshot before risky edit
+        val snapshot = manager.capture("before risky edit")
+        assertNotNull(snapshot)
+        assertEquals("before risky edit", snapshot.label)
+        
+        // Mutate file
+        testFile.writeText("modified content")
+        
+        // Rollback to snapshot
+        val rollbackSuccess = manager.rollbackTo(snapshot.id)
+        assertTrue(rollbackSuccess)
+        
+        // Verify content restored
+        assertEquals("original content", testFile.readText())
     }
     
     @Test
-    fun `listSnapshots returns captured snapshots`() {
-        val tempDir = Files.createTempDirectory("checkpoint-list-test").toFile()
-        try {
-            runGit(tempDir, "init")
-            runGit(tempDir, "config", "user.email", "test@test.com")
-            runGit(tempDir, "config", "user.name", "Test")
-            
-            val testFile = File(tempDir, "test.txt")
-            testFile.writeText("content")
-            runGit(tempDir, "add", "test.txt")
-            runGit(tempDir, "commit", "-m", "initial")
-            
-            val manager = SpeculativeCheckpointManager(tempDir, "job-456")
-            
-            val snap1 = manager.capture("snapshot 1")
-            val snap2 = manager.capture("snapshot 2")
-            
-            val snapshots = manager.listSnapshots()
-            assertEquals(2, snapshots.size)
-            assertTrue(snapshots.any { it.id == snap1!!.id })
-            assertTrue(snapshots.any { it.id == snap2!!.id })
-        } finally {
-            tempDir.deleteRecursively()
-        }
+    fun `test listSnapshots returns captured snapshots`() {
+        initGitRepo(tempDir)
+        
+        val testFile = File(tempDir, "test.txt")
+        testFile.writeText("content")
+        runGit(tempDir, "add", ".")
+        runGit(tempDir, "commit", "-m", "Initial")
+        
+        val manager = SpeculativeCheckpointManager(tempDir, "test-job-456")
+        
+        val snapshot1 = manager.capture("snapshot 1")
+        val snapshot2 = manager.capture("snapshot 2")
+        
+        assertNotNull(snapshot1)
+        assertNotNull(snapshot2)
+        
+        val snapshots = manager.listSnapshots()
+        assertEquals(2, snapshots.size)
+        assertTrue(snapshots.any { it.id == snapshot1.id })
+        assertTrue(snapshots.any { it.id == snapshot2.id })
     }
     
     @Test
-    fun `pruneAll removes all refs`() {
-        val tempDir = Files.createTempDirectory("checkpoint-prune-test").toFile()
-        try {
-            runGit(tempDir, "init")
-            runGit(tempDir, "config", "user.email", "test@test.com")
-            runGit(tempDir, "config", "user.name", "Test")
-            
-            val testFile = File(tempDir, "test.txt")
-            testFile.writeText("content")
-            runGit(tempDir, "add", "test.txt")
-            runGit(tempDir, "commit", "-m", "initial")
-            
-            val manager = SpeculativeCheckpointManager(tempDir, "job-789")
-            
-            manager.capture("snapshot 1")
-            manager.capture("snapshot 2")
-            
-            val pruned = manager.pruneAll()
-            assertEquals(2, pruned)
-            
-            val remaining = manager.listSnapshots()
-            assertTrue(remaining.isEmpty())
-        } finally {
-            tempDir.deleteRecursively()
-        }
+    fun `test pruneAll removes all refs`() {
+        initGitRepo(tempDir)
+        
+        val testFile = File(tempDir, "test.txt")
+        testFile.writeText("content")
+        runGit(tempDir, "add", ".")
+        runGit(tempDir, "commit", "-m", "Initial")
+        
+        val manager = SpeculativeCheckpointManager(tempDir, "test-job-789")
+        
+        manager.capture("snapshot 1")
+        manager.capture("snapshot 2")
+        manager.capture("snapshot 3")
+        
+        val snapshotsBefore = manager.listSnapshots()
+        assertEquals(3, snapshotsBefore.size)
+        
+        val prunedCount = manager.pruneAll()
+        assertEquals(3, prunedCount)
+        
+        val snapshotsAfter = manager.listSnapshots()
+        assertEquals(0, snapshotsAfter.size)
     }
     
-    private fun runGit(dir: File, vararg args: String) {
+    @Test
+    fun `test rollback cleans untracked files created after snapshot`() {
+        initGitRepo(tempDir)
+        
+        val testFile = File(tempDir, "test.txt")
+        testFile.writeText("original")
+        runGit(tempDir, "add", ".")
+        runGit(tempDir, "commit", "-m", "Initial")
+        
+        val manager = SpeculativeCheckpointManager(tempDir, "test-job-cleanup")
+        
+        val snapshot = manager.capture("before creating untracked")
+        assertNotNull(snapshot)
+        
+        // Create untracked file
+        val untrackedFile = File(tempDir, "untracked.txt")
+        untrackedFile.writeText("untracked content")
+        
+        // Rollback
+        val rollbackSuccess = manager.rollbackTo(snapshot.id)
+        assertTrue(rollbackSuccess)
+        
+        // Untracked file should be removed
+        assertTrue(!untrackedFile.exists())
+    }
+    
+    private fun initGitRepo(dir: File) {
+        runGit(dir, "init")
+        runGit(dir, "config", "user.email", "test@example.com")
+        runGit(dir, "config", "user.name", "Test User")
+    }
+    
+    private fun runGit(dir: File, vararg args: String): Int {
         val process = ProcessBuilder("git", *args)
             .directory(dir)
             .redirectErrorStream(true)
             .start()
         process.waitFor()
+        return process.exitValue()
     }
 }
