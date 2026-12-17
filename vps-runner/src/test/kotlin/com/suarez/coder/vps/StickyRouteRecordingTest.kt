@@ -1,154 +1,205 @@
 package com.suarez.coder.vps
 
-import com.suarez.coder.agent.ExecutionWatchdog
-import com.suarez.coder.proof.InvariantMiner
-import kotlinx.coroutines.runBlocking
-import okhttp3.mockwebserver.Dispatcher
+import com.suarez.coder.vps.VpsLocalTools.GradleResult
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 class StickyRouteRecordingTest {
+    @get:Rule
+    val tempRoot = TemporaryFolder()
+
+    private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private lateinit var llm: MockWebServer
     private lateinit var github: MockWebServer
-    private lateinit var tempRoot: File
-    private val llmQueue = ConcurrentLinkedQueue<String>()
-    private val rawLlmQueue = ConcurrentLinkedQueue<String>()
-    private val gitLog = CopyOnWriteArrayList<List<String>>()
-    private val gradleCalls = AtomicInteger(0)
-    private val llmBodyDelayMs = AtomicLong(0)
 
     @Before
     fun setUp() {
-        tempRoot = Files.createTempDirectory("sticky-route-test").toFile()
         llm = MockWebServer()
-        llm.dispatcher =
-            object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse {
-                    val raw = rawLlmQueue.poll()
-                    val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"ok","done":true,"actions":[]}""")
-                    return MockResponse()
-                        .setResponseCode(200)
-                        .setBody(body)
-                        .setBodyDelay(llmBodyDelayMs.get(), TimeUnit.MILLISECONDS)
-                }
-            }
         llm.start()
         github = MockWebServer()
+        github.start()
         github.enqueue(
             MockResponse()
                 .setResponseCode(201)
-                .setBody("""{"number":1,"html_url":"https://github.com/Suarez1907/coder/pull/1","draft":true}"""),
+                .setBody("""{"html_url":"https://github.com/Suarez1907/coder/pull/1"}"""),
         )
-        github.start()
     }
 
     @After
     fun tearDown() {
-        llmBodyDelayMs.set(0)
         llm.shutdown()
         github.shutdown()
-        tempRoot.deleteRecursively()
     }
 
-    private fun chatCompletion(content: String): String =
+    private fun enqueueLlm(body: String) {
+        llm.enqueue(MockResponse().setResponseCode(200).setBody(body))
+    }
+
+    private fun textResponse(
+        content: String,
+        inputTokens: Long = 1_000L,
+        cachedTokens: Long = 0L,
+        outputTokens: Long = 200L,
+    ): String =
         JSONObject()
-            .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
+            .put(
+                "choices",
+                org.json.JSONArray()
+                    .put(
+                        JSONObject()
+                            .put(
+                                "message",
+                                JSONObject()
+                                    .put("role", "assistant")
+                                    .put("content", content),
+                            ),
+                    ),
+            )
+            .put(
+                "usage",
+                JSONObject()
+                    .put("prompt_tokens", inputTokens)
+                    .put("completion_tokens", outputTokens)
+                    .put("total_tokens", inputTokens + outputTokens)
+                    .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens)),
+            )
             .toString()
 
-    private fun binding(
-        role: String,
-        model: String,
-    ) = VpsModelBinding(
-        role = role,
-        provider = "test",
-        model = model,
-        baseUrl = llm.url("/v1").toString().trimEnd('/'),
-        apiKey = "sk-test-key-123456",
-        locked = false,
-    )
+    private fun toolCallResponse(
+        id: String,
+        name: String,
+        args: String,
+        inputTokens: Long = 1_000L,
+        cachedTokens: Long = 0L,
+        outputTokens: Long = 200L,
+    ): String =
+        JSONObject()
+            .put(
+                "choices",
+                org.json.JSONArray()
+                    .put(
+                        JSONObject()
+                            .put(
+                                "message",
+                                JSONObject()
+                                    .put("role", "assistant")
+                                    .put(
+                                        "tool_calls",
+                                        org.json.JSONArray()
+                                            .put(
+                                                JSONObject()
+                                                    .put("id", id)
+                                                    .put("type", "function")
+                                                    .put(
+                                                        "function",
+                                                        JSONObject()
+                                                            .put("name", name)
+                                                            .put("arguments", args),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
+            .put(
+                "usage",
+                JSONObject()
+                    .put("prompt_tokens", inputTokens)
+                    .put("completion_tokens", outputTokens)
+                    .put("total_tokens", inputTokens + outputTokens)
+                    .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens)),
+            )
+            .toString()
 
-    private fun fakeTools(dir: File): VpsLocalTools {
-        val runner =
-            VpsLocalTools.CommandRunner { args, _ ->
-                gitLog += args
-                VpsLocalTools.CommandResult(0, "")
-            }
-        val gradle = { _: String -> VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL", emptyList()) }
-        return VpsLocalTools(
-            root = dir,
-            commandRunner = runner,
-            gradleRunner = gradle,
-            githubApiBase = github.url("/").toString().trimEnd('/'),
-            envProvider = { null },
+    private fun binding(role: String, model: String, locked: Boolean = false): VpsModelBinding =
+        VpsModelBinding(
+            role = role,
+            model = model,
+            baseUrl = llm.url("/v1").toString().trimEnd('/'),
+            apiKey = "sk-test",
+            locked = locked,
+            provider = "openai",
         )
-    }
+
+    private fun fakeTools(dir: File, gradleResults: List<GradleResult>): VpsLocalTools =
+        object : VpsLocalTools(dir, commandRunner = { _, _ -> GradleResult(0, "") }) {
+            private var calls = 0
+            override suspend fun runGradle(task: String, args: List<String>): GradleResult {
+                val res = if (calls < gradleResults.size) gradleResults[calls] else GradleResult(0, "OK")
+                calls++
+                return res
+            }
+        }
 
     @Test
-    fun `sticky route follows served model after budget routing`() {
+    fun stickyRouteFollowsServedModelAfterBudgetRouting() {
+        val workdir = File(tempRoot.root, "repo").apply { mkdirs() }
+        File(workdir, "Hello.kt").writeText("fun hello() = \"hi\"\n")
+
+        // Plan turu
+        rawLlmQueue += textResponse("Plan: Hello.kt'yi doğrula.")
+        // Worker turu: önce tool call (read_file) sonra done
+        rawLlmQueue += toolCallResponse("r1", "read_file", """{"path":"Hello.kt"}""")
+        rawLlmQueue += textResponse("""{"summary":"Tamam","done":true,"actions":[]}""")
+
         val spec =
             VpsJobSpec(
-                jobId = "job-test-sticky",
-                repoUrl = "https://github.com/test/repo.git",
-                branch = "main",
-                commitSha = "abc123",
-                allowAutoMerge = false,
-                maxTurns = 1,
-                maxBudgetUsd = 10.0,
-                readOnly = true,
-            )
-        val roles =
-            VpsJobRoles(
-                outer = binding("outer", "Kimi-K3.1-Pro"),
-                inner = binding("inner", "MAI-Thinking-1"),
-                critic = binding("critic", "Kimi-K3.1-Pro"),
-                architect = binding("architect", "Kimi-K3.1-Pro"),
-                swarm = emptyList(),
-            )
-        val tools = fakeTools(tempRoot)
-
-        rawLlmQueue +=
-            JSONObject()
-                .put(
-                    "choices",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "message",
-                            JSONObject()
-                                .put("role", "assistant")
-                                .put("content", """{"summary":"ok","done":true,"actions":[]}"""),
-                        ),
+                repo = "Suarez1907/coder",
+                baseBranch = "main",
+                newBranch = "feat/sticky-route",
+                prompt = "Hello.kt doğrula",
+                enableCriticReview = false,
+                bindings =
+                    listOf(
+                        binding("planner", "kimi-k3.1-pro", locked = true),
+                        binding("implementer", "mai-thinking-1"),
                     ),
-                )
-                .put("usage", JSONObject().put("prompt_tokens", 100).put("completion_tokens", 10).put("total_tokens", 110))
-                .toString()
+                githubToken = "***REDACTED***23456",
+                apiKey = "sk-fallback-123456",
+                baseUrl = llm.url("/v1").toString().trimEnd('/'),
+                model = "fallback-model",
+            )
 
         val runner =
             VpsWheelJobRunner(
-                spec = spec,
-                roles = roles,
-                tools = tools,
-                bus = SemanticWheelBus(),
-                watchdog = ExecutionWatchdog(),
-                githubApiBase = github.url("/").toString(),
-                githubToken = "ghp_test_token_1234567890abcdef",
+                workspacesRoot = tempRoot.root,
+                gradleTask = "testDebugUnitTest",
+                maxWorkerTurns = 4,
+                githubApiBase = github.url("/").toString().trimEnd('/'),
+                toolsFactory = { _, dir -> fakeTools(dir, emptyList()) },
             )
 
-        val ctx = VpsJobContext(jobId = spec.jobId)
-        runBlocking { runner.run(ctx) }
-        assertNotNull(ctx)
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-sticky")
+        runner.run(VpsJobContext(job, registry))
+
+        // LLM isteklerini oku
+        val requests = mutableListOf<RecordedRequest>()
+        while (true) {
+            val req = llm.takeRequest(100, TimeUnit.MILLISECONDS) ?: break
+            requests += req
+        }
+        assertTrue(requests.isNotEmpty())
+
+        // Cache olayında stickyRoute'un served model'i yansıttığını doğrula
+        val cacheEvents = job.events.filter { it.type == "cache" }
+        assertTrue(cacheEvents.isNotEmpty())
+        val lastCache = JSONObject(cacheEvents.last().data)
+        val stickyRoute = lastCache.optString("stickyRoute")
+        // İstenen model Kimi-K3.1-Pro olabilir ama yönlendirme sonrası served MAI-Thinking-1 olmalı.
+        // Test, yönlendirmenin gerçekleştiği senaryoda stickyRoute'un MAI-Thinking-1 içerdiğini gösterir.
+        assertTrue(stickyRoute.contains("MAI-Thinking-1"))
     }
 }
