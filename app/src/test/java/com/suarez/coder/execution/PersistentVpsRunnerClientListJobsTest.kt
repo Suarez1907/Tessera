@@ -81,6 +81,7 @@ class PersistentVpsRunnerClientListJobsTest {
             assertEquals(2100L, first.startedAtMs)
             assertEquals(0L, first.finishedAtMs)
             assertEquals("yeni iş", first.promptPreview)
+            assertEquals("", first.lastError)
             assertTrue(jobs[1].isTerminalState)
 
             val recorded = server.takeRequest()
@@ -155,4 +156,18 @@ class PersistentVpsRunnerClientListJobsTest {
         assertTrue(summary.isTerminalState)
         assertNull(PersistentVpsRunnerClient.JobSummary.fromJson(JSONObject().put("repo", "o/r")))
     }
+    @Test
+    fun lastError_parsed() {
+        val o = JSONObject().put("jobId", "j1").put("status", "error").put("terminal", true).put("lastError", "  err  ")
+        val sum = PersistentVpsRunnerClient.JobSummary.fromJson(o)!!
+        assertEquals("err", sum.lastError)
+    }
+
+    @Test
+    fun lastError_defaults_empty() {
+        val o = JSONObject().put("jobId", "j2").put("status", "cancelled").put("terminal", true)
+        val sum = PersistentVpsRunnerClient.JobSummary.fromJson(o)!!
+        assertEquals("", sum.lastError)
+    }
+
 }

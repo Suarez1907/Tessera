@@ -272,6 +272,7 @@ private fun VpsJobsListPane(ctl: VpsJobsController) {
             VpsJobRow(
                 job = job,
                 onOpen = { ctl.openJob(job.jobId) },
+                onResume = { ctl.resumeJob(job.jobId) },
             )
         }
     }
@@ -351,6 +352,7 @@ internal fun vpsJobCleanReport(job: PersistentVpsRunnerClient.JobSummary): Clean
 private fun VpsJobRow(
     job: PersistentVpsRunnerClient.JobSummary,
     onOpen: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val status = VpsJobStatus.from(job.status, job.isTerminalState)
     val badges =
@@ -419,6 +421,20 @@ private fun VpsJobRow(
             )
             // KIRMIZI KURAL: terminal iş kartında canlı akış ipucu gösterilemez; ipucu
             // JobCardLabels.tapHint'ten gelir (terminal → "Raporu görmek için dokun").
+            if (job.lastError.isNotBlank() && (status == VpsJobStatus.FAILED || status == VpsJobStatus.CANCELLED || job.status.lowercase(java.util.Locale.US) in setOf("error","failed","cancelled","canceled"))) {
+                Text(
+                    job.lastError,
+                    style = Mono.micro,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (job.isTerminalState && (status == VpsJobStatus.FAILED || status == VpsJobStatus.CANCELLED || job.status.lowercase(java.util.Locale.US) in setOf("error","failed","cancelled","canceled"))) {
+                TextButton(onClick = onResume) {
+                    Text("Devam Et")
+                }
+            }
             Text(
                 JobCardLabels.tapHint(status),
                 style = Mono.micro,

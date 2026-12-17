@@ -127,18 +127,37 @@ fun VpsJobDetailPane(
         if (isRunning) {
             RunningJobPane(detail = detail, liveStatus = liveStatus, liveLine = liveLine, onControl = onControl)
         } else {
-            TerminalJobPane(detail = detail)
+            TerminalJobPane(detail = detail, fallbackLastError = fallback?.lastError.orEmpty(), onControl = onControl)
         }
     }
 }
 
 @Composable
-private fun TerminalJobPane(detail: VpsJobDetail) {
+private fun TerminalJobPane(
+    detail: VpsJobDetail,
+    fallbackLastError: String,
+    onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
+) {
     val report = androidx.compose.runtime.remember(detail) { vpsDetailReport(detail) }
     ResultSummaryCard(
         report = report,
         title = detail.repo.ifBlank { "VPS İşi" },
     )
+    if (fallbackLastError.isNotBlank()) {
+        Text(
+            fallbackLastError,
+            style = Mono.micro,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    val st = detail.status.name.lowercase(java.util.Locale.US)
+    if (detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")) {
+        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
+            Text("Devam Et")
+        }
+    }
     MetricsSection(detail = detail)
     // Varsayılan KAPALI: kayıtlı olay günlüğü + ham jobId yalnızca "Detaylar" içinde.
     DisclosureSection(

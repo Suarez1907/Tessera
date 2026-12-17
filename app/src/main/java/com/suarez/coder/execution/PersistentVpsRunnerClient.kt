@@ -527,6 +527,7 @@ class PersistentVpsRunnerClient(
         val costUsd: Double = 0.0,
         val cacheHitPct: Int = 0,
         val model: String = "",
+        val lastError: String = "",
     ) {
         val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
 
@@ -553,6 +554,7 @@ class PersistentVpsRunnerClient(
                     costUsd = o.optDouble("costUsd", 0.0),
                     cacheHitPct = o.optInt("cacheHitPct", 0),
                     model = o.optString("model"),
+                    lastError = o.optString("lastError", "").trim(),
                 )
             }
         }
@@ -897,6 +899,8 @@ class PersistentVpsRunnerClient(
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
 
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
+
+    suspend fun resumeJob(jobId: String): ControlResult = resume(jobId)
 
     suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
 
