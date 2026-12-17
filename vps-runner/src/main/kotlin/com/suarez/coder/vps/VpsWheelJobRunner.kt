@@ -55,6 +55,7 @@ import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
+import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -608,6 +609,7 @@ class VpsWheelJobRunner(
         var hasBackpressure = false
         var gradleStreak = 0
         var ktlintRepairTurns = 0
+        var verifierRepairAttempts = 0
         var checklistNudges = 0
         val checklistGate = RequirementChecklistGate.fromPrompt(spec.prompt)
         val workerSummaries = ArrayList<String>()
@@ -2557,6 +2559,7 @@ class VpsWheelJobRunner(
                     ),
             )
             if (gradle.exitCode == 0) {
+                verifierRepairAttempts = 0
                 heldGradleExit = 0
                 // Yeşil tur: SpinBreaker adayını çözülmüş say, sayacı sıfırla.
                 evaluateSpinBreaker(spinBreaker, tools, workdir, gradle.output, gradle.exitCode)
@@ -2632,6 +2635,34 @@ class VpsWheelJobRunner(
                 if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
             } else {
                 heldGradleExit = gradle.exitCode
+                val verifierCommand =
+                    when {
+                        godot != null -> "godot --headless"
+                        hasGradle && rawGradle.exitCode != 0 -> "./gradlew $finalGradleTask"
+                        rawCargo != null -> "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
+                        else -> finalGradleTask
+                    }
+                val failureOutput =
+                    when {
+                        hasGradle && rawGradle.exitCode != 0 -> rawGradle.output
+                        rawCargo != null -> rawCargo.output
+                        else -> combinedRaw.output
+                    }
+                val failureDigest =
+                    VerifierRepairLoopPolicy.classifyAndExtract(verifierCommand, gradle.exitCode, failureOutput)
+                var repairPrompt: String? = null
+                if (VerifierRepairLoopPolicy.shouldAttemptMicroRepair(failureDigest, verifierRepairAttempts)) {
+                    verifierRepairAttempts++
+                    ctx.emit(
+                        "verifier_repair_attempt",
+                        JSONObject()
+                            .put("message", "Verifier micro-repair · deneme $verifierRepairAttempts/2")
+                            .put("attempt", verifierRepairAttempts)
+                            .put("category", failureDigest.category.name)
+                            .put("diagnostics", JSONArray(failureDigest.diagnostics)),
+                    )
+                    repairPrompt = VerifierRepairLoopPolicy.buildRepairPrompt(failureDigest, verifierRepairAttempts)
+                }
                 gradleStreak++
                 if (gradleStreak >= spec.cascadeAfterFailures &&
                     escalateWorker("$gradleStreak art arda doğrulama hatası", workerMessages)
@@ -2774,10 +2805,11 @@ class VpsWheelJobRunner(
                             advice + "\n" + rec.feedback
                         }
                     }
+                val focusedFeedback = listOfNotNull(repairPrompt, verifyFeedback).joinToString("\n\n")
                 workerMessages +=
                     JSONObject()
                         .put("role", "user")
-                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${verifyFeedback.take(6_000)}")
+                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${focusedFeedback.take(6_000)}")
                 hasBackpressure = true
                 if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
                 gateBlockFeedback = null
