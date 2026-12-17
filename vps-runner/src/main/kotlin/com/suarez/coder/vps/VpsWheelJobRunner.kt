@@ -47,7 +47,11 @@ import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.context.TurnContextCompactor
+import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.planning.FileLinePlanValidator
+import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
@@ -996,6 +1000,31 @@ class VpsWheelJobRunner(
                     )
                 }
                 val plan = planResult.value ?: "Planlayıcı kısa devreyle atlandı; görev doğrudan uygulanacak:\n${spec.prompt.take(800)}"
+                val planGrounding =
+                    try {
+                        FileLinePlanValidator.validate(plan, workdir)
+                    } catch (t: Throwable) {
+                        ValidationResult(
+                            referencedCount = 0,
+                            verifiedCount = 0,
+                            missingPaths = emptyList(),
+                            outOfRangeLines = emptyList(),
+                            warningBlock =
+                                "[PLAN_GROUNDING_WARNING]\nPlan dayanak doğrulaması çalıştırılamadı " +
+                                    "(${t.javaClass.simpleName}); düzenlemeden önce read_file ile gerçek dosya ve satırları doğrula.",
+                        )
+                    }
+                val planGroundingWarning = planGrounding.warningBlock
+                if (planGroundingWarning.isNotBlank()) {
+                    ctx.emit(
+                        "plan_grounding_warning",
+                        JSONObject()
+                            .put("referenced", planGrounding.referencedCount)
+                            .put("verified", planGrounding.verifiedCount)
+                            .put("warning", planGroundingWarning.take(2_000))
+                            .put("message", "Plan dayanakları doğrulanamadı; işçiden gerçek dosya ve satırları yeniden okuması istendi"),
+                    )
+                }
                 bus.publishToHub(WheelNode.PLANNER, SemanticWheelBus.HubArtifactKind.PLAN, "Tur planı", plan)
                 ctx.emit(
                     "plan",
@@ -1080,6 +1109,7 @@ class VpsWheelJobRunner(
                                     spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock,
                                     starterPack = starterPack.text,
                                     repoRulesBlock = repoRulesBlock,
+                                    planGroundingWarning = planGroundingWarning,
                                 ),
                             ),
                         ),
@@ -1941,12 +1971,13 @@ class VpsWheelJobRunner(
             if (activeFreeRouter != null && freeActiveEndpointId != null) {
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
+            val promptMessages = compactWorkerPromptIfNeeded(workerMessages)
             val (llmResp, usedBinding) =
                 callOuterWithInnerFallback(
                     watchdog,
                     roles,
                     gearCtl,
-                    workerMessages,
+                    promptMessages,
                     effort,
                     telemetry,
                     includeTools = true,
@@ -2147,6 +2178,22 @@ class VpsWheelJobRunner(
             }
 
             return finalVerify(workerMessages)
+        }
+
+        /** Keeps the append-only ledger intact; only the outgoing prompt replaces old turns with a digest. */
+        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail): List<JSONObject> {
+            val prefixCount = workerMessages.prefixCount.coerceAtMost(workerMessages.size)
+            val prefixChars = workerMessages.take(prefixCount).sumOf { it.toString().length }
+            val remainingBudget = (18_000 - TurnContextCompactor.estimateTokens(prefixChars)).coerceAtLeast(1)
+            val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
+            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
+            if (!result.compacted) return workerMessages
+            ctx.emit("context_compacted", result.toEventJson().put("round", turn))
+            val digest =
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", "Önceki işçi turlarının sıkıştırılmış özeti:\n${result.summaryBlock}")
+            return workerMessages.take(prefixCount) + digest + result.keptTurns.mapNotNull { it.rawMessage }
         }
 
         /** Legacy JSON-protocol actions (no native tool_calls): runs them and reports the loop-guard state. */
@@ -5505,6 +5552,7 @@ class VpsWheelJobRunner(
         graphBlock: String = "",
         starterPack: String = "",
         repoRulesBlock: String = "",
+        planGroundingWarning: String = "",
     ): String =
         buildString {
             // The whole task: a long request (with a patch or a list of fixes) used to be cut at 3,000 characters.
@@ -5515,6 +5563,7 @@ class VpsWheelJobRunner(
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
             if (repoRulesBlock.isNotBlank()) appendLine(repoRulesBlock)
+            if (planGroundingWarning.isNotBlank()) appendLine(planGroundingWarning.take(2_000))
             if (handoffBlock.isNotBlank()) appendLine(handoffBlock)
             if (feedback.isNotBlank()) appendLine("Önceki tur geri bildirimi:\n${feedback.take(4_000)}")
         }
@@ -6469,7 +6518,8 @@ class VpsWheelJobRunner(
                 "main dalına asla dokunmazsın, allowAutoMerge=false sabittir. Sır/token üretmez veya loglamazsın.\n"
 
         private const val PLAN_PROTOCOL =
-            "\n[GÖREV] Kısa, uygulanabilir bir mühendislik planı çıkar (dosya listesi + kabul ölçütleri). Düz metin yanıtla.\n"
+            "\n[GÖREV] Kısa, uygulanabilir bir mühendislik planı çıkar (dosya listesi + kabul ölçütleri). Düz metin yanıtla.\n" +
+                "Düzenlemeleri repo anlık görüntüsü/sembol haritasına dayanarak path/to/File.ext:line ile sabitle; yeni dosyalar için NEW: path/to/File.ext yaz.\n"
 
         private const val ARCHITECT_PROTOCOL =
             "\n[GÖREV] Kilitli Mimar olarak kök nedeni analiz et ve işçiye tek turluk cerrahi düzeltme talimatı ver. Düz metin yanıtla.\n"
