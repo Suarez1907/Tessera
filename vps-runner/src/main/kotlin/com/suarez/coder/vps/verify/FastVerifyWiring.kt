@@ -4,27 +4,35 @@ import com.suarez.coder.vps.VpsJobSpec
 import com.suarez.coder.vps.VpsLocalTools
 import com.suarez.coder.vps.swarm.AutoSwarmHeuristic
 import com.suarez.coder.vps.swarm.SwarmDecision
+import com.suarez.coder.vps.test.SmartAffectedTestPlanner
+import com.suarez.coder.vps.test.TestPlan
 import org.json.JSONObject
+import java.io.File
 
 data class FastVerifyResolution(
     val task: String,
     val testsFilter: String?,
     val narrowed: Boolean,
     val plan: FastVerifyPlan,
+    val smartPlan: TestPlan? = null,
 ) {
-    fun toSsePayload(): JSONObject =
-        JSONObject()
+    fun toSsePayload(): JSONObject {
+        val reason = smartPlan?.planSummary ?: plan.skippedFullSuiteReason.orEmpty()
+        val cmdLabel = if (testsFilter.isNullOrBlank()) task else "$task --tests $testsFilter"
+        val prefix = if (narrowed) "FastVerify · hedefli iç-döngü doğrulaması" else "FastVerify · tam modül doğrulaması"
+        return JSONObject()
             .put("task", task)
             .put("tests", testsFilter.orEmpty())
             .put("innerLoopCommand", plan.innerLoopCommand)
             .put("finalGateCommand", plan.finalGateCommand)
-            .put("reason", plan.skippedFullSuiteReason.orEmpty())
+            .put("reason", reason)
+            .put("planner", if (smartPlan != null && narrowed) "smart_affected_test_planner" else "fast_verify_policy")
             .put("estimatedSavingsPct", plan.estimatedSavingsPct ?: 0)
             .put(
                 "message",
-                "FastVerify · hedefli iç-döngü doğrulaması: $task --tests ${testsFilter.orEmpty()}" +
-                    (plan.skippedFullSuiteReason?.let { " ($it)" } ?: ""),
+                "$prefix: $cmdLabel" + (reason.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""),
             )
+    }
 }
 
 data class SwarmActivation(
@@ -63,6 +71,8 @@ object FastVerifyWiring {
                 task
             }
         },
+        repoRoot: File? = null,
+        smartTestPlanner: SmartAffectedTestPlanner = SmartAffectedTestPlanner(),
     ): FastVerifyResolution {
         val plan = FastVerifyPolicy.createPlan(changedFiles = changedPaths, buildSystem = "gradle", isFinalGate = isFinalGate)
         val resolvedTask = resolveFinalTask(configuredTask, changedPaths)
@@ -72,6 +82,15 @@ object FastVerifyWiring {
         if (plan.skippedFullSuiteReason == null || plan.innerLoopCommand == plan.finalGateCommand) {
             return FastVerifyResolution(configuredTask, null, false, plan)
         }
+        SmartAffectedTestWiring
+            .resolveSmartGradleFastVerify(
+                configuredTask,
+                resolvedTask,
+                changedPaths,
+                plan,
+                repoRoot,
+                smartTestPlanner,
+            )?.let { return it }
         val tests =
             plan.innerLoopCommand
                 .substringAfter("--tests ", "")
