@@ -55,7 +55,9 @@ import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
+import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.FastVerifyWiring
+import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +137,7 @@ class VpsWheelJobRunner(
     private val checkpointStore: JobCheckpointStore =
         JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
     private val rateBudgetScheduler: ModelRateBudgetScheduler = ModelRateBudgetScheduler(),
+    private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
 ) : VpsJobEngine {
     private val toolCallLoopGuard = ToolCallLoopGuard()
 
@@ -658,6 +661,8 @@ class VpsWheelJobRunner(
                 maxHandoffs = spec.clampedSpinBreakerMaxHandoffs(),
             )
         val readDeduplicator = SessionReadDeduplicator()
+        val speculativeEditGuard = SpeculativeEditGuardSession.forWorktree(workdir, ctx.jobId, blindEditPolicy)
+        var lastVerifyFailureCount: Int? = null
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
             (listOf(spec.githubToken, spec.apiKey) + spec.bindings.map { it.apiKey } + spec.freeTierPool.map { it.apiKey })
@@ -1257,6 +1262,7 @@ class VpsWheelJobRunner(
             } catch (t: Throwable) {
                 failJob(t)
             } finally {
+                runCatching { speculativeEditGuard.pruneAll() }
                 if (cleanCompletedWithDraftPr) {
                     runCatching { tools.cleanupJobWorktree(spec.repo) }
                 }
@@ -2357,6 +2363,8 @@ class VpsWheelJobRunner(
                         telemetry = telemetry,
                         readSearchLock = readSearchLock,
                         emitEvent = ctx::emit,
+                        speculativeEditGuard = speculativeEditGuard,
+                        jobId = ctx.jobId,
                     )
                 val safeOut = secretMasker.mask(out)
                 toolStep = nextToolStep
@@ -2615,6 +2623,7 @@ class VpsWheelJobRunner(
                         changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
                         isFinalGate = true,
                         resolveFinalTask = ::resolveFinalGradleTask,
+                        repoRoot = workdir,
                     ).task
                 } else {
                     "cargo fmt --check && cargo clippy -- -D warnings && cargo test"
@@ -2693,6 +2702,7 @@ class VpsWheelJobRunner(
                     ),
             )
             if (gradle.exitCode == 0) {
+                lastVerifyFailureCount = 0
                 verifierRepairAttempts = 0
                 heldGradleExit = 0
                 // Yeşil tur: SpinBreaker adayını çözülmüş say, sayacı sıfırla.
@@ -2769,6 +2779,16 @@ class VpsWheelJobRunner(
                 if (gradleStreak > 0) recovery.onResolved("Gradle derleme hatası", "Cerrahi onarım turları", "Derleme yeşile döndü")
             } else {
                 heldGradleExit = gradle.exitCode
+                val currentFailures = parseErrorCount(gradle.output)
+                val previousFailures = lastVerifyFailureCount
+                if (previousFailures != null && currentFailures != null && currentFailures > previousFailures) {
+                    val rollback = runCatching { speculativeEditGuard.rollbackIfWorse(previousFailures, currentFailures) }.getOrNull()
+                    if (rollback?.rolledBack == true) {
+                        val payload = speculativeEditGuard.rollbackSsePayload(rollback, previousFailures, currentFailures)
+                        ctx.emit("speculative_edit_guard", payload)
+                    }
+                }
+                if (currentFailures != null) lastVerifyFailureCount = currentFailures
                 val verifierCommand =
                     when {
                         godot != null -> "godot --headless"
@@ -2994,6 +3014,8 @@ class VpsWheelJobRunner(
                                                 telemetry = telemetry,
                                                 readSearchLock = readSearchLock,
                                                 emitEvent = ctx::emit,
+                                                speculativeEditGuard = speculativeEditGuard,
+                                                jobId = ctx.jobId,
                                             )
                                         }
                                     }
@@ -3015,6 +3037,8 @@ class VpsWheelJobRunner(
                                 telemetry = telemetry,
                                 readSearchLock = readSearchLock,
                                 emitEvent = ctx::emit,
+                                speculativeEditGuard = speculativeEditGuard,
+                                jobId = ctx.jobId,
                             ),
                         )
                     }
@@ -5180,6 +5204,8 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry? = null,
         readSearchLock: Any = readSearchCounts,
         emitEvent: ((String, JSONObject) -> Unit)? = null,
+        speculativeEditGuard: SpeculativeEditGuardSession? = null,
+        jobId: String = "",
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
@@ -5187,6 +5213,23 @@ class VpsWheelJobRunner(
         }
         // run_shell already has command-aware Git/Shell loop guards which must see every failing outcome.
         if (normTool != "run_shell") toolCallLoopGuard.check(normTool, args)?.let { return it to false }
+        val editGuardOutcome =
+            if (speculativeEditGuard != null && normTool in FILE_EDIT_TOOLS) {
+                val target = args.optString("path")
+                if (target.isNotBlank()) {
+                    val exists = runCatching { tools.resolve(target).isFile }.getOrDefault(false)
+                    speculativeEditGuard.evaluateEdit(tools.root.toPath(), jobId, target, exists).also { o ->
+                        if (!o.allowed || o.blindEdit || o.snapshotCaptured) {
+                            emitEvent?.invoke("speculative_edit_guard", o.toSsePayload(normTool))
+                        }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        if (editGuardOutcome != null && !editGuardOutcome.allowed) return "ENGELLENDİ: ${editGuardOutcome.warning}" to false
         if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
             tools.godotVerifier?.let { godot ->
                 if (!gradleGuard.shouldRun()) return gradleGuard.loopBreakerMessage() to false
@@ -5220,6 +5263,7 @@ class VpsWheelJobRunner(
                         changedPaths = runCatching { tools.changedPaths() }.getOrDefault(emptyList()),
                         isFinalGate = false,
                         resolveFinalTask = ::resolveFinalGradleTask,
+                        repoRoot = tools.root,
                     )
                 if (fastRes.narrowed) emitEvent?.invoke("fast_verify", fastRes.toSsePayload())
                 var effectiveTask = fastRes.task
@@ -5270,6 +5314,7 @@ class VpsWheelJobRunner(
                     }
                 val mutated = toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {
+                    if (normTool == "apply_patch" && path.isNotBlank()) speculativeEditGuard?.recordWritten(path)
                     toolCallLoopGuard.onFilesChanged()
                     notePotentialFileMutation(
                         tool = normTool,
@@ -5286,7 +5331,8 @@ class VpsWheelJobRunner(
                         },
                     )
                 }
-                out to mutated
+                val finalOut = if (mutated && editGuardOutcome?.warning != null) "$out\n[UYARI] ${editGuardOutcome.warning}" else out
+                finalOut to mutated
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -5333,6 +5379,9 @@ class VpsWheelJobRunner(
                 } catch (t: Throwable) {
                     "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
                 }
+            if (normTool == "read_file" && !result.startsWith("ARAÇ HATASI")) {
+                speculativeEditGuard?.recordRead(args.optString("path"))
+            }
             if (dedupedOutcome?.deduplicated == true) {
                 telemetry?.recordReadDedupe(dedupedOutcome!!.bytesSaved, dedupedOutcome!!.estimatedTokensSaved)
             }
@@ -5362,12 +5411,14 @@ class VpsWheelJobRunner(
                 }
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
+                if (normTool != "delete_file") speculativeEditGuard?.recordWritten(path)
                 toolCallLoopGuard.onFilesChanged()
                 synchronized(readSearchLock) { invalidateReadSearchCache(readSearchCounts, path) }
                 readDeduplicator?.invalidatePath(path)
                 gradleGuard.onFilesChanged()
             }
-            out to didWrite
+            val finalOut = if (didWrite && editGuardOutcome?.warning != null) "$out\n[UYARI] ${editGuardOutcome.warning}" else out
+            finalOut to didWrite
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
