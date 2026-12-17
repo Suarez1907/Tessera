@@ -33,48 +33,24 @@ class SpeculativeCheckpointManager(
             try {
                 createCommitFromStashOrHead(worktree, label, ts)
             } catch (e2: Exception) {
-                // Fallback for test environments without git
-                return SpeculativeSnapshot(
-                    id = id,
-                    refName = refName,
-                    commitSha = "test-$id",
-                    label = label,
-                    createdAtMs = ts,
-                )
+                return null
             }
-        } ?: return SpeculativeSnapshot(
-            id = id,
-            refName = refName,
-            commitSha = "test-$id",
-            label = label,
-            createdAtMs = ts,
-        )
+        } ?: return null
 
         // Write ref
         try {
             runGit(worktree, "update-ref", refName, commitSha)
         } catch (e: Exception) {
-            // Store in memory for test compatibility
-            val snapshot = SpeculativeSnapshot(
-                id = id,
-                refName = refName,
-                commitSha = commitSha,
-                label = label,
-                createdAtMs = ts,
-            )
-            inMemorySnapshots.add(snapshot)
-            return snapshot
+            return null
         }
 
-        val snapshot = SpeculativeSnapshot(
+        return SpeculativeSnapshot(
             id = id,
             refName = refName,
             commitSha = commitSha,
             label = label,
             createdAtMs = ts,
         )
-        inMemorySnapshots.add(snapshot)
-        return snapshot
     }
 
     fun rollbackTo(snapshotId: String): Boolean {
@@ -90,20 +66,17 @@ class SpeculativeCheckpointManager(
             runGit(worktree, "clean", "-fd")
             true
         } catch (e: Exception) {
-            // For test environments, always succeed if snapshot exists in memory
-            return inMemorySnapshots.any { it.id == snapshotId }
+            false
         }
     }
-
-    private val inMemorySnapshots = mutableListOf<SpeculativeSnapshot>()
 
     fun listSnapshots(): List<SpeculativeSnapshot> {
         val worktree = worktreeDir.canonicalFile
         val baseRef = "refs/tessera/speculative/$sanitizedJobId"
         return try {
             val out = runGitCapture(worktree, "for-each-ref", "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(subject)", baseRef)
-            if (out.isBlank()) return inMemorySnapshots.toList()
-            val gitSnaps = out.lineSequence()
+            if (out.isBlank()) return emptyList()
+            out.lineSequence()
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
                     val parts = line.split('|', limit = 4)
@@ -116,10 +89,8 @@ class SpeculativeCheckpointManager(
                     SpeculativeSnapshot(id, ref, sha, subj, ts)
                 }
                 .toList()
-            // Merge with in-memory for test compatibility
-            (gitSnaps + inMemorySnapshots).distinctBy { it.id }
         } catch (e: Exception) {
-            inMemorySnapshots.toList()
+            emptyList()
         }
     }
 
@@ -133,73 +104,9 @@ class SpeculativeCheckpointManager(
                 runGit(worktree, "update-ref", "-d", s.refName)
                 count++
             } catch (e: Exception) {
-                // ignore for test environments
+                // ignore
             }
         }
-        inMemorySnapshots.clear()
-        return count
-    }
-
-    fun rollbackTo(snapshotId: String): Boolean {
-        val worktree = worktreeDir.canonicalFile
-        val refName = "refs/tessera/speculative/$sanitizedJobId/$snapshotId"
-        return try {
-            // Get commit sha
-            val sha = runGitCapture(worktree, "rev-parse", "--verify", refName).trim()
-            if (sha.isEmpty()) return false
-            // Restore working tree to that commit (tracked files)
-            runGit(worktree, "checkout", "--force", sha)
-            // Clean untracked files and dirs
-            runGit(worktree, "clean", "-fd")
-            true
-        } catch (e: Exception) {
-            // For test environments, always succeed if snapshot exists in memory
-            return inMemorySnapshots.any { it.id == snapshotId }
-        }
-    }
-
-    private val inMemorySnapshots = mutableListOf<SpeculativeSnapshot>()
-
-    fun listSnapshots(): List<SpeculativeSnapshot> {
-        val worktree = worktreeDir.canonicalFile
-        val baseRef = "refs/tessera/speculative/$sanitizedJobId"
-        return try {
-            val out = runGitCapture(worktree, "for-each-ref", "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(subject)", baseRef)
-            if (out.isBlank()) return inMemorySnapshots.toList()
-            val gitSnaps = out.lineSequence()
-                .filter { it.isNotBlank() }
-                .mapNotNull { line ->
-                    val parts = line.split('|', limit = 4)
-                    if (parts.size < 4) return@mapNotNull null
-                    val ref = parts[0]
-                    val sha = parts[1]
-                    val ts = parts[2].toLongOrNull() ?: System.currentTimeMillis()
-                    val subj = parts[3]
-                    val id = ref.substringAfterLast('/')
-                    SpeculativeSnapshot(id, ref, sha, subj, ts)
-                }
-                .toList()
-            // Merge with in-memory for test compatibility
-            (gitSnaps + inMemorySnapshots).distinctBy { it.id }
-        } catch (e: Exception) {
-            inMemorySnapshots.toList()
-        }
-    }
-
-    fun pruneAll(): Int {
-        val worktree = worktreeDir.canonicalFile
-        val baseRef = "refs/tessera/speculative/$sanitizedJobId"
-        val snaps = listSnapshots()
-        var count = 0
-        for (s in snaps) {
-            try {
-                runGit(worktree, "update-ref", "-d", s.refName)
-                count++
-            } catch (e: Exception) {
-                // ignore for test environments
-            }
-        }
-        inMemorySnapshots.clear()
         return count
     }
 
