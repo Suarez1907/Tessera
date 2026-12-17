@@ -195,6 +195,18 @@ class VpsWheelJobRunner(
             changedSinceLastRun = false
         }
 
+        private var testExemplars: com.suarez.coder.vps.grounding.TestExemplarFinder? = null
+
+        /**
+         * When [verifierOutput] has compile errors in a test file, an existing test of this repo that builds the
+         * same classes, as an example to copy (each example at most once per job). Null otherwise.
+         */
+        fun testExemplarHint(root: File, verifierOutput: String): String? =
+            runCatching {
+                val finder = testExemplars ?: com.suarez.coder.vps.grounding.TestExemplarFinder(root).also { testExemplars = it }
+                finder.hintFor(verifierOutput)
+            }.getOrNull()
+
         fun loopBreakerMessage(): String {
             val exit = lastExitCode ?: return GRADLE_LOOP_BREAKER_PREFIX
             return "$GRADLE_LOOP_BREAKER_PREFIX Son run_gradle çağrısından bu yana hiçbir dosya değişmedi " +
@@ -2908,10 +2920,15 @@ class VpsWheelJobRunner(
                         }
                     }
                 val focusedFeedback = listOfNotNull(repairPrompt, verifyFeedback).joinToString("\n\n")
+                val exemplarHint = gradleGuard.testExemplarHint(tools.root, combinedRaw.output)
                 workerMessages +=
                     JSONObject()
                         .put("role", "user")
-                        .put("content", "Doğrulama geri bildirimi (tur #$turn):\n${focusedFeedback.take(6_000)}")
+                        .put(
+                            "content",
+                            "Doğrulama geri bildirimi (tur #$turn):\n${focusedFeedback.take(6_000)}" +
+                                (exemplarHint?.let { "\n\n$it" } ?: ""),
+                        )
                 hasBackpressure = true
                 if (rec.action == AutoRecoveryPolicy.Action.STOP_WITH_REPORT) throw StopException(rec.feedback)
                 gateBlockFeedback = null
@@ -5194,7 +5211,8 @@ class VpsWheelJobRunner(
                 gradleGuard.recordResult(VpsLocalTools.GradleResult(g.exitCode, compressed.output))
                 val keptOutput = compressed.output.take(2_000)
                 telemetry?.rtk?.note(compressed.output, keptOutput)
-                "exit=${g.exitCode}\n$keptOutput" to false
+                val exemplar = if (g.exitCode != 0) gradleGuard.testExemplarHint(tools.root, g.output) else null
+                (if (exemplar == null) "exit=${g.exitCode}\n$keptOutput" else "exit=${g.exitCode}\n$keptOutput\n\n$exemplar") to false
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
