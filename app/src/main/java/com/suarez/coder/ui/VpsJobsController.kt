@@ -239,4 +239,27 @@ class VpsJobsController(
             PersistentVpsRunnerClient.JobControlAction.RESUME -> "Sürdür"
             PersistentVpsRunnerClient.JobControlAction.CANCEL -> "İptal"
         }
+
+    /** Resume terminal job with loading state and list refresh. */
+    fun resumeJob(jobId: String) {
+        val c = client()
+        if (c == null) {
+            notice = "VPS bağlı değil."
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching { c.resumeJob(jobId) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                when {
+                    result == null -> notice = "Devam ettirilemedi."
+                    result.ok -> {
+                        attachedStatus = result.status
+                        notice = "Devam ettiriliyor · ${result.status}"
+                    }
+                    else -> notice = result.message.take(160).ifBlank { "Devam ettirme reddedildi." }
+                }
+            }
+            refresh()
+        }
+    }
 }

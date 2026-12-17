@@ -527,6 +527,7 @@ class PersistentVpsRunnerClient(
         val costUsd: Double = 0.0,
         val cacheHitPct: Int = 0,
         val model: String = "",
+        val lastError: String = "",
     ) {
         val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
 
@@ -553,6 +554,7 @@ class PersistentVpsRunnerClient(
                     costUsd = o.optDouble("costUsd", 0.0),
                     cacheHitPct = o.optInt("cacheHitPct", 0),
                     model = o.optString("model"),
+                    lastError = o.optString("lastError", "").trim(),
                 )
             }
         }
@@ -899,6 +901,9 @@ class PersistentVpsRunnerClient(
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
 
     suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
+
+    /** Resume terminal job (delegates to /resume on runner via control action). */
+    suspend fun resumeJob(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
 
     /**
      * `POST /v2/pulls/merge` — explicit squash merge after the 5-gate CI check.
