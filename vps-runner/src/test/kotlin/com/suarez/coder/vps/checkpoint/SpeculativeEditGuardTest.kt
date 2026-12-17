@@ -10,6 +10,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.nio.file.Path
 
 class SpeculativeEditGuardTest {
@@ -24,6 +25,7 @@ class SpeculativeEditGuardTest {
     @Before
     fun setUp() {
         worktree = tempFolder.root.toPath()
+        initGitRepo(worktree.toFile())
         checkpointManager = SpeculativeCheckpointManager(worktree.toFile(), "test-job")
         callGraph = CallGraphImpactAnalyzer
         guard = SpeculativeEditGuard(callGraph, checkpointManager)
@@ -158,5 +160,23 @@ class SpeculativeEditGuardTest {
         lowThresholdGuard.pruneAll()
 
         assertTrue(checkpointManager.listSnapshots().isEmpty())
+    }
+
+    private fun initGitRepo(dir: File) {
+        git(dir, "init")
+        git(dir, "config", "user.email", "test@example.com")
+        git(dir, "config", "user.name", "Test")
+        git(dir, "commit", "--allow-empty", "-m", "initial")
+    }
+
+    private fun git(dir: File, vararg args: String) {
+        val pb = ProcessBuilder("git", *args)
+        pb.directory(dir)
+        val p = pb.start()
+        val code = p.waitFor()
+        if (code != 0) {
+            val err = p.errorStream.bufferedReader().readText()
+            throw RuntimeException("git ${args.joinToString()} failed: $err")
+        }
     }
 }

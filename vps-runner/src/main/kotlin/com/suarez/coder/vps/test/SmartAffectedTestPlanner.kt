@@ -65,8 +65,12 @@ class SmartAffectedTestPlanner(
     private fun buildGradleTargetedCommands(modules: List<String>, affectedFiles: List<String>): List<String> {
         return modules.map { module ->
             val task = if (module == ":app") ":app:testDebugUnitTest" else "$module:test"
+            val moduleDir = module.removePrefix(":")
             val testClasses = affectedFiles
-                .filter { it.endsWith(".kt") || it.endsWith(".java") }
+                .filter { path ->
+                    (path.endsWith(".kt") || path.endsWith(".java")) &&
+                        (path.startsWith("$moduleDir/") || path.contains("/$moduleDir/"))
+                }
                 .mapNotNull { path ->
                     val name = path.substringAfterLast('/').substringBeforeLast('.')
                     if (name.endsWith("Test") || name.endsWith("Tests")) name else null
@@ -84,7 +88,10 @@ class SmartAffectedTestPlanner(
     private fun buildCargoTargetedCommands(crates: List<String>, affectedFiles: List<String>): List<String> {
         return crates.map { crate ->
             val testNames = affectedFiles
-                .filter { it.endsWith(".rs") }
+                .filter { path ->
+                    path.endsWith(".rs") &&
+                        (path.startsWith("crates/$crate/") || path.startsWith("$crate/") || path.contains("/$crate/"))
+                }
                 .mapNotNull { path ->
                     val name = path.substringAfterLast('/').substringBeforeLast('.')
                     if (name != "lib" && name != "main" && name != "mod") name else null

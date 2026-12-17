@@ -81,6 +81,7 @@ class SmartAffectedTestPlannerTest {
         File(repoRoot, "gradlew").writeText("#!/bin/sh\nexit 0")
         File(repoRoot, "gradlew").setExecutable(true)
         File(repoRoot, "build.gradle.kts").writeText("plugins {}")
+        File(repoRoot, "app").mkdirs()
         File(repoRoot, "app/build.gradle.kts").writeText("plugins {}")
 
         val plan = planner.planTests(repoRoot, listOf("build.gradle.kts"))
@@ -92,10 +93,10 @@ class SmartAffectedTestPlannerTest {
 
     @Test
     fun `full-suite fallback on Cargo toml changes`() {
-        File(repoRoot, "Cargo.toml").writeText("[workspace]\nmembers = []")
-        File(repoRoot, "crates/core/Cargo.toml").writeText("[package]\nname = \"core\"\nversion = \"0.1.0\"")
         val crateDir = File(repoRoot, "crates/core/src")
         crateDir.mkdirs()
+        File(repoRoot, "Cargo.toml").writeText("[workspace]\nmembers = []")
+        File(repoRoot, "crates/core/Cargo.toml").writeText("[package]\nname = \"core\"\nversion = \"0.1.0\"")
         File(crateDir, "lib.rs").writeText("pub fn foo() {}")
 
         val plan = planner.planTests(repoRoot, listOf("Cargo.toml"))
@@ -110,7 +111,9 @@ class SmartAffectedTestPlannerTest {
         File(repoRoot, "gradlew").writeText("#!/bin/sh\nexit 0")
         File(repoRoot, "gradlew").setExecutable(true)
         File(repoRoot, "build.gradle.kts").writeText("plugins {}")
+        File(repoRoot, "app").mkdirs()
         File(repoRoot, "app/build.gradle.kts").writeText("plugins {}")
+        File(repoRoot, "vps-runner").mkdirs()
         File(repoRoot, "vps-runner/build.gradle.kts").writeText("plugins {}")
 
         // Create many files to exceed maxTargetedTests

@@ -10,10 +10,16 @@ class SpeculativeEditGuard(
     private val riskAffectedFileCount: Int = 3,
 ) {
     fun beforeRiskyEdits(worktree: Path, jobId: String, targetFiles: List<Path>) {
-        val changedFiles = targetFiles.map { worktree.relativize(it).toString().replace('\\', '/') }
+        if (targetFiles.isEmpty()) return
+        val changedFiles = targetFiles.map { file ->
+            val resolved = if (file.isAbsolute) file else worktree.resolve(file)
+            worktree.relativize(resolved).toString().replace('\\', '/')
+        }
         val report = callGraph.analyzeImpact(worktree.toFile(), changedFiles)
         val affectedCount = report.directCallers.size + report.transitiveDependents.size
-        if (report.riskScore >= riskThresholdScore || affectedCount >= riskAffectedFileCount) {
+        val normalizedRiskScore = report.riskScore / 100.0
+        val normalizedThreshold = if (riskThresholdScore > 1.0) riskThresholdScore / 100.0 else riskThresholdScore
+        if (normalizedRiskScore >= normalizedThreshold || affectedCount >= riskAffectedFileCount) {
             checkpointManager.capture("speculative-$jobId")
         }
     }
