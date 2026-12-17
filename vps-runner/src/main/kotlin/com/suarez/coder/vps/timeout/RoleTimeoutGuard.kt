@@ -1,15 +1,19 @@
 package com.suarez.coder.vps.timeout
 
+import com.suarez.coder.agent.StreamIdleTimeoutException
+import com.suarez.coder.llm.GeminiClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 
 /**
- * Hard wall-clock boundary for one-shot Planner/Critic calls.
+ * Hard wall-clock and stream-stall boundary for one-shot Planner/Critic calls.
  *
- * A timeout (or an empty text response) never waits for the next worker turn: it emits one
- * structured event and invokes the supplied escalation candidate immediately.
+ * A wall-clock timeout, stream/socket stall, or an empty text response never waits for the next
+ * worker turn: it emits one structured event and invokes the supplied escalation candidate immediately.
  */
 class RoleTimeoutGuard(
     val plannerTimeoutMs: Long = DEFAULT_PLANNER_TIMEOUT_MS,
@@ -30,8 +34,7 @@ class RoleTimeoutGuard(
                 .put("reason", reason)
     }
 
-    fun timeoutFor(role: String): Long =
-        if (role.trim().equals("critic", ignoreCase = true)) criticTimeoutMs else plannerTimeoutMs
+    fun timeoutFor(role: String): Long = if (role.trim().equals("critic", ignoreCase = true)) criticTimeoutMs else plannerTimeoutMs
 
     /**
      * [isBlank] lets callers preserve structured response types while treating an empty LLM body as a timeout.
@@ -47,6 +50,7 @@ class RoleTimeoutGuard(
         onTimeout: (TimeoutEvent) -> Unit = {},
     ): T {
         val safeTimeout = timeoutMs.coerceAtLeast(1L)
+        var stallReason: String? = null
         val result =
             try {
                 withTimeoutOrNull(safeTimeout) { primary() }
@@ -54,9 +58,14 @@ class RoleTimeoutGuard(
                 null
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (t: Throwable) {
+                if (!isStallOrTimeoutFailure(t)) throw t
+                stallReason = "akış/soket zaman aşımına uğradı"
+                null
             }
         val reason =
             when {
+                stallReason != null -> stallReason
                 result == null -> "zaman aşımına uğradı"
                 isBlank(result) -> "boş yanıt verdi"
                 else -> return result
@@ -68,5 +77,33 @@ class RoleTimeoutGuard(
     companion object {
         const val DEFAULT_PLANNER_TIMEOUT_MS = 180_000L
         const val DEFAULT_CRITIC_TIMEOUT_MS = 150_000L
+        internal const val IDLE_STALL_MESSAGE_MARKER = "boyunca yeni token/bayt üretmedi"
+
+        /**
+         * Returns true when [t] (or a cause in its chain) represents a stream-idle stall or socket timeout
+         * that should trigger provider failover instead of aborting the job.
+         * Never classifies non-timeout [CancellationException] as a stall.
+         */
+        fun isStallOrTimeoutFailure(t: Throwable): Boolean {
+            if (t is CancellationException && t !is TimeoutCancellationException) return false
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth++ < 12) {
+                if (cur is StreamIdleTimeoutException ||
+                    cur is SocketTimeoutException ||
+                    cur is GeminiClient.StallException
+                ) {
+                    return true
+                }
+                if (cur is InterruptedIOException && cur.message.orEmpty().contains("timeout", ignoreCase = true)) {
+                    return true
+                }
+                if (cur.message.orEmpty().contains(IDLE_STALL_MESSAGE_MARKER, ignoreCase = true)) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
     }
 }

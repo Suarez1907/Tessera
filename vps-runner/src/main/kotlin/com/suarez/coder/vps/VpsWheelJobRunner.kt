@@ -1085,8 +1085,17 @@ class VpsWheelJobRunner(
                         ),
                         recordTelemetry = true,
                     )
-                val plannerFallback = spec.escalationTiers().firstOrNull() ?: roles.architect
-                suspend fun callPlanner(binding: VpsModelBinding): LlmResponse =
+                val plannerEscalationCandidates =
+                    if (freeRouter != null) emptyList() else distinctAvailableFailoverCandidates(roles.inner, spec.escalationTiers())
+                val plannerStallCandidates =
+                    if (freeRouter != null) emptyList() else plannerFailoverCandidates(spec, roles, roles.inner)
+                val plannerFallback = plannerStallCandidates.firstOrNull() ?: roles.architect
+
+                suspend fun callPlanner(
+                    binding: VpsModelBinding,
+                    escalationCandidates: List<VpsModelBinding>,
+                    stallCandidates: List<VpsModelBinding>,
+                ): LlmResponse =
                     callLlm(
                         watchdog,
                         binding,
@@ -1094,6 +1103,8 @@ class VpsWheelJobRunner(
                         secretMasker.mask(planUser(spec, snapshot, npuHintsBlock, graphBlock, repoRulesBlock)),
                         planDecision,
                         sse = { type, payload -> ctx.emit(type, payload) },
+                        escalationCandidates = escalationCandidates,
+                        stallFailoverCandidates = stallCandidates,
                     )
                 val planResult =
                     bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
@@ -1101,8 +1112,18 @@ class VpsWheelJobRunner(
                             roleTimeoutGuard.execute(
                                 role = "planner",
                                 fallbackModel = plannerFallback.model,
-                                primary = { callPlanner(roles.inner) to roles.inner },
-                                fallback = { callPlanner(plannerFallback) to plannerFallback },
+                                primary = {
+                                    val r = callPlanner(roles.inner, plannerEscalationCandidates, plannerStallCandidates)
+                                    r to (r.servedBy ?: roles.inner)
+                                },
+                                fallback = {
+                                    val remainingEscalations =
+                                        plannerEscalationCandidates.filterNot { sameModelBinding(it, plannerFallback) }
+                                    val remainingStalls =
+                                        plannerStallCandidates.filterNot { sameModelBinding(it, plannerFallback) }
+                                    val r = callPlanner(plannerFallback, remainingEscalations, remainingStalls)
+                                    r to (r.servedBy ?: plannerFallback)
+                                },
                                 isBlank = { pair -> pair.first.text.isBlank() },
                                 onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
                             )
@@ -1699,6 +1720,8 @@ class VpsWheelJobRunner(
                             handoff = criticHandoff,
                             sse = { type, payload -> ctx.emit(type, payload) },
                             verifierEvidence = criticVerifierContext.renderPromptBlock(),
+                            stallFailoverCandidates =
+                                if (freeRouter != null) emptyList() else criticFailoverCandidates(spec, roles, binding),
                         )
 
                     suspend fun invokeCriticOnce(binding: VpsModelBinding = criticBinding): VpsAdversarialReviewer.Result =
@@ -2115,6 +2138,7 @@ class VpsWheelJobRunner(
                     immutablePrefixCount = 2,
                     sse = { type, payload -> ctx.emit(type, payload) },
                     freeTier = freeTierCtx,
+                    escalationTiers = escalationTiers,
                 )
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
             val servedBinding = llmResp.servedBy ?: usedBinding
@@ -2589,6 +2613,7 @@ class VpsWheelJobRunner(
                             telemetry = telemetry,
                             handoff = handoff,
                             verifierEvidence = criticVerifierContext.renderPromptBlock(),
+                            stallFailoverCandidates = criticFailoverCandidates(spec, roles, binding),
                         )
                     }.getOrNull()
                 }
@@ -3890,7 +3915,7 @@ class VpsWheelJobRunner(
         }
     }
 
-    /** İlk Critic modeli yanıt veremezse kullanılacak başka bir bağımsız model (mimar), yoksa null. */
+    /** İlk Critic modeli yanıt veremezse kullanılacak başka bir bağımsız model (mimar veya bağımsız kademe), yoksa null. */
     internal fun alternateCriticBinding(
         spec: VpsJobSpec,
         roles: ResolvedRoles,
@@ -3898,9 +3923,77 @@ class VpsWheelJobRunner(
     ): VpsModelBinding? {
         val explicitArchitect =
             spec.bindings.any { it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank() }
-        return roles.architect.takeIf {
-            explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer) && !sameModelBinding(it, first)
+        val architectAlt =
+            roles.architect.takeIf {
+                explicitArchitect && reviewerBindingAvailable(it) && !sameModelBinding(it, roles.outer) && !sameModelBinding(it, first)
+            }
+        if (architectAlt != null) return architectAlt
+        return spec.escalationTiers().firstOrNull { tier ->
+            reviewerBindingAvailable(tier) && !sameModelBinding(tier, roles.outer) && !sameModelBinding(tier, first)
         }
+    }
+
+    /**
+     * Ordered stall/timeout failover candidates for Planner / Architect calls:
+     * configured escalation tiers -> architect -> worker (last resort) -> spec fallback binding.
+     */
+    internal fun plannerFailoverCandidates(
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+        primary: VpsModelBinding,
+    ): List<VpsModelBinding> {
+        val raw =
+            buildList {
+                addAll(spec.escalationTiers())
+                add(roles.architect)
+                add(roles.outer)
+                if (spec.model.isNotBlank() && spec.baseUrl.isNotBlank()) {
+                    add(VpsModelBinding("default", model = spec.model, baseUrl = spec.baseUrl, apiKey = spec.apiKey))
+                }
+            }
+        return distinctAvailableFailoverCandidates(primary, raw)
+    }
+
+    /**
+     * Ordered stall/timeout failover candidates for Critic calls:
+     * independent escalation tiers -> independent architect -> independent planner ->
+     * remaining escalation tiers -> worker model as last resort.
+     */
+    internal fun criticFailoverCandidates(
+        spec: VpsJobSpec,
+        roles: ResolvedRoles,
+        primary: VpsModelBinding,
+    ): List<VpsModelBinding> {
+        val explicitArchitect =
+            spec.bindings.any { it.role.trim().equals("architect", ignoreCase = true) && it.model.isNotBlank() }
+        val escalations = spec.escalationTiers()
+        val raw =
+            buildList {
+                addAll(escalations.filterNot { sameModelBinding(it, roles.outer) })
+                if (explicitArchitect && !sameModelBinding(roles.architect, roles.outer)) {
+                    add(roles.architect)
+                }
+                if (!sameModelBinding(roles.inner, roles.outer)) {
+                    add(roles.inner)
+                }
+                addAll(escalations)
+                add(roles.outer)
+            }
+        return distinctAvailableFailoverCandidates(primary, raw)
+    }
+
+    private fun distinctAvailableFailoverCandidates(
+        primary: VpsModelBinding,
+        candidates: List<VpsModelBinding>,
+    ): List<VpsModelBinding> {
+        val out = ArrayList<VpsModelBinding>(candidates.size)
+        for (candidate in candidates) {
+            if (candidate.model.isBlank() || candidate.baseUrl.isBlank()) continue
+            if (sameModelBinding(candidate, primary)) continue
+            if (out.any { sameModelBinding(it, candidate) }) continue
+            out += candidate
+        }
+        return out
     }
 
     private fun reviewerBindingAvailable(binding: VpsModelBinding): Boolean =
@@ -3929,6 +4022,7 @@ class VpsWheelJobRunner(
         sse: ((String, JSONObject) -> Unit)? = null,
         perCallTimeoutMs: Long = criticReviewTimeoutMs,
         verifierEvidence: String = "",
+        stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
     ): VpsAdversarialReviewer.Result {
         val contexts = reviewer.assembleContexts(tools, baseBranch, sensitiveValues)
         if (contexts.size > 1) {
@@ -3959,7 +4053,18 @@ class VpsWheelJobRunner(
                 try {
                     // Each part has the full critic budget: a split review must not time out because it has more calls.
                     withTimeout(perCallTimeoutMs.coerceAtLeast(1L)) {
-                        criticCall(reviewer, tools, binding, sensitiveValues, watchdog, gearCtl, telemetry, context, sse)
+                        criticCall(
+                            reviewer,
+                            tools,
+                            binding,
+                            sensitiveValues,
+                            watchdog,
+                            gearCtl,
+                            telemetry,
+                            context,
+                            sse,
+                            stallFailoverCandidates,
+                        )
                     }
                 } catch (timeout: TimeoutCancellationException) {
                     if (contexts.size == 1) throw timeout
@@ -3979,6 +4084,7 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry,
         context: String,
         sse: ((String, JSONObject) -> Unit)?,
+        stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
     ): VpsAdversarialReviewer.Result {
         val decision =
             gearCtl.resolveTurnEffort(
@@ -3999,8 +4105,9 @@ class VpsWheelJobRunner(
                 user = context,
                 decision = decision,
                 sse = sse,
+                stallFailoverCandidates = stallFailoverCandidates,
             )
-        telemetry.record(WheelRing.INNER_STRATEGY, binding, response.usage, roleOverride = "critic")
+        telemetry.record(WheelRing.INNER_STRATEGY, response.servedBy ?: binding, response.usage, roleOverride = "critic")
         return reviewer.parseResponse(tools.redactSensitiveText(response.text, sensitiveValues))
     }
 
@@ -4019,8 +4126,15 @@ class VpsWheelJobRunner(
         immutablePrefixCount: Int = 0,
         sse: ((String, JSONObject) -> Unit)? = null,
         freeTier: FreeTierCallContext? = null,
+        escalationTiers: List<VpsModelBinding> = emptyList(),
     ): Pair<LlmResponse, VpsModelBinding> =
         try {
+            val outerStallCandidates =
+                if (freeTier != null) {
+                    emptyList()
+                } else {
+                    distinctAvailableFailoverCandidates(roles.outer, listOf(roles.inner) + escalationTiers + listOf(roles.architect))
+                }
             callLlmMessages(
                 watchdog = watchdog,
                 binding = roles.outer,
@@ -4032,10 +4146,13 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
-                escalationCandidates = listOf(roles.inner),
-            ).also {
-                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, roles.outer, it.usage, roleOverride = "implementer")
-            } to roles.outer
+                escalationCandidates = if (freeTier != null) emptyList() else listOf(roles.inner),
+                stallFailoverCandidates = outerStallCandidates,
+            ).let { resp ->
+                val served = resp.servedBy ?: roles.outer
+                telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, served, resp.usage, roleOverride = "implementer")
+                resp to served
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -4049,6 +4166,14 @@ class VpsWheelJobRunner(
                     ),
                     recordTelemetry = true,
                 )
+            val innerEscalations =
+                if (freeTier != null) emptyList() else distinctAvailableFailoverCandidates(roles.inner, escalationTiers)
+            val innerStallCandidates =
+                if (freeTier != null) {
+                    emptyList()
+                } else {
+                    distinctAvailableFailoverCandidates(roles.inner, escalationTiers + listOf(roles.architect, roles.outer))
+                }
             callLlmMessages(
                 watchdog = watchdog,
                 binding = roles.inner,
@@ -4060,9 +4185,13 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
-            ).also {
-                telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, it.usage, roleOverride = "planner")
-            } to roles.inner
+                escalationCandidates = innerEscalations,
+                stallFailoverCandidates = innerStallCandidates,
+            ).let { resp ->
+                val served = resp.servedBy ?: roles.inner
+                telemetry.record(WheelRing.INNER_STRATEGY, served, resp.usage, roleOverride = "planner")
+                resp to served
+            }
         }
 
     private suspend fun consultArchitect(
@@ -4105,8 +4234,10 @@ class VpsWheelJobRunner(
                     },
                     decision,
                     sse,
+                    stallFailoverCandidates =
+                        if (spec.freeTierMode) emptyList() else plannerFailoverCandidates(spec, roles, roles.architect),
                 )
-            telemetry.record(WheelRing.INNER_STRATEGY, roles.architect, resp.usage, roleOverride = "architect")
+            telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: roles.architect, resp.usage, roleOverride = "architect")
             resp.text.take(4_000)
         } catch (ce: CancellationException) {
             throw ce
@@ -4174,8 +4305,10 @@ class VpsWheelJobRunner(
                         ),
                         decision,
                         sse = { type, payload -> ctx.emit(type, payload) },
+                        stallFailoverCandidates =
+                            if (freeRouter != null) emptyList() else plannerFailoverCandidates(spec, roles, architect),
                     )
-                telemetry.record(WheelRing.INNER_STRATEGY, architect, resp.usage, roleOverride = "architect")
+                telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: architect, resp.usage, roleOverride = "architect")
                 resp.text
             } catch (ce: CancellationException) {
                 throw ce
@@ -4669,6 +4802,8 @@ class VpsWheelJobRunner(
         user: String,
         decision: WheelGearAndThinkingController.TurnEffortDecision,
         sse: ((String, JSONObject) -> Unit)? = null,
+        escalationCandidates: List<VpsModelBinding> = emptyList(),
+        stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
     ): LlmResponse =
         callLlmMessages(
             watchdog = watchdog,
@@ -4681,6 +4816,8 @@ class VpsWheelJobRunner(
             decision = decision,
             includeTools = false,
             sse = sse,
+            escalationCandidates = escalationCandidates,
+            stallFailoverCandidates = stallFailoverCandidates,
         )
 
     /** Free Tier runtime context threaded into [callLlmMessages]; null in Normal Mode. */
@@ -4704,6 +4841,7 @@ class VpsWheelJobRunner(
         sse: ((String, JSONObject) -> Unit)? = null,
         freeTier: FreeTierCallContext? = null,
         escalationCandidates: List<VpsModelBinding> = emptyList(),
+        stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -4762,34 +4900,38 @@ class VpsWheelJobRunner(
             for (m in currentMessages) msgArray.put(JSONObject(m.toString()))
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
-        var body = buildBody(activeBinding, outgoingMessages)
-        if (activeBinding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
-            activeBinding.provider.trim().equals("openrouter", ignoreCase = true)
-        ) {
-            body.put("usage", JSONObject().put("include", true))
+
+        fun buildPayload(
+            binding: VpsModelBinding,
+            currentMessages: List<JSONObject>,
+        ): JSONObject {
+            val payload = buildBody(binding, currentMessages)
+            if (binding.baseUrl.contains("openrouter.ai", ignoreCase = true) ||
+                binding.provider.trim().equals("openrouter", ignoreCase = true)
+            ) {
+                payload.put("usage", JSONObject().put("include", true))
+            }
+            if (includeTools) {
+                payload.put("tools", workerToolDefinitions(readOnly))
+            }
+            // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
+            // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
+            if (decision.allowTemperature && !GeminiClient.isGemini4(binding.model)) {
+                payload.put("temperature", 0.2)
+            }
+            if (GeminiClient.isGemini4(binding.model)) {
+                payload.put(
+                    "reasoning_effort",
+                    GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
+                        if (it == "minimal") "low" else it
+                    },
+                )
+            } else {
+                payload.put("reasoning_effort", decision.wireValue)
+            }
+            return payload
         }
-        if (includeTools) {
-            body.put("tools", workerToolDefinitions(readOnly))
-        }
-        // Gemini 4: temperature ASLA gönderilmez. OpenAI-compat ucu `thinking_level` ile HTTP 400 döner;
-        // `reasoning_effort` gönderilir ve `minimal` `low`a indirilir.
-        if (decision.allowTemperature) body.put("temperature", 0.2)
-        if (GeminiClient.isGemini4(activeBinding.model)) {
-            body.put(
-                "reasoning_effort",
-                GeminiClient.normalizeGemini4ThinkingLevel(binding.model, decision.wireValue).let {
-                    if (it ==
-                        "minimal"
-                    ) {
-                        "low"
-                    } else {
-                        it
-                    }
-                },
-            )
-        } else {
-            body.put("reasoning_effort", decision.wireValue)
-        }
+        var body = buildPayload(activeBinding, outgoingMessages)
 
         fun buildRequest(payload: JSONObject): Request {
             val reqBuilder =
@@ -4867,6 +5009,82 @@ class VpsWheelJobRunner(
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
                 val strippedParams = HashSet<String>(2)
+                val failedFailoverKeys = HashSet<String>()
+                val allStallCandidates =
+                    buildList {
+                        addAll(escalationCandidates)
+                        for (c in stallFailoverCandidates) {
+                            if (none { sameModelBinding(it, c) }) add(c)
+                        }
+                    }
+
+                fun failoverKey(b: VpsModelBinding): String {
+                    val base = b.baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+                    return "${b.provider.trim().lowercase(Locale.ROOT)}|${b.model.trim().lowercase(Locale.ROOT)}|$base"
+                }
+
+                fun tryFailoverAfterFailure(
+                    candidates: List<VpsModelBinding>,
+                    eventType: String,
+                    reasonCode: String,
+                    failureDescription: String,
+                    httpCode: Int? = null,
+                    retryAfterSec: Long? = null,
+                ): Boolean {
+                    val failedBinding = activeBinding
+                    if (httpCode != null) {
+                        rateBudgetScheduler.recordFailure(
+                            failedBinding.provider,
+                            failedBinding.model,
+                            httpCode,
+                            retryAfterSec = retryAfterSec,
+                        )
+                    } else {
+                        rateBudgetScheduler.recordTimeoutFailure(
+                            failedBinding.provider,
+                            failedBinding.model,
+                        )
+                    }
+                    failedFailoverKeys += failoverKey(failedBinding)
+                    val remaining =
+                        candidates.filter { candidate ->
+                            candidate.model.isNotBlank() &&
+                                candidate.baseUrl.isNotBlank() &&
+                                failoverKey(candidate) !in failedFailoverKeys
+                        }
+                    if (remaining.isEmpty()) return false
+                    val failover =
+                        rateBudgetScheduler.selectCandidate(
+                            failedBinding,
+                            remaining,
+                            estimatedTokens,
+                        )
+                    if (!failover.routed) return false
+                    activeBinding = failover.binding
+                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    if (!activeBinding.provider.equals(failedBinding.provider, ignoreCase = true) ||
+                        !activeBinding.baseUrl.trimEnd('/').equals(failedBinding.baseUrl.trimEnd('/'), ignoreCase = true)
+                    ) {
+                        outgoingMessages = stripProviderSpecificMessageKeys(outgoingMessages)
+                    }
+                    strippedParams.clear()
+                    body = buildPayload(activeBinding, outgoingMessages)
+                    currentRequest = buildRequest(body)
+                    transientRetries = 0
+                    sse?.invoke(
+                        eventType,
+                        JSONObject()
+                            .put(
+                                "message",
+                                "${failedBinding.model} $failureDescription; ${activeBinding.model} modeline anında geçildi (rol: ${binding.role})",
+                            ).put("role", binding.role)
+                            .put("fromModel", failedBinding.model)
+                            .put("toModel", activeBinding.model)
+                            .put("reason", reasonCode)
+                            .put("estimatedTokens", estimatedTokens),
+                    )
+                    return true
+                }
 
                 suspend fun tryScheduleTransientRetry(
                     httpCode: Int? = null,
@@ -4915,6 +5133,15 @@ class VpsWheelJobRunner(
                                     continue
                                 }
                             }
+                            if (tryFailoverAfterFailure(
+                                    candidates = allStallCandidates,
+                                    eventType = "llm_stall_failover",
+                                    reasonCode = "stall_failover_idle_timeout",
+                                    failureDescription = "akış/soket zaman aşımına uğradı (${idleMs / 1000L} sn yanıt yok)",
+                                )
+                            ) {
+                                continue
+                            }
                             if (tryScheduleTransientRetry(
                                     reason = "idle_timeout",
                                     message = "LLM zaman aşımı (${binding.role}); yeniden deneniyor",
@@ -4930,6 +5157,16 @@ class VpsWheelJobRunner(
                                     currentRequest = buildRequest(body)
                                     continue
                                 }
+                            }
+                            if (RoleTimeoutGuard.isStallOrTimeoutFailure(io) &&
+                                tryFailoverAfterFailure(
+                                    candidates = allStallCandidates,
+                                    eventType = "llm_stall_failover",
+                                    reasonCode = "stall_failover_socket_timeout",
+                                    failureDescription = "soket zaman aşımına uğradı (${io.javaClass.simpleName})",
+                                )
+                            ) {
+                                continue
                             }
                             if (isTransientLlmIoException(io) &&
                                 tryScheduleTransientRetry(
@@ -4965,39 +5202,30 @@ class VpsWheelJobRunner(
 
                     if (res.code !in 200..299) {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
+                        if (res.code == 408) {
+                            if (tryFailoverAfterFailure(
+                                    candidates = allStallCandidates,
+                                    eventType = "llm_stall_failover",
+                                    reasonCode = "stall_failover_http_408",
+                                    failureDescription = "HTTP 408 zaman aşımı döndürdü",
+                                    httpCode = 408,
+                                    retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
+                                )
+                            ) {
+                                continue
+                            }
+                        }
                         if (res.code == 429 || res.code in 500..599) {
-                            rateBudgetScheduler.recordFailure(
-                                activeBinding.provider,
-                                activeBinding.model,
-                                res.code,
-                                retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
-                            )
-                            val failedBinding = activeBinding
-                            val failover =
-                                rateBudgetScheduler.selectCandidate(
-                                    failedBinding,
-                                    escalationCandidates,
-                                    estimatedTokens,
+                            val reason = if (res.code == 429) "instant_failover_429" else "instant_failover_5xx"
+                            if (tryFailoverAfterFailure(
+                                    candidates = escalationCandidates,
+                                    eventType = "model_budget_routed",
+                                    reasonCode = reason,
+                                    failureDescription = "HTTP ${res.code} döndürdü",
+                                    httpCode = res.code,
+                                    retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
                                 )
-                            if (failover.routed) {
-                                activeBinding = failover.binding
-                                url = resolveChatCompletionsUrl(activeBinding.baseUrl)
-                                body = buildBody(activeBinding, outgoingMessages)
-                                if (includeTools) body.put("tools", workerToolDefinitions(readOnly))
-                                body.put("reasoning_effort", decision.wireValue)
-                                currentRequest = buildRequest(body)
-                                val reason = if (res.code == 429) "instant_failover_429" else "instant_failover_5xx"
-                                sse?.invoke(
-                                    "model_budget_routed",
-                                    JSONObject()
-                                        .put(
-                                            "message",
-                                            "${failedBinding.model} HTTP ${res.code} döndürdü; ${activeBinding.model} modeline anında geçildi",
-                                        ).put("fromModel", failedBinding.model)
-                                        .put("toModel", activeBinding.model)
-                                        .put("reason", reason)
-                                        .put("estimatedTokens", estimatedTokens),
-                                )
+                            ) {
                                 continue
                             }
                         }

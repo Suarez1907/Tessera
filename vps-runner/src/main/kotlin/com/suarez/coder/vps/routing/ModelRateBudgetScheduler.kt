@@ -74,6 +74,7 @@ class ModelRateBudgetScheduler(
     ) {
         val cooldownSec =
             when (httpStatus) {
+                408 -> retryAfterSec?.coerceIn(5L, 180L) ?: DEFAULT_TIMEOUT_COOLDOWN_SEC
                 429 -> retryAfterSec?.coerceIn(5L, 180L) ?: 45L
                 500, 502, 503, 504 -> 20L
                 else -> return
@@ -82,6 +83,20 @@ class ModelRateBudgetScheduler(
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
             state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec * 1_000L))
+        }
+    }
+
+    /** Marks a model in short cooldown after a stream-idle stall or socket timeout so failover routes away from it. */
+    fun recordTimeoutFailure(
+        provider: String,
+        model: String,
+        cooldownSec: Long = DEFAULT_TIMEOUT_COOLDOWN_SEC,
+    ) {
+        val boundedSec = cooldownSec.coerceIn(5L, 180L)
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(boundedSec * 1_000L))
         }
     }
 
@@ -232,5 +247,6 @@ class ModelRateBudgetScheduler(
         const val DEFAULT_RPM = 10_000L
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L
         const val MAX_PACING_WAIT_MS = 60_000L
+        const val DEFAULT_TIMEOUT_COOLDOWN_SEC = 30L
     }
 }
