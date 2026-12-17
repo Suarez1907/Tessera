@@ -2,85 +2,99 @@ package com.suarez.coder.vps.test
 
 import com.suarez.coder.vps.graph.CallGraphImpactAnalyzer
 import com.suarez.coder.vps.verify.IncrementalTestSelector
-import java.nio.file.Path
+import java.io.File
 
-/**
- * Combines call-graph impact analysis with incremental test selection to produce
- * the minimal affected Gradle or Cargo test command for a set of modified files.
- */
+data class TestPlan(
+    val commands: List<String>,
+    val planSummary: String,
+    val fallbackToFull: Boolean,
+)
+
 class SmartAffectedTestPlanner(
-    private val callGraph: CallGraphImpactAnalyzer,
-    private val testSelector: IncrementalTestSelector,
+    private val callGraph: CallGraphImpactAnalyzer = CallGraphImpactAnalyzer,
     private val maxTargetedTests: Int = 12,
 ) {
-    data class TestPlan(
-        val command: String,
-        val planSummary: String,
-        val isFullSuite: Boolean,
-    )
+    fun planTests(repoRoot: File, modifiedFiles: List<String>): TestPlan {
+        val normalized = modifiedFiles.map { it.replace('\\', '/').removePrefix("./") }
+        val report = callGraph.analyzeImpact(repoRoot, normalized)
+        val affected = (normalized + report.directCallers + report.transitiveDependents).distinct()
 
-    /**
-     * Generates a test plan for the given modified files in the worktree.
-     */
-    fun plan(
-        worktree: Path,
-        modifiedFiles: List<Path>,
-    ): TestPlan {
-        val repoRoot = worktree.toFile()
-        val relativePaths = modifiedFiles.map { repoRoot.toPath().relativize(it).toString() }
-        val hasSharedConfigChange = relativePaths.any { path ->
-            path.endsWith("build.gradle.kts") ||
-                path.endsWith("Cargo.toml") ||
-                path.endsWith("settings.gradle.kts")
-        }
-        if (hasSharedConfigChange) {
-            return fullSuitePlan(worktree, relativePaths, "shared build/config file modified")
+        val hasSharedConfig = normalized.any { path ->
+            val name = path.substringAfterLast('/')
+            name == "build.gradle.kts" || name == "build.gradle" ||
+                name == "settings.gradle.kts" || name == "settings.gradle" ||
+                name == "Cargo.toml" || name == "Cargo.lock"
         }
 
-        val impact = callGraph.analyzeImpact(repoRoot, relativePaths)
-        val affectedFiles = (impact.directCallers + impact.transitiveDependents + relativePaths).distinct()
-        if (affectedFiles.size > maxTargetedTests) {
-            return fullSuitePlan(worktree, relativePaths, "affected file count (${affectedFiles.size}) exceeds maxTargetedTests ($maxTargetedTests)")
-        }
-
-        val selection = testSelector.selectPlan(relativePaths, repoRoot)
-        return when {
-            selection.fallbackToFull -> fullSuitePlan(worktree, relativePaths, "fallback to full suite")
-            selection.commands.isEmpty() -> TestPlan(
-                command = "",
-                planSummary = "SKIP: no test commands generated",
-                isFullSuite = false,
+        if (hasSharedConfig || affected.size > maxTargetedTests) {
+            val basePlan = IncrementalTestSelector.selectPlan(normalized, repoRoot)
+            val fullCommands = when (basePlan.buildSystem) {
+                "gradle" -> listOf("./gradlew test")
+                "cargo" -> listOf("cargo test")
+                else -> basePlan.commands
+            }
+            return TestPlan(
+                commands = fullCommands,
+                planSummary = "Full test suite (${if (hasSharedConfig) "shared config changed" else "too many affected files: ${affected.size}"})",
+                fallbackToFull = true,
             )
-            else -> {
-                val command = selection.commands.joinToString(" && ")
-                TestPlan(
-                    command = command,
-                    planSummary = "TARGETED: ${selection.commands.size} command(s) for ${selection.affectedModules.size} module(s)",
-                    isFullSuite = false,
-                )
+        }
+
+        val basePlan = IncrementalTestSelector.selectPlan(affected, repoRoot)
+        if (basePlan.fallbackToFull) {
+            return TestPlan(
+                commands = basePlan.commands,
+                planSummary = "Full test suite (selector fallback)",
+                fallbackToFull = true,
+            )
+        }
+
+        val targetedCommands = when (basePlan.buildSystem) {
+            "gradle" -> buildGradleTargetedCommands(basePlan.affectedModules, affected)
+            "cargo" -> buildCargoTargetedCommands(basePlan.affectedModules, affected)
+            else -> basePlan.commands
+        }
+
+        return TestPlan(
+            commands = targetedCommands,
+            planSummary = "Targeted tests for ${affected.size} affected files in ${basePlan.affectedModules.size} modules",
+            fallbackToFull = false,
+        )
+    }
+
+    private fun buildGradleTargetedCommands(modules: List<String>, affectedFiles: List<String>): List<String> {
+        return modules.map { module ->
+            val task = if (module == ":app") ":app:testDebugUnitTest" else "$module:test"
+            val testClasses = affectedFiles
+                .filter { it.endsWith(".kt") || it.endsWith(".java") }
+                .mapNotNull { path ->
+                    val name = path.substringAfterLast('/').substringBeforeLast('.')
+                    if (name.endsWith("Test") || name.endsWith("Tests")) name else null
+                }
+                .distinct()
+            if (testClasses.isEmpty()) {
+                "./gradlew $task"
+            } else {
+                val testsArg = testClasses.joinToString(" ") { "--tests \"$it\"" }
+                "./gradlew $task $testsArg"
             }
         }
     }
 
-    private fun fullSuitePlan(
-        worktree: Path,
-        modifiedFiles: List<String>,
-        reason: String,
-    ): TestPlan {
-        val isRust = modifiedFiles.any { it.endsWith(".rs") } ||
-            worktree.resolve("Cargo.toml").toFile().exists()
-        val command = if (isRust) {
-            "cargo test"
-        } else {
-            val module = modifiedFiles.firstOrNull { it.contains("/") }
-                ?.substringBefore("/")
-                ?.let { ":$it" } ?: ""
-            "./gradlew ${module}:test"
+    private fun buildCargoTargetedCommands(crates: List<String>, affectedFiles: List<String>): List<String> {
+        return crates.map { crate ->
+            val testNames = affectedFiles
+                .filter { it.endsWith(".rs") }
+                .mapNotNull { path ->
+                    val name = path.substringAfterLast('/').substringBeforeLast('.')
+                    if (name != "lib" && name != "main" && name != "mod") name else null
+                }
+                .distinct()
+            if (testNames.isEmpty()) {
+                "cargo test -p $crate"
+            } else {
+                "cargo test -p $crate ${testNames.joinToString(" ")}"
+            }
         }
-        return TestPlan(
-            command = command,
-            planSummary = "FULL: $reason",
-            isFullSuite = true,
-        )
     }
 }

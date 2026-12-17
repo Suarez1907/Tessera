@@ -1,65 +1,38 @@
 package com.suarez.coder.vps.checkpoint
 
 import com.suarez.coder.vps.graph.CallGraphImpactAnalyzer
-import java.io.File
 import java.nio.file.Path
 
-/**
- * Autonomous safety engine that captures speculative snapshots before risky edits
- * and rolls back when a repair attempt increases compile/test failures.
- */
 class SpeculativeEditGuard(
     private val callGraph: CallGraphImpactAnalyzer,
     private val checkpointManager: SpeculativeCheckpointManager,
     private val riskThresholdScore: Double = 0.4,
     private val riskAffectedFileCount: Int = 3,
 ) {
-    /**
-     * Analyzes blast radius of target files and captures a speculative snapshot
-     * when the risk exceeds configured thresholds.
-     */
-    fun beforeRiskyEdits(
-        worktree: Path,
-        jobId: String,
-        targetFiles: List<Path>,
-    ) {
-        val repoRoot = worktree.toFile()
-        val changedFiles = targetFiles.map { repoRoot.toPath().relativize(it).toString() }
-        val impact = callGraph.analyzeImpact(repoRoot, changedFiles)
-        val affectedCount = (impact.directCallers.size + impact.transitiveDependents.size + changedFiles.size)
-        val riskScore = impact.riskScore / 100.0
-        val isHighRisk =
-            riskScore >= riskThresholdScore ||
-                affectedCount >= riskAffectedFileCount
-        if (isHighRisk) {
-            checkpointManager.capture(label = "speculative-$jobId")
+    fun beforeRiskyEdits(worktree: Path, jobId: String, targetFiles: List<Path>) {
+        val changedFiles = targetFiles.map { worktree.relativize(it).toString().replace('\\', '/') }
+        val report = callGraph.analyzeImpact(worktree.toFile(), changedFiles)
+        val affectedCount = report.directCallers.size + report.transitiveDependents.size
+        if (report.riskScore >= riskThresholdScore || affectedCount >= riskAffectedFileCount) {
+            checkpointManager.capture("speculative-$jobId")
         }
     }
 
-    /**
-     * Rolls back to the last known-better snapshot if the current failure count
-     * is worse than the previous one.
-     */
-    fun rollbackLastIfWorse(
-        previousFailureCount: Int,
-        currentFailureCount: Int,
-    ): RollbackOutcome {
+    fun rollbackLastIfWorse(previousFailureCount: Int, currentFailureCount: Int): RollbackOutcome {
         if (currentFailureCount <= previousFailureCount) {
             return RollbackOutcome(
                 rolledBack = false,
-                snapshotId = null,
-                reason = "Failure count did not regress ($previousFailureCount -> $currentFailureCount)",
+                reason = "Failure count improved or stayed same ($previousFailureCount -> $currentFailureCount), no rollback needed",
             )
         }
         val snapshots = checkpointManager.listSnapshots()
-        val latest = snapshots.maxByOrNull { it.createdAtMs }
-        if (latest == null) {
+        if (snapshots.isEmpty()) {
             return RollbackOutcome(
                 rolledBack = false,
-                snapshotId = null,
                 reason = "No snapshot available for rollback",
             )
         }
+        val latest = snapshots.maxByOrNull { it.createdAtMs }!!
         val success = checkpointManager.rollbackTo(latest.id)
         return if (success) {
             RollbackOutcome(
@@ -76,9 +49,6 @@ class SpeculativeEditGuard(
         }
     }
 
-    /**
-     * Cleans up all speculative snapshots.
-     */
     fun pruneAll() {
         checkpointManager.pruneAll()
     }
