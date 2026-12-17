@@ -29,7 +29,7 @@ Rules:
 - Make the change in the source code so the project builds and the behaviour described above is implemented.
 - Do not delete or weaken existing tests. Hidden tests will be run after you finish.
 - Do not ask questions; finish the task on your own. Stop when you are done.
-"""
+{hidden_note}"""
 
 DEFAULT_AGENTS = {
     "claude-code": {
@@ -66,8 +66,23 @@ DEFAULT_AGENTS = {
 STACKS = {'kotlin': 'Kotlin/Gradle', 'rust': 'Rust/Cargo'}
 
 
+def hidden_note(task):
+    # A test the agent writes at a hidden test's path is overwritten before grading, so a green run on it is a false
+    # green: the agent guessed the expected values and checked them against its own guess. Say so up front, for every
+    # agent alike, so each one tests under its own file name and reads the test names as the spec.
+    files = task.get('hidden_test_files') or []
+    if isinstance(files, str):
+        files = [files]
+    if not files:
+        return ''
+    return ("- These test files are replaced by the hidden tests before grading, so anything you write there is "
+            "discarded: " + ', '.join(files) + ". Put your own tests in other files, and read the hidden test names "
+            "above as the expected behaviour (exact category names, messages and return values).\n")
+
+
 def prompt_for(task):
-    return PROMPT_TEMPLATE.format(stack=STACKS.get(task.get('lang', 'kotlin'), 'software'), task=task['prompt'])
+    return PROMPT_TEMPLATE.format(stack=STACKS.get(task.get('lang', 'kotlin'), 'software'), task=task['prompt'],
+                                  hidden_note=hidden_note(task))
 
 
 def sh(cmd, cwd=None, timeout=None, env=None):
