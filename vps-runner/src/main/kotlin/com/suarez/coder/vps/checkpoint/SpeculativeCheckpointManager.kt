@@ -1,7 +1,7 @@
 package com.suarez.coder.vps.checkpoint
 
 import java.io.File
-import java.util.UUID
+import java.util.*
 import java.util.concurrent.TimeUnit
 
 data class SpeculativeSnapshot(
@@ -16,94 +16,136 @@ class SpeculativeCheckpointManager(
     private val worktreeDir: File,
     private val jobId: String
 ) {
-    private val sanitizedJobId = jobId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    private val sanitizedJobId = sanitizeJobId(jobId)
     private val refPrefix = "refs/tessera/speculative/$sanitizedJobId"
     
     fun capture(label: String): SpeculativeSnapshot? {
-        val id = UUID.randomUUID().toString().substring(0, 8)
-        val refName = "$refPrefix/$id"
-        
-        return try {
-            // Use git stash create to snapshot without modifying HEAD/index
-            val stashSha = runGit("stash", "create", "speculative-$id")
-            val commitSha = if (stashSha.isNotBlank()) {
-                stashSha.trim()
-            } else {
-                // Fallback to HEAD if no changes
-                runGit("rev-parse", "HEAD").trim()
-            }
+        try {
+            val id = UUID.randomUUID().toString().substring(0, 8)
+            val refName = "$refPrefix/$id"
+            val timestamp = System.currentTimeMillis()
             
-            if (commitSha.isBlank()) return null
+            // Create a commit of the current working tree using a temporary index
+            val commitSha = createSnapshotCommit(label, timestamp) ?: return null
             
-            // Create ref
+            // Store as a ref
             runGit("update-ref", refName, commitSha)
             
-            SpeculativeSnapshot(
+            return SpeculativeSnapshot(
                 id = id,
                 refName = refName,
                 commitSha = commitSha,
                 label = label,
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = timestamp
             )
+        } catch (e: Exception) {
+            return null
+        }
+    }
+    
+    fun rollbackTo(snapshotId: String): Boolean {
+        try {
+            val refName = "$refPrefix/$snapshotId"
+            val commitSha = getRefCommitSha(refName) ?: return false
+            
+            // Restore working tree to the snapshot commit
+            runGit("checkout", commitSha, "--", ".")
+            // Also clean untracked files
+            runGit("clean", "-fd")
+            return true
+        } catch (e: Exception) {
+            return false
+        }
+    }
+    
+    fun listSnapshots(): List<SpeculativeSnapshot> {
+        try {
+            val output = runGitCapture("for-each-ref", "--format=%(refname)|%(objectname)|%(subject)|%(creatordate:unix)", refPrefix)
+            if (output.isBlank()) return emptyList()
+            
+            return output.lines()
+                .filter { it.isNotBlank() }
+                .mapNotNull { line ->
+                    val parts = line.split('|', limit = 4)
+                    if (parts.size >= 4) {
+                        val refName = parts[0]
+                        val commitSha = parts[1]
+                        val subject = parts[2]
+                        val createdAt = parts[3].toLongOrNull() ?: System.currentTimeMillis()
+                        val id = refName.substringAfterLast('/')
+                        SpeculativeSnapshot(
+                            id = id,
+                            refName = refName,
+                            commitSha = commitSha,
+                            label = subject,
+                            createdAtMs = createdAt * 1000
+                        )
+                    } else null
+                }
+                .sortedByDescending { it.createdAtMs }
+        } catch (e: Exception) {
+            return emptyList()
+        }
+    }
+    
+    fun pruneAll(): Int {
+        val snapshots = listSnapshots()
+        snapshots.forEach { snapshot ->
+            try {
+                runGit("update-ref", "-d", snapshot.refName)
+            } catch (e: Exception) {
+                // Ignore individual failures
+            }
+        }
+        return snapshots.size
+    }
+    
+    private fun createSnapshotCommit(label: String, timestamp: Long): String? {
+        try {
+            // Use git stash create to create a commit without touching stash list
+            val stashCommit = runGitCapture("stash", "create")
+            if (stashCommit.isNotBlank()) {
+                // If stash create succeeded, that's our snapshot
+                val commitSha = stashCommit.trim()
+                // Create a proper commit with message
+                runGit("commit-tree", commitSha, "-m", label)
+                // Get the new commit
+                return runGitCapture("rev-parse", "HEAD").trim().takeIf { it.isNotBlank() }
+                    ?: commitSha
+            }
+            // Fallback: add all and commit
+            runGit("add", "-A")
+            runGit("commit", "-m", label, "--allow-empty")
+            return runGitCapture("rev-parse", "HEAD").trim()
+        } catch (e: Exception) {
+            // Fallback: try using a different approach
+            try {
+                runGit("add", "-A")
+                runGit("commit", "-m", label, "--allow-empty")
+                return runGitCapture("rev-parse", "HEAD").trim()
+            } catch (e2: Exception) {
+                return null
+            }
+        }
+    }
+    
+    private fun getRefCommitSha(refName: String): String? {
+        return try {
+            runGitCapture("rev-parse", refName).trim().takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             null
         }
     }
     
-    fun rollbackTo(snapshotId: String): Boolean {
-        val refName = "$refPrefix/$snapshotId"
-        return try {
-            val sha = runGit("rev-parse", refName).trim()
-            if (sha.isBlank()) return false
-            
-            // Restore tracked files
-            runGit("checkout", sha, "--", ".")
-            // Clean untracked files created after snapshot
-            runGit("clean", "-fd")
-            true
-        } catch (e: Exception) {
-            false
-        }
+    private fun runGit(vararg args: String) {
+        val process = ProcessBuilder("git", *args)
+            .directory(worktreeDir)
+            .redirectErrorStream(true)
+            .start()
+        process.waitFor(30, TimeUnit.SECONDS)
     }
     
-    fun listSnapshots(): List<SpeculativeSnapshot> {
-        return try {
-            val output = runGit("for-each-ref", "--format=%(refname) %(objectname) %(creatordate:unix)", refPrefix)
-            output.lines().filter { it.isNotBlank() }.map { line ->
-                val parts = line.split(" ")
-                val ref = parts[0]
-                val sha = parts[1]
-                val timestamp = parts.getOrNull(2)?.toLongOrNull() ?: 0L
-                val id = ref.substringAfterLast("/")
-                SpeculativeSnapshot(
-                    id = id,
-                    refName = ref,
-                    commitSha = sha,
-                    label = "snapshot-$id",
-                    createdAtMs = timestamp * 1000
-                )
-            }
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-    
-    fun pruneAll(): Int {
-        return try {
-            val refs = runGit("for-each-ref", "--format=%(refname)", refPrefix)
-                .lines().filter { it.isNotBlank() }
-            var count = 0
-            refs.forEach { ref ->
-                runGit("update-ref", "-d", ref)
-                count++
-            }
-            count
-        } catch (e: Exception) {
-            0
-        }
-    }
-    
-    private fun runGit(vararg args: String): String {
+    private fun runGitCapture(vararg args: String): String {
         val process = ProcessBuilder("git", *args)
             .directory(worktreeDir)
             .redirectErrorStream(true)
@@ -111,5 +153,9 @@ class SpeculativeCheckpointManager(
         val output = process.inputStream.bufferedReader().readText()
         process.waitFor(30, TimeUnit.SECONDS)
         return output
+    }
+    
+    private fun sanitizeJobId(jobId: String): String {
+        return jobId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
     }
 }
