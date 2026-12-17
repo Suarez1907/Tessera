@@ -197,9 +197,24 @@ class AutoRecoveryPolicy(
                         message.take(2_000),
                 )
             }
-            else -> Decision(Action.STOP_WITH_REPORT, kind, round, ledger.report())
+            else -> Decision(Action.STOP_WITH_REPORT, kind, round, exhaustedReport(kind, message))
         }
     }
+
+    /**
+     * Stop message when worker and architect rounds are used up. It names the obstacle; the ledger's
+     * "no recovery needed" text must never become the error of a failed job.
+     */
+    private fun exhaustedReport(kind: Kind, message: String): String =
+        buildString {
+            append("Otomatik kurtarma tükendi (").append(label(kind)).append("): ")
+            append("işçi ").append(maxWorkerRounds).append(" tur, Mimar ").append(architectRounds)
+            append(" tur denedi; engel çözülmedi.")
+            val obstacle = message.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(6)
+                .joinToString(" | ").take(600)
+            if (obstacle.isNotEmpty()) append("\nSon engel: ").append(obstacle)
+            if (!ledger.isEmpty()) append("\n").append(ledger.report())
+        }
 
     /** Engel çözüldü: sayacı sıfırla ve deftere kullanıcıya dönük kayıt yaz. */
     fun onResolved(what: String, fix: String, impact: String) {

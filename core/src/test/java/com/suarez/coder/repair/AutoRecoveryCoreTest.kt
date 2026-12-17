@@ -35,4 +35,19 @@ class AutoRecoveryCoreTest {
         assertTrue(proof.blocked)
         assertTrue(proof.blockMessage().contains("Değişmez Kapısı"))
     }
+    @Test
+    fun exhaustedRecoveryNamesTheObstacleInsteadOfSayingNoRecoveryWasNeeded() {
+        val policy = AutoRecoveryPolicy(maxWorkerRounds = 2, maxArchitectRounds = 1)
+        val signal = "Gradle+Cargo başarısız (exit=1)\nerror: 'cargo-fmt' is not installed for the toolchain '1.92.0'"
+        assertEquals(AutoRecoveryPolicy.Action.FEED_WORKER, policy.onBlocked(signal).action)
+        assertEquals(AutoRecoveryPolicy.Action.FEED_WORKER, policy.onBlocked(signal).action)
+        assertEquals(AutoRecoveryPolicy.Action.ESCALATE_ARCHITECT, policy.onBlocked(signal).action)
+
+        val stop = policy.onBlocked(signal)
+
+        assertEquals(AutoRecoveryPolicy.Action.STOP_WITH_REPORT, stop.action)
+        assertTrue(stop.feedback, stop.feedback.startsWith("Otomatik kurtarma tükendi"))
+        assertTrue(stop.feedback, stop.feedback.contains("cargo-fmt' is not installed"))
+        assertTrue(stop.feedback, !stop.feedback.contains("kurtarma gerekmedi"))
+    }
 }
