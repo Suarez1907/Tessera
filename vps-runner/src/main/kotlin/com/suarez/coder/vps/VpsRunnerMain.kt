@@ -28,6 +28,7 @@ fun main() {
         engine =
             VpsWheelJobRunner(
                 speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",
+                explorationDuplicateReadBlock = System.getenv("TESSERA_BLOCK_DUPLICATE_READS") != "0",
                 checkpointStore = checkpointStore,
             ),
         enablePricingCatalogSync = true,

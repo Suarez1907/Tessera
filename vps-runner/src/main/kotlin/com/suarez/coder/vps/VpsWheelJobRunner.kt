@@ -56,6 +56,7 @@ import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.verify.BlindEditPolicy
+import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
@@ -138,6 +139,15 @@ class VpsWheelJobRunner(
         JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
     private val rateBudgetScheduler: ModelRateBudgetScheduler = ModelRateBudgetScheduler(),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
+    private val explorationBudgetWarnThreshold: Int = ExplorationBudgetGuard.DEFAULT_WARN_THRESHOLD,
+    private val explorationBudgetBlockThreshold: Int = ExplorationBudgetGuard.DEFAULT_BLOCK_THRESHOLD,
+    /**
+     * Short-circuit identical unchanged `read_file` calls on the 2nd attempt via [ExplorationBudgetGuard].
+     * The production runner turns it on; it stays off by default so legacy unit tests asserting
+     * `SessionReadDeduplicator` / `MAX_REPEAT_READ_SEARCH=2` keep their exact 2nd-read behavior.
+     * The 20-step exploration steering warning and 40-step `read_file`/`list_files` block are always active.
+     */
+    private val explorationDuplicateReadBlock: Boolean = false,
 ) : VpsJobEngine {
     private val toolCallLoopGuard = ToolCallLoopGuard()
 
@@ -662,6 +672,12 @@ class VpsWheelJobRunner(
             )
         val readDeduplicator = SessionReadDeduplicator()
         val speculativeEditGuard = SpeculativeEditGuardSession.forWorktree(workdir, ctx.jobId, blindEditPolicy)
+        val explorationBudgetGuard =
+            ExplorationBudgetGuard(
+                warnThreshold = explorationBudgetWarnThreshold,
+                blockThreshold = explorationBudgetBlockThreshold,
+                blockDuplicateReads = explorationDuplicateReadBlock,
+            )
         var lastVerifyFailureCount: Int? = null
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
@@ -2364,6 +2380,7 @@ class VpsWheelJobRunner(
                         readSearchLock = readSearchLock,
                         emitEvent = ctx::emit,
                         speculativeEditGuard = speculativeEditGuard,
+                        explorationBudgetGuard = explorationBudgetGuard,
                         jobId = ctx.jobId,
                     )
                 val safeOut = secretMasker.mask(out)
@@ -3015,6 +3032,7 @@ class VpsWheelJobRunner(
                                                 readSearchLock = readSearchLock,
                                                 emitEvent = ctx::emit,
                                                 speculativeEditGuard = speculativeEditGuard,
+                                                explorationBudgetGuard = explorationBudgetGuard,
                                                 jobId = ctx.jobId,
                                             )
                                         }
@@ -3038,6 +3056,7 @@ class VpsWheelJobRunner(
                                 readSearchLock = readSearchLock,
                                 emitEvent = ctx::emit,
                                 speculativeEditGuard = speculativeEditGuard,
+                                explorationBudgetGuard = explorationBudgetGuard,
                                 jobId = ctx.jobId,
                             ),
                         )
@@ -5205,6 +5224,7 @@ class VpsWheelJobRunner(
         readSearchLock: Any = readSearchCounts,
         emitEvent: ((String, JSONObject) -> Unit)? = null,
         speculativeEditGuard: SpeculativeEditGuardSession? = null,
+        explorationBudgetGuard: ExplorationBudgetGuard? = null,
         jobId: String = "",
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
@@ -5213,6 +5233,19 @@ class VpsWheelJobRunner(
         }
         // run_shell already has command-aware Git/Shell loop guards which must see every failing outcome.
         if (normTool != "run_shell") toolCallLoopGuard.check(normTool, args)?.let { return it to false }
+        val explorationDecision =
+            if (!readOnly && explorationBudgetGuard != null && normTool in ExplorationBudgetGuard.EXPLORATION_TOOLS) {
+                explorationBudgetGuard.evaluate(normTool, args).also { decision ->
+                    if (decision.shouldEmitSse) {
+                        emitEvent?.invoke("exploration_budget_guard", decision.toSsePayload(normTool))
+                    }
+                }
+            } else {
+                null
+            }
+        if (explorationDecision != null && !explorationDecision.allowed) {
+            return "ENGELLENDİ: ${explorationDecision.directive}" to false
+        }
         val editGuardOutcome =
             if (speculativeEditGuard != null && normTool in FILE_EDIT_TOOLS) {
                 val target = args.optString("path")
@@ -5315,6 +5348,7 @@ class VpsWheelJobRunner(
                 val mutated = toolMayHaveModifiedFiles(normTool, out)
                 if (mutated) {
                     if (normTool == "apply_patch" && path.isNotBlank()) speculativeEditGuard?.recordWritten(path)
+                    explorationBudgetGuard?.recordEdit(path.takeIf { normTool == "apply_patch" && it.isNotBlank() })
                     toolCallLoopGuard.onFilesChanged()
                     notePotentialFileMutation(
                         tool = normTool,
@@ -5379,8 +5413,12 @@ class VpsWheelJobRunner(
                 } catch (t: Throwable) {
                     "ARAÇ HATASI ($normTool): ${t.message?.take(300) ?: t.javaClass.simpleName}"
                 }
-            if (normTool == "read_file" && !result.startsWith("ARAÇ HATASI")) {
-                speculativeEditGuard?.recordRead(args.optString("path"))
+            if (normTool == "read_file") {
+                if (result.startsWith("ARAÇ HATASI")) {
+                    explorationBudgetGuard?.forgetRead(args)
+                } else {
+                    speculativeEditGuard?.recordRead(args.optString("path"))
+                }
             }
             if (dedupedOutcome?.deduplicated == true) {
                 telemetry?.recordReadDedupe(dedupedOutcome!!.bytesSaved, dedupedOutcome!!.estimatedTokensSaved)
@@ -5398,7 +5436,13 @@ class VpsWheelJobRunner(
                     telemetry?.dedup?.noteRepeat(outBytes)
                 }
             }
-            return result to false
+            val finalResult =
+                if (explorationDecision?.warning != null) {
+                    "$result\n[UYARI] ${explorationDecision.warning}"
+                } else {
+                    result
+                }
+            return finalResult to false
         }
 
         val path = args.optString("path")
@@ -5412,12 +5456,19 @@ class VpsWheelJobRunner(
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
                 if (normTool != "delete_file") speculativeEditGuard?.recordWritten(path)
+                explorationBudgetGuard?.recordEdit(path)
                 toolCallLoopGuard.onFilesChanged()
                 synchronized(readSearchLock) { invalidateReadSearchCache(readSearchCounts, path) }
                 readDeduplicator?.invalidatePath(path)
                 gradleGuard.onFilesChanged()
             }
-            val finalOut = if (didWrite && editGuardOutcome?.warning != null) "$out\n[UYARI] ${editGuardOutcome.warning}" else out
+            val baseOut = if (didWrite && editGuardOutcome?.warning != null) "$out\n[UYARI] ${editGuardOutcome.warning}" else out
+            val finalOut =
+                if (explorationDecision?.warning != null) {
+                    "$baseOut\n[UYARI] ${explorationDecision.warning}"
+                } else {
+                    baseOut
+                }
             finalOut to didWrite
         } catch (ce: CancellationException) {
             throw ce
