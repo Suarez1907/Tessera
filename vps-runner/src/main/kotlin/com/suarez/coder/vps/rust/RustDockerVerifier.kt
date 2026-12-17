@@ -17,13 +17,7 @@ class RustDockerVerifier(
     },
     private val image: String = DEFAULT_IMAGE,
 ) {
-    fun detectWorkspace(worktree: File): File? {
-        val root = File(worktree, "Cargo.toml")
-        if (root.isFile) return worktree
-        val backend = File(worktree, "backend")
-        if (File(backend, "Cargo.toml").isFile) return backend
-        return null
-    }
+    fun detectWorkspace(worktree: File): File? = com.suarez.coder.vps.BuildRootDetector.cargoRoot(worktree)
 
     fun isRustWorkspace(worktree: File): Boolean = detectWorkspace(worktree) != null
 
