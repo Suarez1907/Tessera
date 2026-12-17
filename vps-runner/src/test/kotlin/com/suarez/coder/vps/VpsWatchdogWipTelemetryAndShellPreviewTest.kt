@@ -477,6 +477,17 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
         assertTrue("Expected pushed WIP branch in message: $msg", msg.contains("fix/wip-resume-branch"))
         assertTrue("Expected changed file DraftFix.kt in message: $msg", msg.contains("DraftFix.kt"))
         assertTrue("Expected telemetry footer in message: $msg", msg.contains("18dk") && msg.contains("$"))
+
+        // 4) job_summary carries a Turkish failure summary that points at the pushed WIP branch
+        val summaryEvent = job.events.firstOrNull { it.type == "job_summary" }
+        assertNotNull("Expected job_summary event on HARD_STOP", summaryEvent)
+        val failure = JSONObject(summaryEvent!!.data).optJSONObject("failureSummary")
+        assertNotNull("Expected failureSummary in job_summary: ${summaryEvent.data}", failure)
+        assertTrue(failure!!.getString("paragraph").startsWith("İş 'hard_stop' ile bitti"))
+        assertTrue("Expected WIP resume hint: $failure", failure.getString("nextStep").contains("WIP dalından"))
+        assertTrue("Expected WIP branch in paragraph: $failure", failure.getString("paragraph").contains("fix/wip-resume-branch"))
+        assertTrue(failure.getBoolean("resumable"))
+        assertFalse("Token must not leak into summary", summaryEvent.data.contains(ghToken))
     }
 
     @Test

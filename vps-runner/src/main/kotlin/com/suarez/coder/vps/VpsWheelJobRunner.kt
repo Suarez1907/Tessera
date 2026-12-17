@@ -610,6 +610,16 @@ class VpsWheelJobRunner(
         var rateLimit429Count = 0
         var loopBreakerHits = 0
         var jobSummaryEmitted = false
+
+        /** The last few tool calls, so a failed job's summary can say what it was doing when it stopped. */
+        val recentToolCalls = ArrayDeque<JobFailureSummaryFormatter.ToolCall>()
+
+        fun noteRecentToolCall(name: String, argument: String, exitCode: Int?) {
+            synchronized(recentToolCalls) {
+                recentToolCalls.addLast(JobFailureSummaryFormatter.ToolCall(name, argument.take(300), exitCode))
+                while (recentToolCalls.size > RECENT_TOOL_CALLS_KEPT) recentToolCalls.removeFirst()
+            }
+        }
         val readSearchCounts = HashMap<Pair<String, String>, ReadSearchEntry>()
 
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
@@ -794,12 +804,13 @@ class VpsWheelJobRunner(
             elapsedMs: Long,
             lastError: String? = null,
             timedOut: Boolean = false,
+            wipBranch: String? = null,
+            wipCommitSha: String? = null,
         ) {
             if (jobSummaryEmitted) return
             jobSummaryEmitted = true
             val modified = (allTouchedFiles + runCatching { tools.changedPaths() }.getOrDefault(emptyList())).distinct()
-            ctx.emit(
-                "job_summary",
+            val payload =
                 JobOutcomeSummary(
                     status = status,
                     lastError = lastError,
@@ -809,8 +820,25 @@ class VpsWheelJobRunner(
                     modifiedFiles = modified,
                     durationMs = elapsedMs,
                     costUsd = telemetry.estimatedUsd,
-                ).toJson(),
-            )
+                ).toJson()
+            runCatching {
+                JobFailureSummaryFormatter.summarize(
+                    JobFailureSummaryFormatter.Input(
+                        status = status,
+                        lastError = lastError,
+                        timedOut = timedOut,
+                        rateLimit429Count = rateLimit429Count,
+                        loopBreakerHits = loopBreakerHits,
+                        modifiedFiles = modified,
+                        wipBranch = wipBranch,
+                        wipCommitSha = wipCommitSha,
+                        recentToolCalls = synchronized(recentToolCalls) { recentToolCalls.toList() },
+                        durationMs = elapsedMs,
+                        costUsd = telemetry.estimatedUsd,
+                    ),
+                )
+            }.getOrNull()?.let { payload.put("failureSummary", it.toJson()) }
+            ctx.emit("job_summary", payload)
         }
 
         suspend fun execute() {
@@ -2326,8 +2354,9 @@ class VpsWheelJobRunner(
                         }
                     }
                 }
-                val shellDecision =
-                    shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, if (normName == "run_shell") parseExitCode(safeOut) else null)
+                val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                noteRecentToolCall(normName, displayArg, shellExit)
+                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
@@ -2982,8 +3011,9 @@ class VpsWheelJobRunner(
                             }
                         }
                     }
-                    val shellDecision =
-                        shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, if (normName == "run_shell") parseExitCode(safeOut) else null)
+                    val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                    noteRecentToolCall(normName, displayArg, shellExit)
+                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
@@ -3725,6 +3755,8 @@ class VpsWheelJobRunner(
                     elapsedMs = elapsedMs,
                     lastError = rawReason,
                     timedOut = t is TimeoutCancellationException || t is StreamIdleTimeoutException,
+                    wipBranch = wip?.takeIf { it.committed }?.branch,
+                    wipCommitSha = wip?.takeIf { it.committed }?.commitSha,
                 )
             }
             runCatching { ctx.complete(terminalType, errorPayload) }
@@ -5744,6 +5776,7 @@ class VpsWheelJobRunner(
         const val MAX_CONSECUTIVE_RUN_SHELL = 12
         const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
         const val MAX_FREE_VERIFY_SHELL_CALLS = 8
+        const val RECENT_TOOL_CALLS_KEPT = 3
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
         const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING
