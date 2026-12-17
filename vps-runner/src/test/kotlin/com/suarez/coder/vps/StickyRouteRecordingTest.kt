@@ -1,205 +1,111 @@
 package com.suarez.coder.vps
 
-import com.suarez.coder.vps.VpsLocalTools.GradleResult
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.TimeUnit
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 
+/**
+ * When the worker's model answers 429 and the call fails over to another binding, the sticky-cache
+ * record and the "cache" event must name the model that actually served the turn, not the one requested.
+ */
 class StickyRouteRecordingTest {
-    @get:Rule
-    val tempRoot = TemporaryFolder()
-
-    private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private lateinit var llm: MockWebServer
     private lateinit var github: MockWebServer
+    private lateinit var tempRoot: File
+    private val models = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
+        tempRoot = Files.createTempDirectory("vps-sticky-route").toFile()
         llm = MockWebServer()
+        llm.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val model = JSONObject(request.body.readUtf8()).optString("model")
+                    models += model
+                    if (model == REQUESTED) {
+                        return MockResponse().setResponseCode(429).setHeader("Retry-After", "60")
+                            .setBody("""{"error":{"message":"rate limited"}}""")
+                    }
+                    val content =
+                        JSONObject()
+                            .put("summary", "tamam")
+                            .put("done", true)
+                            .put(
+                                "actions",
+                                JSONArray().put(
+                                    JSONObject().put("tool", "write_file").put("path", "Hello.kt")
+                                        .put("content", "package demo\nfun hello() = \"hi\"\n"),
+                                ),
+                            ).toString()
+                    val reply = JSONObject()
+                        .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))))
+                        .put("usage", JSONObject().put("prompt_tokens", 1000).put("completion_tokens", 100))
+                    return MockResponse().setResponseCode(200).setBody(reply.toString())
+                }
+            }
         llm.start()
         github = MockWebServer()
+        github.enqueue(MockResponse().setResponseCode(201).setBody("""{"number":9,"html_url":"https://github.com/o/r/pull/9","draft":true}"""))
         github.start()
-        github.enqueue(
-            MockResponse()
-                .setResponseCode(201)
-                .setBody("""{"html_url":"https://github.com/Suarez1907/coder/pull/1"}"""),
-        )
     }
 
     @After
     fun tearDown() {
         llm.shutdown()
         github.shutdown()
+        tempRoot.deleteRecursively()
     }
 
-    private fun enqueueLlm(body: String) {
-        llm.enqueue(MockResponse().setResponseCode(200).setBody(body))
-    }
-
-    private fun textResponse(
-        content: String,
-        inputTokens: Long = 1_000L,
-        cachedTokens: Long = 0L,
-        outputTokens: Long = 200L,
-    ): String =
-        JSONObject()
-            .put(
-                "choices",
-                org.json.JSONArray()
-                    .put(
-                        JSONObject()
-                            .put(
-                                "message",
-                                JSONObject()
-                                    .put("role", "assistant")
-                                    .put("content", content),
-                            ),
-                    ),
-            )
-            .put(
-                "usage",
-                JSONObject()
-                    .put("prompt_tokens", inputTokens)
-                    .put("completion_tokens", outputTokens)
-                    .put("total_tokens", inputTokens + outputTokens)
-                    .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens)),
-            )
-            .toString()
-
-    private fun toolCallResponse(
-        id: String,
-        name: String,
-        args: String,
-        inputTokens: Long = 1_000L,
-        cachedTokens: Long = 0L,
-        outputTokens: Long = 200L,
-    ): String =
-        JSONObject()
-            .put(
-                "choices",
-                org.json.JSONArray()
-                    .put(
-                        JSONObject()
-                            .put(
-                                "message",
-                                JSONObject()
-                                    .put("role", "assistant")
-                                    .put(
-                                        "tool_calls",
-                                        org.json.JSONArray()
-                                            .put(
-                                                JSONObject()
-                                                    .put("id", id)
-                                                    .put("type", "function")
-                                                    .put(
-                                                        "function",
-                                                        JSONObject()
-                                                            .put("name", name)
-                                                            .put("arguments", args),
-                                                    ),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
-            .put(
-                "usage",
-                JSONObject()
-                    .put("prompt_tokens", inputTokens)
-                    .put("completion_tokens", outputTokens)
-                    .put("total_tokens", inputTokens + outputTokens)
-                    .put("prompt_tokens_details", JSONObject().put("cached_tokens", cachedTokens)),
-            )
-            .toString()
-
-    private fun binding(role: String, model: String, locked: Boolean = false): VpsModelBinding =
-        VpsModelBinding(
-            role = role,
-            model = model,
-            baseUrl = llm.url("/v1").toString().trimEnd('/'),
-            apiKey = "sk-test",
-            locked = locked,
-            provider = "openai",
-        )
-
-    private fun fakeTools(dir: File, gradleResults: List<GradleResult>): VpsLocalTools =
-        object : VpsLocalTools(dir, commandRunner = { _, _ -> GradleResult(0, "") }) {
-            private var calls = 0
-            override suspend fun runGradle(task: String, args: List<String>): GradleResult {
-                val res = if (calls < gradleResults.size) gradleResults[calls] else GradleResult(0, "OK")
-                calls++
-                return res
-            }
-        }
+    private fun binding(role: String, model: String) =
+        VpsModelBinding(role = role, provider = "test", model = model, baseUrl = llm.url("/v1").toString().trimEnd('/'), apiKey = "sk-test-key-123456")
 
     @Test
-    fun stickyRouteFollowsServedModelAfterBudgetRouting() {
-        val workdir = File(tempRoot.root, "repo").apply { mkdirs() }
-        File(workdir, "Hello.kt").writeText("fun hello() = \"hi\"\n")
-
-        // Plan turu
-        rawLlmQueue += textResponse("Plan: Hello.kt'yi doğrula.")
-        // Worker turu: önce tool call (read_file) sonra done
-        rawLlmQueue += toolCallResponse("r1", "read_file", """{"path":"Hello.kt"}""")
-        rawLlmQueue += textResponse("""{"summary":"Tamam","done":true,"actions":[]}""")
-
-        val spec =
-            VpsJobSpec(
-                repo = "Suarez1907/coder",
-                baseBranch = "main",
-                newBranch = "feat/sticky-route",
-                prompt = "Hello.kt doğrula",
-                enableCriticReview = false,
-                bindings =
-                    listOf(
-                        binding("planner", "kimi-k3.1-pro", locked = true),
-                        binding("implementer", "mai-thinking-1"),
-                    ),
-                githubToken = "***REDACTED***23456",
-                apiKey = "sk-fallback-123456",
-                baseUrl = llm.url("/v1").toString().trimEnd('/'),
-                model = "fallback-model",
-            )
-
-        val runner =
-            VpsWheelJobRunner(
-                workspacesRoot = tempRoot.root,
-                gradleTask = "testDebugUnitTest",
-                maxWorkerTurns = 4,
+    fun cacheEventNamesTheModelThatServedTheTurnAfterFailover() = runBlocking {
+        val tools = { dir: File ->
+            VpsLocalTools(
+                root = dir,
+                commandRunner = VpsLocalTools.CommandRunner { _, _ -> VpsLocalTools.CommandResult(0, "") },
+                gradleRunner = { _: String -> VpsLocalTools.GradleResult(0, "BUILD SUCCESSFUL") },
                 githubApiBase = github.url("/").toString().trimEnd('/'),
-                toolsFactory = { _, dir -> fakeTools(dir, emptyList()) },
+                envProvider = { null },
             )
-
+        }
+        val spec = VpsJobSpec(
+            repo = "o/r", baseBranch = "main", newBranch = "feat/sticky", prompt = "Hello.kt yaz",
+            enableCriticReview = false, autoRebase = false, waitForCi = false,
+            bindings = listOf(binding("planner", SERVED), binding("architect", SERVED), binding("worker", REQUESTED)),
+            githubToken = "ghp_" + "StickyFakeToken1234567890",
+        )
+        val runner = VpsWheelJobRunner(
+            workspacesRoot = tempRoot, gradleTask = "testDebugUnitTest", maxWorkerTurns = 6,
+            githubApiBase = github.url("/").toString().trimEnd('/'), toolsFactory = { _, dir -> tools(dir) },
+        )
         val registry = VpsJobRegistry()
         val job = registry.create(spec, "job-sticky")
         runner.run(VpsJobContext(job, registry))
 
-        // LLM isteklerini oku
-        val requests = mutableListOf<RecordedRequest>()
-        while (true) {
-            val req = llm.takeRequest(100, TimeUnit.MILLISECONDS) ?: break
-            requests += req
-        }
-        assertTrue(requests.isNotEmpty())
+        assertTrue("worker model was asked first: $models", models.contains(REQUESTED))
+        val routed = job.events.filter { it.type == "model_budget_routed" }
+        assertTrue("expected a failover event", routed.isNotEmpty())
+        val cacheRoutes = job.events.filter { it.type == "cache" }.map { JSONObject(it.data).optString("stickyRoute") }
+        assertTrue("expected cache events", cacheRoutes.isNotEmpty())
+        assertTrue("cache routes must name the served model: $cacheRoutes", cacheRoutes.all { it.endsWith("|$SERVED") })
+    }
 
-        // Cache olayında stickyRoute'un served model'i yansıttığını doğrula
-        val cacheEvents = job.events.filter { it.type == "cache" }
-        assertTrue(cacheEvents.isNotEmpty())
-        val lastCache = JSONObject(cacheEvents.last().data)
-        val stickyRoute = lastCache.optString("stickyRoute")
-        // İstenen model Kimi-K3.1-Pro olabilir ama yönlendirme sonrası served MAI-Thinking-1 olmalı.
-        // Test, yönlendirmenin gerçekleştiği senaryoda stickyRoute'un MAI-Thinking-1 içerdiğini gösterir.
-        assertTrue(stickyRoute.contains("MAI-Thinking-1"))
+    private companion object {
+        const val REQUESTED = "requested-model"
+        const val SERVED = "served-model"
     }
 }
