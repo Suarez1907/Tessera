@@ -6,6 +6,7 @@ import com.suarez.coder.gardener.GardenerRunConfig
 import com.suarez.coder.gardener.GardenerRunMode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.suarez.coder.vps.bench.BenchmarkCompareHandler
 import com.suarez.coder.vps.benchmark.BenchmarkScorecard
 import com.suarez.coder.vps.benchmark.BenchmarkScorecardAggregator
 import com.suarez.coder.vps.benchmark.BenchmarkSuiteCatalog
@@ -56,6 +57,7 @@ class VpsHttpServer(
     private val jobStoreDir: File? = null,
     val agentRoomStore: VpsAgentRoomStore = VpsAgentRoomStore(toolWorkspacesRoot, envProvider = envProvider),
     val checkpointStore: JobCheckpointStore = JobCheckpointStore(File(toolWorkspacesRoot, "job-checkpoints.json")),
+    private val benchmarkCompareHandler: BenchmarkCompareHandler = BenchmarkCompareHandler(),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
@@ -143,6 +145,7 @@ class VpsHttpServer(
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/gardener") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/benchmarks") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/bench") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/pulls") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/releases") { exchange -> handleSafely(exchange) }
         s.executor = executor
@@ -283,6 +286,10 @@ class VpsHttpServer(
                 benchmarkScorecard(exchange)
             }
 
+            path == "/v2/bench/compare" && exchange.requestMethod == "POST" -> {
+                benchmarkCompare(exchange)
+            }
+
             path == "/v2/gardener/run" && exchange.requestMethod == "POST" -> {
                 gardenerRun(exchange)
             }
@@ -398,6 +405,12 @@ class VpsHttpServer(
         } catch (e: IllegalArgumentException) {
             badToolRequest(exchange, e.message ?: "Geçersiz benchmark scorecard")
         }
+    }
+
+    private fun benchmarkCompare(exchange: HttpExchange) {
+        val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
+        val result = benchmarkCompareHandler.handle(body)
+        sendJson(exchange, result.statusCode, result.body)
     }
 
     private fun gardenerStatusJson(): JSONObject =
