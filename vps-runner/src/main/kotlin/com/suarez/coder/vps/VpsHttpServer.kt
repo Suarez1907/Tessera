@@ -1400,16 +1400,46 @@ class VpsHttpServer(
         exchange: HttpExchange,
         jobId: String,
     ) {
-        val job = registry.jobs[jobId]
-        if (job == null) {
-            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
-            return
-        }
-        var lastId =
+        val query = queryParameters(exchange)
+        val lastIdHeader =
             exchange.requestHeaders
                 .getFirst("Last-Event-ID")
                 ?.trim()
-                ?.toLongOrNull() ?: 0L
+                ?.toLongOrNull()
+                ?: query["afterEventId"]?.trim()?.toLongOrNull()
+                ?: 0L
+        val limitParam =
+            query["limit"]
+                ?.trim()
+                ?.toIntOrNull()
+                ?.coerceIn(1, VpsJobEventStore.DEFAULT_MAX_EVENTS_PER_JOB)
+                ?: VpsJobEventStore.DEFAULT_READ_LIMIT
+        val job = registry.jobs[jobId]
+        if (job == null) {
+            val persisted = registry.readPersistedEvents(jobId, afterEventId = lastIdHeader, limit = limitParam)
+            if (persisted == null) {
+                sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "İş bulunamadı: $jobId"))
+                return
+            }
+            exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+            exchange.responseHeaders.add("Cache-Control", "no-cache")
+            exchange.responseHeaders.add("Connection", "keep-alive")
+            exchange.responseHeaders.add("X-Accel-Buffering", "no")
+            exchange.sendResponseHeaders(200, 0)
+            val out = exchange.responseBody.bufferedWriter(Charsets.UTF_8)
+            try {
+                for (evt in persisted) {
+                    out.write("id: ${evt.id}\nevent: ${evt.type}\ndata: ${evt.data}\n\n")
+                }
+                out.flush()
+            } catch (_: IOException) {
+                // İstemci düştü; Last-Event-ID ile yeniden bağlanacak.
+            } finally {
+                runCatching { out.close() }
+            }
+            return
+        }
+        var lastId = lastIdHeader
         exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
         exchange.responseHeaders.add("Cache-Control", "no-cache")
         exchange.responseHeaders.add("Connection", "keep-alive")

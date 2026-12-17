@@ -16,6 +16,9 @@ import java.io.File
 class VpsJobStore(
     private val dir: File,
 ) {
+    /** Base storage directory containing `index.jsonl` and the `events/` subdirectory. */
+    val storageDir: File get() = dir
+
     companion object {
         /** Kayıtlı olay zaman çizelgesinin üst sınırı (job başına). */
         const val MAX_STORED_EVENTS = 400

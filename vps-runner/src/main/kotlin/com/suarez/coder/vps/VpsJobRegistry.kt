@@ -10,11 +10,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Bellek içi iş kaydı: SSE olay günlüğü (artan `id`), `Last-Event-ID` tekrar oynatma,
  * `pause` / `resume` / `cancel` durumu ve terminal olay guaranteesi.
- * Olaylar diske yazılmaz; token'lar hiçbir olay gövdesine konmaz.
+ * Olaylar isteğe bağlı olarak [VpsJobEventStore] ile NDJSON olarak diske yazılır;
+ * token'lar hiçbir olay gövdesine konmaz.
  */
 class VpsJobRegistry(
     private val maxTerminalJobs: Int = MAX_TERMINAL_JOBS,
     private val store: VpsJobStore? = null,
+    val eventStore: VpsJobEventStore? = store?.let { VpsJobEventStore.forStoreDir(it.storageDir) },
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
@@ -35,7 +37,11 @@ class VpsJobRegistry(
 
     data class StoredEvent(val id: Long, val type: String, val data: String, val terminal: Boolean)
 
-    class Job(val id: String, val spec: VpsJobSpec) {
+    class Job(
+        val id: String,
+        val spec: VpsJobSpec,
+        private val onEvent: ((StoredEvent) -> Unit)? = null,
+    ) {
         val monitor = Object()
         val events = ArrayList<StoredEvent>()
         private var nextId = 1L
@@ -92,11 +98,20 @@ class VpsJobRegistry(
                 if (!body.has("status")) body.put("status", status)
                 if (!body.has("ts")) body.put("ts", System.currentTimeMillis())
                 if (isTerminal) body.put("terminal", true)
-                if (body.optString("message").isBlank() && body.optString("summary").isBlank()) {
-                    formatFallbackMessage(type, body)?.let { body.put("message", it) }
+                if (body.optString("message").isBlank()) {
+                    val fallback =
+                        body.optString("summary").takeIf { it.isNotBlank() }
+                            ?: formatFallbackMessage(type, body)
+                            ?: type.ifBlank { "event" }
+                    body.put("message", fallback)
                 }
                 val evt = StoredEvent(nextId++, type, body.toString(), isTerminal)
                 events += evt
+                onEvent?.let { persistFn ->
+                    runCatching { persistFn(evt) }.onFailure {
+                        System.err.println("[vps-job-event-store] emit persist atlandı: ${it.javaClass.simpleName}")
+                    }
+                }
                 if (isTerminal) {
                     terminal = true
                     if (finishedAtMs == 0L) finishedAtMs = System.currentTimeMillis()
@@ -160,10 +175,59 @@ class VpsJobRegistry(
 
     fun create(spec: VpsJobSpec, jobId: String): Job {
         evictOldestTerminalJobs()
-        val job = Job(jobId, spec)
+        val job =
+            Job(
+                id = jobId,
+                spec = spec,
+                onEvent = eventStore?.let { es -> { evt -> es.append(jobId, evt.id, evt.type, evt.data) } },
+            )
         jobs[jobId] = job
         persist(job)
         return job
+    }
+
+    /**
+     * Reads SSE events for [jobId] with `id > afterEventId` (up to [limit]), falling back to
+     * [eventStore] (and legacy [store] compact timelines) when the job is no longer in RAM
+     * (e.g., after runner restart or terminal eviction).
+     *
+     * Returns `null` when [jobId] is completely unknown so callers can respond with 404.
+     */
+    fun readPersistedEvents(
+        jobId: String,
+        afterEventId: Long = 0L,
+        limit: Int = VpsJobEventStore.DEFAULT_READ_LIMIT,
+    ): List<StoredEvent>? {
+        val cappedLimit = limit.coerceAtLeast(0)
+        val ramJob = jobs[jobId]
+        if (ramJob != null) {
+            return ramJob.eventsAfter(afterEventId).take(cappedLimit)
+        }
+        val persisted = eventStore?.read(jobId, afterEventId = afterEventId, limit = cappedLimit).orEmpty()
+        if (persisted.isNotEmpty()) {
+            return persisted.map { it.toStoredEvent() }
+        }
+        if (eventStore?.hasEvents(jobId) == true) {
+            return emptyList()
+        }
+        val record = store?.get(jobId) ?: return null
+        val compact = store.eventsOf(jobId).filter { it.id > afterEventId }.take(cappedLimit)
+        if (compact.isNotEmpty()) {
+            val terminalTypes = setOf("completed", "done", "cancelled", "canceled", "error")
+            return compact.map { evt ->
+                val isTerm = evt.type.lowercase() in terminalTypes
+                val data =
+                    JSONObject()
+                        .put("type", evt.type)
+                        .put("status", record.status)
+                        .put("ts", evt.tsMs)
+                        .put("message", evt.message.ifBlank { evt.type })
+                        .apply { if (isTerm) put("terminal", true) }
+                        .toString()
+                StoredEvent(id = evt.id, type = evt.type, data = data, terminal = isTerm)
+            }
+        }
+        return emptyList()
     }
 
     /**
@@ -429,6 +493,21 @@ class VpsJobRegistry(
                         .put("type", evt.type)
                         .put("message", message.replace(Regex("\\s+"), " ").trim().take(VpsJobStore.MAX_EVENT_MESSAGE_CHARS))
                         .put("tsMs", body?.optLong("ts", 0L) ?: 0L),
+                )
+            }
+        } else {
+            eventStore?.read(jobId)?.takeLast(VpsJobStore.MAX_STORED_EVENTS)?.forEach { evt ->
+                val body = runCatching { JSONObject(evt.data) }.getOrNull()
+                val message =
+                    body?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: body?.optString("summary")?.takeIf { it.isNotBlank() }
+                        ?: evt.type
+                events.put(
+                    JSONObject()
+                        .put("id", evt.id)
+                        .put("type", evt.type)
+                        .put("message", message.replace(Regex("\\s+"), " ").trim().take(VpsJobStore.MAX_EVENT_MESSAGE_CHARS))
+                        .put("tsMs", evt.tsMs.takeIf { it > 0L } ?: body?.optLong("ts", 0L) ?: 0L),
                 )
             }
         }
