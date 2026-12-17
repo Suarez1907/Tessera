@@ -899,11 +899,7 @@ class PersistentVpsRunnerClient(
     suspend fun pause(jobId: String): ControlResult = control(jobId, JobControlAction.PAUSE)
 
     suspend fun resume(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
-
-    suspend fun cancel(jobId: String): ControlResult = control(jobId, JobControlAction.CANCEL)
-
-    /** Resume terminal job (delegates to /resume on runner via control action). */
-    suspend fun resumeJob(jobId: String): ControlResult = control(jobId, JobControlAction.RESUME)
+    suspend fun resumeJob(jobId: String): ControlResult = resume(jobId)
 
     /**
      * `POST /v2/pulls/merge` — explicit squash merge after the 5-gate CI check.

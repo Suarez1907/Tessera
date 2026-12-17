@@ -139,6 +139,32 @@ private fun TerminalJobPane(detail: VpsJobDetail) {
         report = report,
         title = detail.repo.ifBlank { "VPS İşi" },
     )
+    if (detail.lastError.isNotBlank()) {
+        Text(
+            detail.lastError,
+            style = Mono.micro,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    val st = detail.status.name.lowercase(java.util.Locale.US)
+    if (detail.isTerminal && (st == "failed" || st == "error" || st == "cancelled" || st == "canceled")) {
+        TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {
+            Text("Devam Et")
+        }
+    }
+
+    if (detail.costUsd > 0 || detail.cacheHitPct > 0) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (detail.costUsd > 0) {
+                Text(String.format(java.util.Locale.US, "$%.2f", detail.costUsd), style = Mono.micro, color = coder.muted)
+            }
+            if (detail.cacheHitPct > 0) {
+                Text("%${detail.cacheHitPct} cache", style = Mono.micro, color = coder.muted)
+            }
+        }
+    }
     MetricsSection(detail = detail)
     // Varsayılan KAPALI: kayıtlı olay günlüğü + ham jobId yalnızca "Detaylar" içinde.
     DisclosureSection(
@@ -216,6 +242,16 @@ private fun RunningJobPane(
         ) {
             detail.changedFiles.forEach { path ->
                 Text(path, style = Mono.micro, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    if (detail.costUsd > 0 || detail.cacheHitPct > 0) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (detail.costUsd > 0) {
+                Text(String.format(java.util.Locale.US, "$%.2f", detail.costUsd), style = Mono.micro, color = coder.muted)
+            }
+            if (detail.cacheHitPct > 0) {
+                Text("%${detail.cacheHitPct} cache", style = Mono.micro, color = coder.muted)
             }
         }
     }
