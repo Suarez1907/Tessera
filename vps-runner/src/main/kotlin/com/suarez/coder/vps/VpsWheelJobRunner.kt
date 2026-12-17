@@ -2229,20 +2229,43 @@ class VpsWheelJobRunner(
             return finalVerify(workerMessages)
         }
 
-        /** Keeps the append-only ledger intact; only the outgoing prompt replaces old turns with a digest. */
+        private var lastCompactedTurn: Int = -1
+        private var cachedCompactionDigest: JSONObject? = null
+        private var cachedCompactedTailCount: Int = 0
+
+        /**
+         * Keeps the append-only ledger intact; applies hysteresis (32K high-watermark, 18K target,
+         * 3-turn cooldown, 60K emergency ceiling) and reuses the exact cached digest between compactions
+         * so KV-cache stays warm across turns.
+         */
         private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail): List<JSONObject> {
             val prefixCount = workerMessages.prefixCount.coerceAtMost(workerMessages.size)
-            val prefixChars = workerMessages.take(prefixCount).sumOf { it.toString().length }
-            val remainingBudget = (18_000 - TurnContextCompactor.estimateTokens(prefixChars)).coerceAtLeast(1)
+            val prefix = workerMessages.take(prefixCount)
+            val activePrompt =
+                if (cachedCompactionDigest != null && cachedCompactedTailCount > 0 && (prefixCount + cachedCompactedTailCount) <= workerMessages.size) {
+                    prefix + listOfNotNull(cachedCompactionDigest) + workerMessages.drop(prefixCount + cachedCompactedTailCount)
+                } else {
+                    workerMessages
+                }
+            val effectiveChars = activePrompt.sumOf { it.toString().length }
+            val effectiveTokens = TurnContextCompactor.estimateTokens(effectiveChars)
+            if (!TurnContextCompactor.shouldCompact(effectiveTokens = effectiveTokens, currentTurn = turn, lastCompactedTurn = lastCompactedTurn)) {
+                return activePrompt
+            }
+            val prefixChars = prefix.sumOf { it.toString().length }
+            val remainingBudget = (TurnContextCompactor.DEFAULT_TARGET_TOKENS - TurnContextCompactor.estimateTokens(prefixChars)).coerceAtLeast(1)
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
             val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
-            if (!result.compacted) return workerMessages
+            if (!result.compacted) return activePrompt
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))
             val digest =
                 JSONObject()
                     .put("role", "user")
                     .put("content", "Önceki işçi turlarının sıkıştırılmış özeti:\n${result.summaryBlock}")
-            return workerMessages.take(prefixCount) + digest + result.keptTurns.mapNotNull { it.rawMessage }
+            cachedCompactionDigest = digest
+            cachedCompactedTailCount = result.compactedTurns
+            lastCompactedTurn = turn
+            return prefix + digest + result.keptTurns.mapNotNull { it.rawMessage }
         }
 
         /** Legacy JSON-protocol actions (no native tool_calls): runs them and reports the loop-guard state. */

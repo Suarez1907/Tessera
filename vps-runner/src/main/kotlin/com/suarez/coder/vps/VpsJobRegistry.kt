@@ -20,6 +20,7 @@ class VpsJobRegistry(
         const val MAX_TERMINAL_JOBS = 50
 
         /** `GET /v2/jobs` varsayılan liste boyutu (P6: kalıcı geçmiş, 3'lük cap YOK). */
+        const val MAX_LAST_ERROR_CHARS = 300
         const val DEFAULT_JOBS_LIST_LIMIT = 100
 
         /**
@@ -218,6 +219,7 @@ class VpsJobRegistry(
                     cacheHitPct = cacheHitPct,
                     rateLimits429 = payload?.optInt("rateLimits429", 0) ?: 0,
                     errorsCount = payload?.optInt("failureChords", 0) ?: 0,
+                    lastError = extractLastError(job.status, payload),
                 ),
             )
         }.onFailure {
@@ -249,6 +251,22 @@ class VpsJobRegistry(
         }
     }
 
+
+    internal fun extractLastError(status: String, payload: JSONObject?): String {
+        val explicit =
+            listOf("lastError", "error", "reason", "stopReason")
+                .firstNotNullOfOrNull { key ->
+                    payload?.optString(key)?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+                }
+        if (!explicit.isNullOrBlank()) return explicit.take(MAX_LAST_ERROR_CHARS)
+        if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped")) {
+            val msg = payload?.optString("message")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+            if (!msg.isNullOrBlank()) return msg.take(MAX_LAST_ERROR_CHARS)
+            return "job_terminated_$status"
+        }
+        return ""
+    }
+
     fun activeJobCount(): Int = jobs.values.count { !it.terminal }
 
     /**
@@ -270,6 +288,7 @@ class VpsJobRegistry(
         val costUsd: Double = 0.0,
         val cacheHitPct: Int = 0,
         val model: String = "",
+        val lastError: String = "",
     ) {
         fun toJson(): JSONObject =
             JSONObject()
@@ -287,6 +306,7 @@ class VpsJobRegistry(
                 .put("costUsd", costUsd)
                 .put("cacheHitPct", cacheHitPct)
                 .put("model", model)
+                .put("lastError", lastError)
     }
 
     /**
@@ -316,6 +336,7 @@ class VpsJobRegistry(
                         costUsd = rec.costUsd,
                         cacheHitPct = rec.effectiveCacheHitPct,
                         model = rec.model,
+                        lastError = rec.lastError,
                     )
                 }.orEmpty()
         val all =
@@ -346,6 +367,7 @@ class VpsJobRegistry(
             costUsd = rec?.costUsd ?: payload?.optDouble("estimatedUsd", 0.0) ?: 0.0,
             cacheHitPct = rec?.effectiveCacheHitPct ?: 0,
             model = rec?.model ?: payload?.optString("model").orEmpty(),
+            lastError = rec?.lastError?.takeIf { it.isNotBlank() } ?: extractLastError(job.status, payload),
         )
     }
 
