@@ -4967,6 +4967,8 @@ class VpsWheelJobRunner(
                 error("unreachable")
             }
         }
+        // Record the binding that actually served this call (may differ after budget routing/failover)
+        return parsed.response.copy(servedBy = activeBinding)
     }
 
     private fun parseLlmHttpBody(
@@ -5001,7 +5003,14 @@ class VpsWheelJobRunner(
             return ParsedLlmBody(errorMessage = "LLM boş yanıt ($role)", retryable = true)
         }
         val usage = parseUsage(json.optJSONObject("usage"))
-        return ParsedLlmBody(response = LlmResponse(text = text, rawMessage = rawMsg, toolCalls = toolCalls, usage = usage))
+        return ParsedLlmBody(
+            response = LlmResponse(
+                text = text,
+                rawMessage = rawMsg,
+                toolCalls = toolCalls,
+                usage = usage,
+            ),
+        )
     }
 
     private data class ParsedLlmBody(
