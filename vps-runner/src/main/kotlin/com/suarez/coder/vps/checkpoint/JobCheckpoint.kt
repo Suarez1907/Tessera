@@ -14,6 +14,11 @@ data class JobCheckpoint(
     val phase: String = "",
     val updatedAtMs: Long = 0L,
     val worktreePath: String = "",
+    val baseBranch: String = "main",
+    val headSha: String = "",
+    val turn: Int = 0,
+    /** Original task text only; credentials and model API keys are never checkpointed. */
+    val prompt: String = "",
 ) {
     fun toJson(): JSONObject =
         JSONObject()
@@ -24,6 +29,10 @@ data class JobCheckpoint(
             .put("phase", phase)
             .put("updatedAtMs", updatedAtMs)
             .put("worktreePath", worktreePath)
+            .put("baseBranch", baseBranch)
+            .put("headSha", headSha)
+            .put("turn", turn)
+            .put("prompt", prompt)
 
     companion object {
         fun fromJson(o: JSONObject): JobCheckpoint? {
@@ -37,6 +46,10 @@ data class JobCheckpoint(
                 phase = o.optString("phase").trim(),
                 updatedAtMs = o.optLong("updatedAtMs", 0L),
                 worktreePath = o.optString("worktreePath").trim(),
+                baseBranch = o.optString("baseBranch").trim().ifBlank { "main" },
+                headSha = o.optString("headSha").trim(),
+                turn = o.optInt("turn", 0).coerceAtLeast(0),
+                prompt = o.optString("prompt"),
             )
         }
     }

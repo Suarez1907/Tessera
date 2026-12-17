@@ -45,6 +45,11 @@ import com.suarez.coder.wheel.WheelGear
 import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
+import com.suarez.coder.vps.checkpoint.JobCheckpoint
+import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -118,6 +123,9 @@ class VpsWheelJobRunner(
      * keep their exact call sequence.
      */
     private val speculativeCriticEnabled: Boolean = false,
+    private val roleTimeoutGuard: RoleTimeoutGuard = RoleTimeoutGuard(),
+    private val checkpointStore: JobCheckpointStore =
+        JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
 ) : VpsJobEngine {
     private val toolCallLoopGuard = ToolCallLoopGuard()
 
@@ -522,6 +530,24 @@ class VpsWheelJobRunner(
         val tools =
             toolsFactory?.invoke(spec, workdir)
                 ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+        val criticVerifierContext = CriticVerifierContext()
+        var fileMutatingTurns = 0
+        val resumeService =
+            JobResumeService(checkpointStore) { worktree, branch, checkpointTurn ->
+                val wip =
+                    tools.commitAndPushWipCheckpoint(
+                        newBranch = branch,
+                        baseBranch = spec.baseBranch,
+                        repo = spec.repo,
+                        githubToken = spec.githubToken,
+                        branchPrefix = spec.branchPrefix,
+                        readOnly = spec.readOnly,
+                        pushToRemote = spec.pushWipCheckpoint,
+                        commitMessage = JobResumeService.commitMessage(checkpointTurn),
+                    )
+                if (!wip.committed) null
+                else wip.commitSha.ifBlank { tools.runCommand(listOf("git", "rev-parse", "HEAD")).output.trim() }.ifBlank { null }
+            }
         /** Godot repositories: the headless checks from the repo's own CI, run as the local verifier (no Gradle wrapper). */
         var godotPlan: GodotToolchain.Plan? = null
         var godotSkipped = false
@@ -653,6 +679,13 @@ class VpsWheelJobRunner(
             exitCode: Int,
             output: String,
         ) {
+            criticVerifierContext.capture(
+                tool = tool,
+                command = command,
+                buildRoot = BuildRootDetector.displayPath(workdir, buildRoot),
+                exitCode = exitCode,
+                output = output,
+            )
             ctx.emit(
                 "verifier_result",
                 JSONObject()
@@ -664,6 +697,41 @@ class VpsWheelJobRunner(
                     .put("summary", output.take(1_000))
                     .put("message", "Doğrulama ($tool): exit=$exitCode · ${if (exitCode == 0) "geçti" else "başarısız"}"),
             )
+        }
+
+        fun checkpointWip(force: Boolean): JobCheckpoint? {
+            if (spec.readOnly || spec.evalOnly) return null
+            val checkpoint =
+                runCatching {
+                    resumeService.checkpoint(
+                        jobId = ctx.jobId,
+                        repo = spec.repo,
+                        baseBranch = spec.baseBranch,
+                        branch = spec.newBranch,
+                        turn = turn,
+                        fileMutatingTurn = fileMutatingTurns,
+                        worktreePath = workdir,
+                        prompt = spec.prompt,
+                        force = force,
+                    )
+                }.getOrNull() ?: return null
+            ctx.emit(
+                "wip_checkpoint",
+                JSONObject()
+                    .put("branch", checkpoint.branch)
+                    .put("commitSha", checkpoint.headSha)
+                    .put("headSha", checkpoint.headSha)
+                    .put("turn", checkpoint.turn)
+                    .put("committed", true)
+                    .put("pushed", false)
+                    .put("message", "WIP checkpoint kaydedildi: tur ${checkpoint.turn} · ${checkpoint.headSha.take(12)}"),
+            )
+            return checkpoint
+        }
+
+        fun noteFileMutatingTurn() {
+            fileMutatingTurns++
+            if (fileMutatingTurns % JobResumeService.DEFAULT_CHECKPOINT_TURN_INTERVAL == 0) checkpointWip(force = false)
         }
 
         fun emitJobSummary(
@@ -735,6 +803,13 @@ class VpsWheelJobRunner(
                     githubToken = spec.githubToken,
                     targetBranch = spec.newBranch,
                 )
+                if (spec.resumeHeadSha.isNotBlank()) {
+                    require(spec.resumeHeadSha.matches(Regex("[0-9a-fA-F]{7,64}"))) { "Resume checkpoint SHA geçersiz" }
+                    val resumed = tools.runCommand(listOf("git", "checkout", "-B", spec.newBranch, spec.resumeHeadSha))
+                    if (resumed.exitCode != 0) {
+                        throw IllegalStateException("Resume checkpoint açılamadı: ${resumed.output.take(200)}")
+                    }
+                }
                 if (spec.evalOnly && spec.evalBaseSha.isNotBlank()) {
                     val co = tools.checkoutDetached(spec.evalBaseSha)
                     if (co.exitCode !=
@@ -884,18 +959,28 @@ class VpsWheelJobRunner(
                         ),
                         recordTelemetry = true,
                     )
+                val plannerFallback = spec.escalationTiers().firstOrNull() ?: roles.architect
+                suspend fun callPlanner(binding: VpsModelBinding): LlmResponse =
+                    callLlm(
+                        watchdog,
+                        binding,
+                        jobStaticPrefix + PLAN_PROTOCOL,
+                        secretMasker.mask(planUser(spec, snapshot, npuHintsBlock, graphBlock, repoRulesBlock)),
+                        planDecision,
+                        sse = { type, payload -> ctx.emit(type, payload) },
+                    )
                 val planResult =
                     bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
-                        val resp =
-                            callLlm(
-                                watchdog,
-                                roles.inner,
-                                jobStaticPrefix + PLAN_PROTOCOL,
-                                secretMasker.mask(planUser(spec, snapshot, npuHintsBlock, graphBlock, repoRulesBlock)),
-                                planDecision,
-                                sse = { type, payload -> ctx.emit(type, payload) },
+                        val (resp, usedBinding) =
+                            roleTimeoutGuard.execute(
+                                role = "planner",
+                                fallbackModel = plannerFallback.model,
+                                primary = { callPlanner(roles.inner) to roles.inner },
+                                fallback = { callPlanner(plannerFallback) to plannerFallback },
+                                isBlank = { pair -> pair.first.text.isBlank() },
+                                onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
                             )
-                        telemetry.record(WheelRing.INNER_STRATEGY, roles.inner, resp.usage, roleOverride = "planner")
+                        telemetry.record(WheelRing.INNER_STRATEGY, usedBinding, resp.usage, roleOverride = "planner")
                         resp.text
                     }
                 if (planResult.bypassed) {
@@ -1440,22 +1525,32 @@ class VpsWheelJobRunner(
 
                     var diffUnavailableWarning: String? = null
 
+                    suspend fun reviewWith(binding: VpsModelBinding): VpsAdversarialReviewer.Result =
+                        runAdversarialReview(
+                            reviewer = adversarialReviewer,
+                            tools = tools,
+                            baseBranch = spec.baseBranch,
+                            binding = binding,
+                            sensitiveValues = reviewSecrets,
+                            watchdog = watchdog,
+                            gearCtl = gearCtl,
+                            telemetry = telemetry,
+                            handoff = criticHandoff,
+                            sse = { type, payload -> ctx.emit(type, payload) },
+                            verifierEvidence = criticVerifierContext.renderPromptBlock(),
+                        )
+
                     suspend fun invokeCriticOnce(binding: VpsModelBinding = criticBinding): VpsAdversarialReviewer.Result =
                         try {
-                            run {
-                                runAdversarialReview(
-                                    reviewer = adversarialReviewer,
-                                    tools = tools,
-                                    baseBranch = spec.baseBranch,
-                                    binding = binding,
-                                    sensitiveValues = reviewSecrets,
-                                    watchdog = watchdog,
-                                    gearCtl = gearCtl,
-                                    telemetry = telemetry,
-                                    handoff = criticHandoff,
-                                    sse = { type, payload -> ctx.emit(type, payload) },
-                                )
-                            }
+                            val fallback = alternateCriticBinding(spec, roles, binding) ?: binding
+                            roleTimeoutGuard.execute(
+                                role = "critic",
+                                fallbackModel = fallback.model,
+                                primary = { reviewWith(binding) },
+                                fallback = { reviewWith(fallback) },
+                                isBlank = { false },
+                                onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
+                            )
                         } catch (incomplete: VpsLocalTools.AdversarialDiffUnavailableException) {
                             val safeReason =
                                 tools
@@ -1941,6 +2036,7 @@ class VpsWheelJobRunner(
                     touched,
                 )
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
+                noteFileMutatingTurn()
             }
             mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
 
@@ -2284,6 +2380,7 @@ class VpsWheelJobRunner(
                             gearCtl = gearCtl,
                             telemetry = telemetry,
                             handoff = handoff,
+                            verifierEvidence = criticVerifierContext.renderPromptBlock(),
                         )
                     }.getOrNull()
                 }
@@ -2769,6 +2866,7 @@ class VpsWheelJobRunner(
                     touched,
                 )
                 watchdog.recordProgress(ExecutionWatchdog.ProgressKind.FILE_CHANGED, touched.first())
+                noteFileMutatingTurn()
             }
             mmu.evictEligibleToL2Async(history, keepRecentTurns = spec.l1RecentTurns)
             when (batchShellDecision.action) {
@@ -3354,6 +3452,26 @@ class VpsWheelJobRunner(
                     null
                 }
             if (wip?.committed == true) {
+                runCatching {
+                    val sha = wip.commitSha.ifBlank { tools.runCommand(listOf("git", "rev-parse", "HEAD")).output.trim() }
+                    if (sha.isNotBlank()) {
+                        checkpointStore.save(
+                            JobCheckpoint(
+                                jobId = ctx.jobId,
+                                repo = spec.repo,
+                                branch = wip.branch.ifBlank { spec.newBranch },
+                                status = "wip_checkpoint",
+                                phase = "worker",
+                                updatedAtMs = System.currentTimeMillis(),
+                                worktreePath = workdir.absolutePath,
+                                baseBranch = spec.baseBranch,
+                                headSha = sha,
+                                turn = turn,
+                                prompt = spec.prompt,
+                            ),
+                        )
+                    }
+                }
                 val filesArr = JSONArray().apply { wip.changedFiles.take(30).forEach { put(it) } }
                 runCatching {
                     ctx.emit(
@@ -3541,6 +3659,7 @@ class VpsWheelJobRunner(
         handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
         perCallTimeoutMs: Long = criticReviewTimeoutMs,
+        verifierEvidence: String = "",
     ): VpsAdversarialReviewer.Result {
         val contexts = reviewer.assembleContexts(tools, baseBranch, sensitiveValues)
         if (contexts.size > 1) {
@@ -3562,6 +3681,11 @@ class VpsWheelJobRunner(
                             appendLine()
                         }
                         append(part)
+                        if (verifierEvidence.isNotBlank()) {
+                            appendLine()
+                            appendLine()
+                            append(verifierEvidence)
+                        }
                     }
                 try {
                     // Each part has the full critic budget: a split review must not time out because it has more calls.

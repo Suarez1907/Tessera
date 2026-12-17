@@ -20,13 +20,19 @@ fun main() {
     val dataDir =
         System.getenv("VPS_RUNNER_DATA_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
             ?: java.io.File("/opt/workspaces/tool-endpoints")
+    val checkpointStore = com.suarez.coder.vps.checkpoint.JobCheckpointStore(java.io.File(dataDir, "job-checkpoints.json"))
     val server = VpsHttpServer(
         requestedPort = port,
         host = host,
         token = token,
-        engine = VpsWheelJobRunner(speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0"),
+        engine =
+            VpsWheelJobRunner(
+                speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",
+                checkpointStore = checkpointStore,
+            ),
         enablePricingCatalogSync = true,
         jobStoreDir = java.io.File(dataDir, "job-history"),
+        checkpointStore = checkpointStore,
     )
     server.start()
     println("[vps-runner] Tessera Wheel v3 Kotlin/JVM sunucusu hazır: http://$host:${server.port} (auth=açık)")

@@ -173,6 +173,9 @@ data class VpsJobSpec(
      * (bindings with role "escalation", in the order given). Without escalation bindings nothing changes.
      */
     val cascadeAfterFailures: Int = DEFAULT_CASCADE_AFTER_FAILURES,
+    /** Auto-WIP resume lineage. These values contain no credentials. */
+    val resumedFromJobId: String = "",
+    val resumeHeadSha: String = "",
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =

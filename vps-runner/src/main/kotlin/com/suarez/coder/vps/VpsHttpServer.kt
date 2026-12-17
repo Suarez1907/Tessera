@@ -6,6 +6,8 @@ import com.suarez.coder.gardener.GardenerRunConfig
 import com.suarez.coder.gardener.GardenerRunMode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.resume.JobResumeService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +52,10 @@ class VpsHttpServer(
     private val githubHttpClient: okhttp3.OkHttpClient = com.suarez.coder.llm.Http.client,
     private val jobStoreDir: File? = null,
     val agentRoomStore: VpsAgentRoomStore = VpsAgentRoomStore(toolWorkspacesRoot, envProvider = envProvider),
+    val checkpointStore: JobCheckpointStore = JobCheckpointStore(File(toolWorkspacesRoot, "job-checkpoints.json")),
 ) {
+    private val jobResumeService = JobResumeService(checkpointStore)
+
     val registry =
         VpsJobRegistry(
             store =
@@ -301,6 +306,7 @@ class VpsHttpServer(
                 val control = CONTROL_PATH.matchEntire(path)
                 val message = MESSAGES_PATH.matchEntire(path)
                 val report = REPORT_PATH.matchEntire(path)
+                val resume = RESUME_PATH.matchEntire(path)
                 val detail = DETAIL_PATH.matchEntire(path)
                 val roomMessages = ROOM_MESSAGES_PATH.matchEntire(path)
                 val roomEvents = ROOM_EVENTS_PATH.matchEntire(path)
@@ -331,6 +337,10 @@ class VpsHttpServer(
 
                     report != null && exchange.requestMethod == "GET" -> {
                         jobDetail(exchange, decode(report.groupValues[1]))
+                    }
+
+                    resume != null && exchange.requestMethod == "POST" -> {
+                        resumeJob(exchange, decode(resume.groupValues[1]))
                     }
 
                     detail != null && exchange.requestMethod == "GET" -> {
@@ -674,6 +684,41 @@ class VpsHttpServer(
             return
         }
         sendJson(exchange, 200, JSONObject().put("ok", true).put("job", detail))
+    }
+
+    /** Starts a safe continuation from an auto-WIP checkpoint without changing the original job. */
+    private fun resumeJob(exchange: HttpExchange, sourceJobId: String) {
+        runCatching { exchange.requestBody.use { it.readNBytes(MAX_TOOL_BODY_BYTES + 1) } }
+        val request = jobResumeService.buildResumeRequest(sourceJobId)
+        if (request == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "checkpoint_not_found"))
+            return
+        }
+        if (!VpsLocalTools.isSafeRepository(request.repo) ||
+            !VpsLocalTools.isSafeBranch(request.newBranch) ||
+            isMain(request.newBranch) ||
+            isMaster(request.newBranch)
+        ) {
+            sendJson(exchange, 422, JSONObject().put("ok", false).put("error", "invalid_checkpoint"))
+            return
+        }
+        val spec = request.toJobSpec()
+        val newJobId = submitInternalJob(spec)
+        if (newJobId == null) {
+            spec.wipeSecrets()
+            sendJson(exchange, 409, JSONObject().put("ok", false).put("error", "active_job_exists"))
+            return
+        }
+        sendJson(
+            exchange,
+            200,
+            JSONObject()
+                .put("ok", true)
+                .put("resumedFromJobId", request.resumedFromJobId)
+                .put("jobId", newJobId)
+                .put("branch", request.newBranch)
+                .put("headSha", request.headSha),
+        )
     }
 
     private fun createJob(exchange: HttpExchange) {
@@ -1461,6 +1506,7 @@ class VpsHttpServer(
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
         private val MESSAGES_PATH = Regex("^/v2/jobs/([^/]+)/messages$")
         private val REPORT_PATH = Regex("^/v2/jobs/([^/]+)/report$")
+        private val RESUME_PATH = Regex("^/v2/jobs/([^/]+)/resume$")
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")
         private val ROOM_MESSAGES_PATH = Regex("^/v2/rooms/([^/]+)/messages$")
         private val ROOM_EVENTS_PATH = Regex("^/v2/rooms/([^/]+)/events$")
