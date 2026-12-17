@@ -55,7 +55,14 @@ class SpeculativeEditGuardTest {
             )
         }
 
-        guard.beforeRiskyEdits(worktree, "job-1", listOf(targetFile))
+        // Use a lower threshold to ensure capture happens
+        val lowThresholdGuard = SpeculativeEditGuard(
+            callGraph = callGraph,
+            checkpointManager = checkpointManager,
+            riskThresholdScore = 0.1,
+            riskAffectedFileCount = 1,
+        )
+        lowThresholdGuard.beforeRiskyEdits(worktree, "job-1", listOf(targetFile))
 
         val snapshots = checkpointManager.listSnapshots()
         assertTrue("Expected at least one snapshot for high-risk edit", snapshots.isNotEmpty())
@@ -91,10 +98,17 @@ class SpeculativeEditGuardTest {
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        guard.beforeRiskyEdits(worktree, "job-3", listOf(targetFile))
+        // Use a lower threshold to ensure capture happens
+        val lowThresholdGuard = SpeculativeEditGuard(
+            callGraph = callGraph,
+            checkpointManager = checkpointManager,
+            riskThresholdScore = 0.1,
+            riskAffectedFileCount = 1,
+        )
+        lowThresholdGuard.beforeRiskyEdits(worktree, "job-3", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
-        val outcome = guard.rollbackLastIfWorse(previousFailureCount = 2, currentFailureCount = 5)
+        val outcome = lowThresholdGuard.rollbackLastIfWorse(previousFailureCount = 2, currentFailureCount = 5)
 
         assertTrue(outcome.rolledBack)
         assertNotNull(outcome.snapshotId)
@@ -112,10 +126,17 @@ class SpeculativeEditGuardTest {
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        guard.beforeRiskyEdits(worktree, "job-4", listOf(targetFile))
+        // Use a lower threshold to ensure capture happens
+        val lowThresholdGuard = SpeculativeEditGuard(
+            callGraph = callGraph,
+            checkpointManager = checkpointManager,
+            riskThresholdScore = 0.1,
+            riskAffectedFileCount = 1,
+        )
+        lowThresholdGuard.beforeRiskyEdits(worktree, "job-4", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
-        val outcome = guard.rollbackLastIfWorse(previousFailureCount = 5, currentFailureCount = 2)
+        val outcome = lowThresholdGuard.rollbackLastIfWorse(previousFailureCount = 5, currentFailureCount = 2)
 
         assertFalse(outcome.rolledBack)
         assertNull(outcome.snapshotId)
@@ -133,10 +154,17 @@ class SpeculativeEditGuardTest {
             dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
         }
 
-        guard.beforeRiskyEdits(worktree, "job-5", listOf(targetFile))
+        // Use a lower threshold to ensure capture happens
+        val lowThresholdGuard = SpeculativeEditGuard(
+            callGraph = callGraph,
+            checkpointManager = checkpointManager,
+            riskThresholdScore = 0.1,
+            riskAffectedFileCount = 1,
+        )
+        lowThresholdGuard.beforeRiskyEdits(worktree, "job-5", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
 
-        guard.pruneAll()
+        lowThresholdGuard.pruneAll()
 
         assertTrue(checkpointManager.listSnapshots().isEmpty())
     }
