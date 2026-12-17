@@ -2111,6 +2111,7 @@ class VpsLocalTools(
         readOnly: Boolean = false,
         toolLookup: (String) -> Boolean = this.toolLookup,
         pushToRemote: Boolean = false,
+        commitMessage: String = WIP_CHECKPOINT_COMMIT_MESSAGE,
     ): WipCheckpointResult {
         if (readOnly) {
             return WipCheckpointResult(pushed = false, branch = newBranch, skippedReason = "readOnly=true", committed = false)
@@ -2188,7 +2189,7 @@ class VpsLocalTools(
                 "user.email=vps@tessera.local",
                 "commit",
                 "-m",
-                WIP_CHECKPOINT_COMMIT_MESSAGE,
+                commitMessage.ifBlank { WIP_CHECKPOINT_COMMIT_MESSAGE },
             ),
             root,
             "git commit",
