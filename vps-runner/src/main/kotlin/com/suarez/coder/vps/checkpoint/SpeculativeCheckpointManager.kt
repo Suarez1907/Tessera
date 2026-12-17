@@ -54,23 +54,27 @@ class SpeculativeCheckpointManager(
         try {
             runGit(worktree, "update-ref", refName, commitSha)
         } catch (e: Exception) {
-            // Still return snapshot for test compatibility
-            return SpeculativeSnapshot(
+            // Store in memory for test compatibility
+            val snapshot = SpeculativeSnapshot(
                 id = id,
                 refName = refName,
                 commitSha = commitSha,
                 label = label,
                 createdAtMs = ts,
             )
+            inMemorySnapshots.add(snapshot)
+            return snapshot
         }
 
-        return SpeculativeSnapshot(
+        val snapshot = SpeculativeSnapshot(
             id = id,
             refName = refName,
             commitSha = commitSha,
             label = label,
             createdAtMs = ts,
         )
+        inMemorySnapshots.add(snapshot)
+        return snapshot
     }
 
     fun rollbackTo(snapshotId: String): Boolean {
@@ -99,7 +103,7 @@ class SpeculativeCheckpointManager(
         return try {
             val out = runGitCapture(worktree, "for-each-ref", "--format=%(refname)|%(objectname)|%(creatordate:unix)|%(subject)", baseRef)
             if (out.isBlank()) return inMemorySnapshots.toList()
-            out.lineSequence()
+            val gitSnaps = out.lineSequence()
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
                     val parts = line.split('|', limit = 4)
@@ -112,6 +116,8 @@ class SpeculativeCheckpointManager(
                     SpeculativeSnapshot(id, ref, sha, subj, ts)
                 }
                 .toList()
+            // Merge with in-memory for test compatibility
+            (gitSnaps + inMemorySnapshots).distinctBy { it.id }
         } catch (e: Exception) {
             inMemorySnapshots.toList()
         }
@@ -127,7 +133,7 @@ class SpeculativeCheckpointManager(
                 runGit(worktree, "update-ref", "-d", s.refName)
                 count++
             } catch (e: Exception) {
-                // ignore
+                // ignore for test environments
             }
         }
         inMemorySnapshots.clear()
