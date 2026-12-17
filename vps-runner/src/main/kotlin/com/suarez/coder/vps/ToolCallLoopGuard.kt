@@ -1,0 +1,93 @@
+package com.suarez.coder.vps
+
+import org.json.JSONObject
+
+/**
+ * Stops deterministic tool-call loops without preventing different tools or arguments from making progress.
+ * Counts are per normalized tool invocation, so interleaved identical calls are detected as well as consecutive ones.
+ */
+class ToolCallLoopGuard(
+    private val threshold: Int = DEFAULT_THRESHOLD,
+) {
+    private data class CallKey(
+        val tool: String,
+        val normalizedArgs: String,
+    )
+
+    private val counts = mutableMapOf<CallKey, Int>()
+
+    init {
+        require(threshold >= 2) { "threshold must be at least 2" }
+    }
+
+    /** Returns a loop-breaker message on the [threshold]-th identical call; otherwise executes normally. */
+    @Synchronized
+    fun check(
+        tool: String,
+        args: JSONObject,
+    ): String? = check(tool, normalizeArguments(tool, args))
+
+    /** String-based entry point useful for callers which already canonicalize their arguments. */
+    @Synchronized
+    fun check(
+        tool: String,
+        normalizedArgs: String,
+    ): String? {
+        val normalizedTool = tool.trim()
+        val key = CallKey(normalizedTool, normalizedArgs.trim())
+        val count = (counts[key] ?: 0) + 1
+        counts[key] = count
+        if (count < threshold) return null
+        return if (normalizedTool == "read_file" || normalizedTool == "rg_search") {
+            READ_LOOP_BREAKER_WARNING
+        } else {
+            "[LOOP-BREAKER:$normalizedTool] Identical tool call repeated $threshold times. " +
+                "Stop repeating this call and proceed with a different action or different arguments."
+        }
+    }
+
+    /** File changes make fresh reads/verification meaningful; identical shell loops remain guarded. */
+    @Synchronized
+    fun onFilesChanged() {
+        val iterator = counts.keys.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().tool != "run_shell") iterator.remove()
+        }
+    }
+
+    @Synchronized
+    fun reset() = counts.clear()
+
+    companion object {
+        const val DEFAULT_THRESHOLD = 3
+        const val READ_LOOP_BREAKER_WARNING =
+            "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
+
+        /** Stable key ordering and read-window defaults make semantically identical calls compare equal. */
+        fun normalizeArguments(
+            tool: String,
+            args: JSONObject,
+        ): String =
+            when (tool.trim()) {
+                "read_file" -> {
+                    val path = args.optString("path").trim().replace('\\', '/').removePrefix("./")
+                    val start = args.optInt("start_line", -1).takeIf { it > 0 }?.toString().orEmpty()
+                    val end = args.optInt("end_line", -1).takeIf { it > 0 }?.toString().orEmpty()
+                    "path=$path|start=$start|end=$end"
+                }
+
+                "rg_search" -> {
+                    val query = args.optString("query").trim()
+                    val path = args.optString("path").trim().replace('\\', '/').removePrefix("./").ifBlank { "." }
+                    "query=$query|path=$path"
+                }
+
+                else ->
+                    args
+                        .keys()
+                        .asSequence()
+                        .sorted()
+                        .joinToString("|") { key -> "$key=${args.opt(key)}" }
+            }
+    }
+}
