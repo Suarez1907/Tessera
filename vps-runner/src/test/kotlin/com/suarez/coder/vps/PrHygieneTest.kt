@@ -21,6 +21,38 @@ class PrHygieneTest {
     }
 
     @Test
+    fun explicit_feature_or_fix_line_wins_over_resume_boilerplate() {
+        assertEquals(
+            "feat: add automatic build-root detection",
+            PrHygiene.sanitizeTitle("RESUME previous attempt\nFEATURE: add automatic build-root detection"),
+        )
+        assertEquals(
+            "fix: prevent verifier loop",
+            PrHygiene.sanitizeTitle("(fifth resume of same job)\nFIX: prevent verifier loop"),
+        )
+    }
+
+    @Test
+    fun boilerplate_uses_clean_branch_fallback() {
+        val title =
+            PrHygiene.sanitizeTitle(
+                "FINISH the prior work now\nSHELL RULES: never stop",
+                branchName = "feat/build-root-detection",
+            )
+        assertEquals("feat: build root detection", title)
+        assertFalse(title.contains("FINISH"))
+        assertFalse(title.contains("SHELL RULES"))
+    }
+
+    @Test
+    fun repo_and_shell_boilerplate_never_leaks_without_branch() {
+        for (prompt in listOf("RETRY everything", "Your repo is a monorepo", "SHELL RULES: use bash")) {
+            val title = PrHygiene.sanitizeTitle(prompt)
+            assertEquals("feat(vps): apply requested changes", title)
+        }
+    }
+
+    @Test
     fun excludes_temporary_tool_artifacts_from_staging() {
         assertTrue(PrHygiene.shouldExcludeFromStaging("pr-body.md"))
         assertTrue(PrHygiene.shouldExcludeFromStaging("docs/pr-body.md"))
