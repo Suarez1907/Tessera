@@ -60,6 +60,49 @@ class IncrementalTestSelectorTest {
     }
 
     @Test
+    fun nestedGradleWrapperIsRepoRootRelative() {
+        val repo = tmp.newFolder("nested-gradle")
+        File(repo, "android").mkdirs()
+        File(repo, "android/gradlew").writeText("")
+
+        val incremental = IncrementalTestSelector.selectPlan(listOf("android/core/src/A.kt"), repo)
+        val full = IncrementalTestSelector.selectPlan(listOf("android/settings.gradle.kts"), repo)
+
+        assertEquals(listOf("./android/gradlew :core:test"), incremental.commands)
+        assertEquals(listOf("./android/gradlew test"), full.commands)
+    }
+
+    @Test
+    fun backendCargoCommandsUseManifestPath() {
+        val repo = tmp.newFolder("backend-cargo")
+        File(repo, "backend").mkdirs()
+        File(repo, "backend/Cargo.toml").writeText("[workspace]")
+
+        val incremental = IncrementalTestSelector.selectPlan(listOf("backend/crates/odds/src/lib.rs"), repo)
+        val full = IncrementalTestSelector.selectPlan(listOf("backend/Cargo.lock"), repo)
+
+        assertEquals(
+            listOf("cargo test --manifest-path backend/Cargo.toml -p odds"),
+            incremental.commands,
+        )
+        assertEquals(listOf("cargo test --manifest-path backend/Cargo.toml"), full.commands)
+    }
+
+    @Test
+    fun invalidCrateIdentifierFallsBackWithoutInterpolatingShellInput() {
+        val repo = tmp.newFolder("cargo-invalid-crate")
+        File(repo, "Cargo.toml").writeText("[workspace]")
+        val malicious = "crates/; rm -rf /x; /src/lib.rs"
+
+        val plan = IncrementalTestSelector.selectPlan(listOf("crates/odds/src/lib.rs", malicious), repo)
+
+        assertTrue(plan.fallbackToFull)
+        assertEquals(listOf("cargo test"), plan.commands)
+        assertTrue(plan.affectedModules.isEmpty())
+        assertFalse(plan.commands.any { it.contains("rm -rf") })
+    }
+
+    @Test
     fun cargoManifestForcesWorkspaceFallback() {
         val repo = tmp.newFolder("cargo-root")
         File(repo, "Cargo.toml").writeText("[workspace]")

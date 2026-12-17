@@ -38,7 +38,8 @@ object IncrementalTestSelector {
         repoRoot: File,
         gradleRoot: File,
     ): IncrementalTestPlan {
-        val full = IncrementalTestPlan("gradle", listOf("./gradlew test"), emptyList(), fallbackToFull = true)
+        val wrapper = if (gradleRoot == repoRoot) "./gradlew" else "./android/gradlew"
+        val full = IncrementalTestPlan("gradle", listOf("$wrapper test"), emptyList(), fallbackToFull = true)
         if (changes.isEmpty()) return full
         val prefix = if (gradleRoot == repoRoot) "" else "android/"
         val relative = changes.map { it.removePrefix(prefix) }
@@ -56,7 +57,7 @@ object IncrementalTestSelector {
         val commands =
             modules.map { module ->
                 val task = if (module == ":app") ":app:testDebugUnitTest" else "$module:test"
-                "./gradlew $task"
+                "$wrapper $task"
             }
         return IncrementalTestPlan("gradle", commands, modules.toList(), fallbackToFull = false)
     }
@@ -66,7 +67,9 @@ object IncrementalTestSelector {
         repoRoot: File,
         cargoRoot: File,
     ): IncrementalTestPlan {
-        val full = IncrementalTestPlan("cargo", listOf("cargo test"), emptyList(), fallbackToFull = true)
+        val manifestArgs = if (cargoRoot == repoRoot) "" else " --manifest-path backend/Cargo.toml"
+        val full =
+            IncrementalTestPlan("cargo", listOf("cargo test$manifestArgs"), emptyList(), fallbackToFull = true)
         if (changes.isEmpty()) return full
         val prefix = if (cargoRoot == repoRoot) "" else "backend/"
         val relative = changes.map { it.removePrefix(prefix) }
@@ -81,16 +84,21 @@ object IncrementalTestSelector {
                     parts.size >= 2 && parts[0] != "src" -> parts[0]
                     else -> null
                 }
-            if (!crate.isNullOrBlank()) crates += crate
+            if (crate != null) {
+                if (!crate.matches(cargoCrateName)) return full
+                crates += crate
+            }
         }
         if (crates.isEmpty()) return full
         return IncrementalTestPlan(
             "cargo",
-            crates.map { "cargo test -p $it" },
+            crates.map { "cargo test$manifestArgs -p $it" },
             crates.toList(),
             fallbackToFull = false,
         )
     }
+
+    private val cargoCrateName = Regex("^[A-Za-z0-9_-]+$")
 
     private fun isRootGradleScript(path: String): Boolean =
         path == "build.gradle" ||
