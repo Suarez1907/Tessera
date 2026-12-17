@@ -4,74 +4,89 @@ import java.io.File
 import java.util.regex.Pattern
 
 /**
- * Guards against accidental removal of top-level symbols/modules when writing files,
+ * Guards against accidental removal of top-level symbols when writing files,
  * even for small files that bypass the >50% shrink guard.
- *
+ * 
  * Detects accidental removal of:
  * - Rust: `pub mod <name>;` / `mod <name>;`
  * - TypeScript/JS: `export (default )?(function|class|const|type|interface) <name>`
  * - Kotlin: top-level `class|object|interface <name>` declarations (skipping test files)
  */
 object SymbolDeletionGuard {
-    private val RUST_MOD_PATTERN = Pattern.compile(
-        """^\s*(pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;""",
+    
+    private val rustModPattern = Pattern.compile(
+        """^\s*(pub\s+)?mod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;""",
         Pattern.MULTILINE
     )
     
-    private val TS_EXPORT_PATTERN = Pattern.compile(
-        """^\s*export\s+(default\s+)?(function|class|const|type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)""",
+    private val tsJsExportPattern = Pattern.compile(
+        """^\s*export\s+(default\s+)?(function|class|const|type|interface)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)""",
         Pattern.MULTILINE
     )
     
-    private val KT_TOP_LEVEL_PATTERN = Pattern.compile(
-        """^\s*(class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)""",
+    private val kotlinTopLevelPattern = Pattern.compile(
+        """^\s*(class|object|interface)\s+([a-zA-Z_][a-zA-Z0-9_]*)""",
         Pattern.MULTILINE
     )
     
-    data class RemovedSymbol(
-        val language: String,
-        val kind: String,
-        val name: String
+    data class Symbol(
+        val name: String,
+        val type: String,
+        val line: String
     )
     
     /**
-     * Inspects old vs new file content and detects removed top-level symbols.
-     * @return A rejection message if symbols were accidentally removed, null otherwise.
+     * Check for accidental symbol removal when writing a file.
+     * @param path The file path
+     * @param oldContent Content before write (null if file didn't exist)
+     * @param newContent Content after write
+     * @return Rejection reason message if symbols were accidentally removed, null otherwise
+     */
+    fun rejectionReason(path: String, oldContent: String?, newContent: String?): String? {
+        return checkForAccidentalSymbolRemoval(path, oldContent, newContent)
+    }
+    
+    /**
+     * Check for accidental symbol removal when writing a file.
+     * Skips test files.
      */
     fun checkForAccidentalSymbolRemoval(
         path: String,
-        oldContent: String,
-        newContent: String
+        oldContent: String?,
+        newContent: String?
     ): String? {
-        // Skip test files as per requirement
+        // Skip test files
         if (isTestFile(path)) {
             return null
         }
         
-        val removedSymbols = mutableListOf<RemovedSymbol>()
-        val fileExtension = getFileExtension(path)
+        if (oldContent.isNullOrEmpty()) {
+            return null
+        }
         
-        when (fileExtension) {
-            "rs" -> {
-                removedSymbols.addAll(findRemovedRustMods(oldContent, newContent))
-            }
-            "ts", "tsx", "js", "jsx" -> {
-                removedSymbols.addAll(findRemovedTsExports(oldContent, newContent))
-            }
-            "kt", "kts" -> {
-                removedSymbols.addAll(findRemovedKtTopLevel(oldContent, newContent))
+        if (newContent.isNullOrEmpty()) {
+            // Complete file deletion - could be intentional, but check for symbols
+            // For safety, don't block complete deletion here; other guards handle it
+            return null
+        }
+        
+        val oldSymbols = extractSymbols(path, oldContent)
+        val newSymbols = extractSymbols(path, newContent)
+        
+        if (oldSymbols.isEmpty()) {
+            return null
+        }
+        
+        val removedSymbols = oldSymbols.filter { oldSym ->
+            newSymbols.none { newSym -> 
+                newSym.name == oldSym.name && newSym.type == oldSym.type 
             }
         }
         
         if (removedSymbols.isNotEmpty()) {
-            val symbolList = removedSymbols.joinToString("\n") { 
-                "  - ${it.language} ${it.kind} '${it.name}'" 
-            }
-            return buildString {
-                append("Accidental symbol/module removal detected in $path:\n")
-                append(symbolList)
-                append("\n\nUse surgical edits (patch_file/apply_patch) instead of dropping unrelated modules.")
-            }
+            val symbolList = removedSymbols.joinToString(", ") { "${oldSym -> oldSym.name}" }
+            val fileType = getFileType(path)
+            return buildRejectionMessage(path, fileType, removedSymbols)
         }
         
         return null
@@ -80,96 +95,97 @@ object SymbolDeletionGuard {
     private fun isTestFile(path: String): Boolean {
         val normalizedPath = path.replace(File.separatorChar, '/')
         return normalizedPath.contains("/test/") || 
-               normalizedPath.contains("/androidTest/") ||
-               normalizedPath.contains("/commonTest/") ||
-               normalizedPath.endsWith("Test.kt") ||
-               normalizedPath.endsWith("Tests.kt") ||
-               normalizedPath.endsWith("_test.kt") ||
+               normalizedPath.endsWith("Test.kt") || 
                normalizedPath.endsWith("Test.java") ||
-               normalizedPath.endsWith("Test.js") ||
-               normalizedPath.endsWith("Test.ts") ||
-               normalizedPath.endsWith(".spec.js") ||
+               normalizedPath.endsWith("Spec.kt") ||
+               normalizedPath.endsWith("_test.rs") ||
+               normalizedPath.endsWith(".test.ts") ||
+               normalizedPath.endsWith(".test.tsx") ||
                normalizedPath.endsWith(".spec.ts") ||
-               normalizedPath.endsWith("_test.rs")
+               normalizedPath.endsWith(".spec.tsx") ||
+               normalizedPath.endsWith(".test.js") ||
+               normalizedPath.endsWith(".spec.js")
     }
     
-    private fun getFileExtension(path: String): String {
-        val lastDot = path.lastIndexOf('.')
-        return if (lastDot >= 0 && lastDot < path.length - 1) {
-            path.substring(lastDot + 1).lowercase()
-        } else {
-            ""
+    private fun extractSymbols(path: String, content: String): List<Symbol> {
+        val symbols = mutableListOf<Symbol>()
+        val fileType = getFileType(path)
+        
+        when (fileType) {
+            FileType.RUST -> {
+                val matcher = rustModPattern.matcher(content)
+                while (matcher.find()) {
+                    val visibility = matcher.group(1) ?: ""
+                    val name = matcher.group(2) ?: continue
+                    val type = if (visibility.contains("pub")) "pub mod" else "mod"
+                    symbols.add(Symbol(name, type, matcher.group(0)))
+                }
+            }
+            FileType.TYPESCRIPT, FileType.JAVASCRIPT -> {
+                val matcher = tsJsExportPattern.matcher(content)
+                while (matcher.find()) {
+                    val isDefault = matcher.group(1) != null
+                    val declType = matcher.group(2) ?: continue
+                    val name = matcher.group(3) ?: continue
+                    val type = "export${if (isDefault) " default" else ""} $declType"
+                    symbols.add(Symbol(name, type, matcher.group(0)))
+                }
+            }
+            FileType.KOTLIN -> {
+                val matcher = kotlinTopLevelPattern.matcher(content)
+                while (matcher.find()) {
+                    val declType = matcher.group(1) ?: continue
+                    val name = matcher.group(2) ?: continue
+                    // Skip if it's inside a class/object/interface body? 
+                    // Simple heuristic: look at indentation - top level typically starts at col 0 or after package
+                    // But for safety and simplicity, we match line-start declarations
+                    symbols.add(Symbol(name, declType, matcher.group(0)))
+                }
+            }
+            FileType.OTHER -> {
+                // No symbol extraction for other file types
+            }
+        }
+        
+        return symbols
+    }
+    
+    private fun getFileType(path: String): FileType {
+        val lower = path.lowercase()
+        return when {
+            lower.endsWith(".rs") -> FileType.RUST
+            lower.endsWith(".ts") || lower.endsWith(".tsx") -> FileType.TYPESCRIPT
+            lower.endsWith(".js") || lower.endsWith(".jsx") -> FileType.JAVASCRIPT
+            lower.endsWith(".kt") || lower.endsWith(".kts") -> FileType.KOTLIN
+            else -> FileType.OTHER
         }
     }
     
-    private fun findRemovedRustMods(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val oldMods = extractRustMods(oldContent)
-        val newMods = extractRustMods(newContent)
-        return oldMods.filter { oldMod -> 
-            newMods.none { it.name == oldMod.name } 
-        }.map { 
-            RemovedSymbol("Rust", if (it.isPub) "pub mod" else "mod", it.name) 
+    private fun buildRejectionMessage(
+        path: String,
+        fileType: FileType,
+        removedSymbols: List<Symbol>
+    ): String {
+        val symbolNames = removedSymbols.joinToString(", ") { it.name }
+        val fileTypeStr = when (fileType) {
+            FileType.RUST -> "Rust mod"
+            FileType.TYPESCRIPT, FileType.JAVASCRIPT -> "TypeScript/JS export"
+            FileType.KOTLIN -> "Kotlin top-level declaration"
+            FileType.OTHER -> "symbol"
         }
+        
+        return """
+            SymbolDeletionGuard: Accidental removal of $fileTypeStr detected in $path
+            
+            Removed symbol(s): $symbolNames
+            
+            This appears to be dropping unrelated modules/declarations. 
+            Use surgical edits (patch_file/apply_patch) instead of overwriting the entire file.
+            If this removal is intentional, use a more targeted approach.
+        """.trimIndent()
     }
     
-    private data class RustMod(val name: String, val isPub: Boolean)
-    
-    private fun extractRustMods(content: String): List<RustMod> {
-        val mods = mutableListOf<RustMod>()
-        val matcher = RUST_MOD_PATTERN.matcher(content)
-        while (matcher.find()) {
-            val isPub = matcher.group(1) != null
-            val name = matcher.group(2) ?: continue
-            mods.add(RustMod(name, isPub))
-        }
-        return mods
-    }
-    
-    private fun findRemovedTsExports(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val oldExports = extractTsExports(oldContent)
-        val newExports = extractTsExports(newContent)
-        return oldExports.filter { oldExp -> 
-            newExports.none { it.name == oldExp.name && it.kind == oldExp.kind } 
-        }.map { 
-            RemovedSymbol("TypeScript/JS", it.kind, it.name) 
-        }
-    }
-    
-    private data class TsExport(val name: String, val kind: String)
-    
-    private fun extractTsExports(content: String): List<TsExport> {
-        val exports = mutableListOf<TsExport>()
-        val matcher = TS_EXPORT_PATTERN.matcher(content)
-        while (matcher.find()) {
-            val kind = matcher.group(2) ?: continue
-            val name = matcher.group(3) ?: continue
-            exports.add(TsExport(name, kind))
-        }
-        return exports
-    }
-    
-    private fun findRemovedKtTopLevel(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val oldDecls = extractKtTopLevel(oldContent)
-        val newDecls = extractKtTopLevel(newContent)
-        return oldDecls.filter { oldDecl -> 
-            newDecls.none { it.name == oldDecl.name && it.kind == oldDecl.kind } 
-        }.map { 
-            RemovedSymbol("Kotlin", it.kind, it.name) 
-        }
-    }
-    
-    private data class KtDecl(val name: String, val kind: String)
-    
-    private fun extractKtTopLevel(content: String): List<KtDecl> {
-        val decls = mutableListOf<KtDecl>()
-        val matcher = KT_TOP_LEVEL_PATTERN.matcher(content)
-        while (matcher.find()) {
-            val kind = matcher.group(1) ?: continue
-            val name = matcher.group(2) ?: continue
-            // Simple heuristic: top-level declarations typically don't start with spaces in a certain way
-            // But the pattern already captures from line start with optional spaces
-            decls.add(KtDecl(name, kind))
-        }
-        return decls
+    private enum class FileType {
+        RUST, TYPESCRIPT, JAVASCRIPT, KOTLIN, OTHER
     }
 }
