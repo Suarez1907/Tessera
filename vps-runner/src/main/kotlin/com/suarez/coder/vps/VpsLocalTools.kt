@@ -866,6 +866,7 @@ class VpsLocalTools(
         val f = resolve(path)
         val before = if (f.isFile) f.readText() else null
         WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw IOException(it) }
+        SymbolDeletionGuard.rejectionReason(path, before, content)?.let { throw IOException(it) }
         f.parentFile?.mkdirs()
         f.writeText(content)
         staged.stage(path.trim().removePrefix("./"), before, content)

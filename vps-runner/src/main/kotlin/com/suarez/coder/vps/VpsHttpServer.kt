@@ -1457,6 +1457,11 @@ class VpsHttpServer(
         }
         val bodyObj = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
         val action = bodyObj.optString("action")
+        if (action.trim().lowercase() == "resume" && job.status in setOf("error", "cancelled", "stopped")) {
+            // Terminal işlerde control(resume) 409 yerine mevcut resume akışına delege edilir.
+            resumeJob(exchange, jobId)
+            return
+        }
         if (action.trim().lowercase() == "cancel") {
             // Kuyruktaki iş hiç başlamadan kaldırılır; çalışan işin coroutine'i de iptal edilir.
             jobScheduler.cancel(jobId)

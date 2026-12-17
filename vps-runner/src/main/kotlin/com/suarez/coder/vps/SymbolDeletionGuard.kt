@@ -1,117 +1,92 @@
 package com.suarez.coder.vps
 
-import java.util.regex.Pattern
+import java.io.File
 
 /**
- * Guards against accidental removal of top-level symbols when writing files,
- * even for small files that might bypass other shrink guards.
+ * Guards against accidental removal of top-level symbols when writing files.
+ * Even small files that bypass the >50% shrink guard are inspected.
  */
-class SymbolDeletionGuard {
-    data class RemovedSymbol(
-        val language: String,
-        val kind: String,
-        val name: String,
+object SymbolDeletionGuard {
+    private val rustPubMod = Regex("""^\s*pub\s+mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$""")
+    private val rustMod = Regex("""^\s*mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$""")
+    private val tsExport = Regex(
+        """^\s*export\s+(?:default\s+)?(?:function|class|const|type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b""",
+    )
+    private val ktTopLevel = Regex(
+        """^\s*(?:public\s+|internal\s+|private\s+|sealed\s+|data\s+|enum\s+|annotation\s+|inline\s+|value\s+)?(?:class|object|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\b""",
     )
 
-    data class CheckResult(
-        val shouldBlock: Boolean,
-        val removedSymbols: List<RemovedSymbol>,
-        val blockMessage: String?,
-    )
-
-    fun check(path: String, oldContent: String, newContent: String): CheckResult {
-        // Skip test files as specified
-        if (isTestFile(path)) {
-            return CheckResult(false, emptyList(), null)
-        }
-
-        val removedSymbols = mutableListOf<RemovedSymbol>()
-        removedSymbols.addAll(findRemovedRustSymbols(oldContent, newContent))
-        removedSymbols.addAll(findRemovedTypeScriptSymbols(oldContent, newContent))
-        removedSymbols.addAll(findRemovedKotlinSymbols(oldContent, newContent))
-
-        return if (removedSymbols.isNotEmpty()) {
-            val message = buildBlockMessage(path, removedSymbols)
-            CheckResult(true, removedSymbols, message)
-        } else {
-            CheckResult(false, emptyList(), null)
-        }
+    fun rejectionReason(
+        path: String,
+        before: String?,
+        after: String,
+    ): String? {
+        if (before.isNullOrEmpty()) return null
+        if (isTestFile(path)) return null
+        val removed = mutableListOf<String>()
+        removed += findRemovedRustMods(before, after)
+        removed += findRemovedTsExports(before, after)
+        removed += findRemovedKtTopLevel(before, after)
+        if (removed.isEmpty()) return null
+        val unique = removed.distinct().sorted()
+        return buildMessage(path, unique)
     }
 
     private fun isTestFile(path: String): Boolean {
-        val normalized = path.lowercase()
-        return normalized.contains("_test.") ||
-            normalized.contains(".test.") ||
-            normalized.contains("test/") ||
-            normalized.contains("tests/")
+        val lower = path.lowercase()
+        return lower.contains("/test/") || lower.contains("test.") || lower.endsWith("test.kt") ||
+            lower.endsWith("test.java") || lower.endsWith("spec.ts") || lower.endsWith("test.ts") ||
+            lower.endsWith("spec.js") || lower.endsWith("test.js") || lower.endsWith("_test.rs") ||
+            lower.endsWith("tests.rs")
     }
 
-    private fun findRemovedRustSymbols(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val symbols = mutableListOf<RemovedSymbol>()
-        // Match: pub mod name; or mod name;
-        val pattern = Pattern.compile("^\\s*(pub\\s+)?mod\\s+([A-Za-z0-9_]+)\\s*;\\s*$", Pattern.MULTILINE)
-        val oldMatches = pattern.matcher(oldContent).results().toList()
-        val newMatches = pattern.matcher(newContent).results().toList()
-        
-        val oldSet = oldMatches.map { it.group(2) }.toSet()
-        val newSet = newMatches.map { it.group(2) }.toSet()
-        
-        for (name in oldSet) {
-            if (!newSet.contains(name)) {
-                symbols.add(RemovedSymbol("rust", "mod", name))
-            }
+    private fun findRemovedRustMods(before: String, after: String): List<String> {
+        val beforeNames = extractRustModNames(before)
+        val afterNames = extractRustModNames(after)
+        return beforeNames - afterNames
+    }
+
+    private fun extractRustModNames(text: String): Set<String> {
+        val names = mutableSetOf<String>()
+        text.lineSequence().forEach { line ->
+            rustPubMod.find(line)?.groupValues?.get(1)?.let { names.add(it) }
+            rustMod.find(line)?.groupValues?.get(1)?.let { names.add(it) }
         }
-        return symbols
+        return names
     }
 
-    private fun findRemovedTypeScriptSymbols(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val symbols = mutableListOf<RemovedSymbol>()
-        // Match: export (default)? (function|class|const|type|interface) name
-        val pattern = Pattern.compile(
-            "^\\s*export\\s+(default\\s+)?(function|class|const|type|interface)\\s+([A-Za-z0-9_$]+)",
-            Pattern.MULTILINE
-        )
-        val oldMatches = pattern.matcher(oldContent).results().toList()
-        val newMatches = pattern.matcher(newContent).results().toList()
-        
-        val oldSet = oldMatches.map { Triple(it.group(1) != null, it.group(2), it.group(3)) }.toSet()
-        val newSet = newMatches.map { Triple(it.group(1) != null, it.group(2), it.group(3)) }.toSet()
-        
-        for (triple in oldSet) {
-            if (!newSet.contains(triple)) {
-                symbols.add(RemovedSymbol("tsjs", triple.second, triple.third))
-            }
+    private fun findRemovedTsExports(before: String, after: String): List<String> {
+        val beforeNames = extractTsExportNames(before)
+        val afterNames = extractTsExportNames(after)
+        return beforeNames - afterNames
+    }
+
+    private fun extractTsExportNames(text: String): Set<String> {
+        val names = mutableSetOf<String>()
+        text.lineSequence().forEach { line ->
+            tsExport.find(line)?.groupValues?.get(1)?.let { names.add(it) }
         }
-        return symbols
+        return names
     }
 
-    private fun findRemovedKotlinSymbols(oldContent: String, newContent: String): List<RemovedSymbol> {
-        val symbols = mutableListOf<RemovedSymbol>()
-        // Match top-level class|object|interface name (not inside other scopes, simple heuristic)
-        val pattern = Pattern.compile(
-            "^\\s*(class|object|interface)\\s+([A-Za-z0-9_]+)",
-            Pattern.MULTILINE
-        )
-        val oldMatches = pattern.matcher(oldContent).results().toList()
-        val newMatches = pattern.matcher(newContent).results().toList()
-        
-        val oldSet = oldMatches.map { Pair(it.group(1), it.group(2)) }.toSet()
-        val newSet = newMatches.map { Pair(it.group(1), it.group(2)) }.toSet()
-        
-        for (pair in oldSet) {
-            if (!newSet.contains(pair)) {
-                symbols.add(RemovedSymbol("kotlin", pair.first, pair.second))
-            }
+    private fun findRemovedKtTopLevel(before: String, after: String): List<String> {
+        val beforeNames = extractKtTopLevelNames(before)
+        val afterNames = extractKtTopLevelNames(after)
+        return beforeNames - afterNames
+    }
+
+    private fun extractKtTopLevelNames(text: String): Set<String> {
+        val names = mutableSetOf<String>()
+        text.lineSequence().forEach { line ->
+            ktTopLevel.find(line)?.groupValues?.get(1)?.let { names.add(it) }
         }
-        return symbols
+        return names
     }
 
-    private fun buildBlockMessage(path: String, removedSymbols: List<RemovedSymbol>): String {
+    private fun buildMessage(path: String, removed: List<String>): String {
         val sb = StringBuilder()
-        sb.append("SymbolDeletionGuard blocked write to $path: detected removal of top-level symbol(s):\n")
-        for (sym in removedSymbols) {
-            sb.append("- ${sym.language}:${sym.kind} ${sym.name}\n")
-        }
+        sb.append("SymbolDeletionGuard: Accidental removal of top-level symbol(s) detected in ").append(path).append("\n")
+        removed.forEach { sb.append("- ").append(it).append("\n") }
         sb.append("Use surgical edits (patch_file/apply_patch) instead of dropping unrelated modules.")
         return sb.toString()
     }
