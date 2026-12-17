@@ -208,4 +208,115 @@ class RedTeamStaticScannerTest {
         assertTrue(brief.contains("A.kt:1"))
         assertFalse(brief.contains("supersecretvalue123"))
     }
+
+    @Test fun scanDirectorySkipsTestFixturesByDefaultAndIncludesWhenOptedIn() {
+        val root = Files.createTempDirectory("gardener-dir-opt-in").toFile()
+        try {
+            val secret = "ghp_" + "D".repeat(24)
+            val testDir = File(root, "core/src/test/java/com/example").apply { mkdirs() }
+            File(testDir, "FixtureTest.kt").writeText(
+                "val token = \"$secret\"\n" +
+                    "val v = ALLOW_ALL_HOSTNAME_VERIFIER\n" +
+                    "val f = File(userPath)\n" +
+                    "Runtime.getRuntime().exec(cmd)\n" +
+                    "// TODO clean fixture",
+            )
+            val androidTestDir = File(root, "app/src/androidTest/java/com/example").apply { mkdirs() }
+            File(androidTestDir, "UiFixture.kt").writeText("Runtime.getRuntime().exec(cmd)")
+
+            val mainDir = File(root, "core/src/main/java/com/example").apply { mkdirs() }
+            File(mainDir, "ProdService.kt").writeText("val f = File(userPath)")
+
+            val config = GardenerRunConfig(repo = "o/r")
+            val defaultFindings = scanner.scanDirectory(root, config)
+            assertEquals(listOf("core/src/main/java/com/example/ProdService.kt"), defaultFindings.map { it.filePath })
+            assertEquals(GardenerCategory.PATH_TRAVERSAL, defaultFindings.single().category)
+
+            val withTests = scanner.scanDirectory(root, config, includeTestFiles = true)
+            val testFindings = withTests.filter { it.filePath.contains("src/test/") }
+            assertEquals(
+                setOf(
+                    GardenerCategory.SECRET_LEAK,
+                    GardenerCategory.INSECURE_TLS,
+                    GardenerCategory.PATH_TRAVERSAL,
+                    GardenerCategory.COMMAND_INJECTION,
+                    GardenerCategory.STALE_TODO,
+                ),
+                testFindings.map { it.category }.toSet(),
+            )
+            assertTrue(withTests.any { it.filePath.contains("src/androidTest/") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun detectorPredicatesAndCanonicalizedPathsDoNotFalsePositive() {
+        val detectorSource =
+            "if (line.contains(\"TrustAll\")) return true\n" +
+                "if (line.contains(\"Runtime.getRuntime().exec(\")) flag()\n" +
+                "if (line.contains(\"BEGIN\") && line.contains(\"PRIVATE KEY\")) flag()\n" +
+                "val r = Regex(\"ObjectInputStream\")\n" +
+                "val p = Pattern.compile(\"ALLOW_ALL_HOSTNAME_VERIFIER\")\n" +
+                "val cat = GardenerCategory.STALE_TODO\n" +
+                "\"Güvensiz deserialization (ObjectInputStream/readObject)\","
+        assertTrue(scanner.scanText("RedTeamStaticScanner.kt", detectorSource).isEmpty())
+
+        val safePaths =
+            "val a = File(path).canonicalFile\n" +
+                "val b = File(userPath).canonicalPath\n" +
+                "val c = File(inputPath).toPath().toRealPath()\n" +
+                "val d = File(requestPath).getCanonicalFile()\n" +
+                "val e = File(paramPath).getCanonicalPath()"
+        assertTrue(scanner.scanText("SafePath.kt", safePaths).isEmpty())
+
+        // Unvalidated File(path) is still caught.
+        assertEquals(
+            GardenerCategory.PATH_TRAVERSAL,
+            scanner.scanText("UnsafePath.kt", "val f = File(path)").single().category,
+        )
+    }
+
+    @Test fun productionVulnerabilitiesInSrcMainAreStillCaught100Percent() {
+        val root = Files.createTempDirectory("gardener-prod-coverage").toFile()
+        try {
+            val secret = "ghp_" + "E".repeat(24)
+            val mainDir = File(root, "core/src/main/java/com/example").apply { mkdirs() }
+            File(mainDir, "VulnerableProd.kt").writeText(
+                "val token = \"$secret\"\n" +
+                    "val verifier = ALLOW_ALL_HOSTNAME_VERIFIER\n" +
+                    "Runtime.getRuntime().exec(cmd)\n" +
+                    "val o = ObjectInputStream(input)\n" +
+                    "val f = File(userPath)\n" +
+                    "val safe = File(userPath).canonicalFile",
+            )
+
+            val findings = scanner.scanDirectory(root, GardenerRunConfig(repo = "o/r"))
+            assertEquals(
+                setOf(
+                    GardenerCategory.SECRET_LEAK,
+                    GardenerCategory.INSECURE_TLS,
+                    GardenerCategory.COMMAND_INJECTION,
+                    GardenerCategory.UNSAFE_DESERIALIZATION,
+                    GardenerCategory.PATH_TRAVERSAL,
+                ),
+                findings.map { it.category }.toSet(),
+            )
+            // Only the unvalidated File(userPath) line triggers PATH_TRAVERSAL, not the canonicalized line.
+            assertEquals(1, findings.count { it.category == GardenerCategory.PATH_TRAVERSAL })
+            assertEquals(5, findings.single { it.category == GardenerCategory.PATH_TRAVERSAL }.lineNumber)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun scannerSourceDoesNotSelfMatchInDirectoryScan() {
+        val scannerFile =
+            listOf(
+                File("src/main/java/com/suarez/coder/gardener/RedTeamStaticScanner.kt"),
+                File("core/src/main/java/com/suarez/coder/gardener/RedTeamStaticScanner.kt"),
+            ).firstOrNull { it.isFile }
+        assertTrue("Expected RedTeamStaticScanner.kt to exist", scannerFile != null)
+        val findings = scanner.scanText("RedTeamStaticScanner.kt", scannerFile!!.readText(Charsets.UTF_8))
+        assertTrue("Expected no self-matches in RedTeamStaticScanner.kt, got: $findings", findings.isEmpty())
+    }
 }

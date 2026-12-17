@@ -10,9 +10,11 @@ import java.security.MessageDigest
  * Secret values are ALWAYS redacted in evidence snippets and fingerprints.
  */
 class RedTeamStaticScanner {
+    @JvmOverloads
     fun scan(
         root: File,
         config: GardenerRunConfig,
+        includeTestFiles: Boolean = false,
     ): List<GardenerFinding> {
         if (!root.exists()) return emptyList()
         val files =
@@ -28,8 +30,9 @@ class RedTeamStaticScanner {
         val findings = ArrayList<GardenerFinding>()
         for (file in files) {
             val rel = relativePath(root, file)
-            // Repository scans cover production sources only. Direct scanText calls remain unchanged.
-            if (root.isDirectory && isTestFixture(rel, file.name)) continue
+            // Repository scans cover production sources only by default.
+            // Callers may opt in via includeTestFiles = true; direct scanText calls remain unchanged.
+            if (root.isDirectory && !includeTestFiles && isTestFixture(rel, file.name)) continue
             val text =
                 try {
                     file.readText(Charsets.UTF_8)
@@ -37,7 +40,7 @@ class RedTeamStaticScanner {
                     continue
                 }
             if (text.contains('\u0000')) continue // binary guard
-            val suppressSecretAndTls = isTestFixture(rel, file.name) || isRuleDefinitionFile(file.name)
+            val suppressSecretAndTls = (!includeTestFiles && isTestFixture(rel, file.name)) || isRuleDefinitionFile(file.name)
             findings +=
                 scanText(rel, text, config.mode).filter { f ->
                     !(
@@ -48,6 +51,14 @@ class RedTeamStaticScanner {
         }
         return applyLimitsAndSort(findings, config)
     }
+
+    /** Directory scan entry point; skips test sources by default unless [includeTestFiles] is true. */
+    @JvmOverloads
+    fun scanDirectory(
+        root: File,
+        config: GardenerRunConfig = GardenerRunConfig(repo = root.name.ifBlank { "local/repo" }),
+        includeTestFiles: Boolean = false,
+    ): List<GardenerFinding> = scan(root, config, includeTestFiles)
 
     /** Scan in-memory content (used by tests and callers with already-loaded sources). */
     fun scanText(
@@ -65,10 +76,11 @@ class RedTeamStaticScanner {
             // Scanner/auditor rules contain vulnerability signatures as data, not executable behavior.
             // This suppresses only non-secret rules; secret detection below must never be bypassed.
             val patternMatcherLine = isPatternMatcherLine(line)
+            val quotedLiteralLine = isQuotedMessageLine(line)
 
             // SECRET_LEAK (CRITICAL) — checked first; evidence is redacted.
             if (!commentOnly) {
-                secretMatch(line)?.let { (redacted, _) ->
+                secretMatch(line, patternMatcherLine)?.let { (redacted, _) ->
                     out +=
                         finding(
                             GardenerCategory.SECRET_LEAK,
@@ -84,7 +96,7 @@ class RedTeamStaticScanner {
                     return@forEachIndexed
                 }
             }
-            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly && !patternMatcherLine) {
+            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly && !patternMatcherLine && !quotedLiteralLine) {
                 when {
                     line.contains("Runtime.getRuntime().exec(") -> {
                         out +=
@@ -162,7 +174,7 @@ class RedTeamStaticScanner {
                     }
                 }
             }
-            if (mode != GardenerRunMode.RED_TEAM_ONLY && !patternMatcherLine) {
+            if (mode != GardenerRunMode.RED_TEAM_ONLY && !patternMatcherLine && !quotedLiteralLine) {
                 when {
                     line.startsWith("@Ignore") || line.startsWith("@Disabled") -> {
                         out +=
@@ -179,7 +191,7 @@ class RedTeamStaticScanner {
                             )
                     }
 
-                    line.contains("TODO") || line.contains("FIXME") -> {
+                    STALE_TODO_REGEX.containsMatchIn(line) -> {
                         out +=
                             finding(
                                 GardenerCategory.STALE_TODO,
@@ -220,7 +232,10 @@ class RedTeamStaticScanner {
     private fun isPatternMatcherLine(line: String): Boolean =
         line.contains(".contains(\"") ||
             line.contains(".contains('") ||
-            Regex("""\bRegex\s*\(""").containsMatchIn(line)
+            PATTERN_MATCHER_REGEX.containsMatchIn(line)
+
+    private fun isQuotedMessageLine(line: String): Boolean =
+        QUOTED_LITERAL_LINE_REGEX.matches(line)
 
     private fun isTestFixture(
         relPath: String,
@@ -288,9 +303,12 @@ class RedTeamStaticScanner {
     private fun snippet(line: String): String = line.trim().take(200)
 
     /** Returns redacted line if a high-signal secret pattern matches; never returns the raw secret. */
-    private fun secretMatch(line: String): Pair<String, String>? {
-        // Private key block header
-        if (line.contains("BEGIN") && line.contains("PRIVATE KEY")) {
+    private fun secretMatch(
+        line: String,
+        patternMatcherLine: Boolean = false,
+    ): Pair<String, String>? {
+        // Private key block header (ignore detector predicates checking for "BEGIN" / "PRIVATE KEY")
+        if (!patternMatcherLine && line.contains("BEGIN") && line.contains("PRIVATE KEY")) {
             return "***REDACTED***" to "private-key"
         }
         // Well-known token shapes
@@ -352,6 +370,8 @@ class RedTeamStaticScanner {
     }
 
     private fun isPathTraversal(line: String): Boolean {
+        // Safe when the same line already canonicalizes the resolved path.
+        if (CANONICALIZATION_REGEX.containsMatchIn(line)) return false
         // File(<variable>) where variable looks user-controlled; literal paths are fine.
         val m = Regex("""\bFile\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*[,)]""").find(line) ?: return false
         val arg = m.groupValues[1]
@@ -380,5 +400,10 @@ class RedTeamStaticScanner {
     companion object {
         val SCANNABLE_EXTENSIONS = setOf("kt", "java", "kts", "xml", "json", "properties", "sh")
         val SKIP_DIRS = setOf(".git", "build", ".gradle", "node_modules", ".idea")
+        private val PATTERN_MATCHER_REGEX = Regex("""\b(Regex|Pattern\.compile)\s*\(""")
+        private val QUOTED_LITERAL_LINE_REGEX = Regex("""^"(?:[^"\\]|\\.)*"[,)]?$""")
+        private val STALE_TODO_REGEX = Regex("""\b(TODO|FIXME)\b""")
+        private val CANONICALIZATION_REGEX =
+            Regex("""\??\.(canonicalFile|canonicalPath|getCanonicalFile\s*\(|getCanonicalPath\s*\(|toRealPath\s*\()""")
     }
 }
