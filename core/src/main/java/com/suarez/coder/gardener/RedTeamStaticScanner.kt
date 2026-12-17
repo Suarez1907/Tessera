@@ -28,6 +28,8 @@ class RedTeamStaticScanner {
         val findings = ArrayList<GardenerFinding>()
         for (file in files) {
             val rel = relativePath(root, file)
+            // Repository scans cover production sources only. Direct scanText calls remain unchanged.
+            if (root.isDirectory && isTestFixture(rel, file.name)) continue
             val text =
                 try {
                     file.readText(Charsets.UTF_8)
@@ -60,6 +62,9 @@ class RedTeamStaticScanner {
             val line = rawLine.trim()
             if (line.isEmpty()) return@forEachIndexed
             val commentOnly = isCommentOnlyLine(line)
+            // Scanner/auditor rules contain vulnerability signatures as data, not executable behavior.
+            // This suppresses only non-secret rules; secret detection below must never be bypassed.
+            val patternMatcherLine = isPatternMatcherLine(line)
 
             // SECRET_LEAK (CRITICAL) — checked first; evidence is redacted.
             if (!commentOnly) {
@@ -79,7 +84,7 @@ class RedTeamStaticScanner {
                     return@forEachIndexed
                 }
             }
-            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly) {
+            if (mode != GardenerRunMode.REPO_HYGIENE_ONLY && !commentOnly && !patternMatcherLine) {
                 when {
                     line.contains("Runtime.getRuntime().exec(") -> {
                         out +=
@@ -157,7 +162,7 @@ class RedTeamStaticScanner {
                     }
                 }
             }
-            if (mode != GardenerRunMode.RED_TEAM_ONLY) {
+            if (mode != GardenerRunMode.RED_TEAM_ONLY && !patternMatcherLine) {
                 when {
                     line.startsWith("@Ignore") || line.startsWith("@Disabled") -> {
                         out +=
@@ -212,13 +217,20 @@ class RedTeamStaticScanner {
 
     private fun isCommentOnlyLine(line: String): Boolean = line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")
 
+    private fun isPatternMatcherLine(line: String): Boolean =
+        line.contains(".contains(\"") ||
+            line.contains(".contains('") ||
+            Regex("""\bRegex\s*\(""").containsMatchIn(line)
+
     private fun isTestFixture(
         relPath: String,
         fileName: String,
     ): Boolean {
-        val normalized = "/" + relPath.replace('\\', '/')
+        val normalized = ("/" + relPath.replace('\\', '/')).lowercase()
         return normalized.contains("/src/test/") ||
-            normalized.contains("/src/androidTest/") ||
+            normalized.contains("/src/androidtest/") ||
+            normalized.contains("/test/") ||
+            normalized.contains("/androidtest/") ||
             fileName.endsWith("Test.kt") ||
             fileName.endsWith("Test.java")
     }

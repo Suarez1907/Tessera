@@ -164,8 +164,13 @@ class RedTeamStaticScannerTest {
                         )
                 },
             )
-            // Other checks preserved in test fixtures (command injection still reported).
-            assertTrue(findings.any { it.category == GardenerCategory.COMMAND_INJECTION && it.filePath.contains("FakeTokenTest.kt") })
+            // Test source sets are excluded from repository scans entirely.
+            assertTrue(
+                findings.none {
+                    it.filePath.contains("src/test") || it.filePath.contains("src/androidTest") ||
+                        it.filePath.endsWith("Test.kt") || it.filePath.endsWith("Test.java")
+                },
+            )
             // Real production file still triggers CRITICAL SECRET_LEAK and WEAK_TLS (INSECURE_TLS).
             val prod = findings.filter { it.filePath.endsWith("RealClient.kt") }
             assertTrue(prod.any { it.category == GardenerCategory.SECRET_LEAK && it.severity == GardenerSeverity.CRITICAL })

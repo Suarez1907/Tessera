@@ -268,6 +268,8 @@ class VpsParallelSwarmTest {
             assertTrue(result.fallbackToSingleBranch)
             assertEquals(0, subWorkerCalls)
             assertTrue(job.events.any { it.type == "swarm_fallback" })
+            val auditEvent = job.events.single { it.type == "swarm_dag_audit" }
+            assertTrue(JSONObject(auditEvent.data).getString("message").isNotBlank())
 
             // Tek alt görev → fallback gerekçesi.
             val singleJson =
