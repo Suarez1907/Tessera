@@ -115,6 +115,36 @@ class VpsCodingToolsTest {
     }
 
     @Test
+    fun patchFile_toleratesIndentDriftAndSaysSo() {
+        val root = tmp.newFolder("patch-tolerant")
+        val tools = VpsLocalTools(root)
+        tools.writeFile("lib.rs", "mod a {\n    pub mod league_report;\n    pub mod odds;\n}\n")
+        val out =
+            tools.patchFile(
+                "lib.rs",
+                "pub mod league_report;\npub mod odds;\n",
+                "pub mod league_report;\npub mod odds;\npub mod picks;\n",
+            )
+        assertTrue(out, out.startsWith("patch_file OK: lib.rs"))
+        assertTrue(out, out.contains("toleranslı eşleşme"))
+        assertEquals(
+            "mod a {\n    pub mod league_report;\n    pub mod odds;\n    pub mod picks;\n}\n",
+            File(root, "lib.rs").readText(),
+        )
+    }
+
+    @Test
+    fun applyPatch_toleratesCrlfAndKeepsOkPrefix() {
+        val root = tmp.newFolder("patch-crlf")
+        val tools = VpsLocalTools(root)
+        File(root, "Win.kt").writeText("fun a() = 1\r\nfun b() = 2\r\n")
+        val ok = tools.applyPatch("Win.kt", listOf(VpsLocalTools.PatchHunk("fun a() = 1\nfun b() = 2\n", "fun a() = 9\nfun b() = 2\n")))
+        assertTrue(ok, ok.startsWith("apply_patch OK"))
+        assertTrue(ok, ok.contains("hunk#0"))
+        assertEquals("fun a() = 9\r\nfun b() = 2\r\n", File(root, "Win.kt").readText())
+    }
+
+    @Test
     fun applyPatch_appliesEveryHunkOrRollsBackOnMismatch() {
         val root = tmp.newFolder("patch")
         val tools = VpsLocalTools(root)
