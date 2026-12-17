@@ -31,6 +31,7 @@ class SpeculativeEditGuardTest {
 
     @Test
     fun `high risk capture when risk score exceeds threshold`() {
+        // Create a file with many dependents to trigger high risk score
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText(
@@ -41,15 +42,18 @@ class SpeculativeEditGuardTest {
             }
             """.trimIndent(),
         )
-        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
-        dependentFile.toFile().writeText(
-            """
-            package com.example
-            class Baz {
-                fun qux() = Foo().bar()
-            }
-            """.trimIndent(),
-        )
+        // Create multiple dependent files to increase blast radius
+        repeat(5) { i ->
+            val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
+            dependentFile.toFile().writeText(
+                """
+                package com.example
+                class Dependent$i {
+                    fun use() = Foo().bar()
+                }
+                """.trimIndent(),
+            )
+        }
 
         guard.beforeRiskyEdits(worktree, "job-1", listOf(targetFile))
 
@@ -81,8 +85,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
-        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
+        // Create multiple dependents to trigger high risk
+        repeat(5) { i ->
+            val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
+            dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
+        }
 
         guard.beforeRiskyEdits(worktree, "job-3", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
@@ -99,8 +106,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
-        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
+        // Create multiple dependents to trigger high risk
+        repeat(5) { i ->
+            val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
+            dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
+        }
 
         guard.beforeRiskyEdits(worktree, "job-4", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
@@ -117,8 +127,11 @@ class SpeculativeEditGuardTest {
         val targetFile = worktree.resolve("src/main/kotlin/com/example/Foo.kt")
         targetFile.parent.toFile().mkdirs()
         targetFile.toFile().writeText("class Foo { fun bar() = 1 }")
-        val dependentFile = worktree.resolve("src/main/kotlin/com/example/Baz.kt")
-        dependentFile.toFile().writeText("class Baz { fun qux() = Foo().bar() }")
+        // Create multiple dependents to trigger high risk
+        repeat(5) { i ->
+            val dependentFile = worktree.resolve("src/main/kotlin/com/example/Dependent$i.kt")
+            dependentFile.toFile().writeText("class Dependent$i { fun use() = Foo().bar() }")
+        }
 
         guard.beforeRiskyEdits(worktree, "job-5", listOf(targetFile))
         assertTrue(checkpointManager.listSnapshots().isNotEmpty())
