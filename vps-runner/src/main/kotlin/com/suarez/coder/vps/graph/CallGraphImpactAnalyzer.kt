@@ -15,14 +15,10 @@ data class ImpactReport(
 
 object CallGraphImpactAnalyzer {
     
-    private val KOTLIN_DECL_PATTERNS = listOf(
-        Pattern.compile("""^\s*(?:public|internal|private|protected|sealed|data|enum|annotation|inline|value|expect|actual)?\s*(class|object|interface)\s+([A-Z][A-Za-z0-9_]*)"""),
-        Pattern.compile("""^\s*(?:public|internal|private|protected|inline|tailrec|suspend|operator|infix|override|open|final|expect|actual|const)?\s*fun\s+([A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)*\.|)([a-z][A-Za-z0-9_]*)""")
-    )
+    private val KOTLIN_CLASS = Pattern.compile("""^\s*(?:public|internal|private|protected|sealed|data|enum|annotation|inline|value|expect|actual|abstract|open|final)?\s*(class|object|interface)\s+([A-Z][A-Za-z0-9_]*)""")
+    private val KOTLIN_FUN = Pattern.compile("""^\s*(?:public|internal|private|protected|inline|tailrec|suspend|operator|infix|override|open|final|expect|actual|const|external)?\s*fun\s+(?:[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)*\.|)([a-z][A-Za-z0-9_]*)""")
     
-    private val RUST_DECL_PATTERNS = listOf(
-        Pattern.compile("""^\s*(?:pub(?:\([^)]+\))?\s+)?(fn|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)""")
-    )
+    private val RUST_DECL = Pattern.compile("""^\s*(?:pub(?:\([^)]+\))?\s+)?(fn|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)""")
     
     private val KOTLIN_IMPORT = Pattern.compile("""^\s*import\s+([^\s]+)""")
     private val RUST_USE = Pattern.compile("""^\s*use\s+([^\s;]+)""")
@@ -41,7 +37,7 @@ object CallGraphImpactAnalyzer {
         val symbolDeclFiles = mutableMapOf<String, MutableSet<String>>() // symbol -> files declaring it
         
         for (f in allFiles) {
-            val decls = extractDeclarations(f)
+            val decls = extractDeclarations(File(repo, f))
             if (decls.isNotEmpty()) {
                 fileDecls[f] = decls.toSet()
                 decls.forEach { sym ->
@@ -61,11 +57,9 @@ object CallGraphImpactAnalyzer {
         // Find direct callers: files that reference any symbol declared in changed files
         for (f in allFiles) {
             if (changed.contains(f)) continue
-            val refs = extractReferences(f)
-            // Check if any ref matches a symbol declared in changed files
+            val refs = extractReferences(File(repo, f))
             var isCaller = false
             for (ref in refs) {
-                // Check symbols declared in changed
                 changed.forEach { cf ->
                     if (fileDecls[cf]?.contains(ref) == true) {
                         isCaller = true
@@ -81,18 +75,16 @@ object CallGraphImpactAnalyzer {
         // Transitive dependents up to maxDepth
         val transitive = mutableSetOf<String>()
         val visited = mutableSetOf<String>()
+        visited.addAll(directCallers)
         val queue = ArrayDeque<Pair<String, Int>>()
         directCallers.forEach { queue.addLast(it to 1) }
-        visited.addAll(directCallers)
         
         while (queue.isNotEmpty()) {
             val (cur, depth) = queue.pollFirst()
             if (depth < maxDepth) {
-                // Find who calls cur? (dependents of cur)
                 for (f in allFiles) {
                     if (changed.contains(f) || directCallers.contains(f) || transitive.contains(f) || f == cur) continue
-                    val refs = extractReferences(f)
-                    // does f reference symbols declared in cur?
+                    val refs = extractReferences(File(repo, f))
                     val curDecls = fileDecls[cur] ?: emptySet()
                     if (refs.any { curDecls.contains(it) }) {
                         if (visited.add(f)) {
@@ -106,7 +98,6 @@ object CallGraphImpactAnalyzer {
         
         val allDependents = (directCallers + transitive).toList().sorted()
         val risk = computeRiskScore(changed.size, directCallers.size, allDependents.size, maxDepth)
-        
         val summary = buildSummary(changed.toList().sorted(), directCallers.toList().sorted(), allDependents, risk)
         
         return ImpactReport(
@@ -144,56 +135,17 @@ object CallGraphImpactAnalyzer {
         val content = file.readText()
         val decls = mutableListOf<String>()
         val isRust = file.name.endsWith(".rs")
-        val patterns = if (isRust) RUST_DECL_PATTERNS else KOTLIN_DECL_PATTERNS
-        content.lineSequence().forEach { line ->
-            patterns.forEach { p ->
-                val m = p.matcher(line)
-                if (m.find()) {
-                    when {
-                        isRust -> {
-                            // group(1)=kind, group(2)=name
-                            val name = m.group(2)
-                            if (name != null) decls.add(name)
-                        }
-                        else -> {
-                            // Kotlin: class/object/interface -> group(1)=kind, group(2)=name
-                            // fun -> group(1)=receiver or empty, group(2)=name
-                            if (m.groupCount() >= 2) {
-                                val g1 = m.group(1)
-                                val g2 = m.group(2)
-                                if (g1 != null && (g1 == "class" || g1 == "object" || g1 == "interface")) {
-                                    decls.add(g1 + ":" + g2) // distinguish? or just name? but names unique enough? use simple name
-                                    // simpler: just add g2
-                                    // overwrite by adding g2 at end? better add g2
-                                    // remove previous? easier: track by pattern
-                                }
-                            }
-                        }
-                    }
-                }
+        
+        if (isRust) {
+            RUST_DECL.matcher(content).results().forEach { m ->
+                m.group(2)?.let { decls.add(it) }
             }
-        }
-        // Simpler approach: collect by name only for matching
-        decls.clear()
-        content.lineSequence().forEach { line ->
-            if (isRust) {
-                RUST_DECL_PATTERNS.forEach { p ->
-                    val m = p.matcher(line)
-                    if (m.find()) {
-                        m.group(2)?.let { decls.add(it) }
-                    }
-                }
-            } else {
-                // Kotlin class/object/interface
-                val coim = Pattern.compile("""^\s*(?:public|internal|private|protected|sealed|data|enum|annotation|inline|value|expect|actual)?\s*(class|object|interface)\s+([A-Z][A-Za-z0-9_]*)""").matcher(line)
-                if (coim.find()) {
-                    decls.add(coim.group(2))
-                }
-                // Kotlin fun (top-level, simple)
-                val funm = Pattern.compile("""^\s*(?:public|internal|private|protected|inline|tailrec|suspend|operator|infix|override|open|final|expect|actual|const)?\s*fun\s+(?:[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)*\.|)([a-z][A-Za-z0-9_]*)""").matcher(line)
-                if (funm.find()) {
-                    decls.add(funm.group(1))
-                }
+        } else {
+            KOTLIN_CLASS.matcher(content).results().forEach { m ->
+                m.group(2)?.let { decls.add(it) }
+            }
+            KOTLIN_FUN.matcher(content).results().forEach { m ->
+                m.group(1)?.let { decls.add(it) }
             }
         }
         return decls.distinct()
@@ -203,12 +155,11 @@ object CallGraphImpactAnalyzer {
         if (!file.exists()) return emptySet()
         val content = file.readText()
         val refs = mutableSetOf<String>()
-        // imports/use
         val isRust = file.name.endsWith(".rs")
+        
         if (isRust) {
             RUST_USE.matcher(content).results().forEach { r ->
                 val path = r.group(1)
-                // extract last segment
                 val parts = path.replace("::", "/").split("/")
                 if (parts.isNotEmpty()) {
                     val last = parts.last().replace("{", "").replace("}", "").trim()
@@ -220,13 +171,13 @@ object CallGraphImpactAnalyzer {
         } else {
             KOTLIN_IMPORT.matcher(content).results().forEach { r ->
                 val path = r.group(1)
-                val last = path.substringAfterLast('.').substringBeforeLast(';')
+                val last = path.substringAfterLast('.').substringBeforeLast(';').substringBeforeLast(',')
                 if (last.isNotEmpty() && last != "*") {
                     refs.add(last)
                 }
             }
         }
-        // symbol usages
+        
         UPPER_ID.matcher(content).results().forEach { r ->
             refs.add(r.group(1))
         }
@@ -239,25 +190,20 @@ object CallGraphImpactAnalyzer {
     private fun normalize(repo: File, path: String): String {
         val f = File(path)
         return if (f.isAbsolute) relPath(repo, f) else {
-            val p = File(repo, path)
-            relPath(repo, p)
+            relPath(repo, File(repo, path))
         }
     }
     
     private fun relPath(repo: File, f: File): String {
         return try {
-            f.absoluteFile.toPath().relativize(repo.toPath()).toString().replace(File.separatorChar, '/')
+            repo.toPath().relativize(f.absoluteFile.toPath()).toString().replace(File.separatorChar, '/')
         } catch (e: Exception) {
             f.path.replace(repo.path, "").trimStart('/', File.separatorChar)
         }
     }
     
     private fun computeRiskScore(changed: Int, direct: Int, dependents: Int, maxDepth: Int): Int {
-        var score = 0
-        score += changed * 2
-        score += direct * 8
-        score += dependents * 5
-        score += maxDepth * 3
+        var score = changed * 2 + direct * 8 + dependents * 5 + maxDepth * 3
         if (score > 100) score = 100
         if (score < 0) score = 0
         return score
