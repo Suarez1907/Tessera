@@ -43,6 +43,15 @@ object TesseraTypographyTokens {
         letterSpacing = (-0.5).sp,
     )
 
+    /** Empty-state greeting. Larger than [ScreenTitle] and tighter, so it reads as a hero line. */
+    val Greeting = TextStyle(
+        fontFamily = TesseraFonts.Display,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.6).sp,
+    )
+
     val HeroMetric = TextStyle(
         fontFamily = TesseraFonts.Mono,
         fontSize = 22.sp,

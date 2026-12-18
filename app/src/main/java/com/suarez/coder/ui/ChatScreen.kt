@@ -160,6 +160,8 @@ import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
 import com.suarez.coder.ui.motion.TesseraMotion
 import com.suarez.coder.ui.motion.pressScale
+import com.suarez.coder.ui.chat.ChatComposerBar
+import com.suarez.coder.ui.chat.ChatEmptyState
 import com.suarez.coder.ui.shader.AgslQualityMode
 import com.suarez.coder.ui.shader.AuraState
 import com.suarez.coder.ui.shader.LiquidGlassRefraction.liquidGlass
@@ -597,9 +599,9 @@ fun ChatScreen(
                         }
                         if (items.isEmpty() && vm.crashBanner == null && vm.webhookEvents.isEmpty() && vm.pendingSpec == null) {
                             item {
-                                EmptyState(onPickPrompt = { p ->
-                                    input = p
-                                    vm.onInputChanged(p)
+                                ChatEmptyState(onPickStarter = { starter ->
+                                    input = starter.prompt
+                                    vm.onInputChanged(starter.prompt)
                                 })
                             }
                         }
@@ -1986,94 +1988,17 @@ private fun InputRow(
                 }
             }
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onPick, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-                Icon(Icons.Outlined.Image, "Görsel ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onPickDocument, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-                Icon(Icons.Outlined.AttachFile, "Dosya ekle", tint = coder.muted, modifier = Modifier.size(19.dp))
-            }
-            OutlinedTextField(
-                value = text,
-                onValueChange = onChange,
-                modifier = Modifier.weight(1f).heightIn(max = 150.dp).testTag("chat_input_field"),
-                placeholder = {
-                    Text(
-                        "Ne yapmamı istersin?",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = coder.muted,
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                maxLines = 6,
-                colors =
-                    OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        disabledBorderColor = Color.Transparent,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                    ),
-            )
-            IconButton(onClick = onMic, enabled = !running, modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false)) {
-                Icon(Icons.Outlined.Mic, "Sesle yaz", tint = coder.muted, modifier = Modifier.size(19.dp))
-            }
-            Spacer(Modifier.width(4.dp))
-            val isDark = LocalIsDark.current
-            val actionColors =
-                IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (isDark) SapphirePalette.SapphireAccent else TesseraSpatialPalette.PrimaryBlue,
-                    contentColor = if (isDark) SapphirePalette.Obsidian else Color.White,
-                    disabledContainerColor = if (isDark) SapphirePalette.Interactive else TesseraSpatialPalette.RecessedSurface,
-                    disabledContentColor = coder.muted,
-                )
-            if (running) {
-                if (text.isNotBlank()) {
-                    FilledIconButton(
-                        onClick = onSend,
-                        shape = CircleShape,
-                        colors = actionColors,
-                        modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false),
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, "Canlı yönlendir", modifier = Modifier.size(19.dp))
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-                FilledIconButton(
-                    onClick = onStop,
-                    shape = CircleShape,
-                    colors =
-                        IconButtonDefaults.filledIconButtonColors(
-                            containerColor = coder.warn.copy(alpha = 0.22f),
-                            contentColor = coder.warn,
-                        ),
-                    modifier = Modifier.size(36.dp).pressScale(hapticOnPress = false).testTag("chat_stop_button"),
-                ) {
-                    Icon(Icons.Rounded.Stop, "Durdur", modifier = Modifier.size(19.dp))
-                }
-            } else {
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = text.isNotBlank() || hasAttachments,
-                    shape = CircleShape,
-                    colors = actionColors,
-                    modifier =
-                        Modifier
-                            .size(
-                                36.dp,
-                            ).pressScale(enabled = text.isNotBlank() || hasAttachments, hapticOnPress = false)
-                            .testTag("chat_send_button"),
-                ) {
-                    Icon(Icons.Rounded.ArrowUpward, "Gönder", modifier = Modifier.size(19.dp))
-                }
-            }
-        }
+        ChatComposerBar(
+            text = text,
+            running = running,
+            hasAttachments = hasAttachments,
+            onChange = onChange,
+            onSend = onSend,
+            onStop = onStop,
+            onPickImage = onPick,
+            onPickDocument = onPickDocument,
+            onMic = onMic,
+        )
     }
 }
 
@@ -2497,85 +2422,6 @@ private fun ModelSelect(
 }
 
 // ---- Message items ----
-
-@Composable
-private fun EmptyState(onPickPrompt: (String) -> Unit = {}) {
-    val isDark = LocalIsDark.current
-    val starters =
-        listOf(
-            "Repolarımı listele" to "GitHub hesap özetini ve aktif repoları getir",
-            "Son CI hatasını incele" to "Son başarısız derlemeyi analiz edip kök nedeni bul",
-            "Mimari özet çıkar" to "Projenin dosya yapısını ve ana akışını özetle",
-        )
-    Column(
-        Modifier.fillMaxWidth().padding(top = 48.dp, start = 4.dp, end = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            SapphirePalette.SapphireAccent.copy(alpha = 0.22f),
-                            SapphirePalette.SapphireIris.copy(alpha = 0.16f),
-                        ),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(stringResource(R.string.ui_text_6), fontSize = 26.sp, color = SapphirePalette.SapphireGlow)
-        }
-        Spacer(Modifier.height(18.dp))
-        Text(
-            stringResource(R.string.ui_tessera),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Sessiz, otonom, cerrahi hızda mühendislik.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = coder.muted,
-        )
-        Spacer(Modifier.height(28.dp))
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            starters.forEach { (title, desc) ->
-                Surface(
-                    onClick = { onPickPrompt(title) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isDark) SapphirePalette.Panel else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.5.dp, if (isDark) SapphirePalette.SpecularRim else coder.border),
-                    modifier = Modifier.fillMaxWidth().pressScale(hapticOnPress = false),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(SapphirePalette.SapphireAccent))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = coder.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            stringResource(R.string.ui_text_7),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SapphirePalette.SapphireAccent,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun CrashRecoveryBanner(onFix: () -> Unit) {
