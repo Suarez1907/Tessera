@@ -2543,7 +2543,7 @@ class VpsWheelJobRunner(
                         explorationBudgetGuard = explorationBudgetGuard,
                         jobId = ctx.jobId,
                     )
-                val safeOut = secretMasker.mask(out)
+                val safeOut = ToolOutputBudget.apply(normName, action, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
                 toolStep = nextToolStep
                 telemetry.recordStep()
                 outputs += "[$tool] $safeOut"
@@ -3233,7 +3233,7 @@ class VpsWheelJobRunner(
                     val path = toolTarget(tc.args)
                     val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
                     val (out, didWrite) = results[offset]
-                    val safeOut = secretMasker.mask(out)
+                    val safeOut = ToolOutputBudget.apply(normName, tc.args, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
                     toolStep = batchStartStep + offset + 1
                     telemetry.recordStep()
                     outputs += "[${tc.name}] $safeOut"
@@ -4770,7 +4770,7 @@ class VpsWheelJobRunner(
                             in FILE_EDIT_TOOLS -> editedPaths += toolPath
                         }
                     }
-                    val safeOut = secretMasker.mask(out)
+                    val safeOut = ToolOutputBudget.apply(tc.name.trim(), tc.args, secretMasker.mask(out)) { type, payload -> subCtx.emit(type, payload) }
                     messages +=
                         JSONObject()
                             .put("role", "tool")

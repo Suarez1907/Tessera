@@ -1,0 +1,144 @@
+package com.suarez.coder.vps
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolOutputBudgetTest {
+    private val on = mapOf(ToolOutputBudget.ENV_FLAG to "on")
+    private val off = mapOf(ToolOutputBudget.ENV_FLAG to "off")
+
+    private fun numberedFile(lineCount: Int, eof: Boolean = false): String {
+        val sb = StringBuilder()
+        for (i in 1..lineCount) {
+            if (i > 1) sb.append('\n')
+            sb.append(i).append(": val line").append(i).append(" = \"x\"")
+        }
+        if (eof) sb.append("\n[EOF - line ").append(lineCount).append(" of ").append(lineCount).append("]")
+        return sb.toString()
+    }
+
+    @Test
+    fun `disabled returns identical string even for huge input`() {
+        val huge = numberedFile(5_000)
+        assertEquals(huge, ToolOutputBudget.apply("read_file", null, huge, env = off))
+        val bigShell = "x".repeat(100_000)
+        assertEquals(bigShell, ToolOutputBudget.apply("run_shell", null, bigShell, env = off))
+        assertFalse(ToolOutputBudget.isEnabled(off))
+        assertFalse(ToolOutputBudget.isEnabled(emptyMap()))
+        assertFalse(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "true")))
+        assertTrue(ToolOutputBudget.isEnabled(on))
+        assertTrue(ToolOutputBudget.isEnabled(mapOf(ToolOutputBudget.ENV_FLAG to "ON")))
+    }
+
+    @Test
+    fun `enabled short output unchanged`() {
+        val out = "1: hello\n2: world"
+        assertEquals(out, ToolOutputBudget.apply("read_file", null, out, env = on))
+        assertEquals(out, ToolOutputBudget.apply("run_shell", null, out, env = on))
+    }
+
+    @Test
+    fun `read_file without range over 400 lines keeps 250 plus marker`() {
+        val out = numberedFile(900)
+        var events = 0
+        val result =
+            ToolOutputBudget.apply("read_file", JSONObject(), out, env = on) { _, _ -> events++ }
+        val lines = result.split('\n')
+        assertEquals(251, lines.size)
+        assertTrue(lines[0].startsWith("1: "))
+        assertTrue(lines[249].startsWith("250: "))
+        assertEquals(
+            "[TRUNCATED: showing lines 1-250 of 900. Call read_file with start_line/end_line, or rg_search for a symbol, to see more.]",
+            lines[250],
+        )
+        assertEquals(1, events)
+    }
+
+    @Test
+    fun `read_file total uses EOF marker count`() {
+        val out = numberedFile(500, eof = true)
+        val result = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
+        val last = result.split('\n').last()
+        assertTrue(last.contains("of 500."))
+    }
+
+    @Test
+    fun `read_file under 400 lines unchanged with EOF marker kept`() {
+        val out = numberedFile(300, eof = true)
+        assertEquals(out, ToolOutputBudget.apply("read_file", JSONObject(), out, env = on))
+    }
+
+    @Test
+    fun `read_file with range over 600 lines is capped`() {
+        val out = numberedFile(1_000)
+        val args = JSONObject().put("start_line", 100).put("end_line", 1_000)
+        var rule = ""
+        val result =
+            ToolOutputBudget.apply("read_file", args, out, env = on) { _, payload -> rule = payload.optString("rule") }
+        val lines = result.split('\n')
+        assertEquals(601, lines.size)
+        assertTrue(lines[0].startsWith("100: "))
+        assertTrue(lines[599].startsWith("699: "))
+        assertEquals("[TRUNCATED: showing lines 100-699. Request the next range to continue.]", lines[600])
+    }
+
+    @Test
+    fun `long generic output keeps head tail middle errors and marker`() {
+        val sb = StringBuilder()
+        for (i in 1..2_000) {
+            if (i > 1) sb.append('\n')
+            sb.append("normal line ").append(i).append(" padding padding padding padding padding padding")
+        }
+        sb.append("\njava.lang.IllegalStateException: boom\n")
+        for (i in 1..500) {
+            sb.append('\n').append("tail filler line ").append(i).append(" padding padding padding padding")
+        }
+        val out = sb.toString()
+        assertTrue(out.length > 24_000)
+        var events = 0
+        var tool = ""
+        var originalChars = 0
+        var keptChars = 0
+        var rule = ""
+        val result =
+            ToolOutputBudget.apply("run_shell", null, out, env = on) { _, payload ->
+                events++
+                tool = payload.optString("tool")
+                originalChars = payload.optInt("originalChars")
+                keptChars = payload.optInt("keptChars")
+                rule = payload.optString("rule")
+            }
+        assertEquals(1, events)
+        assertEquals("run_shell", tool)
+        assertEquals(out.length, originalChars)
+        assertEquals("head_tail", rule)
+        assertTrue(result.startsWith("normal line 1 "))
+        assertTrue(result.contains("java.lang.IllegalStateException: boom"))
+        assertTrue(result.contains("tail filler line 500"))
+        val markerLine = result.lines().first { it.startsWith("[TRUNCATED run_shell:") }
+        assertTrue(markerLine.contains("characters omitted from the middle; error lines kept."))
+        assertEquals(result.length, keptChars)
+    }
+
+    @Test
+    fun `fail-safe returns original output when budget code throws`() {
+        // A JSONObject subclass whose optInt throws forces the budget body to fail.
+        val boom =
+            object : JSONObject() {
+                override fun optInt(name: String, fallback: Int): Int = throw IllegalStateException("boom")
+            }
+        val out = numberedFile(900)
+        assertEquals(out, ToolOutputBudget.apply("read_file", boom, out, env = on))
+    }
+
+    @Test
+    fun `deterministic across repeated calls`() {
+        val out = numberedFile(900)
+        val a = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
+        val b = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
+        assertEquals(a, b)
+    }
+}
