@@ -24,6 +24,7 @@ import com.suarez.coder.handoff.ModelHandoffPacket
 import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
+import com.suarez.coder.llm.OpenAiMessageSanitizer
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.prompt.AppendOnlyTail
@@ -5048,7 +5049,7 @@ class VpsWheelJobRunner(
             currentMessages: List<JSONObject>,
         ): JSONObject {
             val msgArray = JSONArray()
-            for (m in currentMessages) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
+            for (m in OpenAiMessageSanitizer.sanitize(currentMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
@@ -6009,11 +6010,16 @@ class VpsWheelJobRunner(
             }
 
             "write_file" -> {
-                tools.writeFile(
-                    a.optString("path"),
-                    a.optString("content"),
-                    a.optBoolean("allow_destructive_shrink", a.optBoolean("allowDestructiveShrink", false)),
-                )
+                try {
+                    tools.writeFile(
+                        a.optString("path"),
+                        a.optString("content"),
+                        a.optBoolean("allow_destructive_shrink", a.optBoolean("allowDestructiveShrink", false)),
+                    )
+                } catch (g: VpsLocalTools.WriteGuardRejectedException) {
+                    // Recoverable: tell the model to switch to a surgical edit instead of failing the job.
+                    "ENGELLENDİ / ERROR: ${g.message}\nwrite_file reddedildi; dosyayı değiştirmek için apply_patch (veya patch_file) kullan."
+                }
             }
 
             "delete_file" -> {
