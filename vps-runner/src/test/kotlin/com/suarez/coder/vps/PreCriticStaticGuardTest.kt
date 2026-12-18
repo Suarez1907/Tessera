@@ -211,6 +211,98 @@ class PreCriticStaticGuardTest {
     }
 
     @Test
+    fun test_and_fixture_paths_are_recognized() {
+        val testPaths =
+            listOf(
+                "vps-runner/src/test/kotlin/Foo.kt",
+                "app/src/androidTest/java/Foo.java",
+                "src/test/resources/x.txt",
+                "tests/unit/helper.py",
+                "pkg/fixtures/key.json",
+                "pkg/testdata/sample.env",
+                "core/test/Util.kt",
+                "lib/FooTest.kt",
+                "lib/FooTests.kt",
+                "lib/FooTest.java",
+                "lib/FooSpec.kt",
+                "svc/handler_test.go",
+                "svc/handler_test.py",
+                "web/button.test.ts",
+                "web/button.spec.ts",
+                "src\\test\\Windows.kt",
+            )
+        val productionPaths =
+            listOf(
+                "vps-runner/src/main/kotlin/Foo.kt",
+                "src/Contest.kt",
+                "src/latest/Foo.kt",
+                "src/Testing.kt",
+                "src/attestation.go",
+                "web/button.ts",
+                "docs/fixtures-guide.md",
+            )
+        for (path in testPaths) assertTrue("expected test path: $path", PreCriticStaticGuard.isTestOrFixturePath(path))
+        for (path in productionPaths) assertFalse("expected production path: $path", PreCriticStaticGuard.isTestOrFixturePath(path))
+    }
+
+    @Test
+    fun secret_in_a_test_or_fixture_file_is_advisory_and_does_not_block() {
+        val samples = listOf(awsKey, githubToken, "-----BEGIN RSA PRIVATE KEY-----")
+        val paths = listOf("src/test/kotlin/AuthTest.kt", "app/src/androidTest/Login.kt", "tests/conftest.py", "pkg/fixtures/creds.json")
+        for (path in paths) {
+            for (sample in samples) {
+                val report = PreCriticStaticGuard.inspect(diffOf(path, "@@ -1 +1,2 @@", " x", "+val k = \"$sample\""))
+                val finding = report.findings.single()
+                assertEquals("path: $path", Code.SECRET_LIKE, finding.code)
+                assertEquals("path: $path", Action.HINT_CRITIC, finding.action)
+                assertEquals("path: $path", path, finding.path)
+                assertFalse("path: $path", report.shortCircuit)
+                assertSecretNotLeaked(report, sample)
+            }
+        }
+    }
+
+    @Test
+    fun same_secret_in_a_production_path_still_blocks() {
+        // Each pair is an added line and the secret value that must not appear in any guard output.
+        val samples =
+            listOf(
+                "val k = \"$awsKey\"" to awsKey,
+                "val t = \"$githubToken\"" to githubToken,
+                "-----BEGIN RSA PRIVATE KEY-----" to "-----BEGIN RSA PRIVATE KEY-----",
+                "val apiKey = \"abcd1234efgh5678\"" to "abcd1234efgh5678",
+            )
+        val paths = listOf("vps-runner/src/main/kotlin/Config.kt", "app/src/main/java/Config.kt", "README.md", "src/Testing.kt")
+        for (path in paths) {
+            for ((line, secret) in samples) {
+                val report = PreCriticStaticGuard.inspect(diffOf(path, "@@ -1 +1,2 @@", " x", "+$line"))
+                val finding = report.findings.single()
+                assertEquals("path: $path", Code.SECRET_LIKE, finding.code)
+                assertEquals("path: $path", Action.RETURN_TO_WORKER, finding.action)
+                assertTrue("path: $path", report.shortCircuit)
+                assertSecretNotLeaked(report, secret)
+            }
+        }
+    }
+
+    @Test
+    fun test_path_does_not_relax_other_blocking_checks() {
+        val keystore =
+            buildString {
+                appendLine("diff --git a/src/test/keys/debug.keystore b/src/test/keys/debug.keystore")
+                appendLine("Binary files a/src/test/keys/debug.keystore and b/src/test/keys/debug.keystore differ")
+            }
+        val noOp = diffOf("src/test/kotlin/FooTest.kt", "@@ -1 +1 @@", "-val x = 1  ", "+val x = 1")
+        val empty = PreCriticStaticGuard.inspect("")
+
+        assertEquals(listOf(Code.PROTECTED_PATH), codesOf(keystore))
+        assertTrue(PreCriticStaticGuard.inspect(keystore).shortCircuit)
+        assertEquals(listOf(Code.NO_OP_DIFF), codesOf(noOp))
+        assertTrue(PreCriticStaticGuard.inspect(noOp).shortCircuit)
+        assertTrue(empty.shortCircuit)
+    }
+
+    @Test
     fun secret_is_reported_even_in_documentation() {
         val report = PreCriticStaticGuard.inspect(diffOf("README.md", "@@ -1 +1,2 @@", " x", "+token $githubToken"))
         assertEquals(Code.SECRET_LIKE, report.findings.single().code)
