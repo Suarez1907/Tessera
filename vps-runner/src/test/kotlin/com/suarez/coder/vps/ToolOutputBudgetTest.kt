@@ -79,9 +79,9 @@ class ToolOutputBudgetTest {
         val result =
             ToolOutputBudget.apply("read_file", args, out, env = on) { _, payload -> rule = payload.optString("rule") }
         val lines = result.split('\n')
-        assertEquals(601, lines.size)
-        assertTrue(lines[0].startsWith("100: "))
-        assertTrue(lines[599].startsWith("699: "))
+        assertEquals("result head: ${result.take(120)} | tail: ${result.takeLast(160)}", 601, lines.size)
+        assertTrue("line 0 was: ${lines[0]}", lines[0].startsWith("100: "))
+        assertTrue("line 599 was: ${lines[599]}", lines[599].startsWith("699: "))
         assertEquals("[TRUNCATED: showing lines 100-699. Request the next range to continue.]", lines[600])
     }
 
