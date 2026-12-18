@@ -165,6 +165,44 @@ class VpsChatHttpIntegrationTest {
     private fun List<Sse>.types() = map { it.type }
 
     @Test
+    fun chat_host_offers_and_runs_web_and_browser_tools_by_default() {
+        // No chatExternalTools argument: the server's own default must register the live web and browser tools.
+        val offered = mutableListOf<Set<String>>()
+        var step = 0
+        val s =
+            VpsHttpServer(
+                requestedPort = 0,
+                host = "127.0.0.1",
+                token = TOKEN,
+                engine = idleEngine,
+                keepAliveMs = 100L,
+                toolWorkspacesRoot = root,
+                chatLlm =
+                    ChatLlmClient { _, _, _, available ->
+                        offered += available
+                        if (step++ == 0) {
+                            ChatLlmResponse(toolCalls = listOf(ChatToolCall("f1", "web_fetch", """{"url":"http://127.0.0.1/admin"}""")))
+                        } else {
+                            ChatLlmResponse("I could not read that page.")
+                        }
+                    },
+                chatModel = TEST_MODEL,
+            )
+        s.start()
+        server = s
+        val sid = createSession(s, body = """{"baseBranch":"main"}""")
+        val stream = openEvents(s, sid)
+        assertEquals(202, sendMessage(s, sid, "Read the admin page", "a1").first)
+        val events = stream.use { readEvents(it, ::untilTurnDone) }
+
+        assertTrue(offered.first().containsAll(setOf("web_search", "web_fetch", "browser_open")))
+        val result = events.first { it.type == "tool_result" }.data
+        assertFalse(result.getBoolean("ok"))
+        assertTrue(result.getString("summary").contains("SSRF"))
+        assertTrue(events.any { it.type == "message_done" })
+    }
+
+    @Test
     fun every_chat_route_requires_the_runner_bearer_token() {
         val s = start(llm = ChatLlmClient { _, _, _, _ -> ChatLlmResponse("unused") })
         val sid = createSession(s)

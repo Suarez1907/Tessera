@@ -22,6 +22,7 @@ import com.suarez.coder.vps.chat.ConversationalChatStore
 import com.suarez.coder.vps.chat.OpenAiCompatChatLlmClient
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.web.VpsChatWebTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,8 +73,12 @@ class VpsHttpServer(
     private val chatLlm: ChatLlmClient? = null,
     /** Chat model and the model bindings of chat-started coding jobs. Null leaves chat without a model. */
     private val chatModel: ChatModelConfig? = ChatModelConfig.fromEnv(envProvider),
-    /** Extra chat tools (`web_search`, `web_fetch`, `browser_open`). Hosts without them get "unavailable" results. */
-    private val chatExternalTools: Map<String, ChatToolExecutor> = emptyMap(),
+    /**
+     * Extra chat tools: web search and fetch, and headless browser open, interact and screenshot. The defaults are
+     * live, so chat works without setup. An empty map turns them all off and chat reports them as unavailable.
+     */
+    private val chatExternalTools: Map<String, ChatToolExecutor> =
+        VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }

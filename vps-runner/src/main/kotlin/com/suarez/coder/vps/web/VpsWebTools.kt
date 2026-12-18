@@ -73,6 +73,9 @@ object VpsWebTools {
     const val DEFAULT_TIMEOUT_MS = 10_000
     const val MAX_BODY_BYTES = 512 * 1024
     const val SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
+    const val MAX_REDIRECTS = 5
+    private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+    internal val SYSTEM_RESOLVER: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/124.0 Safari/537.36 TesseraResearch/1.0"
@@ -107,13 +110,14 @@ object VpsWebTools {
         val limit = maxResults.coerceIn(1, 20)
         val url = SEARCH_ENDPOINT + "?q=" + URLEncoder.encode(q, "UTF-8")
         return try {
-            val resp =
-                fetcher.fetch(
-                    WebRequest(
-                        url = url,
-                        connectTimeoutMs = connectTimeoutMs,
-                        readTimeoutMs = readTimeoutMs,
-                    ),
+            val (resp, _) =
+                fetchChecked(
+                    url = url,
+                    fetcher = fetcher,
+                    connectTimeoutMs = connectTimeoutMs,
+                    readTimeoutMs = readTimeoutMs,
+                    maxBytes = MAX_BODY_BYTES,
+                    checkFirstHop = false,
                 )
             if (resp.status !in 200..299) {
                 return WebSearchResult(q, emptyList(), false, "DuckDuckGo HTTP ${resp.status} yanıtı döndü")
@@ -216,15 +220,13 @@ object VpsWebTools {
         val target = url.trim()
         val limit = maxChars.coerceAtLeast(1)
         return try {
-            assertSafeUrl(target)
-            val resp =
-                fetcher.fetch(
-                    WebRequest(
-                        url = target,
-                        connectTimeoutMs = connectTimeoutMs,
-                        readTimeoutMs = readTimeoutMs,
-                        maxBytes = MAX_BODY_BYTES,
-                    ),
+            val (resp, finalUrl) =
+                fetchChecked(
+                    url = target,
+                    fetcher = fetcher,
+                    connectTimeoutMs = connectTimeoutMs,
+                    readTimeoutMs = readTimeoutMs,
+                    maxBytes = MAX_BODY_BYTES,
                 )
             val contentType =
                 resp.headers.entries
@@ -252,7 +254,7 @@ object VpsWebTools {
                 }
             WebFetchResult(
                 url = target,
-                finalUrl = target,
+                finalUrl = finalUrl,
                 status = resp.status,
                 contentType = contentType,
                 text = text,
@@ -271,6 +273,45 @@ object VpsWebTools {
                 error = t.message?.take(200) ?: t.javaClass.simpleName,
             )
         }
+    }
+
+    /**
+     * Fetches [url] and follows redirects by hand, so every hop passes [assertSafeUrl] before it is requested.
+     * An automatic redirect would let a public URL send the request to a loopback or RFC1918 address.
+     * With [checkFirstHop] false the first request is not checked; only the redirect targets are.
+     *
+     * @return the final response and the URL it came from.
+     */
+    internal fun fetchChecked(
+        url: String,
+        fetcher: HttpFetcher,
+        connectTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        maxBytes: Int = MAX_BODY_BYTES,
+        checkFirstHop: Boolean = true,
+        resolver: (String) -> List<InetAddress> = SYSTEM_RESOLVER,
+    ): Pair<WebRawResponse, String> {
+        var current = url
+        for (hop in 0..MAX_REDIRECTS) {
+            if (hop > 0 || checkFirstHop) assertSafeUrl(current, resolver)
+            val resp =
+                fetcher.fetch(
+                    WebRequest(
+                        url = current,
+                        connectTimeoutMs = connectTimeoutMs,
+                        readTimeoutMs = readTimeoutMs,
+                        maxBytes = maxBytes,
+                    ),
+                )
+            val location =
+                resp.headers.entries
+                    .firstOrNull { it.key.equals("Location", ignoreCase = true) }
+                    ?.value
+                    ?.trim()
+            if (resp.status !in REDIRECT_STATUSES || location.isNullOrEmpty()) return resp to current
+            current = URI(current).resolve(location).toString()
+        }
+        throw SecurityException("web_fetch: yönlendirme sayısı sınırı aşıldı (>$MAX_REDIRECTS)")
     }
 
     /** DuckDuckGo HTML sayfasından başlık/URL/özet listesi çıkarır (harici parser yok). */
@@ -488,7 +529,8 @@ object DefaultHttpFetcher : HttpFetcher {
                 requestMethod = req.method
                 connectTimeout = req.connectTimeoutMs.coerceAtLeast(1)
                 readTimeout = req.readTimeoutMs.coerceAtLeast(1)
-                instanceFollowRedirects = true
+                // Redirects are followed by fetchChecked, which re-checks SSRF on every hop.
+                instanceFollowRedirects = false
                 req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
         try {

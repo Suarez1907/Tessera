@@ -239,6 +239,74 @@ class VpsWebToolsTest {
         assertTrue(result.error!!.contains("SSRF"))
     }
 
+    // ---------- redirects are re-checked on every hop ----------
+
+    @Test
+    fun redirect_into_a_private_address_is_blocked_before_the_second_request() {
+        val requested = mutableListOf<String>()
+        val result =
+            VpsWebTools.webFetch(
+                "http://93.184.216.34/start",
+                fetcher = { req ->
+                    requested += req.url
+                    WebRawResponse(302, mapOf("Location" to "http://169.254.169.254/latest/meta-data/"), ByteArray(0))
+                },
+            )
+        assertNotNull(result.error)
+        assertTrue(result.error!!.contains("SSRF"))
+        assertEquals(listOf("http://93.184.216.34/start"), requested)
+    }
+
+    @Test
+    fun public_redirect_is_followed_and_final_url_is_reported() {
+        val requested = mutableListOf<String>()
+        val result =
+            VpsWebTools.webFetch(
+                "http://93.184.216.34/start",
+                fetcher = { req ->
+                    requested += req.url
+                    if (requested.size == 1) {
+                        WebRawResponse(301, mapOf("Location" to "/final"), ByteArray(0))
+                    } else {
+                        WebRawResponse(200, mapOf("Content-Type" to "text/html"), "<p>Done</p>".toByteArray())
+                    }
+                },
+            )
+        assertNull(result.error)
+        assertEquals(listOf("http://93.184.216.34/start", "http://93.184.216.34/final"), requested)
+        assertEquals("http://93.184.216.34/final", result.finalUrl)
+        assertEquals("Done", result.text)
+    }
+
+    @Test
+    fun redirect_loop_stops_after_the_hop_limit() {
+        var calls = 0
+        val result =
+            VpsWebTools.webFetch(
+                "http://93.184.216.34/loop",
+                fetcher = { _ ->
+                    calls++
+                    WebRawResponse(302, mapOf("Location" to "http://93.184.216.34/loop"), ByteArray(0))
+                },
+            )
+        assertNotNull(result.error)
+        assertEquals(VpsWebTools.MAX_REDIRECTS + 1, calls)
+    }
+
+    @Test
+    fun search_request_is_not_ssrf_checked_on_the_first_hop_but_redirects_are() {
+        // The DuckDuckGo endpoint is fixed, so only a redirect away from it is checked.
+        val result =
+            VpsWebTools.webSearch(
+                "tessera",
+                fetcher = { _ ->
+                    WebRawResponse(302, mapOf("Location" to "http://127.0.0.1/admin"), ByteArray(0))
+                },
+            )
+        assertNotNull(result.error)
+        assertTrue(result.hits.isEmpty())
+    }
+
     private fun assertBlocked(url: String) {
         val result =
             VpsWebTools.webFetch(
