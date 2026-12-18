@@ -63,6 +63,7 @@ class VpsJobStore(
         val rateLimits429: Int = 0,
         val errorsCount: Int = 0,
         val lastError: String = "",
+        val toolLatency: String = "",
     ) {
         /** KV-cache isabet yüzdesi: açıkça verildiyse o, yoksa cached/input'tan hesaplanır. */
         val effectiveCacheHitPct: Int
@@ -83,6 +84,8 @@ class VpsJobStore(
                     startedAtMs > 0L && finishedAtMs > startedAtMs -> finishedAtMs - startedAtMs
                     else -> 0L
                 }
+
+        private fun toolLatencyJson(): Any = runCatching { JSONObject(toolLatency) }.getOrNull() ?: JSONObject.NULL
 
         fun toJson(): JSONObject =
             JSONObject()
@@ -114,6 +117,7 @@ class VpsJobStore(
                 .put("cacheHitPct", effectiveCacheHitPct)
                 .put("rateLimits429", rateLimits429)
                 .put("errorsCount", errorsCount)
+                .put("toolLatency", toolLatencyJson())
                 .put("lastError", lastError)
 
         companion object {
@@ -158,6 +162,7 @@ class VpsJobStore(
                     rateLimits429 = o.optInt("rateLimits429", 0),
                     errorsCount = o.optInt("errorsCount", 0),
                     lastError = o.optString("lastError"),
+                    toolLatency = o.optJSONObject("toolLatency")?.toString().orEmpty(),
                 )
             }
         }

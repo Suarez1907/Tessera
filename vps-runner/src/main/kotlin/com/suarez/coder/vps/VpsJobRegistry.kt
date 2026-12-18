@@ -284,6 +284,7 @@ class VpsJobRegistry(
                     rateLimits429 = payload?.optInt("rateLimits429", 0) ?: 0,
                     errorsCount = payload?.optInt("failureChords", 0) ?: 0,
                     lastError = extractLastError(job.status, payload),
+                    toolLatency = payload?.optJSONObject("toolLatency")?.toString().orEmpty(),
                 ),
             )
         }.onFailure {
