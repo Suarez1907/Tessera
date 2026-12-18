@@ -5,7 +5,8 @@ package com.suarez.coder.vps
  *
  * Each finding has one action:
  * - [Action.RETURN_TO_WORKER]: the problem is clear-cut. The Critic is skipped and the Worker repairs it. This covers an
- *   empty or no-op change, a secret-like value that gitleaks would fail the push on, and a file that must not change.
+ *   empty or no-op change, a secret-like value outside test and fixture files that gitleaks would fail the push on, and a
+ *   file that must not change.
  * - [Action.HINT_CRITIC]: a regex can misfire (a `println` may be intended), so the finding goes to the Critic as one
  *   advisory line with its location.
  *
@@ -128,14 +129,25 @@ object PreCriticStaticGuard {
         val secretKind = secretKindOf(added.text)
         if (secretKind != null) {
             findings +=
-                Finding(
-                    Code.SECRET_LIKE,
-                    Action.RETURN_TO_WORKER,
-                    added.path,
-                    added.line,
-                    "Possible $secretKind added. Remove the literal value and read it from the environment or a secret store. " +
-                        "gitleaks fails the push on it. The value is not shown.",
-                )
+                if (isTestOrFixturePath(added.path)) {
+                    Finding(
+                        Code.SECRET_LIKE,
+                        Action.HINT_CRITIC,
+                        added.path,
+                        added.line,
+                        "Possible $secretKind added in a test or fixture file. Confirm the value is a fake for tests. " +
+                            "The value is not shown.",
+                    )
+                } else {
+                    Finding(
+                        Code.SECRET_LIKE,
+                        Action.RETURN_TO_WORKER,
+                        added.path,
+                        added.line,
+                        "Possible $secretKind added. Remove the literal value and read it from the environment or a secret store. " +
+                            "gitleaks fails the push on it. The value is not shown.",
+                    )
+                }
             return
         }
         if (isDocumentation(added.path)) return
@@ -169,6 +181,17 @@ object PreCriticStaticGuard {
             if (!PLACEHOLDER_HINT.containsMatchIn(value)) return "secret literal assigned to a key-like name"
         }
         return null
+    }
+
+    /**
+     * True for a test, fixture, or test-data file. Secret findings in these files are advisory, not blocking.
+     * Matches on a leading-slash form of the path, so `src/test/...` at the repo root also matches.
+     */
+    internal fun isTestOrFixturePath(path: String): Boolean {
+        val normalized = "/" + path.replace('\\', '/').trimStart('/')
+        if (TEST_OR_FIXTURE_DIRECTORIES.any { normalized.contains(it) }) return true
+        val fileName = normalized.substringAfterLast('/')
+        return TEST_OR_FIXTURE_FILE_SUFFIXES.any { fileName.endsWith(it) }
     }
 
     private fun isDocumentation(path: String): Boolean {
@@ -280,6 +303,12 @@ object PreCriticStaticGuard {
         )
 
     private val DOCUMENTATION_EXTENSIONS = setOf("md", "markdown", "txt", "rst", "adoc")
+
+    private val TEST_OR_FIXTURE_DIRECTORIES =
+        listOf("/src/test/", "/src/androidTest/", "/test/", "/tests/", "/fixtures/", "/testdata/")
+
+    private val TEST_OR_FIXTURE_FILE_SUFFIXES =
+        listOf("Test.kt", "Tests.kt", "Test.java", "Spec.kt", "_test.go", "_test.py", ".test.ts", ".spec.ts")
 
     private val TODO_MARKER = Regex("""\b(?:TODO|FIXME|XXX|HACK)\b""")
 
