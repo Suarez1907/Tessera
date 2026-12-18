@@ -111,7 +111,8 @@ object GitDiffCompactor {
 
     private fun splitSections(raw: String): List<Section> {
         if (raw.isBlank()) return emptyList()
-        val lines = raw.split("\n")
+        // Normalize CRLF so line accounting is deterministic.
+        val lines = raw.replace("\r\n", "\n").split("\n")
         val sections = mutableListOf<Section>()
         var currentBucket: MutableList<String>? = null
         var idx = 0
@@ -121,8 +122,9 @@ object GitDiffCompactor {
                     sections.add(buildSection(currentBucket, idx++))
                 }
                 currentBucket = mutableListOf(line)
+            } else if (currentBucket != null) {
+                currentBucket.add(line)
             }
-            currentBucket?.add(line)
         }
         if (currentBucket != null) sections.add(buildSection(currentBucket, idx))
         return sections

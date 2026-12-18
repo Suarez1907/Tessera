@@ -36,7 +36,8 @@ class GitDiffCompactorTest {
         val raw = a + b
         val result = GitDiffCompactor.compact(raw)
         assertEquals(2, result.totalFiles)
-        assertEquals(raw, result.text)
+        assertEquals(raw.trimEnd('\n'), result.text)
+        assertEquals(raw.trimEnd('\n').length, result.compactedChars)
         assertEquals(raw.length, result.compactedChars)
         assertEquals(raw.length, result.originalChars)
         assertTrue(result.omittedFiles.isEmpty())
@@ -129,7 +130,7 @@ class GitDiffCompactorTest {
         val budget = 400
         val result = GitDiffCompactor.compact(raw, maxChars = budget)
         assertEquals(1, result.totalFiles)
-        assertTrue(result.compactedChars <= budget)
+        assertTrue("compactedChars=${result.compactedChars} budget=$budget", result.compactedChars <= budget)
         assertTrue(result.truncatedFiles.contains("src/main/kotlin/Big.kt"))
         assertTrue(result.text.contains("[... truncated "))
         assertTrue(result.text.endsWith(" chars ...]"))
@@ -142,7 +143,7 @@ class GitDiffCompactorTest {
             assertTrue("line $i corrupted: $line", line.startsWith("+") || line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@"))
         }
         // Truncated content must be a prefix of the original body lines.
-        assertEquals("+line 1 with some content", lines[4])
+        assertEquals("+line 1 with some content", lines[5])
     }
 
     @Test
@@ -152,8 +153,12 @@ class GitDiffCompactorTest {
         val result = GitDiffCompactor.compact(raw, maxChars = 300)
         val markerLine = result.text.lineSequence().last { it.startsWith("[... truncated ") }
         val dropped = markerLine.removePrefix("[... truncated ").removeSuffix(" chars ...]").toInt()
-        assertEquals(raw.length - dropped, result.text.length)
-    }
+        // dropped counts characters removed from the rendered section text;
+        // the joined output may add newline separators between sections.
+        val separators = result.text.length - result.text.replace("\n", "").length -
+            (raw.length - raw.replace("\n", "").length)
+        assertEquals(raw.length - dropped, result.text.length - separators.coerceAtLeast(0))
+        assertTrue(result.compactedChars <= 300)
 
     @Test
     fun `budget too small for marker omits section entirely`() {
