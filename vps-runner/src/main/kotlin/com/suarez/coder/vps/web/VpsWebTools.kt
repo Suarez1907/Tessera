@@ -367,32 +367,6 @@ object VpsWebTools {
 
     private fun stripTags(input: String): String = ANY_TAG.replace(input, " ")
 
-    /** `web_search` çıktısının araç döngüsüne basılan düz metin biçimi. */
-    fun WebSearchResult.render(): String {
-        if (error != null) return "web_search hatası: $error"
-        if (hits.isEmpty()) return "'$query' için sonuç bulunamadı."
-        val sb = StringBuilder()
-        sb.append("Arama: ").append(query).append('\n')
-        hits.forEachIndexed { index, hit ->
-            sb.append('[').append(index + 1).append("] ").append(hit.title).append('\n')
-            sb.append("    ").append(hit.url).append('\n')
-            if (hit.snippet.isNotBlank()) sb.append("    ").append(hit.snippet).append('\n')
-        }
-        if (truncated) sb.append("(sonuçlar maxResults ile sınırlı)")
-        return sb.toString().trimEnd()
-    }
-
-    /** `web_fetch` çıktısının araç döngüsüne basılan düz metin biçimi. */
-    fun WebFetchResult.render(): String {
-        if (error != null) return "web_fetch hatası: $error"
-        val sb = StringBuilder()
-        sb.append("URL: ").append(url).append(" (HTTP ").append(status).append(")\n")
-        if (contentType.isNotBlank()) sb.append("Content-Type: ").append(contentType).append('\n')
-        sb.append("---\n").append(text)
-        if (truncated) sb.append("\n[... içerik kırpıldı ...]")
-        return sb.toString()
-    }
-
     /** Yaygın ad ve sayısal HTML varlıklarını çözer. */
     internal fun decodeEntities(input: String): String {
         if (!input.contains('&')) return input
@@ -434,6 +408,32 @@ object VpsWebTools {
             StandardCharsets.UTF_8
         }
     }
+}
+
+/** `web_search` çıktısının araç döngüsüne basılan düz metin biçimi. */
+fun WebSearchResult.render(): String {
+    if (error != null) return "web_search hatası: $error"
+    if (hits.isEmpty()) return "'$query' için sonuç bulunamadı."
+    val sb = StringBuilder()
+    sb.append("Arama: ").append(query).append('\n')
+    hits.forEachIndexed { index, hit ->
+        sb.append('[').append(index + 1).append("] ").append(hit.title).append('\n')
+        sb.append("    ").append(hit.url).append('\n')
+        if (hit.snippet.isNotBlank()) sb.append("    ").append(hit.snippet).append('\n')
+    }
+    if (truncated) sb.append("(sonuçlar maxResults ile sınırlı)")
+    return sb.toString().trimEnd()
+}
+
+/** `web_fetch` çıktısının araç döngüsüne basılan düz metin biçimi. */
+fun WebFetchResult.render(): String {
+    if (error != null) return "web_fetch hatası: $error"
+    val sb = StringBuilder()
+    sb.append("URL: ").append(url).append(" (HTTP ").append(status).append(")\n")
+    if (contentType.isNotBlank()) sb.append("Content-Type: ").append(contentType).append('\n')
+    sb.append("---\n").append(text)
+    if (truncated) sb.append("\n[... içerik kırpıldı ...]")
+    return sb.toString()
 }
 
 /** Varsayılan taşıyıcı: `HttpURLConnection` ile zaman sınırlı, [WebRequest.maxBytes] capped indirme. */

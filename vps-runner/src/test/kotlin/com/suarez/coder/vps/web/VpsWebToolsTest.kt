@@ -130,7 +130,7 @@ class VpsWebToolsTest {
         assertFalse(text.contains("should not appear"))
         assertFalse(text.contains("color: red"))
         assertFalse(text.contains("enable js"))
-        assertFalse(text.contains("<"))
+        assertFalse(text.contains("<b>"))
         assertTrue(text.contains("Heading & title"))
         assertTrue(text.contains("First paragraph with bold text."))
         assertTrue(text.contains("Second ünite >quoted< \"value\"."))
@@ -227,10 +227,13 @@ class VpsWebToolsTest {
     fun webFetchNeverCallsFetcherWhenSsrfBlocked() {
         var called = false
         val result =
-            VpsWebTools.webFetch("http://169.254.169.254/latest/meta-data/") {
-                called = true
-                WebRawResponse(200, emptyMap(), ByteArray(0))
-            }
+            VpsWebTools.webFetch(
+                "http://169.254.169.254/latest/meta-data/",
+                fetcher = {
+                    called = true
+                    WebRawResponse(200, emptyMap(), ByteArray(0))
+                },
+            )
         assertFalse(called)
         assertNotNull(result.error)
         assertTrue(result.error!!.contains("SSRF"))
@@ -238,9 +241,12 @@ class VpsWebToolsTest {
 
     private fun assertBlocked(url: String) {
         val result =
-            VpsWebTools.webFetch(url) { _ ->
-                throw AssertionError("fetcher SSRF engellenen URL için çağrılmamalıydı: $url")
-            }
+            VpsWebTools.webFetch(
+                url,
+                fetcher = {
+                    throw AssertionError("fetcher SSRF engellenen URL için çağrılmamalıydı: $url")
+                },
+            )
         assertNotNull("SSRF engeli bekleniyordu: $url", result.error)
         assertTrue("Hata SSRF/bağlantı kaynaklı olmalı: ${result.error}", result.error!!.isNotBlank())
     }
