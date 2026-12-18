@@ -63,6 +63,7 @@ import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
+import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -3053,7 +3054,9 @@ class VpsWheelJobRunner(
                             advice + "\n" + rec.feedback
                         }
                     }
-                val focusedFeedback = listOfNotNull(repairPrompt, verifyFeedback).joinToString("\n\n")
+                val focusedFeedback =
+                    listOfNotNull(TestFailureClassifier.repairGuidance(failureOutput), repairPrompt, verifyFeedback)
+                        .joinToString("\n\n")
                 val exemplarHint = gradleGuard.testExemplarHint(tools.root, combinedRaw.output)
                 workerMessages +=
                     JSONObject()
