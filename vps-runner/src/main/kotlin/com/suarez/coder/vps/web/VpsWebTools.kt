@@ -149,7 +149,11 @@ object VpsWebTools {
         if (scheme != "http" && scheme != "https") {
             throw SecurityException("web_fetch SSRF engeli: yalnızca http/https izinlidir (şema='$scheme')")
         }
-        val host = uri.host?.trim()?.lowercase().orEmpty()
+        val host =
+            uri.host
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
         if (host.isBlank()) {
             throw SecurityException("web_fetch SSRF engeli: hostname boş")
         }
@@ -286,7 +290,12 @@ object VpsWebTools {
                 snippets += text
                 continue
             }
-            val href = HREF_ATTR.find(attrs)?.groupValues?.get(1).orEmpty()
+            val href =
+                HREF_ATTR
+                    .find(attrs)
+                    ?.groupValues
+                    ?.get(1)
+                    .orEmpty()
             val target = cleanTargetUrl(href)
             if (target.isBlank() || !target.startsWith("http")) continue
             titles += WebSearchHit(title = text, url = target, snippet = "")
@@ -373,17 +382,41 @@ object VpsWebTools {
         return ENTITY.replace(input) { match ->
             val body = match.groupValues[1]
             when {
-                body == "amp" -> "&"
-                body == "lt" -> "<"
-                body == "gt" -> ">"
-                body == "quot" -> "\""
-                body == "apos" -> "'"
-                body == "nbsp" -> " "
-                body.startsWith("#x") || body.startsWith("#X") ->
-                    codePointOf(body.substring(2), 16)
+                body == "amp" -> {
+                    "&"
+                }
 
-                body.startsWith("#") -> codePointOf(body.substring(1), 10)
-                else -> match.value
+                body == "lt" -> {
+                    "<"
+                }
+
+                body == "gt" -> {
+                    ">"
+                }
+
+                body == "quot" -> {
+                    "\""
+                }
+
+                body == "apos" -> {
+                    "'"
+                }
+
+                body == "nbsp" -> {
+                    " "
+                }
+
+                body.startsWith("#x") || body.startsWith("#X") -> {
+                    codePointOf(body.substring(2), 16)
+                }
+
+                body.startsWith("#") -> {
+                    codePointOf(body.substring(1), 10)
+                }
+
+                else -> {
+                    match.value
+                }
             }
         }
     }
@@ -417,7 +450,12 @@ fun WebSearchResult.render(): String {
     val sb = StringBuilder()
     sb.append("Arama: ").append(query).append('\n')
     hits.forEachIndexed { index, hit ->
-        sb.append('[').append(index + 1).append("] ").append(hit.title).append('\n')
+        sb
+            .append('[')
+            .append(index + 1)
+            .append("] ")
+            .append(hit.title)
+            .append('\n')
         sb.append("    ").append(hit.url).append('\n')
         if (hit.snippet.isNotBlank()) sb.append("    ").append(hit.snippet).append('\n')
     }
@@ -429,7 +467,12 @@ fun WebSearchResult.render(): String {
 fun WebFetchResult.render(): String {
     if (error != null) return "web_fetch hatası: $error"
     val sb = StringBuilder()
-    sb.append("URL: ").append(url).append(" (HTTP ").append(status).append(")\n")
+    sb
+        .append("URL: ")
+        .append(url)
+        .append(" (HTTP ")
+        .append(status)
+        .append(")\n")
     if (contentType.isNotBlank()) sb.append("Content-Type: ").append(contentType).append('\n')
     sb.append("---\n").append(text)
     if (truncated) sb.append("\n[... içerik kırpıldı ...]")
