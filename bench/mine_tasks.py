@@ -319,6 +319,25 @@ def interface_for(repo, base, fix, src_files, test_files):
     return '\n\n'.join(blocks)
 
 
+ASSERT_LINE = re.compile(r'^\+\s*((?:org\.junit\.)?(?:Assert\.)?(?:assert\w*|kotlin\.test\.assert\w*)\s*\(.*)$', re.M)
+
+
+def hidden_test_asserts(repo, base, fix, test_files, limit=30):
+    """The assert lines the fix added to the hidden tests, one per line, deduplicated and cut to 160 characters."""
+    out, seen = [], set()
+    for t in test_files:
+        diff = sh(['git', 'diff', base, fix, '--', t], repo).stdout
+        for m in ASSERT_LINE.finditer(diff):
+            line = m.group(1).strip()
+            if line.endswith('(') or line in seen:
+                continue
+            seen.add(line)
+            out.append(line if len(line) <= 160 else line[:157] + '...')
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def hidden_test_names(repo, base, fix, test_files):
     """@Test functions the fix added or changed: what must pass (SWE-bench's FAIL_TO_PASS, by name)."""
     names = []
@@ -330,10 +349,16 @@ def hidden_test_names(repo, base, fix, test_files):
     return names
 
 
-def build_prompt(message, interface, tests=(), lang='kotlin'):
+def build_prompt(message, interface, tests=(), lang='kotlin', asserts=()):
     msg = message.strip()
     if tests:
         msg += "\n\nAfter your change these tests (hidden from you now) must pass:\n" + "\n".join(f"- {t}" for t in list(tests)[:40])
+    if asserts:
+        # Commit messages rarely name the exact values the tests check (an error category, a message, a flag), so
+        # without these a correct-looking change fails on a name it could not know. Only the assert lines go in,
+        # not the setup, so the agent still has to find where and how to make them hold.
+        msg += ("\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```" + lang + "\n"
+                + "\n".join(list(asserts)[:30]) + "\n```")
     if interface:
         msg += ("\n\nThe change must provide at least this interface (signatures only; hidden tests call it, "
                 f"bodies are yours to write):\n```{lang}\n" + interface[:6000] + "\n```")
@@ -383,7 +408,9 @@ def main():
                                  repo).stdout.split() if '/src/main/' in f and f.endswith('.kt')]
             iface = interface_for(repo, t['base_sha'], t['fix_sha'], src, t['hidden_test_files'])
             tests = hidden_test_names(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
-            t['prompt'] = build_prompt(msg, iface, tests)
+            asserts = hidden_test_asserts(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
+            t['prompt'] = build_prompt(msg, iface, tests, asserts=asserts)
+            t['assert_hints'] = len(asserts)
             t['interface_symbols'] = iface.count('\n') + 1 if iface else 0
             with open(path, 'w') as f:
                 json.dump(t, f, ensure_ascii=False, indent=2)
