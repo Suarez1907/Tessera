@@ -36,7 +36,8 @@ class ProviderEscalationPolicy(
         timedOut: Boolean = false,
     ): ProviderEscalationDecision {
         val message = errorMessage.orEmpty()
-        if (httpCode == 404 || isPermanentQuotaFailure(message)) {
+        val missingModel = httpCode == 404 || (httpCode in 400..499 && isModelNotFoundFailure(message))
+        if (missingModel || isPermanentQuotaFailure(message)) {
             return ProviderEscalationDecision(EscalationAction.ESCALATE, exhaustProvider = true)
         }
         if (emptyResponse || timedOut || httpCode == 429 || httpCode != null && RetryPolicy.isTransientStatus(httpCode)) {
@@ -65,6 +66,12 @@ class ProviderEscalationPolicy(
                 "quota exhausted",
                 "billing hard limit",
             )
+
+        private val MODEL_NOT_FOUND_REGEX =
+            Regex("""\bmodel[ _](?:not[ _](?:found|exist)|does not exist)""", RegexOption.IGNORE_CASE)
+
+        /** Matches `model_not_found`, "Model not exist", and similar bodies sent with any 4xx status. */
+        fun isModelNotFoundFailure(message: String?): Boolean = MODEL_NOT_FOUND_REGEX.containsMatchIn(message.orEmpty())
 
         fun isPermanentQuotaFailure(message: String?): Boolean {
             val normalized = message.orEmpty().lowercase()

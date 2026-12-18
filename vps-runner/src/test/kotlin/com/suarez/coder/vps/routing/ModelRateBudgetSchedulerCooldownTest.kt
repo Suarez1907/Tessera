@@ -60,6 +60,29 @@ class ModelRateBudgetSchedulerCooldownTest {
     }
 
     @Test
+    fun http404ModelUnavailableCoolsDownForFifteenMinutes() {
+        val missing = binding("azure", "planner-missing")
+        val fallback = binding("deepseek", "deepseek-v4.1-flash")
+        scheduler.recordFailure(missing.provider, missing.model, httpStatus = 404)
+
+        assertEquals(900_000L, scheduler.cooldownRemainingMs(missing.provider, missing.model))
+        assertEquals(fallback, scheduler.selectCandidate(missing, listOf(fallback), 500).binding)
+
+        nowMs += 900_000L
+        assertEquals(0L, scheduler.cooldownRemainingMs(missing.provider, missing.model))
+    }
+
+    @Test
+    fun recordModelUnavailableUsesFifteenMinutesByDefault() {
+        val missing = binding("azure", "planner-missing")
+        scheduler.recordModelUnavailable(missing.provider, missing.model)
+
+        assertEquals(900_000L, scheduler.cooldownRemainingMs(missing.provider, missing.model))
+        nowMs += 899_999L
+        assertTrue(scheduler.cooldownRemainingMs(missing.provider, missing.model) > 0L)
+    }
+
+    @Test
     fun unknownModelHasNoCooldown() {
         assertEquals(0L, scheduler.cooldownRemainingMs("nobody", "nothing"))
     }

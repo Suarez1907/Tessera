@@ -77,12 +77,29 @@ class ModelRateBudgetScheduler(
                 408 -> retryAfterSec?.coerceIn(5L, 180L) ?: DEFAULT_TIMEOUT_COOLDOWN_SEC
                 429 -> retryAfterSec?.coerceIn(5L, 180L) ?: 45L
                 500, 502, 503, 504 -> 20L
+                404 -> MODEL_UNAVAILABLE_COOLDOWN_SEC
                 else -> return
             }
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
             state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec * 1_000L))
+        }
+    }
+
+    /**
+     * Marks a model as unavailable (HTTP 404, `model_not_found`, or "Model not exist") for [cooldownSec].
+     * Unlike a 429, a missing model does not recover within seconds, so the default cooldown is 15 minutes.
+     */
+    fun recordModelUnavailable(
+        provider: String,
+        model: String,
+        cooldownSec: Long = MODEL_UNAVAILABLE_COOLDOWN_SEC,
+    ) {
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec.coerceAtLeast(1L) * 1_000L))
         }
     }
 
@@ -258,5 +275,6 @@ class ModelRateBudgetScheduler(
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L
         const val MAX_PACING_WAIT_MS = 60_000L
         const val DEFAULT_TIMEOUT_COOLDOWN_SEC = 30L
+        const val MODEL_UNAVAILABLE_COOLDOWN_SEC = 15L * 60L
     }
 }

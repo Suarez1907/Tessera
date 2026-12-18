@@ -19,6 +19,21 @@ class ProviderEscalationPolicyTest {
     }
 
     @Test
+    fun modelNotFoundBodyWithClientErrorStatusEscalatesImmediately() {
+        for (message in listOf("""{"error":{"code":"model_not_found"}}""", "Model not exist")) {
+            val decision = policy.decision(400, message, consecutiveFailures = 1)
+            assertEquals(message, EscalationAction.ESCALATE, decision.action)
+            assertTrue(message, decision.exhaustProvider)
+        }
+    }
+
+    @Test
+    fun modelNotFoundTextOnServerErrorIsNotTreatedAsMissingModel() {
+        val decision = policy.decision(500, "model_not_found", consecutiveFailures = 1)
+        assertFalse(decision.exhaustProvider)
+    }
+
+    @Test
     fun permanentQuotaImmediatelyEscalatesAndExhaustsProvider() {
         for (message in listOf("insufficient_quota", "monthly quota exhausted", "You exceeded your current quota")) {
             val decision = policy.decision(403, message, consecutiveFailures = 1)
