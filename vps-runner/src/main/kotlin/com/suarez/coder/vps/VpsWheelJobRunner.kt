@@ -950,7 +950,8 @@ class VpsWheelJobRunner(
                     if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
                 }
                 // Generate compact symbol map and inherit repository rules after the worktree exists (non-fatal, bounded).
-                runCatching {
+                // The ranked map goes into the static prefix (below); the legacy alphabetical dump is the fallback.
+                if (!com.suarez.coder.vps.symbols.RankedRepoMap.isEnabled(envProvider)) runCatching {
                     val symbolMap = com.suarez.coder.vps.symbols.RepoSymbolMapGenerator.generate(
                         rootPath = workdir.absolutePath,
                         maxChars = 32_000,
@@ -1064,7 +1065,9 @@ class VpsWheelJobRunner(
                 // ---- Değişmez Önek (Immutable Prefix): iş başında BİR KEZ dondurulur ----
                 // Toolkit probe süreç boyunca önbelleklidir; yine de önek iş başında tek kez yakalanır ki
                 // plan/işçi/mimar/critic tüm roller aynı bayt dizilimini kullansın (KV-cache öneki sabit).
-                val jobStaticPrefix = effectiveStaticPrefix()
+                val repoMapBlock =
+                    runCatching { com.suarez.coder.vps.symbols.RankedRepoMap.prefixBlock(workdir, envProvider) }.getOrDefault("")
+                val jobStaticPrefix = effectiveStaticPrefix() + repoMapBlock
                 val jobStartSnapshot =
                     JobStartSnapshot.capture(
                         staticPrefix = jobStaticPrefix,
