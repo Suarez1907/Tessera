@@ -81,7 +81,10 @@ class RoleTimeoutGuard(
         const val DEFAULT_CRITIC_TIMEOUT_MS = 150_000L
         internal const val IDLE_STALL_MESSAGE_MARKER = "boyunca yeni token/bayt üretmedi"
 
-        private val PROVIDER_STATUS_REGEX = Regex("""LLM HTTP (408|429|5\d\d)\b""")
+        private val PROVIDER_STATUS_REGEX = Regex("""LLM HTTP (404|408|429|5\d\d)\b""")
+        private val HTTP_404_REGEX = Regex("""LLM HTTP 404\b""")
+        private val MODEL_UNAVAILABLE_REGEX =
+            Regex("""\bmodel[ _](?:not[ _](?:found|exist)|does not exist)""", RegexOption.IGNORE_CASE)
         private val QUOTA_OR_RATE_LIMIT_REGEX =
             Regex(
                 """insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded (?:your )?(?:current )?quota|RateLimitReached|rate[ _-]?limit|too many requests|overloaded""",
@@ -93,6 +96,18 @@ class RoleTimeoutGuard(
          * exception classifier and the HTTP response classifier so both recognize the same provider messages.
          */
         fun isRateLimitOrQuotaText(text: String): Boolean = QUOTA_OR_RATE_LIMIT_REGEX.containsMatchIn(text)
+
+        /** True when [text] says the requested model does not exist (`model_not_found`, "Model not exist", ...). */
+        fun isModelUnavailableText(text: String): Boolean = MODEL_UNAVAILABLE_REGEX.containsMatchIn(text)
+
+        /**
+         * True when an HTTP error response means the model itself is unavailable: any 404, or a 4xx whose body
+         * reports a missing model. Such a model is cooled down and the call moves to the next model at once.
+         */
+        fun isModelUnavailableResponse(
+            httpCode: Int,
+            body: String,
+        ): Boolean = httpCode == 404 || (httpCode in 400..499 && isModelUnavailableText(body))
 
         /**
          * Returns true when [t] (or a cause in its chain) represents a stream-idle stall or socket timeout
@@ -133,7 +148,12 @@ class RoleTimeoutGuard(
             while (cur != null && depth++ < 12) {
                 if (cur is IOException) {
                     val message = cur.message.orEmpty()
-                    if (PROVIDER_STATUS_REGEX.containsMatchIn(message) || isRateLimitOrQuotaText(message)) return true
+                    if (PROVIDER_STATUS_REGEX.containsMatchIn(message) ||
+                        isRateLimitOrQuotaText(message) ||
+                        isModelUnavailableText(message)
+                    ) {
+                        return true
+                    }
                 }
                 cur = cur.cause
             }
@@ -146,7 +166,21 @@ class RoleTimeoutGuard(
         internal fun failoverReasonFor(t: Throwable): String =
             when {
                 isStallOrTimeoutFailure(t) -> "akış/soket zaman aşımına uğradı"
+                isModelUnavailableFailure(t) -> "model bulunamadı (HTTP 404 / model_not_found)"
                 else -> "sağlayıcı hız sınırı, aşırı yük veya kota hatası verdi (HTTP 429/5xx/kota)"
             }
+
+        private fun isModelUnavailableFailure(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth++ < 12) {
+                if (cur is IOException) {
+                    val message = cur.message.orEmpty()
+                    if (HTTP_404_REGEX.containsMatchIn(message) || isModelUnavailableText(message)) return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
     }
 }

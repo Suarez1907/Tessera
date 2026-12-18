@@ -5181,9 +5181,12 @@ class VpsWheelJobRunner(
                     failureDescription: String,
                     httpCode: Int? = null,
                     retryAfterSec: Long? = null,
+                    modelUnavailable: Boolean = false,
                 ): Boolean {
                     val failedBinding = activeBinding
-                    if (httpCode != null) {
+                    if (modelUnavailable) {
+                        rateBudgetScheduler.recordModelUnavailable(failedBinding.provider, failedBinding.model)
+                    } else if (httpCode != null) {
                         rateBudgetScheduler.recordFailure(
                             failedBinding.provider,
                             failedBinding.model,
@@ -5362,6 +5365,20 @@ class VpsWheelJobRunner(
                                     failureDescription = "HTTP 408 zaman aşımı döndürdü",
                                     httpCode = 408,
                                     retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
+                                )
+                            ) {
+                                continue
+                            }
+                        }
+                        // HTTP 404 or a model_not_found body: the model is gone, so cool it down and move on at once.
+                        if (RoleTimeoutGuard.isModelUnavailableResponse(res.code, res.body)) {
+                            if (tryFailoverAfterFailure(
+                                    candidates = escalationCandidates,
+                                    eventType = "model_budget_routed",
+                                    reasonCode = "instant_failover_model_unavailable",
+                                    failureDescription = "HTTP ${res.code} model bulunamadı",
+                                    httpCode = res.code,
+                                    modelUnavailable = true,
                                 )
                             ) {
                                 continue
