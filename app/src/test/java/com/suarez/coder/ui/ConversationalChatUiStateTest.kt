@@ -106,4 +106,13 @@ class ConversationalChatUiStateTest {
         assertEquals(state, event(state, "delta", ""","text":"late""""))
         assertEquals(state, event(state, "turn_started"))
     }
+
+    @Test
+    fun source_links_only_allow_web_urls() {
+        assertTrue(isSafeChatSourceUrl("https://example.com/page"))
+        assertTrue(isSafeChatSourceUrl("http://example.com"))
+        assertFalse(isSafeChatSourceUrl("javascript:alert(1)"))
+        assertFalse(isSafeChatSourceUrl("https://example.com@evil.example"))
+        assertFalse(isSafeChatSourceUrl("https://"))
+    }
 }

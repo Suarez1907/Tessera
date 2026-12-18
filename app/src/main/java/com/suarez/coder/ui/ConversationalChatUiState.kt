@@ -1,6 +1,7 @@
 package com.suarez.coder.ui
 
 import org.json.JSONObject
+import java.net.URI
 
 enum class ConversationalRoute {
     CHAT, WEB_RESEARCH, REPO_READ, CODING_JOB
@@ -54,6 +55,16 @@ data class ConversationalChatUiState(
     val turns: List<ConversationalTurnItem> = emptyList(),
     val pendingConfirmation: PendingJobConfirmation? = null,
 )
+
+internal fun isSafeChatSourceUrl(url: String): Boolean = try {
+    val uri = URI(url)
+    (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null
+} catch (_: IllegalArgumentException) {
+    false
+} catch (_: java.net.URISyntaxException) {
+    false
+}
 
 private fun JSONObject.stringOrNull(key: String): String? = opt(key) as? String
 
