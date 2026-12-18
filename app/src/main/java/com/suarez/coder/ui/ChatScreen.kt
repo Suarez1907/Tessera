@@ -154,7 +154,7 @@ import com.suarez.coder.ui.components.TesseraCircularProgressRing
 import com.suarez.coder.ui.components.TesseraDarkSapphireCard
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.components.TesseraLiveStatusPill
+import com.suarez.coder.ui.components.TesseraTopBarStatus
 import com.suarez.coder.ui.components.TesseraMulticolorBorderCard
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
@@ -1109,7 +1109,7 @@ private fun ChatTopBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
-            TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
+            TesseraTopBarStatus(vm = vm, telemetry = telemetry)
         }
     }
 }

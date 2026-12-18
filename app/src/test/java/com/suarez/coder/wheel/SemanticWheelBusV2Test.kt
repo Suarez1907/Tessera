@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
@@ -643,6 +644,8 @@ class SemanticWheelBusV2Test {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10L)
         }
+        compose.waitForIdle()
+        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Wheel v2: Dış Halka", substring = true).performScrollTo().assertIsDisplayed()

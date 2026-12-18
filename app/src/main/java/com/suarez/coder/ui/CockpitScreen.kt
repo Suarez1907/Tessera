@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -70,6 +71,7 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.cost.ProviderBalanceClient
 import com.suarez.coder.execution.HotSandboxBackend
 import com.suarez.coder.llm.CredentialPoolManager
+import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraCircularProgressRing
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
@@ -180,7 +182,12 @@ fun CockpitScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             TesseraScreenHeader(
                 title = "Kokpit",
-                subtitle = "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fpsDisplay} FPS · ${telemetryState.phase}",
+                subtitle =
+                    if (LocalDeveloperTelemetry.current) {
+                        "AGSL ${telemetryState.qualityMode.label} · ${telemetryState.fpsDisplay} FPS · ${telemetryState.phase}"
+                    } else {
+                        "VPS, maliyet ve öz-gelişim"
+                    },
                 vm = vm,
                 telemetry = telemetryState,
                 leading = {
@@ -237,9 +244,13 @@ fun CockpitScreen(
                     accentColor = TesseraSpatialPalette.CockpitFg,
                 )
 
-                OpenPrCiRadarCard(vm = vm)
+                CockpitSummaryStrip(
+                    activeJobs = activeJobs,
+                    openPrCount = vm.openPrRadar.size,
+                    healthLabel = cockpitHealthLabel(vps),
+                )
 
-                BenchmarkAbCard(vm = vm)
+                OpenPrCiRadarCard(vm = vm)
 
                 FinOpsRingsRow(
                     vm = vm,
@@ -285,28 +296,25 @@ fun CockpitScreen(
 
                     FreeTierPoolCard(vm = vm)
 
-                    ParallelSwarmCard(vm = vm)
-
-                    MutationGateCard(vm = vm)
-
-                    AutoMergeReleaseCard(vm = vm)
-
-                    RepoGardenerCard(vm = vm)
-
                     VpsJobsCard(vm = vm)
 
-                    FinOpsSevenDayAreaChartCard(
-                        points = dailyHistory,
-                    )
+                    CockpitCollapsibleSection(title = "Öz-Gelişim & Gardener", stateKey = "cockpit_self_evolution") {
+                        RepoGardenerCard(vm = vm)
+                        AutoMergeReleaseCard(vm = vm)
+                        MutationGateCard(vm = vm)
+                        EvolutionVelocityCard(
+                            snapshot = vm.evolutionVelocity,
+                            onRunBenchmark = { vm.benchmarkEmbeddings() },
+                        )
+                    }
 
-                    HarnessMeshTelemetryCard(vm)
-
-                    AgslEngineControlCard(vm, telemetryState)
-
-                    EvolutionVelocityCard(
-                        snapshot = vm.evolutionVelocity,
-                        onRunBenchmark = { vm.benchmarkEmbeddings() },
-                    )
+                    CockpitCollapsibleSection(title = "Gelişmiş Telemetri", stateKey = "cockpit_advanced_telemetry") {
+                        BenchmarkAbCard(vm = vm)
+                        ParallelSwarmCard(vm = vm)
+                        FinOpsSevenDayAreaChartCard(points = dailyHistory)
+                        HarnessMeshTelemetryCard(vm)
+                        AgslEngineControlCard(vm, telemetryState)
+                    }
                 } else {
                     AutopilotCard(vm = vm)
 
@@ -322,19 +330,90 @@ fun CockpitScreen(
                         CostBreakdownSummaryCard(d, vm.settings.usdTry)
                     }
 
-                    HarnessMeshTelemetryCard(vm)
-
                     SapphireVpsCockpitCard(
                         vm = vm,
                         telemetry = vps,
                         loadingTelemetry = loadingTelemetry,
                         statusLine = actionStatus,
                     )
+
+                    CockpitCollapsibleSection(title = "Gelişmiş Telemetri", stateKey = "cockpit_advanced_telemetry_cost") {
+                        BenchmarkAbCard(vm = vm)
+                        HarnessMeshTelemetryCard(vm)
+                    }
                 }
 
                 Spacer(Modifier.navigationBarsPadding().height(12.dp))
             }
         }
+    }
+}
+
+/** VPS sağlık özeti: ölçüm yok → "Bilinmiyor", ölçüm başarılı → "İyi", başarısız → "Erişilemiyor". */
+internal fun cockpitHealthLabel(telemetry: com.suarez.coder.execution.HotSandboxBackend.SandboxTelemetry?): String =
+    when {
+        telemetry == null -> "Bilinmiyor"
+        telemetry.ok -> "İyi"
+        else -> "Erişilemiyor"
+    }
+
+/** Kokpit'in en üstündeki üç metrikli özet şeridi: aktif iş, açık PR, VPS sağlığı. */
+@Composable
+private fun CockpitSummaryStrip(
+    activeJobs: Int,
+    openPrCount: Int,
+    healthLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CockpitSummaryTile(label = "Aktif İş", value = activeJobs.toString(), modifier = Modifier.weight(1f))
+        CockpitSummaryTile(label = "Açık PR", value = openPrCount.toString(), modifier = Modifier.weight(1f))
+        CockpitSummaryTile(label = "Sağlık", value = healthLabel, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun CockpitSummaryTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = Mono.micro, color = coder.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Varsayılan KAPALI katlanabilir Kokpit grubu. Kartlar açılınca 16dp iç boşlukla dizilir. */
+@Composable
+private fun CockpitCollapsibleSection(
+    title: String,
+    stateKey: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    DisclosureSection(title = title, stateKey = stateKey) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
     }
 }
 

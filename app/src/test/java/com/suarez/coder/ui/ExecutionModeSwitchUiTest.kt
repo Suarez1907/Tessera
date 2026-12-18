@@ -1,6 +1,8 @@
 package com.suarez.coder.ui
 
 import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import com.suarez.coder.ui.LocalDeveloperTelemetry
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -50,11 +52,13 @@ class ExecutionModeSwitchUiTest {
         val stage = mutableIntStateOf(0)
 
         compose.setContent {
-            CoderTheme("spatial") {
-                when (stage.intValue) {
-                    0 -> OnDeviceNpuScreen(vm = vm, onOpenSettings = {})
-                    1 -> ChatScreen(vm = vm, onOpenSettings = {})
-                    else -> SettingsScreen(vm = vm, onBack = {})
+            CompositionLocalProvider(LocalDeveloperTelemetry provides true) {
+                CoderTheme("spatial") {
+                    when (stage.intValue) {
+                        0 -> OnDeviceNpuScreen(vm = vm, onOpenSettings = {})
+                        1 -> ChatScreen(vm = vm, onOpenSettings = {})
+                        else -> SettingsScreen(vm = vm, onBack = {})
+                    }
                 }
             }
         }

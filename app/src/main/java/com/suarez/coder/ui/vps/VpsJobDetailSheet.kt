@@ -283,13 +283,7 @@ private fun TerminalJobPane(
         )
     } else {
         if (fallbackLastError.isNotBlank()) {
-            Text(
-                fallbackLastError,
-                style = Mono.micro,
-                color = MaterialTheme.colorScheme.error,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
+            VpsErrorBlock(rawError = fallbackLastError, stateKey = detail.jobId)
         }
         if (canResume) {
             TextButton(onClick = { onControl(PersistentVpsRunnerClient.JobControlAction.RESUME) }) {

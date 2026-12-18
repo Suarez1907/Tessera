@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
@@ -78,6 +79,8 @@ class NpuWheelTelemetryUiTest {
         compose.runOnIdle { stage.intValue = 1 }
         compose.waitForIdle()
         compose.onNodeWithText("Kokpit").assertIsDisplayed()
+        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Toplam Görev: 0 · İlk Seferde Yeşil: %0", substring = true))
             .performScrollTo()
@@ -172,6 +175,8 @@ class NpuWheelTelemetryUiTest {
 
         // 2. Cockpit Screen Harness v5 + Wheel v2 summary line
         compose.runOnIdle { stage.intValue = 1 }
+        compose.waitForIdle()
+        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Harness v5 — Atomik Mesh Telemetrisi").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(
