@@ -8,15 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RepeatedErrorCircuitBreakerTest {
-
-    private class FakeClock(var now: Long = 1_000L) {
+    private class FakeClock(
+        var now: Long = 1_000L,
+    ) {
         fun advance(ms: Long) {
             now += ms
         }
     }
 
-    private fun breaker(clock: FakeClock) =
-        RepeatedErrorCircuitBreaker(nowMs = { clock.now })
+    private fun breaker(clock: FakeClock) = RepeatedErrorCircuitBreaker(nowMs = { clock.now })
 
     private val sig =
         ErrorSignature.normalize("openai", "gpt-5.4", 429, "Rate limit exceeded, retry after 30s")

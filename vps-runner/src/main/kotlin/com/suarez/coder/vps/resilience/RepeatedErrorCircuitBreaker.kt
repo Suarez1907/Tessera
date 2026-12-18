@@ -241,8 +241,10 @@ class RepeatedErrorCircuitBreaker(
             .put("signature", signature.key())
             .put("messagePrefix", signature.messagePrefix)
             .put("status", "hard_stop")
-            .put("guidance", "The same LLM error repeated twice in a row; the job was aborted to stop token burn. Fix the provider/harness cause before retrying.")
-            .put("recordedAtMs", now)
+            .put(
+                "guidance",
+                "The same LLM error repeated twice in a row; the job was aborted to stop token burn. Fix the provider/harness cause before retrying.",
+            ).put("recordedAtMs", now)
 
     private class JobState {
         var lastSignature: ErrorSignature? = null
