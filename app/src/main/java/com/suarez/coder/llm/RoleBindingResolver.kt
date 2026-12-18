@@ -72,6 +72,7 @@ object RoleBindingResolver {
         Provider.ANTHROPIC -> "https://api.anthropic.com"
         Provider.QWEN -> "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
         Provider.NVIDIA_NIM -> NvidiaNimProvider.DEFAULT_BASE_URL
+        Provider.AMD_TOKENLAB -> AmdTokenLabProvider.DEFAULT_BASE_URL
         Provider.AWS_BEDROCK -> BEDROCK_MANTLE_DEFAULT_URL
         Provider.AZURE_AI -> AZURE_AI_DEFAULT_URL
     }
@@ -83,7 +84,7 @@ object RoleBindingResolver {
         val clean = modelId.trim()
         if (clean.endsWith(":free", ignoreCase = true)) return true
         val overrides = settings?.let { Pricing.parseOverrides(it.priceOverrides) }.orEmpty()
-        if (provider == Provider.NVIDIA_NIM) {
+        if (provider == Provider.NVIDIA_NIM || provider == Provider.AMD_TOKENLAB) {
             val overriddenPaid = overrides.entries.any { (k, p) ->
                 clean.lowercase().contains(k) && (p.input > 0.0 || p.output > 0.0)
             }
@@ -337,6 +338,11 @@ object RoleBindingResolver {
                 keyPoolRaw = rawPool,
             )
             Provider.NVIDIA_NIM -> NvidiaNimProvider.buildClient(
+                settings = settings,
+                modelId = ref.model,
+                explicitKey = key,
+            )
+            Provider.AMD_TOKENLAB -> AmdTokenLabProvider.buildClient(
                 settings = settings,
                 modelId = ref.model,
                 explicitKey = key,

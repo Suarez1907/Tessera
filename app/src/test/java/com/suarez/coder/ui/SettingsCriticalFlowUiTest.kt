@@ -50,6 +50,7 @@ class SettingsCriticalFlowUiTest {
             settings.anthropicKey = ""
             settings.qwenKey = ""
             settings.nvidiaNimKey = ""
+            settings.amdTokenLabKey = ""
             settings.awsBedrockKey = ""
             settings.azureAiKey = ""
             settings.githubToken = ""
@@ -67,7 +68,7 @@ class SettingsCriticalFlowUiTest {
         }
         compose.waitForIdle()
 
-        listOf("Gemini", "DeepSeek", "OpenRouter", "Claude", "Qwen", "NVIDIA", "Bedrock", "Azure", "GitHub")
+        listOf("Gemini", "DeepSeek", "OpenRouter", "Claude", "Qwen", "NVIDIA", "AMD", "Bedrock", "Azure", "GitHub")
             .forEach { badge ->
                 compose.onNodeWithText(badge).assertIsDisplayed()
             }
@@ -82,6 +83,7 @@ class SettingsCriticalFlowUiTest {
             "ANTHROPIC" to "Claude (Anthropic)",
             "QWEN" to "Qwen (Alibaba DashScope)",
             "NVIDIA_NIM" to "Anahtar al: build.nvidia.com",
+            "AMD_TOKENLAB" to "Anahtar al: tokenlab.amd.com",
             "AWS_BEDROCK" to "Bedrock API anahtarı (Bearer token)",
             "AZURE_AI" to "Azure API anahtarı",
         ).forEach { (providerTag, uniqueCardText) ->
@@ -93,6 +95,7 @@ class SettingsCriticalFlowUiTest {
                 .assertIsDisplayed()
         }
         assertTrue(compose.onAllNodesWithText("NVIDIA NIM").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("AMD Token Lab").fetchSemanticsNodes().isNotEmpty())
         assertTrue(compose.onAllNodesWithText("AWS Bedrock").fetchSemanticsNodes().isNotEmpty())
         assertTrue(compose.onAllNodesWithText("Azure AI Foundry").fetchSemanticsNodes().isNotEmpty())
     }

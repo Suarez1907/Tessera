@@ -173,6 +173,27 @@ class Settings(
         get() = prefs.getLong("nvidia_nim_catalog_at", 0L)
         set(v) = prefs.edit().putLong("nvidia_nim_catalog_at", v).apply()
 
+    var amdTokenLabKey: String
+        get() = str("amd_tokenlab_key")
+        set(v) = put("amd_tokenlab_key", v.trim())
+
+    var amdTokenLabModel: String
+        get() = str("amd_tokenlab_model", "DeepSeek-V4.1-Flash")
+        set(v) = put("amd_tokenlab_model", v.trim())
+
+    var amdTokenLabBaseUrl: String
+        get() = str("amd_tokenlab_base", "https://api.tokenlab.amd.com/v1")
+        set(v) = put("amd_tokenlab_base", v.trim().trimEnd('/').ifBlank { "https://api.tokenlab.amd.com/v1" })
+
+    /** Önbellekli AMD Token Lab canlı model listesi (satır başına model id) ve zaman damgası. */
+    var amdTokenLabCatalog: List<String>
+        get() = str("amd_tokenlab_catalog").lines().filter { it.isNotBlank() }
+        set(v) = put("amd_tokenlab_catalog", v.distinct().joinToString("\n"))
+
+    var amdTokenLabCatalogAt: Long
+        get() = prefs.getLong("amd_tokenlab_catalog_at", 0L)
+        set(v) = prefs.edit().putLong("amd_tokenlab_catalog_at", v).apply()
+
     var awsBedrockKey: String
         get() = str("aws_bedrock_key")
         set(v) = put("aws_bedrock_key", v.trim())
@@ -220,6 +241,7 @@ class Settings(
             Provider.ANTHROPIC -> anthropicKey
             Provider.QWEN -> qwenKey
             Provider.NVIDIA_NIM -> nvidiaNimKey
+            Provider.AMD_TOKENLAB -> amdTokenLabKey
             Provider.AWS_BEDROCK -> awsBedrockKey
             Provider.AZURE_AI -> azureAiKey
         }
@@ -232,6 +254,7 @@ class Settings(
             Provider.ANTHROPIC -> anthropicModel
             Provider.QWEN -> qwenModel
             Provider.NVIDIA_NIM -> nvidiaNimModel
+            Provider.AMD_TOKENLAB -> amdTokenLabModel
             Provider.AWS_BEDROCK -> awsBedrockModel
             Provider.AZURE_AI -> azureAiModel
         }
@@ -246,6 +269,7 @@ class Settings(
         Provider.ANTHROPIC -> anthropicModel = model
         Provider.QWEN -> qwenModel = model
         Provider.NVIDIA_NIM -> nvidiaNimModel = model
+        Provider.AMD_TOKENLAB -> amdTokenLabModel = model
         Provider.AWS_BEDROCK -> awsBedrockModel = model
         Provider.AZURE_AI -> azureAiModel = model
     }
@@ -258,6 +282,7 @@ class Settings(
             Provider.ANTHROPIC -> anthropicBaseUrl
             Provider.QWEN -> qwenBaseUrl
             Provider.NVIDIA_NIM -> nvidiaNimBaseUrl
+            Provider.AMD_TOKENLAB -> amdTokenLabBaseUrl
             Provider.AWS_BEDROCK -> awsBedrockBaseUrl
             Provider.AZURE_AI -> azureAiBaseUrl
         }
@@ -1063,7 +1088,7 @@ class Settings(
         FreeTierCustomEndpointParser.parseFreeTierCustomEndpoints(freeTierCustomEndpointsJson)
 
     /**
-     * Builds the free pool from configured keys only: NVIDIA NIM, Gemini (OpenAI-compat),
+     * Builds the free pool from configured keys only: NVIDIA NIM, AMD Token Lab, Gemini (OpenAI-compat),
      * OpenRouter `:free`, Qwen flat-rate (opt-in), plus CUSTOM_FREE user endpoints.
      * Paid providers (DeepSeek/Anthropic/Azure/Bedrock/OpenAI) are never included.
      * Returns empty when [freeTierModeEnabled] is false.
@@ -1080,6 +1105,20 @@ class Settings(
                     model = nvidiaNimModel.ifBlank { "nvidia/llama-3.3-nemotron-super-49b-v1.5" },
                     baseUrl = nvidiaNimBaseUrl,
                     apiKey = nvidiaNimKey,
+                    rpmLimit = 40,
+                    tpmLimit = 60_000,
+                    priority = 0,
+                )
+        }
+        if (amdTokenLabKey.isNotBlank()) {
+            out +=
+                FreePoolEndpoint(
+                    id = "amd-tokenlab",
+                    label = "AMD Token Lab",
+                    provider = "AMD_TOKENLAB",
+                    model = amdTokenLabModel.ifBlank { "DeepSeek-V4.1-Flash" },
+                    baseUrl = amdTokenLabBaseUrl,
+                    apiKey = amdTokenLabKey,
                     rpmLimit = 40,
                     tpmLimit = 60_000,
                     priority = 0,

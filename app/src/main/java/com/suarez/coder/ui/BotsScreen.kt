@@ -1273,7 +1273,7 @@ private fun BotEndpointBindingSheet(
                         if (isPaidChoice) {
                             "Uyarı: Bu bot FREE_ONLY modunda ancak paralı bir API/model seçtiniz. Kilitlerseniz bütçe harcayabilir (global Free-Only açıksa engellenir)."
                         } else {
-                            "Ücretsiz Mod aktif: yalnızca OpenRouter :free, NVIDIA NIM ücretsiz katman veya \$0 modeller önerilir."
+                            "Ücretsiz Mod aktif: yalnızca OpenRouter :free, NVIDIA NIM, AMD Token Lab ücretsiz katman veya \$0 modeller önerilir."
                         },
                         style = Mono.tiny,
                         color = if (isPaidChoice) Color(0xFFFBBF24) else ink,

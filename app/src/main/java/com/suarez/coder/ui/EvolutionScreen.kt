@@ -362,7 +362,7 @@ private fun SummaryTab(vm: ChatViewModel) {
                             },
                         )
                     })
-                val ids = s.modelCatalog.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.distinct()
+                val ids = (s.modelCatalog.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) } + vm.modelOptionsFor(other)).distinct()
                 if (ids.isNotEmpty()) {
                     MonoChips(ids.take(12), ids.indexOf(model)) { i ->
                         model = ids[i]

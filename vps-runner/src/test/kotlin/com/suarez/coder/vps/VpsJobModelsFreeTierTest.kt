@@ -152,4 +152,41 @@ class VpsJobModelsFreeTierTest {
         assertEquals(listOf("paid"), router.rejectedEndpoints().map { it.id })
         assertEquals("free", router.select()!!.endpoint.id)
     }
+
+    @Test
+    fun amdTokenLabFreePoolAndBindingDefaultBaseUrlAreSupported() {
+        val pool =
+            org.json
+                .JSONArray()
+                .put(
+                    JSONObject()
+                        .put("id", "amd")
+                        .put("provider", "AMD_TOKENLAB")
+                        .put("model", "DeepSeek-V4.1-Flash")
+                        .put("apiKey", "amd-secret"),
+                )
+        val bindings =
+            JSONObject().put(
+                "worker",
+                JSONObject()
+                    .put("provider", "amd_tokenlab")
+                    .put("model", "Gemma-4-31B-IT")
+                    .put("apiKey", "amd-secret"),
+            )
+        val spec =
+            VpsJobSpec.fromJson(
+                specJson {
+                    put("freeTierMode", true)
+                    put("freeTierPool", pool)
+                    put("modelBindings", bindings)
+                },
+                jobId = "job-amd",
+            )
+        assertEquals(1, spec.freeTierPool.size)
+        assertEquals("https://api.tokenlab.amd.com/v1", spec.freeTierPool[0].baseUrl)
+        val worker = spec.bindings.first { it.role == "worker" }
+        assertEquals("amd_tokenlab", worker.provider)
+        assertEquals("https://api.tokenlab.amd.com/v1", worker.baseUrl)
+        assertTrue(FreeTierPoolRouter.isAllowedInFreeTier(spec.freeTierPool[0].provider, spec.freeTierPool[0].model))
+    }
 }

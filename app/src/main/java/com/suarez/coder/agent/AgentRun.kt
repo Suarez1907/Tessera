@@ -625,6 +625,9 @@ internal fun Agent.usageSummary(history: List<ChatMessage>, from: Int, durationM
             it.model.startsWith("claude") -> "Claude"
             it.model.startsWith("qwen") && !it.model.contains('/') -> "Qwen"
             it.model.startsWith("nvidia/") || it.model.startsWith("meta/") || it.model.startsWith("deepseek-ai/") -> "NVIDIA NIM"
+            it.model.startsWith("amd_tokenlab/", ignoreCase = true) ||
+                it.model.startsWith("amd-tokenlab/", ignoreCase = true) ||
+                it.model.startsWith("tokenlab/", ignoreCase = true) -> "AMD Token Lab"
             it.model.contains('/') -> "OpenRouter"
             else -> "Gemini"
         }

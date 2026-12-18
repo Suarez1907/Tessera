@@ -100,6 +100,9 @@ object Pricing {
         "nvidia_nim/",
         "nvidia-nim/",
         "nim/",
+        "amd_tokenlab/",
+        "amd-tokenlab/",
+        "tokenlab/",
     )
 
     private val DOT_PROVIDER_SLASH_MAP: Map<String, String> = mapOf(
@@ -335,13 +338,23 @@ object Pricing {
         return bestTablePrice
     }
 
-    /** True when the model is tagged `:free` (OpenRouter) or has $0 input and output price. */
-    fun isFreeModel(model: String, price: Price): Boolean =
-        model.trim().endsWith(":free", ignoreCase = true) || (price.input <= 0.0 && price.output <= 0.0)
+    /** True when the model is tagged `:free` (OpenRouter), served by AMD Token Lab (`$0` points tier), or has $0 input and output price. */
+    fun isFreeModel(model: String, price: Price): Boolean {
+        val m = model.trim().lowercase()
+        return m.endsWith(":free") ||
+            m.startsWith("amd_tokenlab/") ||
+            m.startsWith("amd-tokenlab/") ||
+            m.startsWith("tokenlab/") ||
+            (price.input <= 0.0 && price.output <= 0.0)
+    }
 
     fun defaultFor(model: String): Price {
         val m = model.lowercase().trim()
-        if (m.endsWith(":free")) return Price(0.0, 0.0, 0.0)
+        if (m.endsWith(":free") ||
+            m.startsWith("amd_tokenlab/") ||
+            m.startsWith("amd-tokenlab/") ||
+            m.startsWith("tokenlab/")
+        ) return Price(0.0, 0.0, 0.0)
         lookupTable(model)?.let { return it }
         return when {
             m.contains("decision") -> Price(0.10, 0.0, 0.10)

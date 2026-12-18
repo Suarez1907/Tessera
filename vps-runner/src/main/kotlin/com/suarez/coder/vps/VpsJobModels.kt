@@ -40,12 +40,14 @@ data class VpsFreePoolEndpoint(
         fun fromJson(o: JSONObject): VpsFreePoolEndpoint? {
             val id = o.optString("id").trim().ifBlank { o.optString("label").trim() }
             if (id.isBlank()) return null
+            val provider = o.optString("provider").trim()
+            val rawBaseUrl = o.optString("baseUrl").trim().trimEnd('/')
             return VpsFreePoolEndpoint(
                 id = id,
                 label = o.optString("label").trim().ifBlank { id },
-                provider = o.optString("provider").trim(),
+                provider = provider,
                 model = o.optString("model").trim(),
-                baseUrl = o.optString("baseUrl").trim().trimEnd('/'),
+                baseUrl = rawBaseUrl.ifBlank { VpsJobSpec.defaultBaseUrlForProvider(provider) },
                 apiKey = o.optString("apiKey"),
                 rpmLimit = o.optInt("rpmLimit", 15).coerceAtLeast(0),
                 tpmLimit = o.optInt("tpmLimit", 60_000).coerceAtLeast(0),
@@ -500,18 +502,29 @@ data class VpsJobSpec(
             "Telefon NPU (EmbeddingGemma 2) en ilgili dosya ve satır aralıklarını önceden çıkardı; " +
                 "kör repo taraması yapmak yerine önce bunları windowed read_file (start_line/end_line) ile incele."
 
+        const val AMD_TOKENLAB_DEFAULT_BASE_URL = "https://api.tokenlab.amd.com/v1"
+
+        fun defaultBaseUrlForProvider(provider: String): String =
+            when (provider.trim().lowercase().replace('-', '_')) {
+                "amd_tokenlab" -> AMD_TOKENLAB_DEFAULT_BASE_URL
+                else -> ""
+            }
+
         private fun bindingFrom(
             role: String,
             b: JSONObject,
-        ): VpsModelBinding =
-            VpsModelBinding(
+        ): VpsModelBinding {
+            val provider = b.optString("provider").trim().lowercase()
+            val rawBaseUrl = b.optString("baseUrl").trim().trimEnd('/')
+            return VpsModelBinding(
                 role = role.trim().lowercase(),
-                provider = b.optString("provider").trim().lowercase(),
+                provider = provider,
                 model = b.optString("model").trim(),
-                baseUrl = b.optString("baseUrl").trim().trimEnd('/'),
+                baseUrl = rawBaseUrl.ifBlank { defaultBaseUrlForProvider(provider) },
                 apiKey = b.optString("apiKey"),
                 locked = b.optBoolean("locked", false),
             )
+        }
     }
 }
 

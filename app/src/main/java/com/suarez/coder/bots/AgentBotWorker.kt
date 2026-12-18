@@ -129,7 +129,7 @@ class AgentBotWorker(
             if (resolvedBot == null) {
                 chat.append(
                     ChatMessage.Notice(
-                        "FREE_ONLY bot politikası için kullanılabilir :free veya NVIDIA NIM ücretsiz model anahtarı bulunamadı.",
+                        "FREE_ONLY bot politikası için kullanılabilir :free, NVIDIA NIM veya AMD Token Lab ücretsiz model anahtarı bulunamadı.",
                         isError = true,
                     ),
                 )
@@ -181,7 +181,7 @@ class AgentBotWorker(
         var spent = 0.0
         agent.onUsage = { spent += it }
         agent.beforeCall = {
-            if ((freeOnly && activeProvider != Provider.NVIDIA_NIM) || rateLimiter.isFreeModel(activeModelId)) {
+            if ((freeOnly && activeProvider != Provider.NVIDIA_NIM && activeProvider != Provider.AMD_TOKENLAB) || rateLimiter.isFreeModel(activeModelId)) {
                 rateLimiter.acquireBlocking(if (freeOnly && !rateLimiter.isFreeModel(activeModelId)) "openrouter/free" else activeModelId)
             }
             val usesExplicitPaidLock =

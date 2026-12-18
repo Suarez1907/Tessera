@@ -410,7 +410,7 @@ class FreeTierPoolRouter(
                     "); ücretsiz bir uç nokta yapılandırın."
             } else {
                 "Free Tier Modu: geçerli ücretsiz uç nokta yapılandırılmadı; " +
-                    "NVIDIA NIM, Gemini Free, OpenRouter :free, Qwen veya CUSTOM_FREE ekleyin."
+                    "NVIDIA NIM, AMD Token Lab, Gemini Free, OpenRouter :free, Qwen veya CUSTOM_FREE ekleyin."
             }
         }
         val waitMs = waitMsUntilNextAvailable(now) ?: 0L
@@ -429,7 +429,7 @@ class FreeTierPoolRouter(
         /**
          * **Sert ücretsiz guard**: bir sağlayıcının Free Tier Modu'nda kullanılıp kullanılamayacağını döner.
          *
-         * İzinli: `NVIDIA_NIM`, `GEMINI` (Google AI Studio OpenAI-uyumlu), `OPENROUTER` (yalnızca `:free`),
+         * İzinli: `NVIDIA_NIM`, `AMD_TOKENLAB`, `GEMINI` (Google AI Studio OpenAI-uyumlu), `OPENROUTER` (yalnızca `:free`),
          * `QWEN` (yalnızca havuza açıkça eklenmişse — çağıran etkinlik denetler) ve `CUSTOM_FREE`
          * (AMD Developer Cloud, Groq, Cerebras gibi açıkça işaretli OpenAI-uyumlu uçlar).
          *
@@ -444,6 +444,7 @@ class FreeTierPoolRouter(
             val p = provider.trim().uppercase(Locale.ROOT).replace('-', '_')
             return when (p) {
                 "NVIDIA_NIM" -> true
+                "AMD_TOKENLAB", "AMD", "TOKENLAB" -> true
                 "GEMINI", "GOOGLE" -> true
                 "QWEN", "ALIBABA_QWEN", "DASHSCOPE" -> true
                 "CUSTOM_FREE" -> true

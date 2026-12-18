@@ -118,6 +118,7 @@ import com.suarez.coder.data.Provider
 import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.CredentialPoolManager
 import com.suarez.coder.llm.ModelPresetRegistry
+import com.suarez.coder.llm.AmdTokenLabProvider
 import com.suarez.coder.llm.NvidiaNimProvider
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.DisclosureSection
@@ -151,7 +152,7 @@ private enum class Page(
     PROVIDERS(
         "Sağlayıcılar & API",
         Icons.Outlined.Key,
-        "Anahtarlar, Bedrock, Azure AI, NVIDIA NIM ve bağlantı testi",
+        "Anahtarlar, Bedrock, Azure AI, NVIDIA NIM, AMD Token Lab ve bağlantı testi",
         TesseraTone.SETTINGS,
     ),
     ROLE_ROUTING(
@@ -328,6 +329,7 @@ private fun HomePage(
             "Claude" to s.anthropicKey.isNotBlank(),
             "Qwen" to s.qwenKey.isNotBlank(),
             "NVIDIA" to s.nvidiaNimKey.isNotBlank(),
+            "AMD" to s.amdTokenLabKey.isNotBlank(),
             "Bedrock" to s.awsBedrockKey.isNotBlank(),
             "Azure" to s.azureAiKey.isNotBlank(),
             "GitHub" to s.githubToken.isNotBlank(),
@@ -580,6 +582,7 @@ private fun ProvidersPage(vm: ChatViewModel) {
         mutableStateOf(
             mapOf(
                 Provider.NVIDIA_NIM to s.nvidiaNimCatalog,
+                Provider.AMD_TOKENLAB to s.amdTokenLabCatalog,
                 Provider.AWS_BEDROCK to s.awsBedrockCatalog,
                 Provider.AZURE_AI to s.azureAiCatalog,
             ),
@@ -867,6 +870,41 @@ private fun ProvidersPage(vm: ChatViewModel) {
             onFetch = { refreshProviderModels(Provider.NVIDIA_NIM).size },
             onStatus = { fetchStatus = it },
             onTest = { vm.testProviderConnection(Provider.NVIDIA_NIM) },
+        )
+    }
+    Group {
+        ProviderCardHeader(
+            "AMD Token Lab",
+            s.amdTokenLabKey,
+            "Birinci sınıf AMD Token Lab API (${AmdTokenLabProvider.DEFAULT_BASE_URL}). Ücretsiz puan katmanı OpenAI-uyumlu uç nokta; birden fazla anahtar virgül/satırla girilebilir ve 429 hız sınırında otomatik yedek anahtar rotasyonu çalışır.",
+        )
+        TextSetting(
+            "AMD Token Lab API anahtarı (çoklu havuz destekli)",
+            s.amdTokenLabKey,
+            secret = true,
+            placeholder = "API anahtarı...",
+        ) {
+            s.amdTokenLabKey = it
+            vm.refreshSettings()
+        }
+        TextButton(onClick = { uri.openUri("https://tokenlab.amd.com") }) { Text(stringResource(R.string.ui_anahtar_al_tokenlab_amd_com)) }
+        key(modelVersion) {
+            TextSetting("Model", s.amdTokenLabModel, mono = true, placeholder = AmdTokenLabProvider.DEFAULT_MODEL) {
+                s.amdTokenLabModel = it.ifBlank { AmdTokenLabProvider.DEFAULT_MODEL }
+                vm.refreshSettings()
+            }
+        }
+        TextSetting("API adresi", s.amdTokenLabBaseUrl, mono = true, placeholder = AmdTokenLabProvider.DEFAULT_BASE_URL) {
+            s.amdTokenLabBaseUrl = it.ifBlank { AmdTokenLabProvider.DEFAULT_BASE_URL }
+        }
+        ProviderActions(
+            provider = Provider.AMD_TOKENLAB,
+            fetchingLabel = "AMD Token Lab modelleri alınıyor…",
+            countLabel = "AMD Token Lab modeli",
+            onPick = { pickerProvider = Provider.AMD_TOKENLAB },
+            onFetch = { refreshProviderModels(Provider.AMD_TOKENLAB).size },
+            onStatus = { fetchStatus = it },
+            onTest = { vm.testProviderConnection(Provider.AMD_TOKENLAB) },
         )
     }
     Group {
@@ -1670,7 +1708,7 @@ private fun ArchitectPage(
     Group {
         Title(
             "Free Tier Modu",
-            "VPS işleri yalnızca yapılandırılmış ücretsiz uçlar arasında döner (NVIDIA NIM, Gemini Free, OpenRouter :free, Qwen flat-rate, CUSTOM_FREE). Ücretli uçlar sert şekilde dışlanır; kapatınca Normal Mode aynen sürer.",
+            "VPS işleri yalnızca yapılandırılmış ücretsiz uçlar arasında döner (NVIDIA NIM, AMD Token Lab, Gemini Free, OpenRouter :free, Qwen flat-rate, CUSTOM_FREE). Ücretli uçlar sert şekilde dışlanır; kapatınca Normal Mode aynen sürer.",
         )
         var freeTier by remember(s.freeTierModeEnabled) { mutableStateOf(s.freeTierModeEnabled) }
         SwitchSetting(

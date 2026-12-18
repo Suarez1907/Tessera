@@ -6551,20 +6551,25 @@ class VpsWheelJobRunner(
             return Usage(input = input, output = output, cached = cached, thoughts = thoughts, actualUsd = actualUsd)
         }
 
-        /** `aliyuncs.com` (Alibaba DashScope) and NVIDIA NIM (`integrate.api.nvidia.com`) have 0 marginal USD cost. */
+        /** `aliyuncs.com` (Alibaba DashScope), NVIDIA NIM (`integrate.api.nvidia.com`), and AMD Token Lab (`api.tokenlab.amd.com`) have 0 marginal USD cost. */
         fun isZeroMarginalCostEndpoint(baseUrl: String): Boolean {
             val u = baseUrl.lowercase()
-            return u.contains("aliyuncs.com") || u.contains("integrate.api.nvidia.com")
+            return u.contains("aliyuncs.com") ||
+                u.contains("integrate.api.nvidia.com") ||
+                u.contains("api.tokenlab.amd.com") ||
+                u.contains("tokenlab.amd.com")
         }
 
-        /** Full zero-marginal-cost check including `nvidia_nim` provider and `:free` / `qwen4-max` / `coarena` models. */
+        /** Full zero-marginal-cost check including `nvidia_nim` / `amd_tokenlab` providers and `:free` / `qwen4-max` / `coarena` models. */
         fun isZeroMarginalCostEndpoint(
             baseUrl: String,
             model: String,
             provider: String = "",
         ): Boolean {
             if (isZeroMarginalCostEndpoint(baseUrl)) return true
-            if (provider.trim().equals("nvidia_nim", ignoreCase = true)) return true
+            val p = provider.trim()
+            if (p.equals("nvidia_nim", ignoreCase = true)) return true
+            if (p.equals("amd_tokenlab", ignoreCase = true) || p.equals("amd-tokenlab", ignoreCase = true)) return true
             val m = model.trim()
             return m.endsWith(":free", ignoreCase = true) ||
                 m.contains("qwen4-max", ignoreCase = true) ||

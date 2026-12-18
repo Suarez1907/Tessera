@@ -49,6 +49,8 @@ class FreeTierPoolRouterTest {
     @Test
     fun freeProvidersAreAllowed() {
         assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("NVIDIA_NIM", "meta-llama/llama-4-maverick"))
+        assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("AMD_TOKENLAB", "DeepSeek-V4.1-Flash"))
+        assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("amd-tokenlab", "Gemma-4-31B-IT"))
         assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("GEMINI", "gemini-2.5-flash"))
         assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("QWEN", "qwen3-coder"))
         assertTrue(FreeTierPoolRouter.isAllowedInFreeTier("CUSTOM_FREE", "llama-3.1-70b"))

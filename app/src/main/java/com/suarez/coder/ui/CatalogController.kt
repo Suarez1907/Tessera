@@ -33,6 +33,10 @@ class CatalogController(
             return com.suarez.coder.llm.NvidiaNimProvider
                 .fetchModels(settings, forceRefresh = true)
         }
+        if (provider == Provider.AMD_TOKENLAB) {
+            return com.suarez.coder.llm.AmdTokenLabProvider
+                .fetchModels(settings, forceRefresh = true)
+        }
         if (provider == Provider.AWS_BEDROCK) {
             val baseUrl = settings.awsBedrockBaseUrl.ifBlank { com.suarez.coder.llm.RoleBindingResolver.BEDROCK_MANTLE_DEFAULT_URL }
             val mantleClient =
@@ -149,6 +153,10 @@ class CatalogController(
             return com.suarez.coder.llm.NvidiaNimProvider
                 .testConnection(settings)
         }
+        if (provider == Provider.AMD_TOKENLAB) {
+            return com.suarez.coder.llm.AmdTokenLabProvider
+                .testConnection(settings)
+        }
         return agent().ping(agent().singleRef(provider))
     }
 
@@ -163,6 +171,7 @@ class CatalogController(
                 if (settings.keyFor(r.provider).isNotBlank()) r else null
             }
         val nimRef = if (settings.nvidiaNimKey.isNotBlank()) listOf(agent().singleRef(Provider.NVIDIA_NIM)) else emptyList()
+        val amdRef = if (settings.amdTokenLabKey.isNotBlank()) listOf(agent().singleRef(Provider.AMD_TOKENLAB)) else emptyList()
         val bedrockRef = if (settings.awsBedrockKey.isNotBlank()) listOf(agent().singleRef(Provider.AWS_BEDROCK)) else emptyList()
         val azureRef = if (settings.azureAiKey.isNotBlank()) listOf(agent().singleRef(Provider.AZURE_AI)) else emptyList()
         val refs =
@@ -171,7 +180,7 @@ class CatalogController(
                     agent().singleRef(),
                     agent().architectRef(),
                     agent().editorRef(),
-                ) + roleRefs + nimRef + bedrockRef + azureRef
+                ) + roleRefs + nimRef + amdRef + bedrockRef + azureRef
             ).distinctBy {
                 it.key
             }

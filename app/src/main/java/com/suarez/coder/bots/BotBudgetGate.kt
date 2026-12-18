@@ -9,7 +9,13 @@ object BotBudgetGate {
     fun isZeroMarginalCost(baseUrl: String, providerName: String = ""): Boolean {
         val host = baseUrl.lowercase()
         val provider = providerName.trim().lowercase()
-        return host.contains("aliyuncs.com") || provider == "qwen"
+        return host.contains("aliyuncs.com") ||
+            host.contains("integrate.api.nvidia.com") ||
+            host.contains("tokenlab.amd.com") ||
+            provider == "qwen" ||
+            provider == "nvidia_nim" ||
+            provider == "amd_tokenlab" ||
+            provider == "amd-tokenlab"
     }
 
     fun enforceMaxBudgetUsd(
