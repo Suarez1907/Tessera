@@ -53,6 +53,9 @@ import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.routing.ComplexityRouteDecision
+import com.suarez.coder.vps.routing.ComplexityRouter
+import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.verify.BlindEditPolicy
@@ -708,6 +711,9 @@ class VpsWheelJobRunner(
         // ---- Worker loop and delivery state ----
         var hasBackpressure = false
         var gradleStreak = 0
+
+        /** Provider of the worker call that last succeeded; used only when complexity routing is on. */
+        var lastWorkerProvider: String? = null
         var ktlintRepairTurns = 0
         var verifierRepairAttempts = 0
         var checklistNudges = 0
@@ -2022,6 +2028,37 @@ class VpsWheelJobRunner(
             return null
         }
 
+        /** The client's `economy` binding for complexity routing, or null when none is configured. */
+        private fun economyBinding(): VpsModelBinding? =
+            spec.bindings.firstOrNull {
+                it.role.trim().equals(ComplexityRouter.ECONOMY_ROLE, ignoreCase = true) && reviewerBindingAvailable(it)
+            }
+
+        /** Picks the worker binding for one turn and emits a `complexity_route` event. Only called when routing is on. */
+        private fun routeWorkerTurn(
+            turn: Int,
+            freeTierActive: Boolean,
+        ): ComplexityRouteDecision {
+            val decision =
+                ComplexityRouter.decide(
+                    enabled = true,
+                    worker = roles.outer,
+                    economy = economyBinding(),
+                    signals =
+                        ComplexitySignals(
+                            taskPrompt = spec.prompt,
+                            changedFileCount = tools.changedPaths().size,
+                            failureStreak = gradleStreak,
+                            verifierBackpressure = hasBackpressure,
+                        ),
+                    tierOverride = spec.complexityTier,
+                    escalated = cascadeTier > 0,
+                    freeTierActive = freeTierActive,
+                )
+            ctx.emit("complexity_route", decision.toTelemetryJson(turn, escalated = cascadeTier > 0))
+            return decision
+        }
+
         /**
          * One worker turn: model call, tool calls (native or legacy JSON), spin/loop guards, checklist and the
          * final Gradle verification. NEXT starts the next turn; STOP_DELIVERY ends delivery (read-only done).
@@ -2127,12 +2164,21 @@ class VpsWheelJobRunner(
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
             val promptMessages = compactWorkerPromptIfNeeded(workerMessages)
+            val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
+            val routedWorker = routeDecision?.takeIf { it.routed }?.selected
+            val callWorker = routedWorker ?: roles.outer
+            // Provider-specific reasoning keys from another provider would break the call, so strip them on switch.
+            val providerSwitched =
+                spec.complexityRouting &&
+                    lastWorkerProvider != null &&
+                    !callWorker.provider.equals(lastWorkerProvider, ignoreCase = true)
+            val callMessages = if (providerSwitched) stripProviderSpecificMessageKeys(promptMessages) else promptMessages
             val (llmResp, usedBinding) =
                 callOuterWithInnerFallback(
                     watchdog,
-                    roles,
+                    if (routedWorker != null) roles.copy(outer = routedWorker) else roles,
                     gearCtl,
-                    promptMessages,
+                    callMessages,
                     effort,
                     telemetry,
                     includeTools = true,
@@ -2142,9 +2188,11 @@ class VpsWheelJobRunner(
                     sse = { type, payload -> ctx.emit(type, payload) },
                     freeTier = freeTierCtx,
                     escalationTiers = escalationTiers,
+                    routedFrom = if (routedWorker != null) roles.outer else null,
                 )
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
             val servedBinding = llmResp.servedBy ?: usedBinding
+            if (spec.complexityRouting) lastWorkerProvider = servedBinding.provider
             val usedRoute = stickyRouteKey(servedBinding)
             stickyCacheTracker.recordTurn(
                 sessionKey = affinityKey,
@@ -4130,13 +4178,19 @@ class VpsWheelJobRunner(
         sse: ((String, JSONObject) -> Unit)? = null,
         freeTier: FreeTierCallContext? = null,
         escalationTiers: List<VpsModelBinding> = emptyList(),
+        /** Worker binding a complexity-routed step replaced. Non-null keeps budget/stall failover off the high-reasoning tiers. */
+        routedFrom: VpsModelBinding? = null,
     ): Pair<LlmResponse, VpsModelBinding> =
         try {
             val outerStallCandidates =
-                if (freeTier != null) {
-                    emptyList()
-                } else {
-                    distinctAvailableFailoverCandidates(roles.outer, listOf(roles.inner) + escalationTiers + listOf(roles.architect))
+                when {
+                    freeTier != null -> emptyList()
+                    routedFrom != null -> listOf(routedFrom)
+                    else ->
+                        distinctAvailableFailoverCandidates(
+                            roles.outer,
+                            listOf(roles.inner) + escalationTiers + listOf(roles.architect),
+                        )
                 }
             callLlmMessages(
                 watchdog = watchdog,
@@ -4149,7 +4203,7 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
-                escalationCandidates = if (freeTier != null) emptyList() else listOf(roles.inner),
+                escalationCandidates = if (freeTier != null || routedFrom != null) emptyList() else listOf(roles.inner),
                 stallFailoverCandidates = outerStallCandidates,
             ).let { resp ->
                 val served = resp.servedBy ?: roles.outer
