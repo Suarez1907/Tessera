@@ -137,7 +137,7 @@ object VpsWebTools {
      */
     internal fun assertSafeUrl(
         url: String,
-        resolver: (String) -> List<InetAddress> = { InetAddress.getAllByName(it) },
+        resolver: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
     ) {
         val uri =
             try {
@@ -365,6 +365,8 @@ object VpsWebTools {
 
     private fun collapseInline(input: String): String = SPACES.replace(input, " ")
 
+    private fun stripTags(input: String): String = ANY_TAG.replace(input, " ")
+
     /** `web_search` çıktısının araç döngüsüne basılan düz metin biçimi. */
     fun WebSearchResult.render(): String {
         if (error != null) return "web_search hatası: $error"
@@ -387,11 +389,9 @@ object VpsWebTools {
         sb.append("URL: ").append(url).append(" (HTTP ").append(status).append(")\n")
         if (contentType.isNotBlank()) sb.append("Content-Type: ").append(contentType).append('\n')
         sb.append("---\n").append(text)
-        if (truncated) sb.append("\n[... içerik ").append(maxCharsHint).append(" karakterle kırpıldı ...]")
+        if (truncated) sb.append("\n[... içerik kırpıldı ...]")
         return sb.toString()
     }
-
-    private val WebFetchResult.maxCharsHint: Int get() = bytes
 
     /** Yaygın ad ve sayısal HTML varlıklarını çözer. */
     internal fun decodeEntities(input: String): String {
