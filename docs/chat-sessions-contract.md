@@ -155,3 +155,29 @@ Every turn ends with exactly one `turn_done`, after `message_done` or `turn_erro
 - Show `confirmation_required` as two buttons; send `/confirm` with the user's choice.
   Never confirm on the user's behalf.
 - `sources` render as tappable links under the answer.
+
+## Implementation notes (vps-runner, P16i)
+
+What the live server does where it differs from, or goes beyond, the sections above:
+
+- Session ids are `chat-` plus 12 hex characters. Sessions written earlier with bare UUID ids are still readable.
+- `GET /v2/chat/sessions?limit=N` lists sessions, newest first (default 50, max 200).
+- `route_decided` is emitted at the first tool call, or before the answer when there is no tool call. The
+  engine does not pick the route before tools run, so the route comes from the first tool used.
+- Answers are not token-streamed. The server sends one `delta` with the full text, then `message_done`.
+- `costUsd` is always `0.0`. `maxBudgetUsd` is stored with the session but not enforced yet, and
+  `confirmation_required.estimatedBudgetUsd` is that value or `null`.
+- Confirm answers with no pending coding job return `409 {"ok": false, "error": "no_pending_confirmation"}`.
+  A confirm for an unknown session returns `404`.
+- `POST .../cancel` with no running turn returns `200` with `"cancelled": false`. Cancel takes effect at the next
+  model or tool boundary. A model call that is already running finishes, and its answer is dropped.
+- Events are kept in `<id>.events.jsonl` beside the session file, so `Last-Event-ID` replay survives a restart.
+  The 24-hour idle end and 7-day retention are not implemented yet.
+- The chat model is one OpenAI-compatible endpoint configured by `TESSERA_CHAT_BASE_URL`, `TESSERA_CHAT_API_KEY`
+  and `TESSERA_CHAT_MODEL`. The planner fallback chain is not used. Without the three variables, a turn ends with
+  `model_unavailable`, and `start_coding_job` is not offered.
+- A confirmed coding job runs with the chat model as its `planner` and `worker` bindings, on a new branch
+  `feat/chat-<12 hex>` from the session's `baseBranch` (default `main`). The job goes through the same validation
+  and duplicate rule as `POST /v2/jobs`.
+- `web_search`, `web_fetch` and `browser_open` are offered only when the host registers an implementation.
+  Otherwise the model gets an "unavailable" tool result.

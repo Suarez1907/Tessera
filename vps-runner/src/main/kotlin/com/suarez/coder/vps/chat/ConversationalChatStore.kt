@@ -8,6 +8,10 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * File-backed chat sessions. Each session is one `<id>.json` file (metadata and messages) plus an append-only
+ * `<id>.events.jsonl` log of SSE events, so `Last-Event-ID` replay survives a server restart.
+ */
 class ConversationalChatStore(
     directory: File,
     private val historyLimit: Int = 100,
@@ -15,14 +19,28 @@ class ConversationalChatStore(
     private val directory = directory.canonicalFile
     private val lock = locks.computeIfAbsent(this.directory.path) { Any() }
 
+    /** Last event id per session, loaded from the event log on first use. Guarded by [lock]. */
+    private val lastEventIds = HashMap<String, Long>()
+
     init {
         require(historyLimit > 0)
         require(this.directory.isDirectory || this.directory.mkdirs()) { "Cannot create chat directory" }
     }
 
-    fun createSession(): ChatSession =
+    fun createSession(
+        repo: String? = null,
+        baseBranch: String? = null,
+        modelProfile: String? = null,
+        maxBudgetUsd: Double? = null,
+    ): ChatSession =
         synchronized(lock) {
-            val session = ChatSession()
+            val session =
+                ChatSession(
+                    repo = repo,
+                    baseBranch = baseBranch,
+                    modelProfile = modelProfile,
+                    maxBudgetUsd = maxBudgetUsd,
+                )
             write(session)
             session
         }
@@ -32,11 +50,17 @@ class ConversationalChatStore(
             read(id)
         }
 
+    fun sessionExists(id: String): Boolean =
+        SESSION_ID.matches(id) &&
+            synchronized(lock) {
+                sessionFile(id).isFile
+            }
+
     fun listSessions(): List<ChatSession> =
         synchronized(lock) {
             directory.listFiles().orEmpty()
-                .filter { it.isFile && it.name.endsWith(".json") }
-                .map { read(it.name.removeSuffix(".json")) ?: error("Chat session disappeared") }
+                .filter { it.isFile && it.name.endsWith(".json") && SESSION_ID.matches(it.name.removeSuffix(".json")) }
+                .mapNotNull { read(it.name.removeSuffix(".json")) }
                 .sortedByDescending { it.createdAtMs }
         }
 
@@ -49,6 +73,18 @@ class ConversationalChatStore(
             session.copy(messages = session.messages + message).also { write(it) }
         }
 
+    /** Replaces one message in place, for example to record the route once the turn has decided it. */
+    fun updateMessage(
+        sessionId: String,
+        messageId: String,
+        transform: (ChatMessage) -> ChatMessage,
+    ) {
+        synchronized(lock) {
+            val session = read(sessionId) ?: throw IllegalArgumentException("Chat session not found")
+            write(session.copy(messages = session.messages.map { if (it.id == messageId) transform(it) else it }))
+        }
+    }
+
     fun deleteSession(id: String): Boolean =
         synchronized(lock) {
             val file = sessionFile(id)
@@ -56,8 +92,51 @@ class ConversationalChatStore(
                 false
             } else {
                 check(file.delete()) { "Cannot delete chat session" }
+                eventFile(id).delete()
+                lastEventIds.remove(id)
                 true
             }
+        }
+
+    /** Appends one SSE event to the session log and returns its id (1, 2, 3, ... per session). */
+    fun appendEvent(
+        sessionId: String,
+        type: String,
+        data: JSONObject,
+    ): Long =
+        synchronized(lock) {
+            check(sessionFile(sessionId).isFile) { "Chat session not found" }
+            val id = (lastEventIds[sessionId] ?: scanLastEventId(sessionId)) + 1
+            val line = JSONObject().put("id", id).put("type", type).put("data", data.toString()).toString()
+            eventFile(sessionId).appendText(line + "\n", Charsets.UTF_8)
+            lastEventIds[sessionId] = id
+            id
+        }
+
+    /** Events with an id above [afterId], oldest first, at most [limit]. */
+    fun eventsAfter(
+        sessionId: String,
+        afterId: Long,
+        limit: Int = MAX_REPLAY_EVENTS,
+    ): List<ChatStoredEvent> =
+        synchronized(lock) {
+            val file = eventFile(sessionId)
+            if (!file.isFile) return@synchronized emptyList()
+            file
+                .useLines(Charsets.UTF_8) { lines ->
+                    lines
+                        .filter { it.isNotBlank() }
+                        .map { JSONObject(it) }
+                        .filter { it.getLong("id") > afterId }
+                        .take(limit)
+                        .map { ChatStoredEvent(it.getLong("id"), it.getString("type"), it.getString("data")) }
+                        .toList()
+                }
+        }
+
+    fun lastEventId(sessionId: String): Long =
+        synchronized(lock) {
+            lastEventIds[sessionId] ?: scanLastEventId(sessionId).also { lastEventIds[sessionId] = it }
         }
 
     fun history(sessionId: String): List<ChatMessage> {
@@ -81,6 +160,19 @@ class ConversationalChatStore(
         return File(directory, "$id.json")
     }
 
+    private fun eventFile(id: String): File {
+        require(SESSION_ID.matches(id)) { "Invalid chat session id" }
+        return File(directory, "$id.events.jsonl")
+    }
+
+    private fun scanLastEventId(sessionId: String): Long {
+        val file = eventFile(sessionId)
+        if (!file.isFile) return 0L
+        return file.useLines(Charsets.UTF_8) { lines ->
+            lines.filter { it.isNotBlank() }.map { JSONObject(it).getLong("id") }.lastOrNull() ?: 0L
+        }
+    }
+
     private fun read(id: String): ChatSession? {
         val file = sessionFile(id)
         if (!file.isFile) return null
@@ -90,6 +182,10 @@ class ConversationalChatStore(
             id = json.getString("id").also { require(it == id) },
             createdAtMs = json.getLong("createdAtMs"),
             messages = List(messages.length()) { messageFromJson(messages.getJSONObject(it)) },
+            repo = json.optStringOrNull("repo"),
+            baseBranch = json.optStringOrNull("baseBranch"),
+            modelProfile = json.optStringOrNull("modelProfile"),
+            maxBudgetUsd = if (json.isNull("maxBudgetUsd")) null else json.getDouble("maxBudgetUsd"),
         )
     }
 
@@ -99,6 +195,10 @@ class ConversationalChatStore(
             JSONObject()
                 .put("id", session.id)
                 .put("createdAtMs", session.createdAtMs)
+                .put("repo", session.repo ?: JSONObject.NULL)
+                .put("baseBranch", session.baseBranch ?: JSONObject.NULL)
+                .put("modelProfile", session.modelProfile ?: JSONObject.NULL)
+                .put("maxBudgetUsd", session.maxBudgetUsd ?: JSONObject.NULL)
                 .put("messages", JSONArray(session.messages.map(::messageToJson)))
         val temp = Files.createTempFile(directory.toPath(), ".chat-", ".tmp")
         try {
@@ -121,6 +221,9 @@ class ConversationalChatStore(
             .put("toolCalls", JSONArray(message.toolCalls.map { JSONObject().put("id", it.id).put("name", it.name).put("argumentsJson", it.argumentsJson) }))
             .put("toolCallId", message.toolCallId ?: JSONObject.NULL)
             .put("createdAtMs", message.createdAtMs)
+            .put("turnId", message.turnId ?: JSONObject.NULL)
+            .put("clientMessageId", message.clientMessageId ?: JSONObject.NULL)
+            .put("route", message.route ?: JSONObject.NULL)
 
     private fun messageFromJson(json: JSONObject): ChatMessage {
         val calls = json.getJSONArray("toolCalls")
@@ -133,14 +236,22 @@ class ConversationalChatStore(
                     val call = calls.getJSONObject(it)
                     ChatToolCall(call.getString("id"), call.getString("name"), call.getString("argumentsJson"))
                 },
-            toolCallId = if (json.isNull("toolCallId")) null else json.getString("toolCallId"),
+            toolCallId = json.optStringOrNull("toolCallId"),
             createdAtMs = json.getLong("createdAtMs"),
+            turnId = json.optStringOrNull("turnId"),
+            clientMessageId = json.optStringOrNull("clientMessageId"),
+            route = json.optStringOrNull("route"),
         )
     }
 
+    private fun JSONObject.optStringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
+
     companion object {
-        private val SESSION_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        /** `chat-` + 12 hex (current format) or a bare UUID (sessions written before the contract). */
+        private val SESSION_ID =
+            Regex("chat-[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val locks = ConcurrentHashMap<String, Any>()
         private val sessionLocks = ConcurrentHashMap<String, Any>()
+        const val MAX_REPLAY_EVENTS = 1_000
     }
 }
