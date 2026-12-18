@@ -64,6 +64,50 @@ class ConversationalChatStore(
                 .sortedByDescending { it.createdAtMs }
         }
 
+    /**
+     * Creates the session with [id] when it is missing, or updates the metadata of an existing one. Messages and the
+     * original creation time are kept. Used to mirror a non-chat record into a stable, id-addressed session.
+     */
+    fun upsertSession(
+        id: String,
+        createdAtMs: Long,
+        repo: String? = null,
+        baseBranch: String? = null,
+        modelProfile: String? = null,
+        maxBudgetUsd: Double? = null,
+    ): ChatSession =
+        synchronized(lock) {
+            val existing = read(id)
+            val wanted =
+                (existing ?: ChatSession(id = id, createdAtMs = createdAtMs)).copy(
+                    repo = repo,
+                    baseBranch = baseBranch,
+                    modelProfile = modelProfile,
+                    maxBudgetUsd = maxBudgetUsd,
+                )
+            if (wanted != existing) write(wanted)
+            wanted
+        }
+
+    /** Replaces the message with the same id, or appends [message] when there is none. Returns false when nothing changed. */
+    fun upsertMessage(
+        sessionId: String,
+        message: ChatMessage,
+    ): Boolean =
+        synchronized(lock) {
+            val session = read(sessionId) ?: throw IllegalArgumentException("Chat session not found")
+            val index = session.messages.indexOfFirst { it.id == message.id }
+            val messages =
+                if (index < 0) {
+                    session.messages + message
+                } else {
+                    session.messages.toMutableList().also { it[index] = message }
+                }
+            if (messages == session.messages) return@synchronized false
+            write(session.copy(messages = messages))
+            true
+        }
+
     fun appendMessage(
         sessionId: String,
         message: ChatMessage,
@@ -247,9 +291,14 @@ class ConversationalChatStore(
     private fun JSONObject.optStringOrNull(key: String): String? = if (isNull(key)) null else getString(key)
 
     companion object {
-        /** `chat-` + 12 hex (current format) or a bare UUID (sessions written before the contract). */
+        /**
+         * `chat-` + 12 hex (current format), a bare UUID (sessions written before the contract), or `job-` + a short
+         * safe token (the chat thread that mirrors a VPS job). No other characters, so the id is always a safe file name.
+         */
         private val SESSION_ID =
-            Regex("chat-[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+            Regex(
+                "chat-[0-9a-f]{12}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|job-[0-9A-Za-z_-]{1,64}",
+            )
         private val locks = ConcurrentHashMap<String, Any>()
         private val sessionLocks = ConcurrentHashMap<String, Any>()
         const val MAX_REPLAY_EVENTS = 1_000
