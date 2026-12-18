@@ -3,12 +3,14 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "a6363d246fa4e7650ff556ed8bde407267b4ebcc",
   "fix_sha": "2922fce39315d31fe26a9149faf256b4792d57d7",
-  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsParallelSwarmTest: waveOneWorktreeSeesWaveZeroMergedFile\n- VpsParallelSwarmTest: partialRescueMergesSucceededBranchWhenSiblingFails\n- VpsParallelSwarmTest: dagPlanJsonRoundTripThroughCoreParser\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n                val resp\n    val mergedBranches\n            val summary\n    val merged\n```",
+  "prompt": "feat(vps): You are working on `Suarez1907/Tessera` (JVM `:core` and Kotlin server `:vps-runner`) on top of late\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsParallelSwarmTest: waveOneWorktreeSeesWaveZeroMergedFile\n- VpsParallelSwarmTest: partialRescueMergesSucceededBranchWhenSiblingFails\n- VpsParallelSwarmTest: dagPlanJsonRoundTripThroughCoreParser\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\nassertTrue(\"fallback=${result.fallbackReason}\", result.success)\nassertTrue(\"wave1, wave0 dosyasını görmeli\", wave1SawWave0File.get())\nassertTrue(\"mergeIdx=$mergeIdx wave1AddIdx=$wave1AddIdx\", mergeIdx >= 0 && wave1AddIdx > mergeIdx)\nassertTrue(result.fallbackToSingleBranch)\nassertEquals(listOf(\"feat/killer1-parallel-swarm-dag-part-1\"), result.rescuedBranches)\nassertEquals(listOf(\"b\"), result.failedSubtasks)\nassertTrue(fallbackEvent != null)\nassertEquals(\"feat/killer1-parallel-swarm-dag-part-1\", payload.getJSONArray(\"rescuedBranches\").getString(0))\nassertEquals(\"b\", payload.getJSONArray(\"failedSubtasks\").getString(0))\nassertTrue(summary.contains(\"feat/killer1-parallel-swarm-dag-part-1\"))\nassertTrue(summary.contains(\"b\"))\n```\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// vps-runner/src/main/kotlin/com/suarez/coder/vps/VpsWheelJobRunner.kt\n                val resp\n    val mergedBranches\n            val summary\n    val merged\n```",
   "hidden_test_files": [
     "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsParallelSwarmTest.kt"
   ],
   "verify": "./gradlew :vps-runner:test --tests 'com.suarez.coder.vps.VpsParallelSwarmTest' --no-daemon -q",
   "difficulty": 2,
   "lines_changed": 239,
-  "validated": true
+  "validated": true,
+  "assert_hints": 11,
+  "interface_symbols": 5
 }
