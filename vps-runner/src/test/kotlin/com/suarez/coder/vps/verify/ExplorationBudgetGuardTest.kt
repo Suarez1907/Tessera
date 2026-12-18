@@ -176,6 +176,127 @@ class ExplorationBudgetGuardTest {
     }
 
     @Test
+    fun `shifted or partly uncovered line range of the same file is allowed`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 50)).allowed)
+
+        // Overlaps the earlier read but reaches line 51..100 that was never requested.
+        val shifted = guard.evaluate("read_file", range("src/Foo.kt", 40, 100))
+        assertTrue(shifted.allowed)
+        assertFalse(shifted.duplicateRead)
+        assertEquals(ExplorationBudgetGuard.Action.ALLOW, shifted.action)
+
+        // A window that starts right after all earlier reads is also new.
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 101, 150)).allowed)
+        assertEquals(3, guard.trackedReadCount())
+    }
+
+    @Test
+    fun `exact repeat of a requested range is blocked until the file is edited`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 10, 20)).allowed)
+
+        val repeat = guard.evaluate("read_file", range("src/Foo.kt", 10, 20))
+        assertFalse(repeat.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, repeat.action)
+        assertTrue(repeat.directive!!.contains("src/Foo.kt:10-20"))
+
+        assertTrue(guard.evaluate("write_file", JSONObject().put("path", "src/Foo.kt")).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 10, 20)).allowed)
+    }
+
+    @Test
+    fun `sub-range of a single earlier read is blocked`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 100)).allowed)
+
+        val sub = guard.evaluate("read_file", range("src/Foo.kt", 10, 20))
+        assertFalse(sub.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, sub.action)
+        assertTrue(sub.directive!!.contains("src/Foo.kt:10-20"))
+    }
+
+    @Test
+    fun `range covered jointly by two earlier reads is blocked`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 50)).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 51, 100)).allowed)
+
+        val joint = guard.evaluate("read_file", range("src/Foo.kt", 40, 60))
+        assertFalse(joint.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, joint.action)
+    }
+
+    @Test
+    fun `gap between earlier reads keeps a spanning range allowed`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 50)).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 60, 100)).allowed)
+
+        // Lines 51..59 were never read, so 40..70 is not fully covered.
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 40, 70)).allowed)
+    }
+
+    @Test
+    fun `whole-file read covers later ranges but a range does not cover a whole-file read`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 5, 10)).allowed)
+        assertTrue(guard.evaluate("read_file", JSONObject().put("path", "src/Foo.kt")).allowed)
+
+        // The whole file was read, so any range inside it is a duplicate.
+        val inside = guard.evaluate("read_file", range("src/Foo.kt", 200, 220))
+        assertFalse(inside.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, inside.action)
+
+        // A range read first does not cover the whole file, so it is allowed when requested later.
+        val other = ExplorationBudgetGuard()
+        assertTrue(other.evaluate("read_file", range("src/Bar.kt", 1, 10)).allowed)
+        assertTrue(other.evaluate("read_file", JSONObject().put("path", "src/Bar.kt")).allowed)
+    }
+
+    @Test
+    fun `open-ended start range covers later reads up to end of file`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", JSONObject().put("path", "src/Foo.kt").put("start_line", 30)).allowed)
+
+        val later = guard.evaluate("read_file", range("src/Foo.kt", 50, 60))
+        assertFalse(later.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, later.action)
+
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 29)).allowed)
+    }
+
+    @Test
+    fun `coverage is per file and an edit clears only the edited file`() {
+        val guard = ExplorationBudgetGuard()
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 10)).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Bar.kt", 1, 10)).allowed)
+
+        assertFalse(guard.evaluate("read_file", range("src/Bar.kt", 1, 10)).allowed)
+        assertTrue(guard.evaluate("patch_file", JSONObject().put("path", "src/Foo.kt")).allowed)
+
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 10)).allowed)
+        assertFalse(guard.evaluate("read_file", range("src/Bar.kt", 1, 10)).allowed)
+    }
+
+    @Test
+    fun `forgetRead after a failed read lets the same range be requested again`() {
+        val guard = ExplorationBudgetGuard()
+        val args = range("src/Foo.kt", 1, 10)
+        assertTrue(guard.evaluate("read_file", args).allowed)
+
+        guard.forgetRead(args)
+        assertTrue(guard.evaluate("read_file", args).allowed)
+    }
+
+    @Test
+    fun `blockDuplicateReads disabled allows covered ranges`() {
+        val guard = ExplorationBudgetGuard(blockDuplicateReads = false)
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 1, 100)).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Foo.kt", 10, 20)).allowed)
+    }
+
+    @Test
     fun `evalOnly critic base-ref fallback eliminates exit 128 on isolated single-commit repo without main ref`() {
         val repo = tempFolder.newFolder("eval-isolated-single-commit")
         initGitRepoOnCustomBranch(repo, branch = "eval-work")
@@ -389,6 +510,16 @@ class ExplorationBudgetGuardTest {
                 github.shutdown()
             }
         }
+
+    private fun range(
+        path: String,
+        startLine: Int,
+        endLine: Int,
+    ): JSONObject =
+        JSONObject()
+            .put("path", path)
+            .put("start_line", startLine)
+            .put("end_line", endLine)
 
     private fun seedMiniRepo(dir: File) {
         dir.mkdirs()
