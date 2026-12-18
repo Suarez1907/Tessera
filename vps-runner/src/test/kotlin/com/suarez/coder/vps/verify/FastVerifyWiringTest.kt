@@ -139,6 +139,7 @@ class FastVerifyWiringTest {
             1. Update core/src/main/kotlin/com/suarez/coder/core/alpha/Alpha.kt:12-40
             2. Update core/src/main/kotlin/com/suarez/coder/core/alpha/Beta.kt
             3. Add vps-runner/src/main/kotlin/com/suarez/coder/vps/swarm/Gamma.kt
+            4. Update vps-runner/src/main/kotlin/com/suarez/coder/vps/swarm/Delta.kt
             See https://example.com/docs/ref.kt for context.
             """.trimIndent()
 
@@ -153,7 +154,7 @@ class FastVerifyWiringTest {
         assertTrue(activation.enabled)
         assertTrue(activation.autoEnabled)
         assertEquals(2, activation.decision.recommendedBranches)
-        assertEquals(3, activation.plannedFiles.size)
+        assertEquals(4, activation.plannedFiles.size)
         val sse = activation.toSsePayload(spec.parallelSwarmEnabled)
         assertTrue(sse.getBoolean("enabled"))
         assertTrue(sse.getBoolean("autoEnabled"))
@@ -222,7 +223,8 @@ class FastVerifyWiringTest {
                         textResponse(
                             "Plan:\n- core/src/main/kotlin/com/suarez/coder/core/alpha/Alpha.kt\n" +
                                 "- core/src/main/kotlin/com/suarez/coder/core/alpha/Beta.kt\n" +
-                                "- vps-runner/src/main/kotlin/com/suarez/coder/vps/verify/Sample.kt",
+                                "- vps-runner/src/main/kotlin/com/suarez/coder/vps/verify/Sample.kt\n" +
+                                "- core/src/main/kotlin/com/suarez/coder/core/gamma/Gamma.kt",
                         ),
                         // 1) Architect DAG call (auto-triggered by AutoSwarmHeuristic): return empty to cleanly fall back
                         textResponse("{}"),

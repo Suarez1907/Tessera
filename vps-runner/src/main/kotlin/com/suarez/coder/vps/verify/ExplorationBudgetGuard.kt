@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /**
  * Guards against unproductive exploration loops (e.g. 80-110 consecutive `read_file` / `list_files`
- * calls without a single edit) and redundant re-reads of identical unchanged `(path, startLine, endLine)` ranges.
+ * calls without a single edit) and redundant re-reads of line ranges already covered by earlier unedited reads.
  *
  * Thread-safe: parallel read-only tool batches in `VpsWheelJobRunner` may invoke [evaluate] concurrently.
  */
@@ -18,6 +18,7 @@ class ExplorationBudgetGuard(
         require(blockThreshold >= warnThreshold) { "blockThreshold ($blockThreshold) must be >= warnThreshold ($warnThreshold)" }
     }
 
+    /** A requested `read_file` range. Missing bounds mean line 1 or end of file, as in `readFile`. */
     data class ReadSignature(
         val path: String,
         val startLine: Int?,
@@ -30,6 +31,12 @@ class ExplorationBudgetGuard(
                 endLine != null -> "$path:1-$endLine"
                 else -> path
             }
+
+        /** First requested line, inclusive. */
+        internal fun firstLine(): Int = startLine ?: 1
+
+        /** Last requested line, inclusive. Open-ended ranges end at [Int.MAX_VALUE]. */
+        internal fun lastLine(): Int = endLine?.coerceAtLeast(firstLine()) ?: Int.MAX_VALUE
     }
 
     enum class Action(
@@ -83,8 +90,9 @@ class ExplorationBudgetGuard(
      * - Mutating edit tools ([MUTATING_EDIT_TOOLS]) reset the consecutive exploration counter to 0
      *   and invalidate cached read signatures for the edited path.
      * - Exploration tools ([EXPLORATION_TOOLS]) advance the consecutive exploration counter:
-     *   - Identical unchanged `read_file` `(path, startLine, endLine)` calls are short-circuited on the 2nd attempt
-     *     when [blockDuplicateReads] is enabled.
+     *   - A `read_file` whose line range was already fully read from the same file without an intervening edit
+     *     returns [Action.BLOCKED_DUPLICATE_READ] when [blockDuplicateReads] is enabled. A new, shifted or partly
+     *     uncovered range is allowed. Failed reads are forgotten through [forgetRead].
      *   - At [warnThreshold] (default 20), a steering warning is returned and flagged for SSE emission.
      *   - At [blockThreshold] (default 40), `read_file` and `list_files` are blocked while targeted `rg_search`
      *     and mutating edit tools remain allowed.
@@ -137,7 +145,7 @@ class ExplorationBudgetGuard(
                 )
             }
 
-            if (normTool == "read_file" && blockDuplicateReads && signature != null && signature in seenReads) {
+            if (normTool == "read_file" && blockDuplicateReads && signature != null && isCovered(signature)) {
                 consecutiveExplorationCalls = nextCount
                 return Decision(
                     allowed = false,
@@ -214,6 +222,30 @@ class ExplorationBudgetGuard(
             warnTriggered = false
             seenReads.clear()
         }
+    }
+
+    /**
+     * True when every line of [signature] was already requested from the same file since the last edit to it.
+     * Several earlier reads can cover the range together. A new, shifted or partly uncovered range is not covered.
+     */
+    private fun isCovered(signature: ReadSignature): Boolean {
+        val priorRanges =
+            seenReads
+                .asSequence()
+                .filter { it.path == signature.path }
+                .map { it.firstLine() to it.lastLine() }
+                .sortedBy { it.first }
+                .toList()
+        // `next` is the first line of the requested range not yet known to be covered.
+        var next = signature.firstLine()
+        for ((from, to) in priorRanges) {
+            if (from > next) return false
+            if (to >= next) {
+                if (to >= signature.lastLine()) return true
+                next = to + 1
+            }
+        }
+        return false
     }
 
     private fun recordEditLocked(path: String?) {
