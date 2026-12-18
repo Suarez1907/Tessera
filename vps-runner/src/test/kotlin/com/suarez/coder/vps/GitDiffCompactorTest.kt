@@ -36,8 +36,8 @@ class GitDiffCompactorTest {
         val raw = a + b
         val result = GitDiffCompactor.compact(raw)
         assertEquals(2, result.totalFiles)
-        assertEquals(raw.trimEnd('\n'), result.text)
-        assertEquals(raw.trimEnd('\n').length, result.compactedChars)
+        assertEquals(raw, result.text)
+        assertEquals(raw.length, result.compactedChars)
         assertEquals(raw.length, result.originalChars)
         assertTrue(result.omittedFiles.isEmpty())
         assertTrue(result.truncatedFiles.isEmpty())
