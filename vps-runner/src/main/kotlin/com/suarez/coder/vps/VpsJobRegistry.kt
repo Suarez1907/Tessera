@@ -17,6 +17,11 @@ class VpsJobRegistry(
     private val maxTerminalJobs: Int = MAX_TERMINAL_JOBS,
     private val store: VpsJobStore? = null,
     val eventStore: VpsJobEventStore? = store?.let { VpsJobEventStore.forStoreDir(it.storageDir) },
+    /**
+     * Called after each lifecycle transition is persisted: create, pause, resume, terminal finish, and any explicit
+     * [notifyLifecycleChanged]. A failing listener is logged and never reaches the job.
+     */
+    private val onLifecycleChanged: ((Job) -> Unit)? = null,
 ) {
     companion object {
         const val MAX_TERMINAL_JOBS = 50
@@ -183,7 +188,26 @@ class VpsJobRegistry(
             )
         jobs[jobId] = job
         persist(job)
+        notifyLifecycleChanged(job)
         return job
+    }
+
+    /** Reports [job]'s current lifecycle to [onLifecycleChanged]. Listener failures are logged and swallowed. */
+    fun notifyLifecycleChanged(job: Job) {
+        val listener = onLifecycleChanged ?: return
+        runCatching { listener(job) }.onFailure {
+            System.err.println("[vps-job-lifecycle] dinleyici atlandı: ${it.javaClass.simpleName}")
+        }
+    }
+
+    /** Summary of [job] with the same values `GET /v2/jobs` shows for it. */
+    internal fun summaryOf(job: Job): JobSummary = toSummary(job)
+
+    /** PR URL of [job] from the persisted record or the terminal payload; empty when there is none. */
+    internal fun prUrlOf(job: Job): String {
+        val fromStore = store?.get(job.id)?.prUrl.orEmpty()
+        val fromPayload = job.terminalPayload?.optString("prUrl").orEmpty()
+        return listOf(fromStore, fromPayload).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
     }
 
     /**
@@ -568,6 +592,7 @@ class VpsJobRegistry(
         if (becameTerminal) {
             persist(job)
             persistEvents(job)
+            notifyLifecycleChanged(job)
             synchronized(terminalLock) {
                 terminalOrder.addLast(job.id)
                 evictOldestTerminalJobsLocked()
@@ -617,6 +642,7 @@ class VpsJobRegistry(
                     job.status = "paused"
                     job.emit("paused", JSONObject().put("message", "İş duraklatıldı."))
                     persist(job)
+                    notifyLifecycleChanged(job)
                     ControlOutcome(true, "paused")
                 }
             }
@@ -627,6 +653,7 @@ class VpsJobRegistry(
                     job.status = if (job.started) "running" else "queued"
                     job.emit("resumed", JSONObject().put("message", "İş sürdürülüyor."))
                     persist(job)
+                    notifyLifecycleChanged(job)
                     ControlOutcome(true, job.status)
                 }
             }

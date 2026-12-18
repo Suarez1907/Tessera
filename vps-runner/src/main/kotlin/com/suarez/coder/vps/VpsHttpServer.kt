@@ -20,7 +20,10 @@ import com.suarez.coder.vps.chat.ChatSessionService
 import com.suarez.coder.vps.chat.ChatToolExecutor
 import com.suarez.coder.vps.chat.ConversationalChatStore
 import com.suarez.coder.vps.chat.OpenAiCompatChatLlmClient
+import com.suarez.coder.vps.chat.VpsJobChatMirror
+import com.suarez.coder.vps.chat.VpsJobLifecycle
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.evolution.JobLessonLog
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.web.VpsChatWebTools
 import kotlinx.coroutines.CancellationException
@@ -83,10 +86,28 @@ class VpsHttpServer(
     private val jobResumeService = JobResumeService(checkpointStore)
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
 
+    /**
+     * Chat sessions directory, shared by the chat service and the job chat mirror so both see one lock and one event
+     * log. Created on first use, so a server that never touches chat or jobs does not create it.
+     */
+    private val chatStore: ConversationalChatStore by lazy {
+        ConversationalChatStore(File(toolWorkspacesRoot, "chat-sessions"))
+    }
+
+    /** Projects each VPS job into its own chat thread (`job-<id>`). Created on the first job lifecycle change. */
+    private val jobChatMirror: VpsJobChatMirror by lazy {
+        VpsJobChatMirror(chatStore, redact = { text -> chatRedact(text) })
+    }
+
+    /** Lessons from terminal jobs, for Self-Evolution and the Gardener. Written under the runner's tool root. */
+    private val jobLessonLog: JobLessonLog by lazy {
+        JobLessonLog(File(toolWorkspacesRoot, JobLessonLog.RELATIVE_PATH))
+    }
+
     /** Created on the first `/v2/chat/sessions` request, so a server without chat never touches the chat directory. */
     private val chatService: ChatSessionService by lazy {
         ChatSessionService(
-            store = ConversationalChatStore(File(toolWorkspacesRoot, "chat-sessions")),
+            store = chatStore,
             llm = chatLlm ?: OpenAiCompatChatLlmClient(chatModel),
             scope = scope,
             redact = { text -> chatRedact(text) },
@@ -108,6 +129,7 @@ class VpsHttpServer(
                             }
                         }
                     },
+            onLifecycleChanged = { job -> onJobLifecycleChanged(job) },
         )
 
     /** Ortak iş kuyruğu: POST /v2/jobs ve autopilot işleri aynı eşzamanlılık sınırına tabidir. */
@@ -985,6 +1007,47 @@ class VpsHttpServer(
                 .filter { it.isNotBlank() },
         )
 
+    /**
+     * Lifecycle hook for every job: mirrors the job into its chat thread, and once it is terminal records its lesson.
+     * Each step is isolated, so a failure in one never blocks the job or the other step.
+     */
+    private fun onJobLifecycleChanged(job: VpsJobRegistry.Job) {
+        runCatching {
+            val lifecycle = lifecycleOf(job)
+            runCatching { jobChatMirror.sync(lifecycle) }.onFailure { logJobHookFailure("chat", it) }
+            if (lifecycle.terminal) {
+                runCatching { jobLessonLog.record(lifecycle) }.onFailure { logJobHookFailure("lesson", it) }
+            }
+        }.onFailure { logJobHookFailure("lifecycle", it) }
+    }
+
+    private fun lifecycleOf(job: VpsJobRegistry.Job): VpsJobLifecycle {
+        val summary = registry.summaryOf(job)
+        return VpsJobLifecycle(
+            jobId = job.id,
+            repo = summary.repo,
+            baseBranch = summary.baseBranch,
+            branch = summary.newBranch,
+            status = summary.status,
+            terminal = summary.terminal,
+            promptPreview = summary.promptPreview,
+            prUrl = registry.prUrlOf(job),
+            model = summary.model,
+            costUsd = summary.costUsd,
+            cacheHitPct = summary.cacheHitPct,
+            lastError = summary.lastError,
+            createdAtMs = summary.createdAtMs,
+            finishedAtMs = summary.finishedAtMs,
+        )
+    }
+
+    private fun logJobHookFailure(
+        step: String,
+        t: Throwable,
+    ) {
+        System.err.println("[vps-job-lifecycle] $step atlandı: ${t.javaClass.simpleName}")
+    }
+
     private fun launchJob(
         job: VpsJobRegistry.Job,
         spec: VpsJobSpec,
@@ -1025,6 +1088,7 @@ class VpsHttpServer(
                 },
             ) {
                 job.markStarted()
+                registry.notifyLifecycleChanged(job)
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
                 // Secrets are wiped BEFORE the job turns terminal, so anyone who sees
@@ -1095,6 +1159,7 @@ class VpsHttpServer(
                 },
             ) {
                 job.markStarted()
+                registry.notifyLifecycleChanged(job)
                 val ctx = VpsJobContext(job, registry)
                 try {
                     engine.run(ctx)
