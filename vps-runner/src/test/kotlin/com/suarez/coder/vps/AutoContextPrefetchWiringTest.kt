@@ -11,7 +11,14 @@ import java.io.File
 class AutoContextPrefetchWiringTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private fun write(root: File, path: String, text: String) = File(root, path).also { it.parentFile.mkdirs(); it.writeText(text) }
+    private fun write(
+        root: File,
+        path: String,
+        text: String,
+    ) = File(root, path).also {
+        it.parentFile.mkdirs()
+        it.writeText(text)
+    }
 
     @Test
     fun missingRootFallsBackSafely() {
@@ -44,9 +51,10 @@ class AutoContextPrefetchWiringTest {
 
     @Test
     fun blockNeverExceedsCeilingEvenWithLargeFiles() {
-        val big = buildString {
-            repeat(400) { append("    fun filler$it() = $it\n") }
-        }
+        val big =
+            buildString {
+                repeat(400) { append("    fun filler$it() = $it\n") }
+            }
         write(tmp.root, "src/BigOne.kt", "package x\n\nclass BigOne {\n$big}\n")
         write(tmp.root, "src/BigTwo.kt", "package x\n\nclass BigTwo {\n$big}\n")
         val result =
