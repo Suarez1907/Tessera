@@ -344,7 +344,8 @@ object VpsWebTools {
         val limit = maxChars.coerceAtLeast(1)
         var s = SCRIPTISH_BLOCK.replace(html, " ")
         s = BLOCK_LEVEL_TAGS.replace(s, "\n")
-        s = ANY_TAG.replace(s, "")
+        // Etiketler boşluğa sadeleşir; bitişik kelimeler birleşmez ("<b>bold</b> text" -> "bold text").
+        s = ANY_TAG.replace(s, " ")
         s = decodeEntities(s)
         s = collapseWhitespace(s)
         val truncated = s.length > limit
