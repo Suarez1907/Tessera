@@ -742,9 +742,13 @@ class VpsBulletproofCompletionTest {
                     retrySleeper = { sleepDelays += it },
                 )
             assertEquals("completed", job.status)
-            assertEquals(listOf(30_000L, 5_000L, 12_000L), sleepDelays.toList())
+            // The locked planner's 429 now fails over to the implementer model without a wait (P13a), so only the
+            // 503 and empty-choices retries sleep here. The 429 Retry-After cap is still covered by resolveLlmRetryDelayMs above.
+            assertEquals(listOf(2_000L, 5_000L), sleepDelays.toList())
+            val planner429Failover = job.events.filter { it.type == "model_budget_routed" }.map { org.json.JSONObject(it.data) }
+            assertTrue(planner429Failover.any { it.optString("reason") == "instant_failover_429" && it.optString("role") == "planner" })
             val retryEvents = job.events.filter { it.type == "llm_retry" }
-            assertEquals(3, retryEvents.size)
+            assertEquals(2, retryEvents.size)
             assertTrue(retryEvents.none { it.terminal })
 
             // Transient socket disconnect/IOException retries up to 3 times with 2s->5s->12s and recovers

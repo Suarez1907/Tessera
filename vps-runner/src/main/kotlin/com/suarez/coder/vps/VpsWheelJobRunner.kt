@@ -1112,7 +1112,7 @@ class VpsWheelJobRunner(
                         secretMasker.mask(planUser(spec, snapshot, npuHintsBlock, graphBlock, repoRulesBlock)),
                         planDecision,
                         sse = { type, payload -> ctx.emit(type, payload) },
-                        escalationCandidates = escalationCandidates,
+                        escalationCandidates = providerFailoverChain(binding, escalationCandidates, stallCandidates),
                         stallFailoverCandidates = stallCandidates,
                     )
                 val planResult =
@@ -4033,6 +4033,16 @@ class VpsWheelJobRunner(
         return distinctAvailableFailoverCandidates(primary, raw)
     }
 
+    /**
+     * One ordered chain for Planner/Critic calls. HTTP 429, 5xx, and quota failures use it for in-call failover,
+     * and stall/timeout failures use the same order, so every failure kind moves to the same next healthy model.
+     */
+    private fun providerFailoverChain(
+        primary: VpsModelBinding,
+        escalationCandidates: List<VpsModelBinding>,
+        stallCandidates: List<VpsModelBinding>,
+    ): List<VpsModelBinding> = distinctAvailableFailoverCandidates(primary, escalationCandidates + stallCandidates)
+
     private fun distinctAvailableFailoverCandidates(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
@@ -4156,6 +4166,7 @@ class VpsWheelJobRunner(
                 user = context,
                 decision = decision,
                 sse = sse,
+                escalationCandidates = providerFailoverChain(binding, emptyList(), stallFailoverCandidates),
                 stallFailoverCandidates = stallFailoverCandidates,
             )
         telemetry.record(WheelRing.INNER_STRATEGY, response.servedBy ?: binding, response.usage, roleOverride = "critic")
@@ -4242,7 +4253,7 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
-                escalationCandidates = innerEscalations,
+                escalationCandidates = providerFailoverChain(roles.inner, innerEscalations, innerStallCandidates),
                 stallFailoverCandidates = innerStallCandidates,
             ).let { resp ->
                 val served = resp.servedBy ?: roles.inner
@@ -5138,6 +5149,7 @@ class VpsWheelJobRunner(
                             .put("fromModel", failedBinding.model)
                             .put("toModel", activeBinding.model)
                             .put("reason", reasonCode)
+                            .put("cooldownMs", rateBudgetScheduler.cooldownRemainingMs(failedBinding.provider, failedBinding.model))
                             .put("estimatedTokens", estimatedTokens),
                     )
                     return true
@@ -5272,14 +5284,19 @@ class VpsWheelJobRunner(
                                 continue
                             }
                         }
-                        if (res.code == 429 || res.code in 500..599) {
-                            val reason = if (res.code == 429) "instant_failover_429" else "instant_failover_5xx"
+                        // Some providers report an exhausted quota as 402/403 instead of 429; the body decides.
+                        val quotaExhausted = res.code in QUOTA_HTTP_CODES && RoleTimeoutGuard.isRateLimitOrQuotaText(res.body)
+                        val rateLimited = res.code == 429 || quotaExhausted
+                        if (rateLimited || res.code in 500..599) {
+                            val reason = if (rateLimited) "instant_failover_429" else "instant_failover_5xx"
+                            val description =
+                                if (quotaExhausted) "HTTP ${res.code} kota sınırına takıldı" else "HTTP ${res.code} döndürdü"
                             if (tryFailoverAfterFailure(
                                     candidates = escalationCandidates,
                                     eventType = "model_budget_routed",
                                     reasonCode = reason,
-                                    failureDescription = "HTTP ${res.code} döndürdü",
-                                    httpCode = res.code,
+                                    failureDescription = description,
+                                    httpCode = if (rateLimited) 429 else res.code,
                                     retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
                                 )
                             ) {
@@ -6301,6 +6318,9 @@ class VpsWheelJobRunner(
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 30_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
+
+        /** Statuses that some providers use for an exhausted quota; they count as rate limits only with a quota body. */
+        private val QUOTA_HTTP_CODES = setOf(402, 403)
 
         internal fun isTransientLlmHttpCode(code: Int): Boolean = code in TRANSIENT_HTTP_CODES
 

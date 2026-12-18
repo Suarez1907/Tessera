@@ -100,6 +100,16 @@ class ModelRateBudgetScheduler(
         }
     }
 
+    /** Milliseconds left in [provider]/[model]'s cooldown; 0 when the model is available. */
+    fun cooldownRemainingMs(
+        provider: String,
+        model: String,
+    ): Long =
+        synchronized(lock) {
+            val state = states[key(provider, model)] ?: return 0L
+            (state.cooldownUntilMs - clockMs()).coerceAtLeast(0L)
+        }
+
     fun selectCandidate(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
