@@ -6,6 +6,21 @@ data class ChatSession(
     val id: String = UUID.randomUUID().toString(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val messages: List<ChatMessage> = emptyList(),
+    val pendingConfirmation: PendingConfirmation? = null,
+)
+
+/**
+ * A coding job the model proposed and the user has not answered yet. The job starts only after
+ * [ConversationalChatEngine.confirmCodingJob] is called with [turnId] and `accept = true`.
+ */
+data class PendingConfirmation(
+    val turnId: String,
+    val toolCall: ChatToolCall,
+    val request: ChatTurnRequest,
+    val prompt: String,
+    val branch: String?,
+    val estimatedBudgetUsd: Double?,
+    val createdAtMs: Long = System.currentTimeMillis(),
 )
 
 data class ChatToolCall(
