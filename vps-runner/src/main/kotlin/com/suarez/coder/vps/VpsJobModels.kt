@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.routing.TaskComplexity
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -175,6 +176,13 @@ data class VpsJobSpec(
      * (bindings with role "escalation", in the order given). Without escalation bindings nothing changes.
      */
     val cascadeAfterFailures: Int = DEFAULT_CASCADE_AFTER_FAILURES,
+    /**
+     * Complexity-aware routing (opt-in). `false` (default) keeps every worker step on its configured binding.
+     * `true` sends TRIVIAL_MECHANICAL worker steps to the `economy` binding; see `ComplexityRouter`.
+     */
+    val complexityRouting: Boolean = false,
+    /** Client-forced tier for every worker step. Null means classify from the task and diff signals. */
+    val complexityTier: TaskComplexity? = null,
     /** Auto-WIP resume lineage. These values contain no credentials. */
     val resumedFromJobId: String = "",
     val resumeHeadSha: String = "",
@@ -361,6 +369,8 @@ data class VpsJobSpec(
                 gear2MaxFiles =
                     o.optInt("gear2MaxFiles", com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES).coerceIn(1, 64),
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
+                complexityRouting = strictBoolean(o, "complexityRouting"),
+                complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
             )
         }
 
