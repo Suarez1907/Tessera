@@ -1,6 +1,8 @@
 package com.suarez.coder.vps.chat
 
 import org.json.JSONObject
+import org.json.JSONTokener
+import java.util.Collections
 
 fun interface ChatLlmClient {
     fun complete(
@@ -16,6 +18,10 @@ data class ChatLlmResponse(
     val toolCalls: List<ChatToolCall> = emptyList(),
 )
 
+/**
+ * Implementations must authorize coding jobs and enforce read-only repository access, path
+ * confinement, and network policy. Model requests and tool arguments are untrusted.
+ */
 fun interface ChatToolExecutor {
     fun execute(
         call: ChatToolCall,
@@ -57,7 +63,11 @@ class ConversationalChatEngine(
                 type: String,
                 payload: JSONObject,
             ) {
-                onEvent(ChatTurnEvent(type, payload.toString()))
+                try {
+                    onEvent(ChatTurnEvent(type, payload.toString()))
+                } catch (_: Exception) {
+                    // A disconnected event consumer must not leave unmatched tool calls in history.
+                }
             }
 
             fun fail(message: String): ChatTurnResult {
@@ -67,6 +77,7 @@ class ConversationalChatEngine(
             }
 
             var rounds = 0
+            var jobAttempted = false
             while (true) {
                 emit("thinking", JSONObject())
                 val response =
@@ -101,8 +112,11 @@ class ConversationalChatEngine(
                         when {
                             call.name !in AVAILABLE_TOOLS -> ChatToolResult("Unsupported tool", isError = true)
                             !isJsonObject(call.argumentsJson) -> ChatToolResult("Invalid tool arguments", isError = true)
+                            call.name == "start_coding_job" && jobAttempted ->
+                                ChatToolResult("A coding job was already requested in this turn", isError = true)
                             else ->
                                 try {
+                                    if (call.name == "start_coding_job") jobAttempted = true
                                     tools.execute(call, request)
                                 } catch (_: Exception) {
                                     ChatToolResult("Tool execution failed", isError = true)
@@ -123,15 +137,15 @@ class ConversationalChatEngine(
 
     private fun isJsonObject(value: String): Boolean =
         try {
-            JSONObject(value)
-            true
+            val parser = JSONTokener(value)
+            parser.nextValue() is JSONObject && parser.nextClean() == '\u0000'
         } catch (_: Exception) {
             false
         }
 
     companion object {
         val AVAILABLE_TOOLS: Set<String> =
-            setOf("web_search", "web_fetch", "browser_open", "read_repo_file", "grep_repo", "start_coding_job")
+            Collections.unmodifiableSet(setOf("web_search", "web_fetch", "browser_open", "read_repo_file", "grep_repo", "start_coding_job"))
 
         val SYSTEM_PROMPT =
             """

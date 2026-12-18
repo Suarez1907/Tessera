@@ -175,10 +175,14 @@ class ConversationalChatEngineTest {
                                     ChatToolCall("a", "shell"),
                                     ChatToolCall("b", "web_search", "not-json"),
                                     ChatToolCall("c", "web_fetch"),
+                                    ChatToolCall("d", "web_search", "{} trailing"),
                                 ),
                         )
                     } else {
-                        assertEquals(listOf("Unsupported tool", "Invalid tool arguments", "Tool execution failed"), messages.takeLast(3).map { it.content })
+                        assertEquals(
+                            listOf("Unsupported tool", "Invalid tool arguments", "Tool execution failed", "Invalid tool arguments"),
+                            messages.takeLast(4).map { it.content },
+                        )
                         ChatLlmResponse("Unable to complete research.")
                     }
                 },
@@ -189,8 +193,39 @@ class ConversationalChatEngineTest {
             )
         assertNull(engine.runTurn(session.id, ChatTurnRequest("Look this up"), events::add).error)
         assertEquals(1, executed)
-        assertEquals(3, events.count { it.type == "tool_result" && JSONObject(it.payloadJson).getBoolean("isError") })
+        assertEquals(4, events.count { it.type == "tool_result" && JSONObject(it.payloadJson).getBoolean("isError") })
         assertFalse(events.any { it.payloadJson.contains("private details") })
+    }
+
+    @Test
+    fun `disconnected event consumer and repeated job calls leave complete history`() {
+        val store = store()
+        val session = store.createSession()
+        var completions = 0
+        var jobs = 0
+        val engine =
+            ConversationalChatEngine(
+                store,
+                ChatLlmClient { _, messages, _, _ ->
+                    if (completions++ == 0) {
+                        ChatLlmResponse(toolCalls = listOf(ChatToolCall("a", "start_coding_job"), ChatToolCall("b", "start_coding_job")))
+                    } else {
+                        assertEquals("A coding job was already requested in this turn", messages.last().content)
+                        ChatLlmResponse("Started one job")
+                    }
+                },
+                ChatToolExecutor { _, _ ->
+                    jobs++
+                    ChatToolResult("Started", jobId = "job-1")
+                },
+            )
+        val result =
+            engine.runTurn(session.id, ChatTurnRequest("Change the code")) {
+                if (it.type == "tool_call") throw IllegalStateException("Disconnected")
+            }
+        assertEquals("Started one job", result.assistantMessage?.content)
+        assertEquals(1, jobs)
+        assertEquals(listOf("user", "assistant", "tool", "tool", "assistant"), store.getSession(session.id)!!.messages.map { it.role })
     }
 
     @Test
