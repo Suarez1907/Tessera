@@ -1672,6 +1672,20 @@ class VpsWheelJobRunner(
             return null
         }
 
+        /** Static guard report for the change the Critic would review. Null when that diff cannot be read; the Critic then runs without the guard. */
+        private fun preCriticGuardReport(): PreCriticStaticGuard.Report? =
+            try {
+                PreCriticStaticGuard.inspect(tools.staticGuardDiff(spec.baseBranch))
+            } catch (unavailable: VpsLocalTools.AdversarialDiffUnavailableException) {
+                null
+            }
+
+        /** Critic prompt evidence: the verifier block followed by the guard's advisory hints (blank parts are dropped). */
+        private fun verifierEvidenceWithHints(staticGuard: PreCriticStaticGuard.Report?): String =
+            listOf(criticVerifierContext.renderPromptBlock(), staticGuard?.criticHints().orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+
         /** Independent critic review with bounded repair cycles; a blocking finding stops delivery. Returns a delivery step to take, or null to continue delivery. */
         private suspend fun runCriticGate(
             gear: WheelGear,
@@ -1700,6 +1714,51 @@ class VpsWheelJobRunner(
                             .put("message", "UNAVAILABLE_DEGRADED: $missingReason"),
                     )
                 } else {
+                    // Deterministic checks first: a clear-cut problem goes back to the Worker without a Critic call.
+                    val staticGuard = preCriticGuardReport()
+                    if (staticGuard != null && staticGuard.shortCircuit && criticRepairCycles < spec.clampedCriticReviewCycles()) {
+                        val repairCycle = criticRepairCycles + 1
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject()
+                                .put("status", "PRE_CHECK_FIX_REQUIRED")
+                                .put("findings", staticGuard.findings.size)
+                                .put("cycle", repairCycle)
+                                .put("message", "Statik ön kontrol sorun buldu; Critic çalıştırılmadan Worker düzeltiyor."),
+                        )
+                        staticGuard.findings
+                            .filter { it.action == PreCriticStaticGuard.Action.RETURN_TO_WORKER }
+                            .forEach { handoffLedger.recordOpenFailure("pre_critic", "[${it.code}] ${it.render()}") }
+                        val guardHandoff =
+                            handoffLedger.packet(
+                                nextAction =
+                                    "Statik ön kontrol bulgularını düzelt; yalnızca ilgili kodu değiştir, " +
+                                        "sonra run_gradle ile doğrula.",
+                                sensitiveValues = sensitiveValues,
+                            )
+                        emitHandoff("CRITIC", "WORKER", guardHandoff)
+                        workerMessages +=
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", guardHandoff.renderSummary() + "\n\n" + staticGuard.workerMessage())
+                        criticRepairCycles = repairCycle
+                        verified = false
+                        allowWipCheckpointOnStop = true
+                        deliveryPass = true
+                        return DeliveryStep.RETRY
+                    }
+                    handoffLedger.clearOpenFailures("pre_critic")
+                    val guardHints = staticGuard?.criticHints().orEmpty()
+                    if (guardHints.isNotBlank()) {
+                        val hintCount = staticGuard?.findings?.size ?: 0
+                        ctx.emit(
+                            "critic_review",
+                            JSONObject()
+                                .put("status", "PRE_CHECK_HINTS")
+                                .put("findings", hintCount)
+                                .put("message", "Statik ön kontrol $hintCount ipucu buldu; Critic bunları doğrulayacak."),
+                        )
+                    }
                     val reviewSecrets =
                         listOf(spec.githubToken, spec.apiKey, criticBinding.apiKey) + spec.bindings.map { it.apiKey }
                     ctx.emit(
@@ -1729,7 +1788,7 @@ class VpsWheelJobRunner(
                             telemetry = telemetry,
                             handoff = criticHandoff,
                             sse = { type, payload -> ctx.emit(type, payload) },
-                            verifierEvidence = criticVerifierContext.renderPromptBlock(),
+                            verifierEvidence = verifierEvidenceWithHints(staticGuard),
                             stallFailoverCandidates =
                                 if (freeRouter != null) emptyList() else criticFailoverCandidates(spec, roles, binding),
                         )
@@ -2641,6 +2700,9 @@ class VpsWheelJobRunner(
             if (!speculativeCriticEnabled || speculativeCriticUsed || !spec.enableCriticReview || spec.readOnly || freeRouter != null) return
             val binding = resolveCriticBinding(spec, roles) ?: return
             val fingerprint = diffFingerprint().ifBlank { return }
+            // A diff the static guard sends back to the Worker is not worth a Critic call; runCriticGate re-checks it.
+            val staticGuard = preCriticGuardReport()
+            if (staticGuard?.shortCircuit == true) return
             speculativeCriticUsed = true
             // Not a child of the job: an unanswered review must never keep the job (or a test) from finishing.
             // The job's finally block cancels it.
@@ -2664,7 +2726,7 @@ class VpsWheelJobRunner(
                             gearCtl = gearCtl,
                             telemetry = telemetry,
                             handoff = handoff,
-                            verifierEvidence = criticVerifierContext.renderPromptBlock(),
+                            verifierEvidence = verifierEvidenceWithHints(staticGuard),
                             stallFailoverCandidates = criticFailoverCandidates(spec, roles, binding),
                         )
                     }.getOrNull()

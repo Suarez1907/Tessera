@@ -100,7 +100,12 @@ class VpsWheelHandoffPropagationTest {
         val runner =
             VpsLocalTools.CommandRunner { args, _ ->
                 gitLog += args
-                VpsLocalTools.CommandResult(0, "")
+                // `git diff` returns a real change so the pre-Critic guard does not short-circuit an empty diff.
+                if (args.getOrNull(1) == "diff") {
+                    VpsLocalTools.CommandResult(0, "diff --git a/A.kt b/A.kt\n--- a/A.kt\n+++ b/A.kt\n@@ -1 +1 @@\n-a\n+b\n")
+                } else {
+                    VpsLocalTools.CommandResult(0, "")
+                }
             }
         val gradle = { _: String ->
             val idx = gradleCalls.getAndIncrement()

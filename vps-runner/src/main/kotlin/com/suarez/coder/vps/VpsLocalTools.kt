@@ -1553,6 +1553,39 @@ class VpsLocalTools(
         return redactSensitiveText(raw)
     }
 
+    /**
+     * The change the Critic reviews, as raw unified diff text: committed branch work plus uncommitted edits.
+     * Input for [PreCriticStaticGuard]. Not redacted: the guard reports file, line and kind, never the matched text.
+     */
+    fun staticGuardDiff(baseBranch: String): String {
+        val resolvedBase = resolveDiffBaseRef(baseBranch)
+        val commands = listOf(baseDiffCommand(resolvedBase).second, listOf("git", "diff", "HEAD", "--"))
+        val failedCommands = ArrayList<String>()
+        val raw =
+            buildString {
+                for (args in commands) {
+                    val runner = if (commandRunner === DefaultCommandRunner) FullDiffCommandRunner else commandRunner
+                    val result =
+                        runCatching { runner.run(args, root) }
+                            .getOrElse { CommandResult(1, it.message.orEmpty()) }
+                    if (result.exitCode != 0) failedCommands += args.joinToString(" ")
+                    appendLine(result.output)
+                }
+            }
+        if (failedCommands.isNotEmpty()) {
+            throw AdversarialDiffUnavailableException(
+                "Pre-Critic static guard diff failed: ${failedCommands.joinToString(", ")}",
+            )
+        }
+        // A truncated diff would let the guard miss a secret in the cut part. The Critic reports such a diff as incomplete.
+        if (raw.length > MAX_ADVERSARIAL_DIFF_CHARS) {
+            throw AdversarialDiffUnavailableException(
+                "Pre-Critic static guard skipped: diff is ${raw.length} characters (limit $MAX_ADVERSARIAL_DIFF_CHARS).",
+            )
+        }
+        return raw
+    }
+
     /** Redacts environment credentials, configured binding keys, and common API-key patterns. */
     fun redactSensitiveText(
         text: String,
