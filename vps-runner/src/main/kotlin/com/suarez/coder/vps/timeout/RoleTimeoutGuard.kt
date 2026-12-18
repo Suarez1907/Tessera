@@ -6,14 +6,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 
 /**
  * Hard wall-clock and stream-stall boundary for one-shot Planner/Critic calls.
  *
- * A wall-clock timeout, stream/socket stall, or an empty text response never waits for the next
- * worker turn: it emits one structured event and invokes the supplied escalation candidate immediately.
+ * A wall-clock timeout, stream/socket stall, provider rate limit (HTTP 429), overload (5xx), quota exhaustion,
+ * or an empty text response never waits for the next worker turn: it emits one structured event and invokes
+ * the supplied escalation candidate immediately.
  */
 class RoleTimeoutGuard(
     val plannerTimeoutMs: Long = DEFAULT_PLANNER_TIMEOUT_MS,
@@ -50,7 +52,7 @@ class RoleTimeoutGuard(
         onTimeout: (TimeoutEvent) -> Unit = {},
     ): T {
         val safeTimeout = timeoutMs.coerceAtLeast(1L)
-        var stallReason: String? = null
+        var failureReason: String? = null
         val result =
             try {
                 withTimeoutOrNull(safeTimeout) { primary() }
@@ -59,13 +61,13 @@ class RoleTimeoutGuard(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                if (!isStallOrTimeoutFailure(t)) throw t
-                stallReason = "akış/soket zaman aşımına uğradı"
+                if (!isProviderFailoverFailure(t)) throw t
+                failureReason = failoverReasonFor(t)
                 null
             }
         val reason =
             when {
-                stallReason != null -> stallReason
+                failureReason != null -> failureReason
                 result == null -> "zaman aşımına uğradı"
                 isBlank(result) -> "boş yanıt verdi"
                 else -> return result
@@ -78,6 +80,19 @@ class RoleTimeoutGuard(
         const val DEFAULT_PLANNER_TIMEOUT_MS = 180_000L
         const val DEFAULT_CRITIC_TIMEOUT_MS = 150_000L
         internal const val IDLE_STALL_MESSAGE_MARKER = "boyunca yeni token/bayt üretmedi"
+
+        private val PROVIDER_STATUS_REGEX = Regex("""LLM HTTP (408|429|5\d\d)\b""")
+        private val QUOTA_OR_RATE_LIMIT_REGEX =
+            Regex(
+                """insufficient[_ ]quota|quota (?:exceeded|exhausted)|exceeded (?:your )?(?:current )?quota|RateLimitReached|rate[ _-]?limit|too many requests|overloaded""",
+                RegexOption.IGNORE_CASE,
+            )
+
+        /**
+         * True when [text] describes a provider rate limit, overload, or quota exhaustion. Shared by the
+         * exception classifier and the HTTP response classifier so both recognize the same provider messages.
+         */
+        fun isRateLimitOrQuotaText(text: String): Boolean = QUOTA_OR_RATE_LIMIT_REGEX.containsMatchIn(text)
 
         /**
          * Returns true when [t] (or a cause in its chain) represents a stream-idle stall or socket timeout
@@ -105,5 +120,33 @@ class RoleTimeoutGuard(
             }
             return false
         }
+
+        /**
+         * Returns true when [t] (or a cause in its chain) is an LLM call that failed with HTTP 408/429/5xx or with
+         * a quota/rate-limit message. The runner raises these as `IOException("LLM HTTP <code> ...")` once its own
+         * in-call failover and retries are exhausted; Planner/Critic must then move to a fallback model.
+         */
+        fun isRateLimitOrOverloadFailure(t: Throwable): Boolean {
+            if (t is CancellationException) return false
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth++ < 12) {
+                if (cur is IOException) {
+                    val message = cur.message.orEmpty()
+                    if (PROVIDER_STATUS_REGEX.containsMatchIn(message) || isRateLimitOrQuotaText(message)) return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
+
+        /** Stall/timeout failures and provider rate-limit/overload failures: both move Planner/Critic to a fallback. */
+        fun isProviderFailoverFailure(t: Throwable): Boolean = isStallOrTimeoutFailure(t) || isRateLimitOrOverloadFailure(t)
+
+        internal fun failoverReasonFor(t: Throwable): String =
+            when {
+                isStallOrTimeoutFailure(t) -> "akış/soket zaman aşımına uğradı"
+                else -> "sağlayıcı hız sınırı, aşırı yük veya kota hatası verdi (HTTP 429/5xx/kota)"
+            }
     }
 }
