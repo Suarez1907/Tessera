@@ -38,7 +38,6 @@ class GitDiffCompactorTest {
         assertEquals(2, result.totalFiles)
         assertEquals(raw.trimEnd('\n'), result.text)
         assertEquals(raw.trimEnd('\n').length, result.compactedChars)
-        assertEquals(raw.length, result.compactedChars)
         assertEquals(raw.length, result.originalChars)
         assertTrue(result.omittedFiles.isEmpty())
         assertTrue(result.truncatedFiles.isEmpty())
@@ -159,7 +158,7 @@ class GitDiffCompactorTest {
             (raw.length - raw.replace("\n", "").length)
         assertEquals(raw.length - dropped, result.text.length - separators.coerceAtLeast(0))
         assertTrue(result.compactedChars <= 300)
-
+    }
     @Test
     fun `budget too small for marker omits section entirely`() {
         val body = (1..100).joinToString("\n") { "+y $it" }
