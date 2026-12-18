@@ -26,7 +26,7 @@ object TestFailureClassifier {
                 patterns(
                     "\\b(?:AssertionError|AssertionFailedError|ComparisonFailure|assertion failed)\\b",
                     "\\bexpected[:<].*\\b(?:but was|actual|but got)",
-                    "^\\s*(?:E\\s+)?assert\\s+.+",
+                    "^\\s*E\\s+assert\\s+.+",
                     "assertion `.+` failed",
                 ),
             ),
@@ -56,7 +56,8 @@ object TestFailureClassifier {
                 "Inspect synchronization, timing and shared state; reproduce the failure before changing timeout limits.",
                 patterns(
                     "\\b(?:TimeoutException|TimeoutError|TestTimedOutException)\\b",
-                    "\\b(?:timed out|timeout exceeded|test timeout|flaky test)\\b",
+                    "\\btest\\b.*\\b(?:timed out|timeout exceeded|timeout)\\b",
+                    "\\bflaky test\\b",
                     "\\btest\\b.*\\bhas been running for over \\d+ seconds",
                 ),
             ),

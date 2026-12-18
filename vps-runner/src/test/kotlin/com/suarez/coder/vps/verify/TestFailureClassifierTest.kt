@@ -99,6 +99,11 @@ class TestFailureClassifierTest {
     fun unknownOutputDoesNotInventGuidanceOrEchoLogContent() {
         assertNull(TestFailureClassifier.repairGuidance("BUILD FAILED\nTask :test FAILED"))
         assertNull(TestFailureClassifier.repairGuidance(""))
+        assertEquals(
+            listOf(TestFailureCategory.MISSING_SYMBOL_OR_IMPORT),
+            TestFailureClassifier.classify("    assert missing == 3\nNameError: name 'missing' is not defined"),
+        )
+        assertNull(TestFailureClassifier.repairGuidance("Could not download dependency: connection timed out"))
         val guidance = TestFailureClassifier.repairGuidance("AssertionError: confidential-log-value")!!
         assertFalse(guidance.contains("confidential-log-value"))
         assertTrue(guidance.contains("ASSERTION_MISMATCH"))
