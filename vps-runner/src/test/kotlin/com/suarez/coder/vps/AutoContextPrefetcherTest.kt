@@ -9,18 +9,23 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class AutoContextPrefetcherTest {
-
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private fun write(rel: String, content: String): File {
+    private fun write(
+        rel: String,
+        content: String,
+    ): File {
         val file = File(tmp.root, rel)
         file.parentFile.mkdirs()
         file.writeText(content)
         return file
     }
 
-    private fun writeBytes(rel: String, bytes: ByteArray): File {
+    private fun writeBytes(
+        rel: String,
+        bytes: ByteArray,
+    ): File {
         val file = File(tmp.root, rel)
         file.parentFile.mkdirs()
         file.writeBytes(bytes)
@@ -32,10 +37,11 @@ class AutoContextPrefetcherTest {
     @Test
     fun `resolves explicit relative path under repo root`() {
         write("vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt", "class Foo\n")
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "Please inspect vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt and fix it.",
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "Please inspect vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt and fix it.",
+            )
         assertEquals(1, result.files.size)
         val file = result.files.first()
         assertEquals("vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt", file.relativePath)
@@ -76,10 +82,11 @@ class AutoContextPrefetcherTest {
         write("build/generated.kt", "class Generated\n")
         write("target/out.kt", "class Out\n")
         write("node_modules/pkg/index.kt", "class Pkg\n")
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "Check .git/config.kt build/generated.kt target/out.kt node_modules/pkg/index.kt",
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "Check .git/config.kt build/generated.kt target/out.kt node_modules/pkg/index.kt",
+            )
         assertTrue(result.files.isEmpty())
     }
 
@@ -89,10 +96,11 @@ class AutoContextPrefetcherTest {
         write("certs/server.pem", "-----BEGIN-----\n")
         write("app/keystore.keystore", "binary-ish\n")
         writeBytes("assets/logo.kt", byteArrayOf(0x00, 0x01, 0x02, 0x1E))
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "Look at .env certs/server.pem app/keystore.keystore assets/logo.kt",
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "Look at .env certs/server.pem app/keystore.keystore assets/logo.kt",
+            )
         assertTrue(result.files.isEmpty())
     }
 
@@ -144,11 +152,12 @@ class AutoContextPrefetcherTest {
     @Test
     fun `bounds number of files by maxFiles`() {
         for (i in 1..8) write("src/Thing$i.kt", "class Thing$i\n")
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "src/Thing1.kt src/Thing2.kt src/Thing3.kt src/Thing4.kt src/Thing5.kt src/Thing6.kt src/Thing7.kt src/Thing8.kt",
-            PrefetchConfig(maxFiles = 3),
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "src/Thing1.kt src/Thing2.kt src/Thing3.kt src/Thing4.kt src/Thing5.kt src/Thing6.kt src/Thing7.kt src/Thing8.kt",
+                PrefetchConfig(maxFiles = 3),
+            )
         assertEquals(3, result.files.size)
     }
 
@@ -156,11 +165,12 @@ class AutoContextPrefetcherTest {
     fun `bounds lines per file and marks truncation`() {
         val content = (1..200).joinToString("\n") { "line $it" }
         write("src/Big.kt", content)
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "src/Big.kt",
-            PrefetchConfig(maxFiles = 5, maxTotalChars = 6000, maxLinesPerFile = 10),
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "src/Big.kt",
+                PrefetchConfig(maxFiles = 5, maxTotalChars = 6000, maxLinesPerFile = 10),
+            )
         assertEquals(1, result.files.size)
         val file = result.files.first()
         assertTrue(file.truncated)
@@ -177,11 +187,12 @@ class AutoContextPrefetcherTest {
         for (i in 1..6) {
             write("src/Chunk$i.kt", (1..60).joinToString("\n") { "chunk $i line $it with padding" })
         }
-        val result = AutoContextPrefetcher.prefetch(
-            tmp.root,
-            "src/Chunk1.kt src/Chunk2.kt src/Chunk3.kt src/Chunk4.kt src/Chunk5.kt src/Chunk6.kt",
-            PrefetchConfig(maxFiles = 5, maxTotalChars = 1500, maxLinesPerFile = 80),
-        )
+        val result =
+            AutoContextPrefetcher.prefetch(
+                tmp.root,
+                "src/Chunk1.kt src/Chunk2.kt src/Chunk3.kt src/Chunk4.kt src/Chunk5.kt src/Chunk6.kt",
+                PrefetchConfig(maxFiles = 5, maxTotalChars = 1500, maxLinesPerFile = 80),
+            )
         assertTrue(result.files.isNotEmpty())
         assertTrue(result.files.size < 6)
         assertTrue(result.totalChars <= 1500)
@@ -210,9 +221,10 @@ class AutoContextPrefetcherTest {
 
     @Test
     fun `extraction helpers find paths and symbols`() {
-        val paths = AutoContextPrefetcher.extractExplicitPaths(
-            "Edit vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt and backend/src/main.rs plus notes.md",
-        )
+        val paths =
+            AutoContextPrefetcher.extractExplicitPaths(
+                "Edit vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt and backend/src/main.rs plus notes.md",
+            )
         assertEquals(listOf("vps-runner/src/main/kotlin/com/suarez/coder/vps/Foo.kt", "backend/src/main.rs"), paths)
 
         val symbols = AutoContextPrefetcher.extractSymbols("Refactor PreCriticStaticGuard and ToolLatencySummary today")

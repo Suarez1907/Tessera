@@ -40,40 +40,163 @@ data class PrefetchResult(
 )
 
 object AutoContextPrefetcher {
-
-    private val SOURCE_EXTENSIONS = setOf(
-        "kt", "kts", "java", "ts", "tsx", "js", "jsx", "rs", "py", "go", "rb", "c", "h", "cpp", "hpp", "cs",
-    )
+    private val SOURCE_EXTENSIONS =
+        setOf(
+            "kt",
+            "kts",
+            "java",
+            "ts",
+            "tsx",
+            "js",
+            "jsx",
+            "rs",
+            "py",
+            "go",
+            "rb",
+            "c",
+            "h",
+            "cpp",
+            "hpp",
+            "cs",
+        )
 
     private val SENSITIVE_NAMES = setOf(".env", ".env.local", ".env.production")
     private val SENSITIVE_EXTENSIONS = setOf("pem", "keystore", "jks", "p12", "pfx", "key")
 
     private val SKIPPED_DIRECTORIES = setOf(".git", "build", "target", "node_modules", ".gradle", "dist", "out")
 
-    private val PATH_REGEX = Regex(
-        """(?:^|[\s`"'(\[<])((?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.[A-Za-z0-9]{1,8})(?=$|[\s`"')\]>,;:])""",
-    )
+    private val PATH_REGEX =
+        Regex(
+            """(?:^|[\s`"'(\[<])((?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.[A-Za-z0-9]{1,8})(?=$|[\s`"')\]>,;:])""",
+        )
 
     private val SYMBOL_REGEX = Regex("""\b([A-Z][A-Za-z0-9]{2,})\b""")
 
-    private val SYMBOL_STOP_WORDS = setOf(
-        "TODO", "FIXME", "NOTE", "OK", "PR", "CI", "CD", "API", "JSON", "HTTP", "HTTPS", "URL", "URI",
-        "IDE", "JVM", "SDK", "NPU", "GPU", "CPU", "LLM", "VPS", "P15A", "P1", "P2", "P3", "P4", "P5",
-        "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P18", "P19", "P20",
-        "L1", "L2", "L3", "A", "I", "The", "This", "That", "Given", "When", "Then", "Implement", "Create",
-        "Update", "Remove", "Fix", "Add", "Use", "Make", "Ensure", "Verify", "Test", "Plan", "Task",
-        "Kotlin", "Java", "Rust", "TypeScript", "JavaScript", "Python", "Gradle", "Android", "GitHub",
-        "Main", "README", "LICENSE", "Docker", "Yaml", "Html", "Css", "Sql", "Xml", "Csv", "Md",
-        "Refactor", "Harden", "Tune", "Inspect", "Resolve", "Locate", "Search", "Replace", "Delete",
-        "Debug", "Review", "Check", "Analyze", "Optimize", "Refactoring", "Investigate", "Support",
-        "Handle", "Cover", "Extend", "Split", "Merge", "Rebase", "Deploy", "Release", "Document",
-    )
+    private val SYMBOL_STOP_WORDS =
+        setOf(
+            "TODO",
+            "FIXME",
+            "NOTE",
+            "OK",
+            "PR",
+            "CI",
+            "CD",
+            "API",
+            "JSON",
+            "HTTP",
+            "HTTPS",
+            "URL",
+            "URI",
+            "IDE",
+            "JVM",
+            "SDK",
+            "NPU",
+            "GPU",
+            "CPU",
+            "LLM",
+            "VPS",
+            "P15A",
+            "P1",
+            "P2",
+            "P3",
+            "P4",
+            "P5",
+            "P6",
+            "P7",
+            "P8",
+            "P9",
+            "P10",
+            "P11",
+            "P12",
+            "P13",
+            "P14",
+            "P15",
+            "P16",
+            "P17",
+            "P18",
+            "P19",
+            "P20",
+            "L1",
+            "L2",
+            "L3",
+            "A",
+            "I",
+            "The",
+            "This",
+            "That",
+            "Given",
+            "When",
+            "Then",
+            "Implement",
+            "Create",
+            "Update",
+            "Remove",
+            "Fix",
+            "Add",
+            "Use",
+            "Make",
+            "Ensure",
+            "Verify",
+            "Test",
+            "Plan",
+            "Task",
+            "Kotlin",
+            "Java",
+            "Rust",
+            "TypeScript",
+            "JavaScript",
+            "Python",
+            "Gradle",
+            "Android",
+            "GitHub",
+            "Main",
+            "README",
+            "LICENSE",
+            "Docker",
+            "Yaml",
+            "Html",
+            "Css",
+            "Sql",
+            "Xml",
+            "Csv",
+            "Md",
+            "Refactor",
+            "Harden",
+            "Tune",
+            "Inspect",
+            "Resolve",
+            "Locate",
+            "Search",
+            "Replace",
+            "Delete",
+            "Debug",
+            "Review",
+            "Check",
+            "Analyze",
+            "Optimize",
+            "Refactoring",
+            "Investigate",
+            "Support",
+            "Handle",
+            "Cover",
+            "Extend",
+            "Split",
+            "Merge",
+            "Rebase",
+            "Deploy",
+            "Release",
+            "Document",
+        )
 
     /**
      * Prompt'ta anılan dosya ve sembolleri çözümler, sınırlı bir `<auto_prefetched_context>`
      * bloğu üretir. Hiçbir eşleşme yoksa boş `files` ve başlıksız blok döner.
      */
-    fun prefetch(repoRoot: File, prompt: String, config: PrefetchConfig = PrefetchConfig()): PrefetchResult {
+    fun prefetch(
+        repoRoot: File,
+        prompt: String,
+        config: PrefetchConfig = PrefetchConfig(),
+    ): PrefetchResult {
         val root = repoRoot.absoluteFile.canonicalFile
         if (!root.isDirectory) {
             return PrefetchResult(emptyList(), "", 0)
@@ -102,11 +225,12 @@ object AutoContextPrefetcher {
             if (budget <= 0) break
             val file = File(absPath)
             if (!isReadableSource(file)) continue
-            val lines = try {
-                file.readLines()
-            } catch (_: Exception) {
-                continue
-            }
+            val lines =
+                try {
+                    file.readLines()
+                } catch (_: Exception) {
+                    continue
+                }
             val included = lines.take(config.maxLinesPerFile)
             val truncated = lines.size > included.size
             val snippet = renderSnippet(included)
@@ -115,30 +239,35 @@ object AutoContextPrefetcher {
             if (files.isNotEmpty() && entryChars > budget) break
             val rendered = renderEntry(rel, reason, included.size, lines.size, truncated, snippet)
             if (files.isNotEmpty() && rendered.length > budget) break
-            files += PrefetchedFile(
-                relativePath = rel,
-                language = languageOf(file.name),
-                reason = reason,
-                snippet = snippet,
-                totalLines = lines.size,
-                includedLines = included.size,
-                truncated = truncated,
-            )
+            files +=
+                PrefetchedFile(
+                    relativePath = rel,
+                    language = languageOf(file.name),
+                    reason = reason,
+                    snippet = snippet,
+                    totalLines = lines.size,
+                    includedLines = included.size,
+                    truncated = truncated,
+                )
             budget -= rendered.length
         }
 
         val renderedBlock = renderBlock(files)
         // Kesin üst sınır: blok, maxTotalChars'i aşamaz; aşarsa sondaki dosya girdileri
         // bütçeye sığana kadar atılır ve blok yeniden render edilir.
-        val bounded = if (renderedBlock.length <= config.maxTotalChars) {
-            renderedBlock
-        } else {
-            trimBlockToBudget(files, config.maxTotalChars)
-        }
+        val bounded =
+            if (renderedBlock.length <= config.maxTotalChars) {
+                renderedBlock
+            } else {
+                trimBlockToBudget(files, config.maxTotalChars)
+            }
         return PrefetchResult(files = files, renderedBlock = bounded, totalChars = bounded.length)
     }
 
-    private fun trimBlockToBudget(files: List<PrefetchedFile>, maxTotalChars: Int): String {
+    private fun trimBlockToBudget(
+        files: List<PrefetchedFile>,
+        maxTotalChars: Int,
+    ): String {
         var kept = files
         while (kept.isNotEmpty()) {
             val block = renderBlock(kept)
@@ -190,7 +319,10 @@ object AutoContextPrefetcher {
 
     // ---------------------------------------------------------------- resolution
 
-    private fun resolveExplicit(root: File, relativePath: String): String? {
+    private fun resolveExplicit(
+        root: File,
+        relativePath: String,
+    ): String? {
         val normalized = normalizeRelative(relativePath)
         if (normalized.isBlank()) return null
         val candidate = File(root, normalized)
@@ -201,7 +333,10 @@ object AutoContextPrefetcher {
         return candidate.absoluteFile.canonicalFile.path
     }
 
-    private fun resolveSymbol(root: File, symbol: String): String? {
+    private fun resolveSymbol(
+        root: File,
+        symbol: String,
+    ): String? {
         val candidates = ArrayList<File>()
         collectSourceFiles(root, candidates)
         // Önce tam ad eşleşmesi (`<Symbol>.kt` vb.), sonra dosya gövdesinde tanım taraması.
@@ -215,7 +350,10 @@ object AutoContextPrefetcher {
         return null
     }
 
-    private fun collectSourceFiles(root: File, out: MutableList<File>) {
+    private fun collectSourceFiles(
+        root: File,
+        out: MutableList<File>,
+    ) {
         val stack = ArrayDeque<File>()
         stack.addLast(root)
         while (stack.isNotEmpty()) {
@@ -232,26 +370,35 @@ object AutoContextPrefetcher {
         }
     }
 
-    private fun containsDefinition(file: File, symbol: String): Boolean {
-        return try {
-            val pattern = Regex("""\b(class|interface|object|enum class|struct|trait|type|enum|function|fun|def|impl)\b[^{\n(]*\b$symbol\b""")
+    private fun containsDefinition(
+        file: File,
+        symbol: String,
+    ): Boolean =
+        try {
+            val pattern =
+                Regex("""\b(class|interface|object|enum class|struct|trait|type|enum|function|fun|def|impl)\b[^{\n(]*\b$symbol\b""")
             file.inputStream().bufferedReader().useLines { lines ->
                 lines.any { pattern.containsMatchIn(it) }
             }
         } catch (_: Exception) {
             false
         }
-    }
 
     // ---------------------------------------------------------------- guards
 
-    private fun isInsideRoot(root: File, candidate: File): Boolean {
+    private fun isInsideRoot(
+        root: File,
+        candidate: File,
+    ): Boolean {
         val normalized = candidate.absoluteFile.normalize().path
         val rootPath = root.path
         return normalized == rootPath || normalized.startsWith(rootPath + File.separator)
     }
 
-    private fun isAllowedPath(root: File, candidate: File): Boolean {
+    private fun isAllowedPath(
+        root: File,
+        candidate: File,
+    ): Boolean {
         var current = candidate.absoluteFile.normalize()
         val rootPath = root.path
         while (true) {
@@ -300,7 +447,10 @@ object AutoContextPrefetcher {
 
     // ---------------------------------------------------------------- rendering
 
-    private fun relativize(absPath: String, root: File): String {
+    private fun relativize(
+        absPath: String,
+        root: File,
+    ): String {
         val prefix = root.path + File.separator
         return if (absPath.startsWith(prefix)) absPath.removePrefix(prefix).replace('\\', '/') else absPath.replace('\\', '/')
     }
@@ -311,11 +461,19 @@ object AutoContextPrefetcher {
     }
 
     private fun renderSnippet(lines: List<String>): String {
-        val width = lines.size.toString().length.coerceAtLeast(2)
+        val width =
+            lines.size
+                .toString()
+                .length
+                .coerceAtLeast(2)
         val sb = StringBuilder()
         lines.forEachIndexed { index, line ->
             val number = (index + 1).toString().padStart(width, ' ')
-            sb.append(number).append("| ").append(line).append('\n')
+            sb
+                .append(number)
+                .append("| ")
+                .append(line)
+                .append('\n')
         }
         return sb.toString()
     }
@@ -330,10 +488,17 @@ object AutoContextPrefetcher {
     ): String {
         val sb = StringBuilder()
         val suffix = if (truncated) " (truncated, $totalLines lines total)" else ""
-        sb.append("### ").append(relativePath)
-            .append(" [").append(reason.name.lowercase())
-            .append(", ").append(includedLines).append("/").append(totalLines)
-            .append(" lines").append(suffix)
+        sb
+            .append("### ")
+            .append(relativePath)
+            .append(" [")
+            .append(reason.name.lowercase())
+            .append(", ")
+            .append(includedLines)
+            .append("/")
+            .append(totalLines)
+            .append(" lines")
+            .append(suffix)
             .append("]\n")
         sb.append(snippet)
         sb.append('\n')
