@@ -112,21 +112,21 @@ class ArchitectEditor(private val agent: Agent) {
         fun surgicalRepairPrompt(report: String, failing: Map<String, Int?>, state: Map<String, String?>): String = buildString {
             append("SURGICAL REPAIR: the other files of this change already passed the gate and are preserved untouched. ")
             append("Fix ONLY the file(s) below; output SEARCH/REPLACE blocks only for them, never rewrite a whole file.\n\n")
-            append("ERROR REPORT:\n").append(report.take(2_000)).append('\n')
             val sourceMap = state.mapNotNull { (k, v) -> if (v != null) k to v else null }.toMap()
-            val sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(report, sourceMap, "")
-            if (sliced.windowLines.isNotEmpty()) {
-                append("\n[ErrorScopedContextSlicer · ±15 satır · ${sliced.gradleNoiseLinesStripped} gürültü satırı temizlendi]\n")
-                append("Hata: ${sliced.errorLine}\n")
-                if (sliced.symbolSignature.isNotBlank()) append("Sembol: ${sliced.symbolSignature}\n")
-                append("```kotlin\n")
-                sliced.windowLines.forEach { (ln, src) -> append("$ln: $src\n") }
-                append("```\n")
+            // Structured diagnostics replace the raw build log. The log's noise (task banners, progress, stack frames) is dropped.
+            val ctx = com.suarez.coder.repair.CompilerDiagnosticExtractor.buildRepairContext(report, sourceMap)
+            if (ctx.diagnostics.isNotEmpty()) {
+                append(ctx.text).append('\n')
+            } else {
+                append("ERROR REPORT:\n").append(report.take(2_000)).append('\n')
             }
+            // Files the diagnostics located are shown as minimal slices. The rest keep the ±80-line window.
+            val sliced = ctx.slices.map { it.path }.toSet()
             for ((p, line) in failing) {
                 val text = state[p]
+                if (text == null) { append("\nCURRENT ").append(p).append(" (file does not exist yet)\n"); continue }
+                if (p in sliced) continue
                 append("\nCURRENT ").append(p)
-                if (text == null) { append(" (file does not exist yet)\n"); continue }
                 val lines = text.split("\n")
                 val idx = ((line ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
                 val from = (idx - SURGICAL_WINDOW_LINES).coerceAtLeast(0)

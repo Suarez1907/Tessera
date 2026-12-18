@@ -51,6 +51,22 @@
       "expect": "ok",
       "contains": "val x = 9",
       "notContains": "val y = 2"
+    },
+    {
+      "id": "fuzzy_unique_tier4",
+      "content": "fun main() {\n    val total = items.sum()\n    return total\n}\n",
+      "search": "    val total = items.summ()\n    return total",
+      "replace": "    val total = items.sumOf { it }\n    return total",
+      "expect": "ok",
+      "contains": "sumOf { it }",
+      "notContains": "items.sum()"
+    },
+    {
+      "id": "fuzzy_ambiguous_rejected",
+      "content": "fun a() {\n    val result = compute(alpha, beta)\n}\nfun b() {\n    val result = compute(alpha, betA)\n}\n",
+      "search": "    val result = compute(alpha, betaa)",
+      "replace": "    val result = 0",
+      "expect": "err"
     }
   ]
 }
