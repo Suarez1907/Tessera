@@ -45,6 +45,7 @@ import com.suarez.coder.wheel.WheelGear
 import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
+import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.TurnContextCompactor
@@ -4730,6 +4731,13 @@ class VpsWheelJobRunner(
             ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
             "swarm_${subCtx.subtask.id}_t${System.nanoTime()}",
         )
+        if (norm in BatchReadTools.NAMES) {
+            // Swarm subtasks already run in parallel, so this batch runs its targets one after another.
+            val plan = BatchReadTools.plan(norm, args)
+            return BatchReadTools.runSequential(plan) { target ->
+                executeSwarmSubTool(subCtx, target.toolName, target.args, watchdog).first
+            } to false
+        }
         if (norm == "run_shell") {
             val command = args.optString("command").ifBlank { args.optString("cmd") }
             SwarmCommandGuard.blockedReason(command)?.let { reason ->
@@ -5458,7 +5466,7 @@ class VpsWheelJobRunner(
                 watchdog.recordVerificationShellResult(displayArg, exit, safeOut)
             }
 
-            "read_file", "rg_search" -> {
+            "read_file", "rg_search", BatchReadTools.READ_FILES, BatchReadTools.GREP -> {
                 if (safeOut == LOOP_BREAKER_WARNING ||
                     safeOut.startsWith("ARAÇ HATASI") ||
                     safeOut.startsWith("ARAÇ ENGELLENDİ") ||
@@ -5535,6 +5543,32 @@ class VpsWheelJobRunner(
         }
         // run_shell already has command-aware Git/Shell loop guards which must see every failing outcome.
         if (normTool != "run_shell") toolCallLoopGuard.check(normTool, args)?.let { return it to false }
+        if (normTool in BatchReadTools.NAMES) {
+            // Each target re-enters this function as read_file / rg_search, so the budget guard,
+            // read dedup and loop breaker see every file individually.
+            val plan = BatchReadTools.plan(normTool, args)
+            val batchOut =
+                BatchReadTools.runParallel(plan) { target ->
+                    executeToolGuarded(
+                        tools,
+                        mmu,
+                        readSearchCounts,
+                        gradleGuard,
+                        target.toolName,
+                        target.args,
+                        readOnly = readOnly,
+                        readDeduplicator = readDeduplicator,
+                        currentToolStep = currentToolStep,
+                        telemetry = telemetry,
+                        readSearchLock = readSearchLock,
+                        emitEvent = emitEvent,
+                        speculativeEditGuard = speculativeEditGuard,
+                        explorationBudgetGuard = explorationBudgetGuard,
+                        jobId = jobId,
+                    ).first
+                }
+            return batchOut to false
+        }
         val explorationDecision =
             if (!readOnly && explorationBudgetGuard != null && normTool in ExplorationBudgetGuard.EXPLORATION_TOOLS) {
                 explorationBudgetGuard.evaluate(normTool, args).also { decision ->
@@ -6232,7 +6266,8 @@ class VpsWheelJobRunner(
         const val MAX_REPEAT_READ_SEARCH = 2
 
         /** Bir tur içinde paralel koşabilen saf salt-okunur araçlar (yan etkisiz). */
-        val PARALLEL_READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect")
+        val PARALLEL_READ_ONLY_TOOLS =
+            setOf("read_file", "rg_search", "list_files", "git_inspect", BatchReadTools.READ_FILES, BatchReadTools.GREP)
 
         /** Salt-okunur blok başına eşzamanlılık tavanı (sınırlı paralellik). */
         const val MAX_PARALLEL_READ_TOOLS = 4
@@ -6474,7 +6509,16 @@ class VpsWheelJobRunner(
         private val FILE_EDIT_TOOLS = setOf("patch_file", "write_file", "apply_patch", "delete_file")
         private val WRITE_TOOLS = setOf("write_file", "patch_file", "delete_file")
         private val READ_SEARCH_TOOLS = setOf("read_file", "rg_search")
-        private val READ_ONLY_TOOLS = setOf("read_file", "rg_search", "list_files", "git_inspect", "verify_web_ui")
+        private val READ_ONLY_TOOLS =
+            setOf(
+                "read_file",
+                "rg_search",
+                "list_files",
+                "git_inspect",
+                "verify_web_ui",
+                BatchReadTools.READ_FILES,
+                BatchReadTools.GREP,
+            )
 
         private val GRADLE_TASK_NOISE_REGEX =
             Regex(
@@ -7131,6 +7175,24 @@ class VpsWheelJobRunner(
                             .put("capture_ocr", JSONObject().put("type", "boolean")),
                         listOf("target"),
                     ),
+                ).put(
+                    toolDef(
+                        BatchReadTools.READ_FILES,
+                        "Birden çok dosyayı (en fazla ${BatchReadTools.MAX_FILES_PER_CALL}) tek çağrıda okur. Her öğe " +
+                            "path, start_line, end_line alabilir. Dosya başına satır sınırı uygulanır " +
+                            "(varsayılan ${BatchReadTools.DEFAULT_LINES_PER_FILE}); kesilen dosya için devam satırı yazılır. " +
+                            "Bir dosyanın hatası diğerlerini etkilemez.",
+                        BatchReadTools.readFilesSchemaProperties(),
+                        listOf("files"),
+                    ),
+                ).put(
+                    toolDef(
+                        BatchReadTools.GREP,
+                        "Birden çok metin/regex aramasını (en fazla ${BatchReadTools.MAX_QUERIES_PER_CALL}) tek çağrıda yapar. " +
+                            "Sorgu başına eşleşme sınırı uygulanır; path ile kapsam daraltılabilir.",
+                        BatchReadTools.grepSchemaProperties(),
+                        listOf("queries"),
+                    ),
                 )
 
         private fun workerToolDefinitions(readOnly: Boolean): JSONArray {
@@ -7173,6 +7235,9 @@ class VpsWheelJobRunner(
                 "Push öncesi Gitleaks ve (workflow değiştiyse) Actionlint kapısı çalışır; sızıntı push'u engeller. " +
                 "İstenen değişiklik repoda zaten varsa dosyalara dokunma (ad, biçim veya yorum değişikliği de yapma); " +
                 "done=true yap ve summary'yi 'ZATEN YAPILMIŞ:' ile başlatıp nerede olduğunu yaz. " +
+                "Bağlam toplarken birden çok dosyayı tek turda okumak için batch_read_files (files: en fazla 10 öğe), " +
+                "birden çok aramayı tek turda yapmak için batch_grep (queries: en fazla 8 sorgu) kullan. " +
+                "Kesilen çıktıda verilen start_line ile devam et.\n" +
                 "Tüm değişiklikler bittiğinde done=true yap; Kör Denetçi Gradle doğrulamasını koşacak.\n"
 
         /**
