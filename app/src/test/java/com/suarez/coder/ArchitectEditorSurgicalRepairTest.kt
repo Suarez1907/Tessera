@@ -223,4 +223,16 @@ class ArchitectEditorSurgicalRepairTest {
         assertFalse("Sağlam dosya içeriği gönderilmemeli", prompt.contains("val a = 10"))
         assertEquals(80, ArchitectEditor.SURGICAL_WINDOW_LINES)
     }
+
+    @Test
+    fun surgicalRepairPrompt_sendsStructuredDiagnosticsNotRawLog() {
+        val report = "> Task :app:compileDebugKotlin\ne: file:///w/FileB.kt:120:5 Unresolved reference: zed\nBUILD FAILED in 3s"
+        val prompt = ArchitectEditor.surgicalRepairPrompt(report, mapOf("FileB.kt" to 120), mapOf("FileB.kt" to fileB))
+        assertTrue(prompt, prompt.contains("FileB.kt:120:5 error: Unresolved reference: zed"))
+        assertTrue(prompt.contains("120: val b = 0  <-- hata"))
+        assertFalse(prompt, prompt.contains("BUILD FAILED"))
+        assertFalse(prompt, prompt.contains("> Task"))
+        assertFalse("Minimal slice replaces the ±80 window", prompt.contains("(lines "))
+        assertFalse(prompt.contains("// filler line 1\n"))
+    }
 }

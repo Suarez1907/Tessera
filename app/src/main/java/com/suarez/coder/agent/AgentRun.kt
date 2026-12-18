@@ -1090,13 +1090,10 @@ suspend fun Agent.agentLoop(
                 ci.fixes += (call.args.optString("message").ifBlank { "değişiklik" }) + " [" + desc + "]"
             }
             if (result.isError && !rejected) {
-                sliceCompileErrorContext(result.content)?.let { sliced ->
-                    val nextText = if (result.content.lines().size > 40 || result.content.length > 1_500) {
-                        "${result.content.lines().take(4).joinToString("\n")}\n\n$sliced"
-                    } else {
-                        "${result.content}\n\n$sliced"
-                    }
-                    result = result.copy(content = nextText)
+                sliceCompileErrorContext(result.content)?.let { structured ->
+                    // The digest replaces the raw log. Only the first non-blank line is kept, as the tool's headline.
+                    val headline = result.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(200)
+                    result = result.copy(content = listOfNotNull(headline, structured).joinToString("\n\n"))
                 }
                 if (isFreeOrSmallModel(cur) && call.name == "github_write_files") {
                     val arr = call.args.optJSONArray("files")
@@ -1591,41 +1588,18 @@ suspend fun Agent.runParallelSwarm(
 }
 
 /**
- * ErrorScopedContextSlicer ($0, tüm modeller): başarısız Gradle/Kotlin derleme loglarını
- * ±15 satır + hata satırı + sembol imzası penceresine kırpar; gürültülü logları temizler.
- * Sabit sistem önekine asla dokunmaz (yalnızca tur içi mesajlara eklenir).
+ * Build/test failure context for the Worker ($0, every model). Replaces the raw log with a structured digest:
+ * `file:line:column` diagnostics for Kotlin/Gradle, Rust/Cargo, pytest, and TypeScript, plus only the source lines
+ * around each error. Returns null when the output holds no recognizable diagnostic, so the caller keeps the raw text.
+ * Never touches the fixed system prefix; the result is only added to in-turn messages.
  */
 internal fun Agent.sliceCompileErrorContext(
     gradleLog: String,
     sourceByPath: Map<String, String> = tools.dependencyGraph.sources(),
-    repoRoot: String = "",
 ): String? {
-    if (gradleLog.isBlank() || sourceByPath.isEmpty()) return null
-    var sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(gradleLog, sourceByPath, repoRoot)
-    if (sliced.windowLines.isEmpty()) {
-        val matchPath = Regex("""\b([A-Za-z0-9_/.]+\.kt):\d+:\d+: (?:error|warning):""")
-            .find(gradleLog)?.groupValues?.get(1)?.trimStart('/')
-        if (!matchPath.isNullOrBlank()) {
-            val matchedEntry = sourceByPath.entries.firstOrNull { (k, _) ->
-                val normK = k.trimStart('/')
-                matchPath == normK || matchPath.endsWith("/$normK")
-            }
-            if (matchedEntry != null) {
-                val augmented = LinkedHashMap<String, String>(sourceByPath)
-                augmented[matchPath] = matchedEntry.value
-                sliced = com.suarez.coder.evolution.ErrorScopedContextSlicer.slice(gradleLog, augmented, repoRoot)
-            }
-        }
-    }
-    if (sliced.windowLines.isEmpty()) return null
-    return buildString {
-        appendLine("[ErrorScopedContextSlicer · ±15 satır · ${sliced.gradleNoiseLinesStripped} gürültü satırı temizlendi]")
-        appendLine("Hata: ${sliced.errorLine}")
-        if (sliced.symbolSignature.isNotBlank()) appendLine("Sembol: ${sliced.symbolSignature}")
-        appendLine("```kotlin")
-        sliced.windowLines.forEach { (ln, src) -> appendLine("$ln: $src") }
-        append("```")
-    }
+    if (gradleLog.isBlank()) return null
+    val ctx = com.suarez.coder.repair.CompilerDiagnosticExtractor.buildRepairContext(gradleLog, sourceByPath)
+    return ctx.text.takeIf { ctx.diagnostics.isNotEmpty() }
 }
 
 /**

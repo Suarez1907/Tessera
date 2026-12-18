@@ -63,13 +63,10 @@ internal class CiController(private val agent: Agent) {
                 }
             }
         }
-        agent.sliceCompileErrorContext(text, candidateSources)?.let { sliced ->
-            val nextContent = if (text.lines().size > 40 || text.length > 1_500) {
-                "${text.lines().take(6).joinToString("\n")}\n\n$sliced"
-            } else {
-                "${out.content}\n\n$sliced"
-            }
-            out = out.copy(content = nextContent)
+        agent.sliceCompileErrorContext(text, candidateSources)?.let { structured ->
+            // The digest replaces the raw CI log. Only the first non-blank line stays as the headline.
+            val headline = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(200)
+            out = out.copy(content = listOfNotNull(headline, structured).joinToString("\n\n"))
         }
         val autoFixes = agent.attemptDeterministicKotlinAutoFix(text, candidateSources)
         if (autoFixes.isNotEmpty()) {

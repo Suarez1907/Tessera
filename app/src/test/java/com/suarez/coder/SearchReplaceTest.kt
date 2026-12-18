@@ -2,6 +2,7 @@ package com.suarez.coder
 
 import com.suarez.coder.diff.SearchReplace
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -88,5 +89,38 @@ class SearchReplaceTest {
     @Test fun deletionWithEmptyReplace() {
         val r = SearchReplace.replaceOnce(file, "    println(a)\n", "")
         assertEquals("fun main() {\n    val a = 1\n}", (r as SearchReplace.Match.Ok).text)
+    }
+
+    private val drifted = "fun main() {\n    val total = items.sum()\n    return total\n}\n"
+
+    @Test fun fuzzyUniqueDriftAppliesToTheOnlyRegion() {
+        val search = "    val total = items.summ()\n    return total"
+        val replace = "    val total = items.sumOf { it }\n    return total"
+        val r = SearchReplace.replaceOnce(drifted, search, replace)
+        assertTrue(r.toString(), r is SearchReplace.Match.Ok)
+        val ok = r as SearchReplace.Match.Ok
+        assertEquals(4, ok.tier)
+        assertTrue(ok.text, ok.text.contains("    val total = items.sumOf { it }\n    return total\n}"))
+        assertFalse(ok.text.contains("items.sum()"))
+    }
+
+    @Test fun fuzzyAmbiguousNearCopiesAreRejectedNotGuessed() {
+        val twoCopies = "fun a() {\n    val result = compute(alpha, beta)\n}\nfun b() {\n    val result = compute(alpha, betA)\n}\n"
+        val r = SearchReplace.replaceOnce(twoCopies, "    val result = compute(alpha, betaa)", "    val result = 0")
+        assertTrue(r.toString(), r is SearchReplace.Match.Err)
+        assertTrue((r as SearchReplace.Match.Err).reason, r.reason.contains("belirsiz"))
+    }
+
+    @Test fun fuzzyTierCountedInFileResult() {
+        val block = SearchReplace.Block("f.kt", "    val total = items.summ()\n    return total", "    return 1", 1)
+        val res = SearchReplace.applyToFile(drifted, listOf(block))
+        assertEquals(0, res.failures.size)
+        assertEquals(1, res.tier4)
+        assertEquals(0, res.tier2)
+    }
+
+    @Test fun fuzzyNeverAppliesToShortSearch() {
+        val r = SearchReplace.replaceOnce("val b = 1\nval c = 2\n", "val a", "val x")
+        assertTrue(r is SearchReplace.Match.Err)
     }
 }

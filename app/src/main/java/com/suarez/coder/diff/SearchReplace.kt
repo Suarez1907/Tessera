@@ -1,5 +1,7 @@
 package com.suarez.coder.diff
 
+import com.suarez.coder.repair.FuzzyBlockMatcher
+
 /**
  * Parses and applies aider-style SEARCH/REPLACE blocks:
  *
@@ -19,7 +21,14 @@ object SearchReplace {
 
     data class Failure(val block: Block, val reason: String)
 
-    data class FileResult(val content: String, val applied: List<Block>, val failures: List<Failure>, val tier2: Int = 0, val tier3: Int = 0)
+    data class FileResult(
+        val content: String,
+        val applied: List<Block>,
+        val failures: List<Failure>,
+        val tier2: Int = 0,
+        val tier3: Int = 0,
+        val tier4: Int = 0,
+    )
 
     private val searchRe = Regex("^\\s*<{5,9}\\s*SEARCH\\s*$")
     private val dividerRe = Regex("^\\s*={5,9}\\s*$")
@@ -92,6 +101,7 @@ object SearchReplace {
         val failures = ArrayList<Failure>()
         var tier2 = 0
         var tier3 = 0
+        var tier4 = 0
         for (b in blocks) {
             if (b.search.isBlank()) {
                 if (content == null || content.isBlank()) {
@@ -112,11 +122,12 @@ object SearchReplace {
                     applied += b
                     if (r.tier == 2) tier2++
                     if (r.tier == 3) tier3++
+                    if (r.tier == 4) tier4++
                 }
                 is Match.Err -> failures += Failure(b, r.reason)
             }
         }
-        return FileResult(content ?: "", applied, failures, tier2, tier3)
+        return FileResult(content ?: "", applied, failures, tier2, tier3, tier4)
     }
 
     sealed class Match {
@@ -161,6 +172,28 @@ object SearchReplace {
                 return Match.Ok(out.joinToString("\n"), tier = 2)
             }
         }
+        // 3) Fuzzy: the SEARCH drifted slightly (a renamed token, a dropped character). Applied only when exactly one
+        //    region qualifies. Two or more candidates reject the block, because a guessed target could change the wrong code.
+        when (val f = FuzzyBlockMatcher.find(fileLines, searchLines)) {
+            is FuzzyBlockMatcher.Result.Unique -> {
+                val actual = fileLines.subList(f.start, f.start + searchLines.size)
+                val newLines = reindent(searchLines, actual, replaceLines)
+                val out = ArrayList<String>(fileLines.size)
+                out.addAll(fileLines.subList(0, f.start))
+                if (replace.isNotEmpty()) out.addAll(newLines)
+                out.addAll(fileLines.subList(f.start + searchLines.size, fileLines.size))
+                return Match.Ok(out.joinToString("\n"), tier = 4)
+            }
+            is FuzzyBlockMatcher.Result.Ambiguous -> {
+                val at = f.starts.joinToString(", ") { (it + 1).toString() }
+                return Match.Err(
+                    "SEARCH metnine yakın ${f.starts.size} farklı yer var (satır $at); hangisinin hedeflendiği belirsiz, " +
+                        "düzenleme reddedildi. Daha fazla bağlam satırı ekleyin.",
+                )
+            }
+            is FuzzyBlockMatcher.Result.Skipped, FuzzyBlockMatcher.Result.NotFound -> Unit
+        }
+
         return Match.Err("SEARCH metni dosyada bulunamadı" + hint(fileLines, searchLines) + ". Dosyayı tekrar okuyup satırları birebir kopyalayın.")
     }
 
