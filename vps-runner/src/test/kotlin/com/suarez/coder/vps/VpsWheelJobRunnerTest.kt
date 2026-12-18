@@ -274,6 +274,9 @@ class VpsWheelJobRunnerTest {
             val requests = mutableListOf<RecordedRequest>()
             while (true) requests += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
             assertEquals(5, requests.size)
+            val repairMessages = JSONObject(requests[2].body.readUtf8()).getJSONArray("messages").toString()
+            assertTrue(repairMessages.contains("[TEST FAILURE GUIDANCE]"))
+            assertTrue(repairMessages.contains("MISSING_SYMBOL_OR_IMPORT"))
             val architectBody = JSONObject(requests[3].body.readUtf8())
             assertEquals("high", architectBody.getString("reasoning_effort"))
             assertFalse(architectBody.has("thinking_level"))
