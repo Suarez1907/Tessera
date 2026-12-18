@@ -861,6 +861,11 @@ class VpsLocalTools(
         path: String,
     ): Boolean = commandRunner.run(listOf("git", "cat-file", "-e", "$baseBranch:$path"), root).exitCode == 0
 
+    /** Recoverable write guard rejection (shrink / symbol deletion); the dispatcher turns it into a tool result. */
+    class WriteGuardRejectedException(
+        message: String,
+    ) : IOException(message)
+
     fun writeFile(
         path: String,
         content: String,
@@ -868,8 +873,8 @@ class VpsLocalTools(
     ): String {
         val f = resolve(path)
         val before = if (f.isFile) f.readText() else null
-        WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw IOException(it) }
-        SymbolDeletionGuard.rejectionReason(path, before, content, allowDestructiveShrink)?.let { throw IOException(it) }
+        WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
+        SymbolDeletionGuard.rejectionReason(path, before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
         f.parentFile?.mkdirs()
         f.writeText(content)
         staged.stage(path.trim().removePrefix("./"), before, content)
