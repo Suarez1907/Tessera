@@ -66,6 +66,7 @@ import com.suarez.coder.vps.verify.FastVerifyWiring
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
+import com.suarez.coder.vps.web.VpsWebTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -6073,6 +6074,26 @@ class VpsWheelJobRunner(
                 )
             }
 
+            "web_search" -> {
+                val query = a.optString("query")
+                if (query.isBlank()) {
+                    "web_search: 'query' parametresi zorunludur"
+                } else {
+                    val maxResults = a.optInt("max_results", a.optInt("maxResults", 5)).coerceIn(1, 10)
+                    VpsWebTools.webSearch(query, maxResults).render()
+                }
+            }
+
+            "web_fetch" -> {
+                val url = a.optString("url")
+                if (url.isBlank()) {
+                    "web_fetch: 'url' parametresi zorunludur"
+                } else {
+                    val maxChars = a.optInt("max_chars", a.optInt("maxChars", 8_000)).coerceIn(500, 64_000)
+                    VpsWebTools.webFetch(url, maxChars).render()
+                }
+            }
+
             else -> {
                 "Bilinmeyen araç: $toolName"
             }
@@ -6212,7 +6233,9 @@ class VpsWheelJobRunner(
 
     private fun toolTarget(args: JSONObject): String =
         args.optString("path").ifBlank {
-            args.optString("target").ifBlank { args.optString("query").take(40) }
+            args.optString("target").ifBlank {
+                args.optString("url").ifBlank { args.optString("query").take(40) }
+            }
         }
 
     private fun looksLikeJsonObject(raw: String): Boolean {
@@ -7298,6 +7321,25 @@ class VpsWheelJobRunner(
                                     ),
                             ),
                         listOf("path", "patches"),
+                    ),
+                ).put(
+                    toolDef(
+                        "web_search",
+                        "DuckDuckGo üzerinden API anahtarsız web araması yapar; başlık, URL ve snippet döner.",
+                        JSONObject()
+                            .put("query", JSONObject().put("type", "string"))
+                            .put("max_results", JSONObject().put("type", "integer")),
+                        listOf("query"),
+                    ),
+                ).put(
+                    toolDef(
+                        "web_fetch",
+                        "Bir URL'i indirir ve script/style temizlenmiş düz metne çevirir. " +
+                            "Yalnızca http/https; loopback, RFC1918, link-local ve multicast adresler SSRF korumasıyla engellenir.",
+                        JSONObject()
+                            .put("url", JSONObject().put("type", "string"))
+                            .put("max_chars", JSONObject().put("type", "integer")),
+                        listOf("url"),
                     ),
                 ).put(
                     toolDef(
