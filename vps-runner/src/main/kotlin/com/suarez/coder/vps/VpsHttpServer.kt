@@ -10,6 +10,16 @@ import com.suarez.coder.vps.bench.BenchmarkCompareHandler
 import com.suarez.coder.vps.benchmark.BenchmarkScorecard
 import com.suarez.coder.vps.benchmark.BenchmarkScorecardAggregator
 import com.suarez.coder.vps.benchmark.BenchmarkSuiteCatalog
+import com.suarez.coder.vps.chat.ChatConfirmOutcome
+import com.suarez.coder.vps.chat.ChatLlmClient
+import com.suarez.coder.vps.chat.ChatModelConfig
+import com.suarez.coder.vps.chat.ChatRepoCheckout
+import com.suarez.coder.vps.chat.ChatSendOutcome
+import com.suarez.coder.vps.chat.ChatSession
+import com.suarez.coder.vps.chat.ChatSessionService
+import com.suarez.coder.vps.chat.ChatToolExecutor
+import com.suarez.coder.vps.chat.ConversationalChatStore
+import com.suarez.coder.vps.chat.OpenAiCompatChatLlmClient
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.resume.JobResumeService
 import kotlinx.coroutines.CancellationException
@@ -58,9 +68,29 @@ class VpsHttpServer(
     val agentRoomStore: VpsAgentRoomStore = VpsAgentRoomStore(toolWorkspacesRoot, envProvider = envProvider),
     val checkpointStore: JobCheckpointStore = JobCheckpointStore(File(toolWorkspacesRoot, "job-checkpoints.json")),
     private val benchmarkCompareHandler: BenchmarkCompareHandler = BenchmarkCompareHandler(),
+    /** Chat model client. Null means [OpenAiCompatChatLlmClient] built from [chatModel]. */
+    private val chatLlm: ChatLlmClient? = null,
+    /** Chat model and the model bindings of chat-started coding jobs. Null leaves chat without a model. */
+    private val chatModel: ChatModelConfig? = ChatModelConfig.fromEnv(envProvider),
+    /** Extra chat tools (`web_search`, `web_fetch`, `browser_open`). Hosts without them get "unavailable" results. */
+    private val chatExternalTools: Map<String, ChatToolExecutor> = emptyMap(),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
+
+    /** Created on the first `/v2/chat/sessions` request, so a server without chat never touches the chat directory. */
+    private val chatService: ChatSessionService by lazy {
+        ChatSessionService(
+            store = ConversationalChatStore(File(toolWorkspacesRoot, "chat-sessions")),
+            llm = chatLlm ?: OpenAiCompatChatLlmClient(chatModel),
+            scope = scope,
+            redact = { text -> chatRedact(text) },
+            openRepo = { repo, branch -> openChatRepo(repo, branch) },
+            codingJobAvailable = chatModel != null,
+            startCodingJob = { repo, baseBranch, branch, prompt -> startChatCodingJob(repo, baseBranch, branch, prompt) },
+            externalTools = chatExternalTools,
+        )
+    }
 
     val registry =
         VpsJobRegistry(
@@ -141,6 +171,7 @@ class VpsHttpServer(
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/gardener") { exchange -> handleSafely(exchange) }
@@ -200,6 +231,18 @@ class VpsHttpServer(
 
             path == "/v2/jobs" && exchange.requestMethod == "POST" -> {
                 createJob(exchange)
+            }
+
+            path == "/v2/chat/sessions" && exchange.requestMethod == "POST" -> {
+                createChatSession(exchange)
+            }
+
+            path == "/v2/chat/sessions" && exchange.requestMethod == "GET" -> {
+                listChatSessions(exchange)
+            }
+
+            path.startsWith("/v2/chat/sessions/") -> {
+                routeChatSession(exchange, path)
             }
 
             path == "/v2/jobs/tools/shell" && exchange.requestMethod == "POST" -> {
@@ -818,16 +861,7 @@ class VpsHttpServer(
             )
             return
         }
-        val (job, existingActiveId) =
-            synchronized(jobCreationLock) {
-                val duplicate =
-                    registry.jobs.values.firstOrNull { existing ->
-                        !existing.terminal &&
-                            existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
-                            existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
-                    }
-                if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
-            }
+        val (job, existingActiveId) = admitJob(spec, jobId)
         if (job == null) {
             spec.wipeSecrets()
             sendJson(
@@ -850,6 +884,101 @@ class VpsHttpServer(
         launchJob(job, spec, jobId)
         sendJson(exchange, 200, JSONObject().put("jobId", jobId).put("status", job.status).put("branch", spec.newBranch))
     }
+
+    /** Registers a job unless one for the same repo and branch is still active. Returns (job, null) or (null, activeId). */
+    private fun admitJob(
+        spec: VpsJobSpec,
+        jobId: String,
+    ): Pair<VpsJobRegistry.Job?, String?> =
+        synchronized(jobCreationLock) {
+            val duplicate =
+                registry.jobs.values.firstOrNull { existing ->
+                    !existing.terminal &&
+                        existing.spec.repo.equals(spec.repo, ignoreCase = true) &&
+                        existing.spec.newBranch.equals(spec.newBranch, ignoreCase = true)
+                }
+            if (duplicate != null) null to duplicate.id else registry.create(spec, jobId) to null
+        }
+
+    /**
+     * Starts the coding job a chat session asked for, after the user confirmed it. It goes through the same
+     * validation, duplicate rule and queue as `POST /v2/jobs`. Bindings come from the chat model, since the confirm
+     * request carries no model choice. Throws [IllegalArgumentException] or [IllegalStateException] when rejected.
+     */
+    private fun startChatCodingJob(
+        repo: String,
+        baseBranch: String,
+        branch: String,
+        prompt: String,
+    ): String {
+        val model = chatModel ?: error("Coding jobs are not configured")
+        val jobId = "job-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val bindings =
+            JSONArray(
+                listOf("planner", "worker").map { role ->
+                    JSONObject()
+                        .put("role", role)
+                        .put("provider", "openai")
+                        .put("model", model.model)
+                        .put("baseUrl", model.baseUrl)
+                        .put("apiKey", model.apiKey)
+                },
+            )
+        val body =
+            JSONObject()
+                .put("repo", repo)
+                .put("baseBranch", baseBranch)
+                .put("newBranch", branch)
+                .put("prompt", prompt)
+                .put("modelBindings", bindings)
+                .put("redLines", JSONObject().put("allowAutoMerge", false).put("blockMain", true))
+        val spec = VpsJobSpec.fromJson(body, jobId, envProvider)
+        if (!VpsLocalTools.isSafeRepository(spec.repo) ||
+            !VpsLocalTools.isSafeBranch(spec.newBranch) ||
+            !VpsLocalTools.isSafeBranch(spec.baseBranch) ||
+            isMain(spec.newBranch) ||
+            isMaster(spec.newBranch)
+        ) {
+            spec.wipeSecrets()
+            throw IllegalArgumentException("Invalid repo or branch for a coding job")
+        }
+        val (job, activeId) = admitJob(spec, jobId)
+        if (job == null) {
+            spec.wipeSecrets()
+            throw IllegalStateException("A job for this repo and branch is already active ($activeId)")
+        }
+        launchJob(job, spec, jobId)
+        return jobId
+    }
+
+    /** Read-only checkout of [repo] at [branch] for chat repo tools. The caller must run `close()` when the turn ends. */
+    private fun openChatRepo(
+        repo: String,
+        branch: String,
+    ): ChatRepoCheckout {
+        toolWorkspacesRoot.mkdirs()
+        val root = Files.createTempDirectory(toolWorkspacesRoot.toPath(), "chat-tools-").toFile()
+        try {
+            val tools =
+                toolWorktreeFactory?.invoke(repo, branch, root)
+                    ?: VpsLocalTools(root, envProvider = envProvider).also { it.prepareIsolatedToolWorktree(repo, branch) }
+            return ChatRepoCheckout(tools) {
+                runCatching { tools.cleanupIsolatedToolWorktree(repo) }
+                root.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            root.deleteRecursively()
+            throw t
+        }
+    }
+
+    /** Redacts secrets from chat text before it is stored for output or sent in an event. */
+    private fun chatRedact(text: String): String =
+        VpsLocalTools.redactShellOutput(
+            text,
+            listOfNotNull(chatModel?.apiKey, token, envProvider("GITHUB_TOKEN"), envProvider("GH_TOKEN"))
+                .filter { it.isNotBlank() },
+        )
 
     private fun launchJob(
         job: VpsJobRegistry.Job,
@@ -1555,6 +1684,283 @@ class VpsHttpServer(
         sendJson(exchange, 200, JSONObject().put("ok", true).put("status", job.status))
     }
 
+    /** `POST /v2/chat/sessions`: body fields are all optional. Returns 201 with the new session id. */
+    private fun createChatSession(exchange: HttpExchange) {
+        val body = readOptionalJson(exchange, MAX_CHAT_BODY_BYTES) ?: return
+        fun invalid(message: String): Unit = sendJson(exchange, 422, JSONObject().put("ok", false).put("error", message))
+
+        val repo =
+            when (val raw = body.opt("repo")) {
+                null, JSONObject.NULL -> null
+                !is String -> return invalid("repo must be a string")
+                else -> raw.trim().ifBlank { null }?.also { if (!VpsLocalTools.isSafeRepository(it)) return invalid("repo must look like owner/repo") }
+            }
+        val baseBranch =
+            when (val raw = body.opt("baseBranch")) {
+                null, JSONObject.NULL -> null
+                !is String -> return invalid("baseBranch must be a string")
+                else -> raw.trim().ifBlank { null }?.also { if (!VpsLocalTools.isSafeBranch(it)) return invalid("baseBranch is not a safe git ref") }
+            }
+        val modelProfile =
+            when (val raw = body.opt("modelProfile")) {
+                null, JSONObject.NULL -> null
+                !is String -> return invalid("modelProfile must be a string")
+                else -> raw.trim().takeIf { it.isNotEmpty() }?.also { if (it.length > MAX_MODEL_PROFILE_CHARS) return invalid("modelProfile is too long") }
+            }
+        val maxBudgetUsd =
+            when (val raw = body.opt("maxBudgetUsd")) {
+                null, JSONObject.NULL -> null
+                !is Number -> return invalid("maxBudgetUsd must be a number")
+                else -> raw.toDouble().takeIf { it.isFinite() && it >= 0.0 }
+                    ?: return invalid("maxBudgetUsd must be a finite number of at least 0")
+            }
+        val session = chatService.createSession(repo, baseBranch, modelProfile, maxBudgetUsd)
+        sendJson(
+            exchange,
+            201,
+            JSONObject().put("ok", true).put("sessionId", session.id).put("createdAtMs", session.createdAtMs),
+        )
+    }
+
+    /** `GET /v2/chat/sessions?limit=N`: newest first, default 50, at most 200. */
+    private fun listChatSessions(exchange: HttpExchange) {
+        val limit = queryParameters(exchange)["limit"]?.toIntOrNull()?.coerceIn(1, 200) ?: 50
+        val arr = JSONArray()
+        chatService.listSessions().take(limit).forEach { s ->
+            arr.put(
+                JSONObject()
+                    .put("sessionId", s.id)
+                    .put("createdAtMs", s.createdAtMs)
+                    .put("repo", s.repo ?: JSONObject.NULL)
+                    .put("baseBranch", s.baseBranch ?: JSONObject.NULL)
+                    .put("messageCount", s.messages.size),
+            )
+        }
+        sendJson(exchange, 200, JSONObject().put("ok", true).put("sessions", arr))
+    }
+
+    /** Dispatches `/v2/chat/sessions/{id}[/action]`. Session ids are not decoded again: the path is already decoded. */
+    private fun routeChatSession(
+        exchange: HttpExchange,
+        path: String,
+    ) {
+        val match = CHAT_SESSION_PATH.matchEntire(path)
+        if (match == null) {
+            sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+            return
+        }
+        val sessionId = match.groupValues[1]
+        when (match.groupValues[2] to exchange.requestMethod) {
+            "" to "GET" -> getChatSession(exchange, sessionId)
+            "" to "DELETE" -> deleteChatSession(exchange, sessionId)
+            "messages" to "POST" -> postChatMessage(exchange, sessionId)
+            "events" to "GET" -> streamChatEvents(exchange, sessionId)
+            "cancel" to "POST" -> cancelChatTurn(exchange, sessionId)
+            "confirm" to "POST" -> confirmChatTurn(exchange, sessionId)
+            else -> sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "Bilinmeyen uç nokta: $path"))
+        }
+    }
+
+    private fun getChatSession(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        val session = chatService.getSession(sessionId)
+        if (session == null) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        sendJson(
+            exchange,
+            200,
+            JSONObject()
+                .put("ok", true)
+                .put("sessionId", session.id)
+                .put("messages", chatMessagesJson(session))
+                .put("costUsd", ChatSessionService.COST_USD)
+                .put("lastEventId", chatService.lastEventId(session.id)),
+        )
+    }
+
+    /** Only user and assistant text is shown. Tool-call rounds stay internal to the model. */
+    private fun chatMessagesJson(session: ChatSession): JSONArray {
+        val arr = JSONArray()
+        session.messages.forEach { m ->
+            val visible =
+                when (m.role) {
+                    "user" -> true
+                    "assistant" -> m.toolCalls.isEmpty() && m.content.isNotBlank()
+                    else -> false
+                }
+            if (!visible) return@forEach
+            val obj =
+                JSONObject()
+                    .put("role", m.role)
+                    .put("text", chatRedact(m.content))
+                    .put("turnId", m.turnId ?: JSONObject.NULL)
+                    .put("atMs", m.createdAtMs)
+            if (m.role == "user") obj.put("clientMessageId", m.clientMessageId ?: JSONObject.NULL)
+            if (m.role == "assistant") obj.put("route", m.route ?: JSONObject.NULL)
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    private fun deleteChatSession(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        if (!chatService.delete(sessionId)) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        sendJson(exchange, 200, JSONObject().put("ok", true))
+    }
+
+    /** `POST .../messages`: returns 202 with the turn id; the answer arrives on the events stream. */
+    private fun postChatMessage(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        if (!chatService.sessionExists(sessionId)) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        val body = readBoundedJson(exchange, MAX_CHAT_BODY_BYTES) ?: return
+        val text = body.opt("text") as? String ?: return badToolRequest(exchange, "text alanı zorunlu")
+        if (text.isBlank()) return badToolRequest(exchange, "text boş olamaz")
+        if (text.length > MAX_CHAT_TEXT_CHARS) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "text en fazla $MAX_CHAT_TEXT_CHARS karakter olabilir"))
+            return
+        }
+        val clientMessageId = (body.opt("clientMessageId") as? String)?.trim()
+        if (clientMessageId.isNullOrEmpty() || clientMessageId.length > MAX_CLIENT_MESSAGE_ID_CHARS) {
+            return badToolRequest(exchange, "clientMessageId zorunlu (1..$MAX_CLIENT_MESSAGE_ID_CHARS karakter)")
+        }
+        when (val outcome = chatService.sendMessage(sessionId, text, clientMessageId)) {
+            is ChatSendOutcome.Accepted ->
+                sendJson(
+                    exchange,
+                    202,
+                    JSONObject().put("ok", true).put("turnId", outcome.turnId).put("clientMessageId", outcome.clientMessageId),
+                )
+
+            is ChatSendOutcome.Busy ->
+                sendJson(
+                    exchange,
+                    409,
+                    JSONObject().put("ok", false).put("error", "turn_in_progress").put("turnId", outcome.turnId),
+                )
+
+            ChatSendOutcome.NotFound -> sendChatSessionNotFound(exchange)
+        }
+    }
+
+    /**
+     * `GET .../events`: SSE stream for every turn of the session. Replays events above `Last-Event-ID` (or
+     * `?afterEventId=`), then streams new ones until the client disconnects or the session is deleted.
+     */
+    private fun streamChatEvents(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        if (!chatService.sessionExists(sessionId)) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        var cursor =
+            exchange.requestHeaders.getFirst("Last-Event-ID")?.trim()?.toLongOrNull()
+                ?: queryParameters(exchange)["afterEventId"]?.trim()?.toLongOrNull()
+                ?: 0L
+        exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+        exchange.responseHeaders.add("Cache-Control", "no-cache")
+        exchange.responseHeaders.add("Connection", "keep-alive")
+        exchange.responseHeaders.add("X-Accel-Buffering", "no")
+        exchange.sendResponseHeaders(200, 0)
+        val out = exchange.responseBody.bufferedWriter(Charsets.UTF_8)
+        try {
+            while (chatService.sessionExists(sessionId)) {
+                val events = chatService.awaitEvents(sessionId, cursor, keepAliveMs)
+                if (events.isEmpty()) {
+                    out.write(": keepalive\n\n")
+                } else {
+                    for (event in events) {
+                        out.write("id: ${event.id}\nevent: ${event.type}\ndata: ${event.data}\n\n")
+                        cursor = event.id
+                    }
+                }
+                out.flush()
+            }
+        } catch (_: IOException) {
+            // The client disconnected. Reconnecting with Last-Event-ID replays what it missed.
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            runCatching { out.close() }
+        }
+    }
+
+    private fun cancelChatTurn(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        if (!chatService.sessionExists(sessionId)) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        val turnId = chatService.cancel(sessionId)
+        sendJson(
+            exchange,
+            200,
+            JSONObject().put("ok", true).put("cancelled", turnId != null).put("turnId", turnId ?: JSONObject.NULL),
+        )
+    }
+
+    /** `POST .../confirm {turnId, accept}`: answers the `confirmation_required` of a coding job. */
+    private fun confirmChatTurn(
+        exchange: HttpExchange,
+        sessionId: String,
+    ) {
+        if (!chatService.sessionExists(sessionId)) {
+            sendChatSessionNotFound(exchange)
+            return
+        }
+        val body = readBoundedJson(exchange, MAX_CHAT_BODY_BYTES) ?: return
+        val turnId = (body.opt("turnId") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return badToolRequest(exchange, "turnId zorunlu")
+        val accept = body.opt("accept") as? Boolean ?: return badToolRequest(exchange, "accept boolean olmalı")
+        when (chatService.confirm(sessionId, turnId, accept)) {
+            ChatConfirmOutcome.OK -> sendJson(exchange, 200, JSONObject().put("ok", true).put("turnId", turnId).put("accept", accept))
+            ChatConfirmOutcome.NO_PENDING ->
+                sendJson(exchange, 409, JSONObject().put("ok", false).put("error", "no_pending_confirmation").put("turnId", turnId))
+            ChatConfirmOutcome.NOT_FOUND -> sendChatSessionNotFound(exchange)
+        }
+    }
+
+    private fun sendChatSessionNotFound(exchange: HttpExchange) {
+        sendJson(exchange, 404, JSONObject().put("ok", false).put("error", "session_not_found"))
+    }
+
+    /** Like [readBoundedJson], but an empty body counts as `{}`. Returns null after sending an error response. */
+    private fun readOptionalJson(
+        exchange: HttpExchange,
+        maxBytes: Int,
+    ): JSONObject? {
+        val contentLength = exchange.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
+        if (contentLength != null && contentLength > maxBytes) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
+            return null
+        }
+        val bytes = exchange.requestBody.use { it.readNBytes(maxBytes + 1) }
+        if (bytes.size > maxBytes) {
+            sendJson(exchange, 413, JSONObject().put("ok", false).put("error", "İstek gövdesi çok büyük"))
+            return null
+        }
+        if (bytes.isEmpty() || bytes.toString(Charsets.UTF_8).isBlank()) return JSONObject()
+        val parsed = runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+        if (parsed == null) sendJson(exchange, 400, JSONObject().put("ok", false).put("error", "Geçersiz JSON gövdesi"))
+        return parsed
+    }
+
     private fun sendJson(
         exchange: HttpExchange,
         code: Int,
@@ -1603,6 +2009,11 @@ class VpsHttpServer(
         private val DETAIL_PATH = Regex("^/v2/jobs/([^/]+)$")
         private val ROOM_MESSAGES_PATH = Regex("^/v2/rooms/([^/]+)/messages$")
         private val ROOM_EVENTS_PATH = Regex("^/v2/rooms/([^/]+)/events$")
+        private val CHAT_SESSION_PATH = Regex("^/v2/chat/sessions/([^/]+)(?:/(messages|events|cancel|confirm))?$")
+        const val MAX_CHAT_BODY_BYTES = 128 * 1024
+        const val MAX_CHAT_TEXT_CHARS = 16_000
+        const val MAX_CLIENT_MESSAGE_ID_CHARS = 128
+        const val MAX_MODEL_PROFILE_CHARS = 64
         const val MAX_USER_MESSAGE_CHARS = 8_000
     }
 }

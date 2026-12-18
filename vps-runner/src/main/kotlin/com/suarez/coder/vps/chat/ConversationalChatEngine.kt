@@ -33,6 +33,7 @@ data class ChatToolResult(
     val content: String,
     val isError: Boolean = false,
     val jobId: String? = null,
+    val sources: List<ChatSource> = emptyList(),
 )
 
 class ConversationalChatEngine(
@@ -55,7 +56,13 @@ class ConversationalChatEngine(
         store.withSessionLock(sessionId) {
             require(request.message.isNotBlank()) { "Message must not be blank" }
             val history = store.history(sessionId).toMutableList()
-            val user = ChatMessage(role = "user", content = request.message)
+            val user =
+                ChatMessage(
+                    role = "user",
+                    content = request.message,
+                    turnId = request.turnId,
+                    clientMessageId = request.clientMessageId,
+                )
             store.appendMessage(sessionId, user)
             history.add(user)
 
@@ -87,7 +94,7 @@ class ConversationalChatEngine(
                         return@withSessionLock fail("Chat model request failed")
                     }
                 if (response.toolCalls.isEmpty()) {
-                    val assistant = ChatMessage(role = "assistant", content = response.content)
+                    val assistant = ChatMessage(role = "assistant", content = response.content, turnId = request.turnId)
                     store.appendMessage(sessionId, assistant)
                     emit("assistant_message", JSONObject().put("id", assistant.id).put("content", assistant.content))
                     emit("done", JSONObject().put("ok", true))
