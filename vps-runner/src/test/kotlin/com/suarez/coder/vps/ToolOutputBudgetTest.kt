@@ -10,13 +10,27 @@ class ToolOutputBudgetTest {
     private val on = mapOf(ToolOutputBudget.ENV_FLAG to "on")
     private val off = mapOf(ToolOutputBudget.ENV_FLAG to "off")
 
-    private fun numberedFile(lineCount: Int, eof: Boolean = false): String {
+    private fun numberedFile(
+        lineCount: Int,
+        eof: Boolean = false,
+    ): String {
         val sb = StringBuilder()
         for (i in 1..lineCount) {
             if (i > 1) sb.append('\n')
-            sb.append(i).append(": val line").append(i).append(" = \"x\"")
+            sb
+                .append(i)
+                .append(": val line")
+                .append(i)
+                .append(" = \"x\"")
         }
-        if (eof) sb.append("\n[EOF - line ").append(lineCount).append(" of ").append(lineCount).append("]")
+        if (eof) {
+            sb
+                .append("\n[EOF - line ")
+                .append(lineCount)
+                .append(" of ")
+                .append(lineCount)
+                .append("]")
+        }
         return sb.toString()
     }
 
@@ -73,7 +87,17 @@ class ToolOutputBudgetTest {
 
     @Test
     fun `read_file with range over 600 lines is capped`() {
-        val out = numberedFile(1_000)
+        // 1000 numbered lines; the read starts at line 100, so the tool returns lines 100..1000.
+        val sb = StringBuilder()
+        for (i in 100..1_000) {
+            if (i > 100) sb.append('\n')
+            sb
+                .append(i)
+                .append(": val line")
+                .append(i)
+                .append(" = \"x\"")
+        }
+        val out = sb.toString()
         val args = JSONObject().put("start_line", 100).put("end_line", 1_000)
         var rule = ""
         val result =
@@ -83,6 +107,7 @@ class ToolOutputBudgetTest {
         assertTrue("line 0 was: ${lines[0]}", lines[0].startsWith("100: "))
         assertTrue("line 599 was: ${lines[599]}", lines[599].startsWith("699: "))
         assertEquals("[TRUNCATED: showing lines 100-699. Request the next range to continue.]", lines[600])
+        assertEquals("read_file_range", rule)
     }
 
     @Test
@@ -94,7 +119,11 @@ class ToolOutputBudgetTest {
         }
         sb.append("\njava.lang.IllegalStateException: boom\n")
         for (i in 1..500) {
-            sb.append('\n').append("tail filler line ").append(i).append(" padding padding padding padding")
+            sb
+                .append('\n')
+                .append("tail filler line ")
+                .append(i)
+                .append(" padding padding padding padding")
         }
         val out = sb.toString()
         assertTrue(out.length > 24_000)
@@ -128,7 +157,10 @@ class ToolOutputBudgetTest {
         // A JSONObject subclass whose optInt throws forces the budget body to fail.
         val boom =
             object : JSONObject() {
-                override fun optInt(name: String, fallback: Int): Int = throw IllegalStateException("boom")
+                override fun optInt(
+                    name: String,
+                    fallback: Int,
+                ): Int = throw IllegalStateException("boom")
             }
         val out = numberedFile(900)
         assertEquals(out, ToolOutputBudget.apply("read_file", boom, out, env = on))

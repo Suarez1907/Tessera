@@ -28,8 +28,7 @@ object ToolOutputBudget {
     private val EOF_MARKER = Regex("""^\[EOF - line (\d+) of (\d+)\]$""")
 
     /** True only when the env flag is exactly `on` (case-insensitive, trimmed). */
-    fun isEnabled(env: Map<String, String> = System.getenv()): Boolean =
-        env[ENV_FLAG]?.trim()?.equals("on", ignoreCase = true) == true
+    fun isEnabled(env: Map<String, String> = System.getenv()): Boolean = env[ENV_FLAG]?.trim()?.equals("on", ignoreCase = true) == true
 
     /**
      * Applies the budget to a tool result. Returns [output] unchanged when disabled, when the
@@ -103,12 +102,13 @@ object ToolOutputBudget {
         val marker =
             "[TRUNCATED $toolName: $omitted characters omitted from the middle; " +
                 "error lines kept. Narrow the command or range to see the rest.]"
-        val parts = buildList {
-            add(head)
-            if (errorLines.isNotEmpty()) add(errorLines.joinToString("\n"))
-            add(marker)
-            add(tail)
-        }
+        val parts =
+            buildList {
+                add(head)
+                if (errorLines.isNotEmpty()) add(errorLines.joinToString("\n"))
+                add(marker)
+                add(tail)
+            }
         return emitAndJoin(parts, output, toolName, "head_tail", emit)
     }
 
@@ -142,10 +142,22 @@ object ToolOutputBudget {
     }
 
     private fun firstLineNumber(lines: List<String>): Int? =
-        lines.firstNotNullOfOrNull { NUMBERED_LINE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        lines.firstNotNullOfOrNull {
+            NUMBERED_LINE
+                .find(it)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+        }
 
     private fun lastLineNumber(lines: List<String>): Int? =
-        lines.lastNotNullOrNull { NUMBERED_LINE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        lines.lastNotNullOrNull {
+            NUMBERED_LINE
+                .find(it)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+        }
 
     private inline fun <T> List<T>.lastNotNullOrNull(transform: (T) -> Int?): Int? {
         for (i in size - 1 downTo 0) {
