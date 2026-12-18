@@ -1079,6 +1079,18 @@ class VpsWheelJobRunner(
                     )
                 }
 
+                // ---- P16F: AutoContextPrefetcher — prompt'ta anılan dosya/sembolleri işçiye hazır ver ----
+                // Yalnızca >= 1 eşleşme varsa eklenir; hata olursa iş düşmez, blok boş kalır.
+                val autoPrefetch = AutoContextPrefetchWiring.prefetchForWorker(workdir, spec.prompt)
+                if (autoPrefetch.matchedFiles >= 1) {
+                    ctx.emit(
+                        "status",
+                        JSONObject()
+                            .put("message", "Otomatik ön-getirme: ${autoPrefetch.matchedFiles} dosya bağlama hazır")
+                            .put("telemetry", autoPrefetch.telemetry),
+                    )
+                }
+
                 // ---- Değişmez Önek (Immutable Prefix): iş başında BİR KEZ dondurulur ----
                 // Toolkit probe süreç boyunca önbelleklidir; yine de önek iş başında tek kez yakalanır ki
                 // plan/işçi/mimar/critic tüm roller aynı bayt dizilimini kullansın (KV-cache öneki sabit).
@@ -1277,6 +1289,7 @@ class VpsWheelJobRunner(
                                 workerUser(
                                     spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock,
                                     starterPack = starterPack.text,
+                                    autoPrefetchBlock = autoPrefetch.block,
                                     repoRulesBlock = repoRulesBlock,
                                     planGroundingWarning = planGroundingWarning,
                                 ),
@@ -6358,6 +6371,7 @@ class VpsWheelJobRunner(
         handoffBlock: String = "",
         graphBlock: String = "",
         starterPack: String = "",
+        autoPrefetchBlock: String = "",
         repoRulesBlock: String = "",
         planGroundingWarning: String = "",
     ): String =
@@ -6366,6 +6380,7 @@ class VpsWheelJobRunner(
             appendLine("Görev: ${spec.prompt.take(MAX_TASK_PROMPT_CHARS)}")
             appendLine("Plan:\n${plan.take(2_500)}")
             if (starterPack.isNotBlank()) appendLine(starterPack)
+            if (autoPrefetchBlock.isNotBlank()) appendLine(autoPrefetchBlock)
             if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
