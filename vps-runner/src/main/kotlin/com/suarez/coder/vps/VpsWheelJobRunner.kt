@@ -400,6 +400,9 @@ class VpsWheelJobRunner(
         /** İşçi araç adımı sayacı (benchmark `totalSteps`). */
         var totalSteps: Int = 0
 
+        /** Per-tool latency, error counts and KV-cache hit ratio (observational only). */
+        val toolLatency = ToolLatencySummary()
+
         /** Paralel salt-okunur araç çağrıları telemetri sayaçlarını eşzamanlı günceller; tek kilit. */
         private val counterLock = Any()
 
@@ -483,6 +486,7 @@ class VpsWheelJobRunner(
             inputTokens += inTok
             outputTokens += outTok
             cachedTokens += cachedTok
+            toolLatency.recordLlmUsage(inTok, cachedTok)
             var callUsd = 0.0
             if (!isZeroMarginalCostEndpoint(binding.baseUrl, binding.model, binding.provider)) {
                 val price = Pricing.defaultFor(binding.model)
@@ -888,6 +892,10 @@ class VpsWheelJobRunner(
                     ),
                 )
             }.getOrNull()?.let { payload.put("failureSummary", it.toJson()) }
+            runCatching {
+                payload.put("toolLatency", telemetry.toolLatency.toJson())
+                payload.put("toolLatencyText", telemetry.toolLatency.format())
+            }
             ctx.emit("job_summary", payload)
         }
 
@@ -3749,6 +3757,7 @@ class VpsWheelJobRunner(
                     .put("whatWasDone", whatWasDone)
                     .put("modelBreakdown", telemetry.modelBreakdownJson())
                     .put("modelUsageText", modelBreakdownText)
+                    .put("toolLatency", telemetry.toolLatency.toJson())
                     .put("telemetry", telemetryLine)
                     .put("footer", completionFooter)
                     .put("branch", spec.newBranch)
@@ -3935,6 +3944,7 @@ class VpsWheelJobRunner(
                     .put("elapsedMs", elapsedMs)
                     .put("turns", telemetry.innerTurns + telemetry.outerTurns)
                     .put("modelBreakdown", telemetry.modelBreakdownJson())
+                    .put("toolLatency", telemetry.toolLatency.toJson())
                     .put("inputTokens", telemetry.inputTokens)
                     .put("outputTokens", telemetry.outputTokens)
                     .put("cachedTokens", telemetry.cachedTokens)
@@ -5583,7 +5593,57 @@ class VpsWheelJobRunner(
         )
     }
 
+    /** Times [executeToolGuardedInner] into [JobTelemetry.toolLatency]; behavior is otherwise unchanged. */
     private suspend fun executeToolGuarded(
+        tools: VpsLocalTools,
+        mmu: NpuVirtualMemoryMmu,
+        readSearchCounts: MutableMap<Pair<String, String>, ReadSearchEntry>,
+        gradleGuard: GradleLoopGuard,
+        toolName: String,
+        args: JSONObject,
+        readOnly: Boolean = false,
+        readDeduplicator: SessionReadDeduplicator? = null,
+        currentToolStep: Int = 1,
+        telemetry: JobTelemetry? = null,
+        readSearchLock: Any = readSearchCounts,
+        emitEvent: ((String, JSONObject) -> Unit)? = null,
+        speculativeEditGuard: SpeculativeEditGuardSession? = null,
+        explorationBudgetGuard: ExplorationBudgetGuard? = null,
+        jobId: String = "",
+    ): Pair<String, Boolean> {
+        val startNs = System.nanoTime()
+        var isError = true
+        try {
+            val result =
+                executeToolGuardedInner(
+                    tools = tools,
+                    mmu = mmu,
+                    readSearchCounts = readSearchCounts,
+                    gradleGuard = gradleGuard,
+                    toolName = toolName,
+                    args = args,
+                    readOnly = readOnly,
+                    readDeduplicator = readDeduplicator,
+                    currentToolStep = currentToolStep,
+                    telemetry = telemetry,
+                    readSearchLock = readSearchLock,
+                    emitEvent = emitEvent,
+                    speculativeEditGuard = speculativeEditGuard,
+                    explorationBudgetGuard = explorationBudgetGuard,
+                    jobId = jobId,
+                )
+            isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
+            return result
+        } finally {
+            telemetry?.toolLatency?.recordToolCall(
+                tool = toolName,
+                durationMs = (System.nanoTime() - startNs) / 1_000_000L,
+                isError = isError,
+            )
+        }
+    }
+
+    private suspend fun executeToolGuardedInner(
         tools: VpsLocalTools,
         mmu: NpuVirtualMemoryMmu,
         readSearchCounts: MutableMap<Pair<String, String>, ReadSearchEntry>,
@@ -6040,6 +6100,7 @@ class VpsWheelJobRunner(
             .put("durationMs", safeElapsed)
             .put("elapsedMs", safeElapsed)
             .put("modelBreakdown", telemetry.modelBreakdownJson())
+            .put("toolLatency", telemetry.toolLatency.toJson())
             .put("inputTokens", telemetry.inputTokens)
             .put("outputTokens", telemetry.outputTokens)
             .put("cachedTokens", telemetry.cachedTokens)
