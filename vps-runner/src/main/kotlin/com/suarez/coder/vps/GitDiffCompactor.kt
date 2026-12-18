@@ -13,7 +13,6 @@ package com.suarez.coder.vps
  * Completely self-contained: no dependencies beyond the Kotlin stdlib.
  */
 object GitDiffCompactor {
-
     data class CompactedDiff(
         val text: String,
         val totalFiles: Int,
@@ -36,7 +35,10 @@ object GitDiffCompactor {
     private const val TRUNCATION_MARKER_PREFIX = "[... truncated "
     private const val TRUNCATION_MARKER_SUFFIX = " chars ...]"
 
-    fun compact(raw: String, maxChars: Int = 18_000): CompactedDiff {
+    fun compact(
+        raw: String,
+        maxChars: Int = 18_000,
+    ): CompactedDiff {
         val originalChars = raw.length
         val sections = splitSections(raw)
         if (sections.isEmpty()) {
@@ -59,11 +61,12 @@ object GitDiffCompactor {
         val kept = mutableListOf<Pair<String, String>>() // (sectionKey, rendered)
         var used = 0
         for (section in ordered) {
-            val rendered = if (section.noisy) {
-                "[omitted generated/lockfile diff: ${section.path} (+${section.added}/-${section.removed} lines)]"
-            } else {
-                section.body
-            }
+            val rendered =
+                if (section.noisy) {
+                    "[omitted generated/lockfile diff: ${section.path} (+${section.added}/-${section.removed} lines)]"
+                } else {
+                    section.body
+                }
             val renderedLen = rendered.length + newlineLen(kept)
             if (used + renderedLen <= maxChars) {
                 kept.add(section.path to rendered)
@@ -92,9 +95,10 @@ object GitDiffCompactor {
         for ((path, rendered) in kept) {
             keptByPath[path] = rendered
         }
-        val orderedKept = sections
-            .filter { it.path in keptByPath }
-            .map { keptByPath.getValue(it.path) }
+        val orderedKept =
+            sections
+                .filter { it.path in keptByPath }
+                .map { keptByPath.getValue(it.path) }
 
         val text = orderedKept.joinToString("\n")
         return CompactedDiff(
@@ -130,7 +134,10 @@ object GitDiffCompactor {
         return sections
     }
 
-    private fun buildSection(lines: List<String>, originalIndex: Int): Section {
+    private fun buildSection(
+        lines: List<String>,
+        originalIndex: Int,
+    ): Section {
         val header = lines.first()
         val path = extractPath(header) ?: "unknown"
         var added = 0
@@ -184,27 +191,29 @@ object GitDiffCompactor {
     private fun priorityOf(path: String): Int {
         val lower = path.lowercase()
         val fileName = lower.substringAfterLast('/')
-        val isTest = lower.contains("/test/") ||
-            lower.contains("/tests/") ||
-            lower.contains("/androidtest/") ||
-            fileName.contains("test") ||
-            fileName.endsWith("spec.ts") ||
-            fileName.endsWith("spec.js")
-        val isSource = lower.endsWith(".kt") ||
-            lower.endsWith(".java") ||
-            lower.endsWith(".kts") ||
-            lower.endsWith(".py") ||
-            lower.endsWith(".ts") ||
-            lower.endsWith(".js") ||
-            lower.endsWith(".go") ||
-            lower.endsWith(".rs") ||
-            lower.endsWith(".c") ||
-            lower.endsWith(".cpp") ||
-            lower.endsWith(".h") ||
-            lower.endsWith(".hpp") ||
-            lower.endsWith(".swift") ||
-            lower.endsWith(".rb") ||
-            lower.endsWith(".scala")
+        val isTest =
+            lower.contains("/test/") ||
+                lower.contains("/tests/") ||
+                lower.contains("/androidtest/") ||
+                fileName.contains("test") ||
+                fileName.endsWith("spec.ts") ||
+                fileName.endsWith("spec.js")
+        val isSource =
+            lower.endsWith(".kt") ||
+                lower.endsWith(".java") ||
+                lower.endsWith(".kts") ||
+                lower.endsWith(".py") ||
+                lower.endsWith(".ts") ||
+                lower.endsWith(".js") ||
+                lower.endsWith(".go") ||
+                lower.endsWith(".rs") ||
+                lower.endsWith(".c") ||
+                lower.endsWith(".cpp") ||
+                lower.endsWith(".h") ||
+                lower.endsWith(".hpp") ||
+                lower.endsWith(".swift") ||
+                lower.endsWith(".rb") ||
+                lower.endsWith(".scala")
         return when {
             isTest -> 0
             isSource -> 1
@@ -217,11 +226,12 @@ object GitDiffCompactor {
      * boundaries and appending an explicit marker. Returns null when the budget
      * is too small to even hold the marker.
      */
-    private fun truncateCleanly(text: String, budget: Int): String? {
+    private fun truncateCleanly(
+        text: String,
+        budget: Int,
+    ): String? {
         // Compute marker length for a given dropped count deterministically.
-        fun markerFor(dropped: Int): String {
-            return "$TRUNCATION_MARKER_PREFIX$dropped$TRUNCATION_MARKER_SUFFIX"
-        }
+        fun markerFor(dropped: Int): String = "$TRUNCATION_MARKER_PREFIX$dropped$TRUNCATION_MARKER_SUFFIX"
         // Start with an estimate, then adjust for digit-count changes.
         var dropped = (text.length - budget).coerceAtLeast(0)
         var candidate = markerFor(dropped)

@@ -6,17 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitDiffCompactorTest {
-
     private fun fileSection(
         path: String,
         vararg bodyLines: String,
-    ): String = buildString {
-        appendLine("diff --git a/$path b/$path")
-        appendLine("index 1234567..89abcde 100644")
-        appendLine("--- a/$path")
-        appendLine("+++ b/$path")
-        for (line in bodyLines) appendLine(line)
-    }
+    ): String =
+        buildString {
+            appendLine("diff --git a/$path b/$path")
+            appendLine("index 1234567..89abcde 100644")
+            appendLine("--- a/$path")
+            appendLine("+++ b/$path")
+            for (line in bodyLines) appendLine(line)
+        }
 
     @Test
     fun `empty diff returns empty result`() {
@@ -59,16 +59,17 @@ class GitDiffCompactorTest {
 
     @Test
     fun `all noisy patterns are classified`() {
-        val noisyPaths = listOf(
-            "yarn.lock",
-            "pnpm-lock.yaml",
-            "Cargo.lock",
-            "sub/dir/Gemfile.lock",
-            "dist/app.min.js",
-            "dist/app.min.css",
-            "assets/logo.svg",
-            "__snapshots__/App.test.ts.snap",
-        )
+        val noisyPaths =
+            listOf(
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "Cargo.lock",
+                "sub/dir/Gemfile.lock",
+                "dist/app.min.js",
+                "dist/app.min.css",
+                "assets/logo.svg",
+                "__snapshots__/App.test.ts.snap",
+            )
         for (path in noisyPaths) {
             val raw = fileSection(path, "@@ -1 +1 @@", "-a", "+b")
             val result = GitDiffCompactor.compact(raw)
@@ -79,9 +80,10 @@ class GitDiffCompactorTest {
 
     @Test
     fun `binary file diffs are omitted`() {
-        val raw = "diff --git a/img.png b/img.png\n" +
-            "index 111..222 100644\n" +
-            "Binary files a/img.png and b/img.png differ\n"
+        val raw =
+            "diff --git a/img.png b/img.png\n" +
+                "index 111..222 100644\n" +
+                "Binary files a/img.png and b/img.png differ\n"
         val result = GitDiffCompactor.compact(raw)
         assertEquals(1, result.totalFiles)
         assertEquals("[omitted generated/lockfile diff: img.png (+0/-0 lines)]", result.text.trim())
@@ -89,16 +91,17 @@ class GitDiffCompactorTest {
 
     @Test
     fun `omitted summary counts added and removed lines`() {
-        val raw = fileSection(
-            "Cargo.lock",
-            "@@ -1,3 +1,3 @@",
-            " context",
-            "-removed one",
-            "-removed two",
-            "+added one",
-            "+added two",
-            "+added three",
-        )
+        val raw =
+            fileSection(
+                "Cargo.lock",
+                "@@ -1,3 +1,3 @@",
+                " context",
+                "-removed one",
+                "-removed two",
+                "+added one",
+                "+added two",
+                "+added three",
+            )
         val result = GitDiffCompactor.compact(raw)
         assertEquals(
             "[omitted generated/lockfile diff: Cargo.lock (+3/-2 lines)]",
@@ -139,7 +142,12 @@ class GitDiffCompactorTest {
         assertTrue(markerIndex > 0)
         for (i in 0 until markerIndex) {
             val line = lines[i]
-            assertTrue("line $i corrupted: $line", line.startsWith("+") || line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@"))
+            assertTrue(
+                "line $i corrupted: $line",
+                line.startsWith("+") || line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("---") ||
+                    line.startsWith("+++") ||
+                    line.startsWith("@@"),
+            )
         }
         // Truncated content must be a prefix of the original body lines.
         assertEquals("+line 1 with some content", lines[5])
@@ -154,8 +162,9 @@ class GitDiffCompactorTest {
         val dropped = markerLine.removePrefix("[... truncated ").removeSuffix(" chars ...]").toInt()
         // dropped counts characters removed from the rendered section text;
         // the joined output may add newline separators between sections.
-        val separators = result.text.length - result.text.replace("\n", "").length -
-            (raw.length - raw.replace("\n", "").length)
+        val separators =
+            result.text.length - result.text.replace("\n", "").length -
+                (raw.length - raw.replace("\n", "").length)
         // The marker reports characters dropped from the section body; the rendered
         // output also contains the marker line plus its newline separator.
         val markerLineLen = markerLine.length + 1
@@ -219,9 +228,10 @@ class GitDiffCompactorTest {
 
     @Test
     fun `deterministic - repeated compaction yields identical output`() {
-        val raw = fileSection("src/main/kotlin/A.kt", "@@ -1 +1 @@", "-a", "+b") +
-            fileSection("dist/app.min.js", "@@ -1 +1 @@", "-c", "+d") +
-            fileSection("src/main/kotlin/Big.kt", "@@ -0,0 +1,200 @@", (1..200).joinToString("\n") { "+z $it" })
+        val raw =
+            fileSection("src/main/kotlin/A.kt", "@@ -1 +1 @@", "-a", "+b") +
+                fileSection("dist/app.min.js", "@@ -1 +1 @@", "-c", "+d") +
+                fileSection("src/main/kotlin/Big.kt", "@@ -0,0 +1,200 @@", (1..200).joinToString("\n") { "+z $it" })
         val first = GitDiffCompactor.compact(raw, maxChars = 600)
         val second = GitDiffCompactor.compact(raw, maxChars = 600)
         assertEquals(first.text, second.text)
