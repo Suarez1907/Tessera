@@ -110,10 +110,13 @@ object AutoContextPrefetcher {
             val included = lines.take(config.maxLinesPerFile)
             val truncated = lines.size > included.size
             val snippet = renderSnippet(included)
-            val entryChars = snippet.length + relativize(absPath, root).length + 64
+            val rel = relativize(absPath, root)
+            val entryChars = snippet.length + rel.length + 64
             if (files.isNotEmpty() && entryChars > budget) break
+            val rendered = renderEntry(rel, reason, included.size, lines.size, truncated, snippet)
+            if (files.isNotEmpty() && rendered.length > budget) break
             files += PrefetchedFile(
-                relativePath = relativize(absPath, root),
+                relativePath = rel,
                 language = languageOf(file.name),
                 reason = reason,
                 snippet = snippet,
@@ -121,11 +124,28 @@ object AutoContextPrefetcher {
                 includedLines = included.size,
                 truncated = truncated,
             )
-            budget -= entryChars
+            budget -= rendered.length
         }
 
         val renderedBlock = renderBlock(files)
-        return PrefetchResult(files = files, renderedBlock = renderedBlock, totalChars = renderedBlock.length)
+        // Kesin üst sınır: blok, maxTotalChars'i aşamaz; aşarsa sondaki dosya girdileri
+        // bütçeye sığana kadar atılır ve blok yeniden render edilir.
+        val bounded = if (renderedBlock.length <= config.maxTotalChars) {
+            renderedBlock
+        } else {
+            trimBlockToBudget(files, config.maxTotalChars)
+        }
+        return PrefetchResult(files = files, renderedBlock = bounded, totalChars = bounded.length)
+    }
+
+    private fun trimBlockToBudget(files: List<PrefetchedFile>, maxTotalChars: Int): String {
+        var kept = files
+        while (kept.isNotEmpty()) {
+            val block = renderBlock(kept)
+            if (block.length <= maxTotalChars) return block
+            kept = kept.dropLast(1)
+        }
+        return ""
     }
 
     // ---------------------------------------------------------------- extraction
@@ -300,19 +320,32 @@ object AutoContextPrefetcher {
         return sb.toString()
     }
 
+    private fun renderEntry(
+        relativePath: String,
+        reason: PrefetchReason,
+        includedLines: Int,
+        totalLines: Int,
+        truncated: Boolean,
+        snippet: String,
+    ): String {
+        val sb = StringBuilder()
+        val suffix = if (truncated) " (truncated, $totalLines lines total)" else ""
+        sb.append("### ").append(relativePath)
+            .append(" [").append(reason.name.lowercase())
+            .append(", ").append(includedLines).append("/").append(totalLines)
+            .append(" lines").append(suffix)
+            .append("]\n")
+        sb.append(snippet)
+        sb.append('\n')
+        return sb.toString()
+    }
+
     private fun renderBlock(files: List<PrefetchedFile>): String {
         if (files.isEmpty()) return ""
         val sb = StringBuilder()
         sb.append("<auto_prefetched_context>\n")
         for (file in files) {
-            val suffix = if (file.truncated) " (truncated, ${file.totalLines} lines total)" else ""
-            sb.append("### ").append(file.relativePath)
-                .append(" [").append(file.reason.name.lowercase())
-                .append(", ").append(file.includedLines).append("/").append(file.totalLines)
-                .append(" lines").append(suffix)
-                .append("]\n")
-            sb.append(file.snippet)
-            sb.append('\n')
+            sb.append(renderEntry(file.relativePath, file.reason, file.includedLines, file.totalLines, file.truncated, file.snippet))
         }
         sb.append("</auto_prefetched_context>")
         return sb.toString()
