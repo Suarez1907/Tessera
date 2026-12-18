@@ -1036,7 +1036,13 @@ class VpsBulletproofCompletionTest {
         when {
             args.getOrNull(1) == "rev-parse" -> VpsLocalTools.CommandResult(0, "0123456789abcdef0123456789abcdef01234567\n")
             args.getOrNull(1) == "diff" && args.contains("--name-only") -> VpsLocalTools.CommandResult(0, "")
-            args.getOrNull(1) == "diff" -> VpsLocalTools.CommandResult(0, "")
+            // A real change, so the pre-Critic guard sees a non-empty diff and the Critic runs as the test expects.
+            args.getOrNull(1) == "diff" ->
+                VpsLocalTools.CommandResult(
+                    0,
+                    "diff --git a/vps-runner/A.kt b/vps-runner/A.kt\n--- a/vps-runner/A.kt\n+++ b/vps-runner/A.kt\n" +
+                        "@@ -1 +1 @@\n-fun a() = 1\n+fun a() = 2\n",
+                )
             args.getOrNull(1) == "status" -> VpsLocalTools.CommandResult(0, "")
             else -> VpsLocalTools.CommandResult(0, "")
         }
