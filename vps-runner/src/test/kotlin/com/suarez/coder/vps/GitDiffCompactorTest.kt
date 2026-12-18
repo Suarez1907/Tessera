@@ -156,9 +156,13 @@ class GitDiffCompactorTest {
         // the joined output may add newline separators between sections.
         val separators = result.text.length - result.text.replace("\n", "").length -
             (raw.length - raw.replace("\n", "").length)
-        assertEquals(raw.length - dropped, result.text.length - separators.coerceAtLeast(0))
+        // The marker reports characters dropped from the section body; the rendered
+        // output also contains the marker line plus its newline separator.
+        val markerLineLen = markerLine.length + 1
+        assertEquals(raw.length - dropped, result.text.length - separators.coerceAtLeast(0) - markerLineLen)
         assertTrue(result.compactedChars <= 300)
     }
+
     @Test
     fun `budget too small for marker omits section entirely`() {
         val body = (1..100).joinToString("\n") { "+y $it" }
