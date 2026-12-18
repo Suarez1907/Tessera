@@ -189,6 +189,17 @@ class VpsLocalTools(
     @Volatile
     var shellEnvironment: Map<String, String> = emptyMap()
 
+    /**
+     * `TMPDIR`, `TEMP` and `TMP` for `run_shell`: the worktree's `.tessera/tmp` directory, created on first use.
+     * Tools that need a temp dir then never reach for `/tmp`, which the worktree guard blocks.
+     */
+    private fun shellTmpEnvironment(): Map<String, String> {
+        val dir = File(root.canonicalFile, SHELL_TMP_RELATIVE_DIR)
+        dir.mkdirs()
+        val path = dir.path
+        return mapOf("TMPDIR" to path, "TEMP" to path, "TMP" to path)
+    }
+
     /** Commit öncesi SecretScanner / ProofCarryingPatchGate bu sahneyi doğrular. */
     val staged = StagedTransaction()
 
@@ -1018,8 +1029,9 @@ class VpsLocalTools(
         if (shellEnvironment.isEmpty() && cmd.contains("godot", ignoreCase = true)) {
             GodotToolchain.installedShellEnvironment(root, envProvider)?.let { shellEnvironment = it }
         }
-        val raw =
-            if (shellEnvironment.isEmpty()) shellRunner.run(cmd, root, timeout) else shellRunner.run(cmd, root, timeout, shellEnvironment)
+        // Temp files go to the worktree, because `/tmp` is outside it and the path guard rejects it. Added last, so no
+        // extra environment entry can point the temp variables elsewhere.
+        val raw = shellRunner.run(cmd, root, timeout, shellEnvironment + shellTmpEnvironment())
         val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
         val redacted = redactShellOutput(raw.output, configuredSecrets())
         val compressed =
@@ -3166,6 +3178,9 @@ class VpsLocalTools(
             }
             return if (sawHunk) lines else null
         }
+        /** Per-worktree temp directory, relative to the worktree root. Its files are never committed. */
+        internal const val SHELL_TMP_RELATIVE_DIR = ".tessera/tmp"
+        private val SHARED_TMP_PREFIXES = listOf("/tmp", "/var/tmp")
         internal val GIT_ADD_ALL_ARGS: List<String> = listOf("git", "add", "-A")
         // Kotlin 2.x leaves daemon session files in `.kotlin/` (and Gradle in nested `.gradle/`); a repo whose
         // .gitignore predates that got them committed into a job's PR (seen in a field run). Nested copies count too.
@@ -3175,7 +3190,7 @@ class VpsLocalTools(
                 ":(glob)**/.kotlin/**", ":(glob)**/.gradle/**",
                 "pr-body.md", ":(glob)**/pr-body.md",
                 ":(glob)**/*.tmp", ":(glob)**/.tessera-tmp*", ":(glob).tessera-tmp*",
-                ":(glob).local/state/gh/**",
+                ":(glob).local/state/gh/**", ":(glob)**/.tessera/tmp/**",
             )
         internal const val ORPHAN_WORKTREE_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L
         internal val DEFAULT_COMMAND_TIMEOUT_MS: Long = TimeUnit.MINUTES.toMillis(20)
@@ -3257,6 +3272,7 @@ class VpsLocalTools(
         fun isExcludedToolOrCachePath(rawPath: String): Boolean {
             val clean = normalizeChangedPath(rawPath)
             if (clean.isBlank()) return false
+            if (clean.startsWith("$SHELL_TMP_RELATIVE_DIR/") || clean.contains("/$SHELL_TMP_RELATIVE_DIR/")) return true
             return clean.split('/').any { seg ->
                 seg.isNotBlank() && seg.lowercase(Locale.ROOT) in EXCLUDED_TOOL_CACHE_SEGMENTS
             }
@@ -3625,6 +3641,17 @@ class VpsLocalTools(
             return null
         }
 
+        /**
+         * Extra text for a blocked shared temp path (`/tmp`, `/var/tmp`). It names the `$TMPDIR` replacement, so the
+         * worker retries with a path that works instead of repeating the blocked command.
+         */
+        internal fun sharedTmpHint(path: String): String =
+            if (SHARED_TMP_PREFIXES.any { path == it || path.startsWith("$it/") }) {
+                " Geçici dosya için $path yerine \$TMPDIR kullanın (worktree içi: $SHELL_TMP_RELATIVE_DIR)."
+            } else {
+                ""
+            }
+
         /** Rejects filesystem operands which resolve outside the assigned job worktree. */
         internal fun shellWorktreeBlockReason(
             command: String,
@@ -3681,12 +3708,14 @@ class VpsLocalTools(
                             return "Worktree dışındaki yola erişim yasak: $relativeCandidate"
                         }
                     }
-                    for (match in absolutePath.findAll(token)) {
+                    // `${TMPDIR}/x` names the worktree temp dir like `$TMPDIR/x` does; the scan needs the braces dropped.
+                    val scanned = token.replace("\${TMPDIR}", "\$TMPDIR")
+                    for (match in absolutePath.findAll(scanned)) {
                         val candidate = match.value.trimEnd(',', ':', '.', ']', '}')
                         if (candidate == "/") return "Worktree dışındaki / yoluna erişim yasak"
                         val resolved = runCatching { File(candidate).canonicalFile }.getOrNull() ?: continue
                         if (resolved != root && !resolved.path.startsWith(rootPrefix)) {
-                            return "Worktree dışındaki yola erişim yasak: $candidate"
+                            return "Worktree dışındaki yola erişim yasak: $candidate${sharedTmpHint(candidate)}"
                         }
                     }
                 }

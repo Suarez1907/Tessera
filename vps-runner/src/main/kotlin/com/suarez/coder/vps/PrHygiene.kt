@@ -57,6 +57,7 @@ object PrHygiene {
         if (name.startsWith(".tessera-tmp")) return true
         if (lower.contains("/.tessera-tmp") || lower.startsWith(".tessera-tmp")) return true
         if (lower.startsWith(".local/state/gh/") || lower.contains("/.local/state/gh/")) return true
+        if (lower.startsWith(".tessera/tmp/") || lower.contains("/.tessera/tmp/")) return true
         return false
     }
 
