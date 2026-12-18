@@ -26,7 +26,9 @@ class SkillLibraryTest {
         val skills = BuiltinSkills.ALL.map { SkillParser.parse(it, source = Skill.Source.BUILTIN)!! }
         assertEquals(skills.size, skills.map { it.name }.toSet().size)
         assertTrue(skills.map { it.name }.containsAll(listOf("blender-3d", "systematic-debugging", "verify-before-done", "test-first",
-            "plan-small-steps", "code-review", "android-compose", "skill-writer")))
+            "plan-small-steps", "code-review", "android-compose", "skill-writer", "web-research-and-grounding",
+            "browser-ui-verification", "security-audit-and-hardening", "surgical-refactoring", "conversational-intent-routing",
+            "api-and-architecture-design", "performance-and-profiling", "git-pr-and-ci-hygiene")))
         for (s in skills) {
             assertTrue(s.name, s.description.length in 20..140) // the catalog line stays short
             assertTrue(s.name, s.body.length < 6_000) // a load costs at most ~1.5k tokens

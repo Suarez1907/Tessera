@@ -134,6 +134,46 @@ class SkillCatalogTest {
     }
 }
 
+class EngineeringPackBuiltinsTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private val pack = mapOf(
+        "web-research-and-grounding" to listOf("web_search", "web_fetch"),
+        "browser-ui-verification" to listOf("browser_action", "screenshot", "unhandled promise rejections"),
+        "security-audit-and-hardening" to listOf("SSRF", "SQL injection", "XSS", "Path traversal"),
+        "surgical-refactoring" to listOf("apply_patch", "github_apply_diff", "github_search_code"),
+        "conversational-intent-routing" to listOf("web_search", "github_read_file", "ci_wait"),
+        "api-and-architecture-design" to listOf("Idempotency-Key", "Last-Event-ID", "Retry-After"),
+        "performance-and-profiling" to listOf("N+1", "KV-cache", "before"),
+        "git-pr-and-ci-hygiene" to listOf("--force-with-lease", "ci_wait", "CONTRIBUTING.md"),
+    )
+
+    @Test fun eachPackSkillParsesAsBuiltinWithTheRequiredRules() {
+        for ((name, markers) in pack) {
+            val text = BuiltinSkills.ALL.single { SkillParser.parse(it)?.name == name }
+            val s = SkillParser.parse(text, source = Skill.Source.BUILTIN)!!
+            assertEquals(name, Skill.Source.BUILTIN, s.source)
+            assertTrue(name, s.triggers.isNotEmpty())
+            assertTrue(name, s.description.length in 20..140)
+            assertTrue(name, s.body.startsWith("# "))
+            for (m in markers) assertTrue("$name lacks $m", s.body.contains(m))
+        }
+    }
+
+    @Test fun packSkillsAreEnabledAndActiveOnFirstStart() {
+        val r = SkillRepository(tmp.newFolder(), { null }, { _, _ -> null })
+        val globals = r.globals().associateBy { it.name }
+        for (name in pack.keys) {
+            val s = globals[name] ?: error("$name not seeded")
+            assertEquals(name, Skill.Source.BUILTIN, s.source)
+            assertTrue(name, s.enabled)
+            assertEquals(name, Skill.Status.ACTIVE, s.status)
+        }
+        val catalog = r.catalog("me/app")!!
+        for (name in pack.keys) assertTrue(name, catalog.contains("- $name: "))
+    }
+}
+
 class CloudWorkflowTemplatesTest {
     @get:Rule val tmp = TemporaryFolder()
 
