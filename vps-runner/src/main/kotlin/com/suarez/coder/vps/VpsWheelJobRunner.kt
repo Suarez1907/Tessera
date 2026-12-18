@@ -4973,7 +4973,7 @@ class VpsWheelJobRunner(
             currentMessages: List<JSONObject>,
         ): JSONObject {
             val msgArray = JSONArray()
-            for (m in currentMessages) msgArray.put(JSONObject(m.toString()))
+            for (m in currentMessages) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
@@ -5372,6 +5372,7 @@ class VpsWheelJobRunner(
         val rawMsg =
             json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                 ?: return ParsedLlmBody(errorMessage = "LLM message eksik ($role)", retryable = true)
+        dropNullReasoningContent(rawMsg)
         val content = rawMsg.opt("content")
         val text =
             when (content) {
@@ -6385,6 +6386,15 @@ class VpsWheelJobRunner(
                 limitTokens = intHeader("x-ratelimit-limit-tokens"),
                 retryAfterSeconds = retryAfterSec,
             )
+        }
+
+        /**
+         * Providers (e.g. DeepSeek) return `"reasoning_content": null` on non-thinking turns; echoing that back
+         * is rejected with HTTP 400 ("Expected string, received null"). Removes the key when it is JSON null.
+         */
+        internal fun dropNullReasoningContent(msg: JSONObject): JSONObject {
+            if (msg.has("reasoning_content") && msg.isNull("reasoning_content")) msg.remove("reasoning_content")
+            return msg
         }
 
         /** Strips provider-specific reasoning/thinking keys so a new provider never gets HTTP 400. */
