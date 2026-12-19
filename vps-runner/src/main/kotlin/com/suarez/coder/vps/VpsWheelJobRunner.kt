@@ -62,6 +62,7 @@ import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
+import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
@@ -6342,7 +6343,8 @@ class VpsWheelJobRunner(
             }
 
             else -> {
-                "Bilinmeyen araç: $toolName"
+                // P28: opt-in tools (repomix_pack, markitdown_convert, difftastic_diff). Null for any other name.
+                OptInWorkerTools(tools.root).execute(toolName, a) ?: "Bilinmeyen araç: $toolName"
             }
         }
 
@@ -7647,11 +7649,15 @@ class VpsWheelJobRunner(
                     ),
                 )
 
-        private fun workerToolDefinitions(readOnly: Boolean): JSONArray {
+        internal fun workerToolDefinitions(
+            readOnly: Boolean,
+            envProvider: (String) -> String? = System::getenv,
+        ): JSONArray {
             // Tool şemaları ada göre alfabetik sıralanır (KV-cache öneki kayan tool sırasından bozulmaz).
+            // P28: opt-in araçlar yalnızca kendi bayrakları açıkken eklenir (kapalıyken şema değişmez).
+            val base = (0 until WORKER_TOOLS.length()).mapNotNull { WORKER_TOOLS.optJSONObject(it) }
             val filtered =
-                (0 until WORKER_TOOLS.length())
-                    .mapNotNull { WORKER_TOOLS.optJSONObject(it) }
+                (base + OptInWorkerTools.schemas(envProvider))
                     .filter { definition ->
                         val name = definition.optJSONObject("function")?.optString("name").orEmpty()
                         !readOnly || name in READ_ONLY_TOOLS
