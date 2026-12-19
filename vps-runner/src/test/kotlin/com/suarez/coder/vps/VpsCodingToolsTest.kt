@@ -242,7 +242,10 @@ class VpsCodingToolsTest {
             invalidatePath = {},
         )
         assertTrue(cleared)
-        assertTrue(guard.shouldRun())
+        // A read-only shell command leaves the workspace unchanged, so the guard stays closed.
+        assertFalse(guard.shouldRun())
+        // A shell command that changed the workspace fingerprint re-arms it.
+        assertTrue(guard.shouldRun("", "fingerprint-after-shell-edit"))
 
         guard.recordResult(VpsLocalTools.GradleResult(1, "FAILURE"))
         var invalidated = false
