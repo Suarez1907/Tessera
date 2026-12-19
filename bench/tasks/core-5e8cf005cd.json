@@ -3,7 +3,7 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "0b9a1363e6dcc9a33d0f7a0c7a37d1a82f36fec2",
   "fix_sha": "5e8cf005cd4bfdbb1af0856c631a7e1397f6f85a",
-  "prompt": "feat(wheel): toCompactOneLiner tek satırlık karne özeti + birim testleri\n\nAfter your change these tests (hidden from you now) must pass:\n- WheelBenchmarkReportFormatterTest: compactOneLinerOnEmptyReport\n- WheelBenchmarkReportFormatterTest: compactOneLinerOnFullReportIsDeterministicSingleLine\n- WheelBenchmarkReportFormatterTest: compactOneLinerSanitizesNonFinitePercents\n- WheelBenchmarkReportFormatterTest: jsonEscapesSpecialCharacters\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\nassertEquals(\"Wheel · henüz koşu yok\", WheelBenchmarkReportFormatter.toCompactOneLiner(empty))\nassertEquals(\"Wheel · 10 koşu · Başarı %80.00 · KV %50.00 · Tasarruf %75.00\", line)\nassertTrue(\"Tek satır olmalı\", !line.contains('\\n') && !line.contains('\\r'))\nassertEquals(line, WheelBenchmarkReportFormatter.toCompactOneLiner(report()))\n```\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/wheel/WheelBenchmarkReportFormatter.kt\nobject WheelBenchmarkReportFormatter\n    fun toCompactOneLiner(report: WheelBenchmarkReport): String\n```",
+  "prompt": "feat(wheel): toCompactOneLiner tek satırlık karne özeti + birim testleri\n\nAfter your change these tests (hidden from you now) must pass:\n- WheelBenchmarkReportFormatterTest: compactOneLinerOnEmptyReport\n- WheelBenchmarkReportFormatterTest: compactOneLinerOnFullReportIsDeterministicSingleLine\n- WheelBenchmarkReportFormatterTest: compactOneLinerSanitizesNonFinitePercents\n- WheelBenchmarkReportFormatterTest: jsonEscapesSpecialCharacters\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\nassertEquals(\"Wheel · henüz koşu yok\", WheelBenchmarkReportFormatter.toCompactOneLiner(empty))\nassertEquals(\"Wheel · 10 koşu · Başarı %80.00 · KV %50.00 · Tasarruf %75.00\", line)\nassertTrue(\"Tek satır olmalı\", !line.contains('\\n') && !line.contains('\\r'))\nassertEquals(line, WheelBenchmarkReportFormatter.toCompactOneLiner(report()))\nassertEquals(\"Wheel · 10 koşu · Başarı %0.00 · KV %50.00 · Tasarruf %0.00\", WheelBenchmarkReportFormatter.toCompactOneLiner(bad),)\n```\n\nThe change must provide at least this interface (signatures only; hidden tests call it, bodies are yours to write):\n```kotlin\n// core/src/main/java/com/suarez/coder/wheel/WheelBenchmarkReportFormatter.kt\nobject WheelBenchmarkReportFormatter\n    fun toCompactOneLiner(report: WheelBenchmarkReport): String\n```",
   "hidden_test_files": [
     "core/src/test/java/com/suarez/coder/wheel/WheelBenchmarkReportFormatterTest.kt"
   ],
@@ -11,6 +11,6 @@
   "difficulty": 1,
   "lines_changed": 8,
   "validated": true,
-  "assert_hints": 4,
+  "assert_hints": 5,
   "interface_symbols": 3
 }
