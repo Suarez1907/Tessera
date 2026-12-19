@@ -1772,6 +1772,12 @@ class VpsWheelJobRunner(
                 .filter { it.isNotBlank() }
                 .joinToString("\n\n")
 
+        /** Evidence for the speculative Critic, which runs while the final verifier is still running. */
+        private fun pendingVerifierEvidenceWithHints(staticGuard: PreCriticStaticGuard.Report?): String =
+            listOf(criticVerifierContext.renderPendingBlock("final verifier"), staticGuard?.criticHints().orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+
         /** Independent critic review with bounded repair cycles; a blocking finding stops delivery. Returns a delivery step to take, or null to continue delivery. */
         private suspend fun runCriticGate(
             gear: WheelGear,
@@ -2892,7 +2898,7 @@ class VpsWheelJobRunner(
                             gearCtl = gearCtl,
                             telemetry = telemetry,
                             handoff = handoff,
-                            verifierEvidence = verifierEvidenceWithHints(staticGuard),
+                            verifierEvidence = pendingVerifierEvidenceWithHints(staticGuard),
                             stallFailoverCandidates = criticFailoverCandidates(spec, roles, binding),
                         )
                     }.getOrNull()
