@@ -32,4 +32,14 @@ class CriticVerifierContextTest {
         assertTrue(context.renderPromptBlock().contains("exitCode=0"))
         assertTrue(context.renderPromptBlock().contains("BUILD SUCCESSFUL"))
     }
+
+    @Test
+    fun pendingBlockDoesNotDemandABlockingFinding() {
+        val block = CriticVerifierContext().renderPendingBlock("./gradlew :core:test")
+        assertTrue(block.contains("[VERIFIER_EVIDENCE]"))
+        assertTrue(block.contains("status=RUNNING_IN_PARALLEL"))
+        assertTrue(block.contains("command=./gradlew :core:test"))
+        assertFalse(block.contains("exitCode=NONE"))
+        assertFalse(block.contains("Block approval"))
+    }
 }

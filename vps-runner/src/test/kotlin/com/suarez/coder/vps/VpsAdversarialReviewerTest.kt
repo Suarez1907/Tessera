@@ -342,6 +342,25 @@ class VpsAdversarialReviewerTest {
     }
 
     @Test
+    fun speculative_critic_is_not_told_that_the_running_verifier_is_missing() = runBlocking {
+        // The speculative Critic starts before the final Gradle run. It used to get the NO_VERIFIER_RUN_RECORDED
+        // block, which orders it to raise a HIGH finding, so every such job spent a repair cycle for nothing.
+        llmResponses += "Plan: implement Sample.kt"
+        llmResponses += workerJson(
+            JSONObject().put("tool", "write_file").put("path", "Sample.kt").put("content", "fun sample() = true\n"),
+        )
+        llmResponses += criticJson("PASS", emptyList())
+
+        val result = runJob(speculativeCritic = true)
+
+        assertEquals("completed", result.status)
+        val criticPrompt = requests().map { it.body.readUtf8() }.last { it.contains("critic-model") }
+        assertFalse(criticPrompt, criticPrompt.contains("NO_VERIFIER_RUN_RECORDED"))
+        assertFalse(criticPrompt, criticPrompt.contains("exitCode=NONE"))
+        assertTrue(criticPrompt, criticPrompt.contains("RUNNING_IN_PARALLEL"))
+    }
+
+    @Test
     fun high_critic_finding_is_repaired_retested_and_reaudited_before_push() = runBlocking {
         llmResponses += "Plan: implement Sample.kt"
         llmResponses += workerJson(
