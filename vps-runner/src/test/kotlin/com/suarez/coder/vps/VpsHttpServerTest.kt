@@ -115,6 +115,16 @@ class VpsHttpServerTest {
     }
 
     @Test
+    fun health_includes_non_empty_commit_sha() {
+        val s = start(idleEngine)
+        val (code, body) = get(s, "/v2/health")
+        assertEquals(200, code)
+        val sha = JSONObject(body).getString("commitSha")
+        assertTrue("commitSha must be non-empty: '$sha'", sha.isNotBlank())
+        assertTrue("commitSha must be a 7-12 char hex SHA or 'unknown': '$sha'", sha == "unknown" || sha.matches(Regex("[0-9a-f]{7,12}")))
+    }
+
+    @Test
     fun main_dali_engellenir() {
         val s = start(idleEngine)
         // baseBranch=main serbest: main'den feat/vps-* dalına Draft PR açılabilir.

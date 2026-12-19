@@ -767,6 +767,7 @@ class VpsHttpServer(
                 .put("mode", "vps_persistent")
                 .put("engine", "kotlin_core")
                 .put("version", 4)
+                .put("commitSha", VpsCommitSha.value)
                 .put("activeJobs", registry.activeJobCount())
                 .put("installedTools", tools),
         )
