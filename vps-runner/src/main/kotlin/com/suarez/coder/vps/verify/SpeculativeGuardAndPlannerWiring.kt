@@ -66,18 +66,28 @@ class SpeculativeEditGuardSession(
         jobId: String,
         path: String,
         fileExists: Boolean,
+        tool: String = "",
     ): EditGuardOutcome {
         val norm = normalizePath(path)
         if (norm.isBlank() || !fileExists) {
             return EditGuardOutcome(allowed = true, blindEdit = false, normalizedPath = norm)
         }
         val blind = norm !in inspectedFiles
-        if (blind && policy == BlindEditPolicy.BLOCK) {
+        // write_file replaces the whole file, so overwriting content the worker has not read always loses code.
+        // Blocked regardless of policy. patch_file keeps the policy behavior (WARN by default).
+        val blockedOverwrite = blind && tool == WRITE_FILE_TOOL
+        if (blind && (blockedOverwrite || policy == BlindEditPolicy.BLOCK)) {
             return EditGuardOutcome(
                 allowed = false,
                 blindEdit = true,
                 normalizedPath = norm,
-                warning = "SpeculativeEditGuard: blocked blind edit on unread existing file '$norm'; call read_file first.",
+                warning =
+                    if (blockedOverwrite) {
+                        "SpeculativeEditGuard: blocked write_file on existing unread file '$norm'; " +
+                            "it would overwrite the whole file. Call read_file on '$norm' first, then use patch_file for targeted edits."
+                    } else {
+                        "SpeculativeEditGuard: blocked blind edit on unread existing file '$norm'; call read_file first."
+                    },
             )
         }
         val captured =
@@ -126,6 +136,8 @@ class SpeculativeEditGuardSession(
     }
 
     companion object {
+        const val WRITE_FILE_TOOL = "write_file"
+
         fun forWorktree(
             worktreeDir: File,
             jobId: String,

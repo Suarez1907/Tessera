@@ -82,6 +82,68 @@ class SpeculativeGuardAndPlannerWiringTest {
     }
 
     @Test
+    fun `write_file over an unread existing file is blocked under default WARN policy until read`() {
+        val worktree = tempFolder.newFolder("guard-write-block")
+        val rel = "app/src/main/java/demo/Big.kt"
+        File(worktree, rel).apply {
+            parentFile.mkdirs()
+            writeText((1..124).joinToString("\n") { "val line$it = $it" })
+        }
+        val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-write", BlindEditPolicy.WARN)
+
+        val blocked = session.evaluateEdit(worktree.toPath(), "job-write", rel, fileExists = true, tool = "write_file")
+        assertFalse(blocked.allowed)
+        assertTrue(blocked.blindEdit)
+        val warning = blocked.warning.orEmpty()
+        assertTrue("warning must tell the worker to read first: $warning", warning.contains("read_file"))
+        assertTrue("warning must point to patch_file: $warning", warning.contains("patch_file"))
+        assertEquals("blocked", blocked.toSsePayload("write_file").getString("action"))
+
+        session.recordRead(rel)
+        val afterRead = session.evaluateEdit(worktree.toPath(), "job-write", rel, fileExists = true, tool = "write_file")
+        assertTrue(afterRead.allowed)
+        assertFalse(afterRead.blindEdit)
+    }
+
+    @Test
+    fun `write_file for a brand-new file and patch_file on an unread file keep their behavior`() {
+        val worktree = tempFolder.newFolder("guard-write-allow")
+        val rel = "src/Existing.kt"
+        File(worktree, rel).apply {
+            parentFile.mkdirs()
+            writeText("package demo\nfun v() = 1\n")
+        }
+        val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-allow", BlindEditPolicy.WARN)
+
+        val newFile =
+            session.evaluateEdit(worktree.toPath(), "job-allow", "src/Brand/New.kt", fileExists = false, tool = "write_file")
+        assertTrue(newFile.allowed)
+        assertFalse(newFile.blindEdit)
+        assertNull(newFile.warning)
+
+        val patchUnread = session.evaluateEdit(worktree.toPath(), "job-allow", rel, fileExists = true, tool = "patch_file")
+        assertTrue("patch_file keeps the WARN behavior and stays allowed", patchUnread.allowed)
+        assertTrue(patchUnread.blindEdit)
+        assertNotNull(patchUnread.warning)
+    }
+
+    @Test
+    fun `write_file is allowed on a file the job already wrote even without a read`() {
+        val worktree = tempFolder.newFolder("guard-write-written")
+        val rel = "src/Written.kt"
+        File(worktree, rel).apply {
+            parentFile.mkdirs()
+            writeText("package demo\n")
+        }
+        val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-written", BlindEditPolicy.WARN)
+        session.recordWritten(rel)
+
+        val outcome = session.evaluateEdit(worktree.toPath(), "job-written", rel, fileExists = true, tool = "write_file")
+        assertTrue(outcome.allowed)
+        assertFalse(outcome.blindEdit)
+    }
+
+    @Test
     fun `guard blocks blind edit in BLOCK mode until file is read or created`() {
         val worktree = tempFolder.newFolder("guard-block")
         val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-block", BlindEditPolicy.BLOCK)

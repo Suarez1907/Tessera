@@ -115,6 +115,43 @@ class VpsCodingToolsTest {
     }
 
     @Test
+    fun listFiles_rootAliasesListRepoFilesInsteadOfDosyaYok() {
+        val root = tmp.newFolder("list-root-aliases")
+        val tools = VpsLocalTools(root)
+        File(root, "README.md").writeText("hello\n")
+        File(root, "src").mkdirs()
+        File(root, "src/Main.kt").writeText("fun main() {}\n")
+        for (alias in listOf(".", "./", "", "  ", "./.", ".\\")) {
+            val out = tools.listFiles(alias)
+            assertFalse("alias '$alias' must not report empty: $out", out.startsWith("Dosya yok"))
+            assertTrue("alias '$alias' lists README.md: $out", out.contains("README.md"))
+            assertTrue("alias '$alias' lists src/Main.kt: $out", out.contains("src/Main.kt"))
+        }
+        assertEquals("src/Main.kt", tools.listFiles("./src/"))
+    }
+
+    @Test
+    fun listFiles_reportsNormalizedPathWhenNothingMatches() {
+        val root = tmp.newFolder("list-empty")
+        val tools = VpsLocalTools(root)
+        File(root, "empty").mkdirs()
+        assertEquals("Dosya yok: .", tools.listFiles("."))
+        assertEquals("Dosya yok: empty", tools.listFiles("./empty/"))
+    }
+
+    @Test
+    fun listFiles_stillRejectsAbsolutePaths() {
+        val root = tmp.newFolder("list-absolute")
+        val tools = VpsLocalTools(root)
+        try {
+            tools.listFiles("/")
+            org.junit.Assert.fail("absolute path must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("Mutlak yol"))
+        }
+    }
+
+    @Test
     fun patchFile_toleratesIndentDriftAndSaysSo() {
         val root = tmp.newFolder("patch-tolerant")
         val tools = VpsLocalTools(root)

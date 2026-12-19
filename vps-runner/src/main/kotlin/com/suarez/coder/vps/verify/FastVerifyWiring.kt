@@ -78,7 +78,7 @@ object FastVerifyWiring {
         val resolvedTask = resolveFinalTask(configuredTask, changedPaths)
         if (isFinalGate) return FastVerifyResolution(resolvedTask, null, false, plan)
         val explicit = explicitTests.trim()
-        if (explicit.isNotBlank()) return FastVerifyResolution(configuredTask, explicit, false, plan)
+        if (explicit.isNotBlank()) return resolutionWithTestPolicy(configuredTask, explicit, narrowed = false, plan = plan)
         if (plan.skippedFullSuiteReason == null || plan.innerLoopCommand == plan.finalGateCommand) {
             return FastVerifyResolution(configuredTask, null, false, plan)
         }
@@ -107,8 +107,19 @@ object FastVerifyWiring {
         return if (tests.isEmpty() || targetTask == null) {
             FastVerifyResolution(configuredTask, null, false, plan)
         } else {
-            FastVerifyResolution(targetTask, tests.joinToString(" --tests "), true, plan)
+            resolutionWithTestPolicy(targetTask, tests.joinToString(" --tests "), narrowed = true, plan = plan)
         }
+    }
+
+    /** Moves a test filter off non-test tasks (see [GradleTestTaskPolicy]). `narrowed` only holds when a filter survives. */
+    private fun resolutionWithTestPolicy(
+        task: String,
+        tests: String,
+        narrowed: Boolean,
+        plan: FastVerifyPlan,
+    ): FastVerifyResolution {
+        val (safeTask, safeTests) = GradleTestTaskPolicy.sanitize(task, tests)
+        return FastVerifyResolution(safeTask, safeTests, narrowed && safeTests != null, plan)
     }
 
     fun extractPlannedFiles(
