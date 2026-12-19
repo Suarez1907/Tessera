@@ -275,13 +275,17 @@ class ModelRateBudgetScheduler(
     }
 
     /**
-     * False for endpoints that serve no prompt cache on repeated prefixes (AWS Bedrock's OpenAI-compatible runtime for
-     * the open-weight overflow models). True otherwise, so unknown providers keep today's sticky behavior.
+     * False for Bedrock's OpenAI-compatible runtime models that serve no prompt cache on repeated prefixes (for example
+     * `qwen.qwen3-coder-next` and `openai.gpt-oss-120b-1:0`). The exception is `deepseek.v3*` on Bedrock, which gets
+     * implicit KV-cache hits (live-verified 99.5% cached input). True for every non-Bedrock endpoint, so unknown
+     * providers keep today's sticky behavior.
      */
     fun hasPromptCache(binding: VpsModelBinding): Boolean {
         val provider = binding.provider.trim().lowercase(Locale.ROOT)
         val baseUrl = binding.baseUrl.trim().lowercase(Locale.ROOT)
-        return !(provider == "aws_bedrock" || provider == "bedrock" || baseUrl.contains("bedrock-runtime."))
+        val onBedrock = provider == "aws_bedrock" || provider == "bedrock" || baseUrl.contains("bedrock-runtime.")
+        if (!onBedrock) return true
+        return binding.model.trim().lowercase(Locale.ROOT).startsWith("deepseek.v3")
     }
 
     private fun unavailableReason(
