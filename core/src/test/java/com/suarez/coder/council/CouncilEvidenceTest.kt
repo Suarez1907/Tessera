@@ -55,6 +55,8 @@ class CouncilEvidenceTest {
                         object : LlmClient {
                             override val model: String = ref.model
 
+                            override suspend fun listModels(): List<String> = emptyList()
+
                             override suspend fun complete(
                                 system: String,
                                 history: List<ChatMessage>,
@@ -100,6 +102,8 @@ class CouncilEvidenceTest {
                         object : LlmClient {
                             override val model: String = ref.model
 
+                            override suspend fun listModels(): List<String> = emptyList()
+
                             override suspend fun complete(
                                 system: String,
                                 history: List<ChatMessage>,
@@ -126,6 +130,8 @@ class CouncilEvidenceTest {
                     clientFactory = { ref ->
                         object : LlmClient {
                             override val model: String = ref.model
+
+                            override suspend fun listModels(): List<String> = emptyList()
 
                             override suspend fun complete(
                                 system: String,
