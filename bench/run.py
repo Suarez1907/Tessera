@@ -56,6 +56,15 @@ DEFAULT_AGENTS = {
         "parse": "agy_json",
         "price_env": "BENCH_AGY_PRICE",
     },
+    # Kiro CLI (Kiro Pro subscription, billed in credits). Model via BENCH_KIRO_MODEL; the run is the
+    # reference ("target") line the Tessera runs are compared against.
+    "kiro": {
+        "cmd": "HOME=${HOME:-/root} kiro-cli chat --no-interactive --trust-all-tools --workspace-trust untrusted"
+               + " --output-format stream-json --model ${BENCH_KIRO_MODEL:-claude-sonnet-5.5} \"$(cat {prompt_file})\"",
+        "parse": "kiro_stream_json",
+        "model_env": "BENCH_KIRO_MODEL",
+        "default_model": "claude-sonnet-5.5",
+    },
     "tessera": {"kind": "tessera_vps"},
     # A/B variant: same harness with the SpinBreaker allowed to hand off / stop instead of only logging.
     "tessera-spin": {"kind": "tessera_vps", "spec": {"spinBreakerEnforce": True}},
@@ -176,6 +185,39 @@ def parse_agy_json(stdout):
                 turns=o.get('num_turns'), agent_status=o.get('status'))
 
 
+def parse_kiro_stream_json(stdout):
+    """`kiro-cli chat --output-format stream-json`: one ACP event per line. The event shapes are not documented, so
+    this reads leniently: the last values seen for token counts, credits and turn counts anywhere in an event."""
+    keys = {'inputTokens': 'input_tokens', 'input_tokens': 'input_tokens', 'outputTokens': 'output_tokens',
+            'output_tokens': 'output_tokens', 'cacheReadTokens': 'cached_tokens', 'cache_read_tokens': 'cached_tokens',
+            'credits': 'credits', 'creditsUsed': 'credits', 'credits_used': 'credits', 'turns': 'turns',
+            'numTurns': 'turns', 'num_turns': 'turns'}
+    found, events = {}, 0
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k in keys and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    found[keys[k]] = v
+                else:
+                    walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            walk(json.loads(line))
+            events += 1
+        except Exception:
+            continue
+    found['agent_status'] = f'events={events}'
+    return found
+
+
 def price_from_tokens(meta, env_name, force=False):
     """Price from "input,output,cached" USD per 1M tokens in env_name: for agents that report tokens but no USD,
     or (force) to put every agent on the same price list when one model runs under several harnesses."""
@@ -191,7 +233,8 @@ def price_from_tokens(meta, env_name, force=False):
     meta['cost_usd'] = round((fresh * p_in + cached * p_cached + (meta.get('output_tokens') or 0) * p_out) / 1e6, 6)
 
 
-PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, 'gemini_json': parse_gemini_json, 'agy_json': parse_agy_json}
+PARSERS = {'claude_json': parse_claude_json, 'codex_jsonl': parse_codex_jsonl, 'gemini_json': parse_gemini_json, 'agy_json': parse_agy_json,
+           'kiro_stream_json': parse_kiro_stream_json}
 
 
 def run_cli_agent(spec, task, d, timeout, repo='.'):
@@ -210,6 +253,8 @@ def run_cli_agent(spec, task, d, timeout, repo='.'):
     os.remove(pf) if os.path.exists(pf) else None
     meta = PARSERS.get(spec.get('parse'), lambda _: {})(stdout)
     price_from_tokens(meta, spec.get('price_env'))
+    if spec.get('model_env'):
+        meta['model'] = os.environ.get(spec['model_env']) or spec.get('default_model')
     meta.update(agent_exit=rc, seconds=round(time.time() - t0, 1), log_tail=(stdout + stderr)[-1500:])
     return meta
 
