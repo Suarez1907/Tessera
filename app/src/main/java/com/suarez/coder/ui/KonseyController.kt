@@ -19,7 +19,10 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.council.ChairmanVerdict
 import com.suarez.coder.council.ConsensusState
 import com.suarez.coder.council.CouncilClientFactory
+import com.suarez.coder.council.CouncilEvidenceLoad
+import com.suarez.coder.council.CouncilEvidenceLoader
 import com.suarez.coder.council.CouncilPriceLookup
+import com.suarez.coder.council.CouncilSourceFetcher
 import com.suarez.coder.council.KonseyConfig
 import com.suarez.coder.council.KonseyConfigSeeder
 import com.suarez.coder.council.KonseyMessageKind
@@ -60,6 +63,9 @@ class KonseyController(
         fun repo(): String
         fun pendingDocBlocks(): List<String>
         fun clearPendingDocs()
+
+        /** P35b: read-only GitHub client for council sources; null when no token is set. */
+        fun councilGitHub(): com.suarez.coder.tools.GitHub? = null
         fun modelOptions(): List<ModelRef>
         val botRateLimiter: FreeModelRateLimiter
         val ledger: Ledger
@@ -279,10 +285,68 @@ class KonseyController(
             return
         }
         val configSnapshot = konseyConfig.sanitized()
+        val rawText = text.trim()
+        val evidenceOn = settings.konseyEvidenceEnabled
         konseyRunJob =
             scope.launch(Dispatchers.IO) {
-                orch.runDebate(clean, configSnapshot)
+                val load =
+                    if (evidenceOn) {
+                        runCatching { loadCouncilEvidence(rawText, docBlocks) }.getOrNull()
+                    } else {
+                        null
+                    }
+                if (load?.pack == null) {
+                    orch.runDebate(clean, configSnapshot)
+                } else {
+                    val topic =
+                        if (load.failures.isEmpty()) {
+                            load.topic
+                        } else {
+                            load.topic + "\n\n(Yüklenemeyen kaynaklar: " + load.failures.joinToString("; ") + ")"
+                        }
+                    orch.runDebate(topic, configSnapshot, load.pack)
+                }
             }
+    }
+
+    /**
+     * P35b: builds the read-only review pack from "kaynak:" lines, GitHub links and attached files. Returns a load
+     * with a null pack when the message names no source, so the caller keeps the plain debate.
+     */
+    private suspend fun loadCouncilEvidence(
+        text: String,
+        docBlocks: List<String>,
+    ): CouncilEvidenceLoad? {
+        val (_, sources) = CouncilEvidenceLoader.parse(text)
+        if (sources.isEmpty() && docBlocks.isEmpty()) return null
+        val gh = host.councilGitHub()
+        val fetcher =
+            gh?.let { g ->
+                object : CouncilSourceFetcher {
+                    override suspend fun listFiles(
+                        repo: String,
+                        ref: String?,
+                    ): List<Pair<String, Long>> = g.treeEntries(repo, ref)?.second?.map { it.path to it.size }.orEmpty()
+
+                    override suspend fun readFiles(
+                        repo: String,
+                        ref: String?,
+                        paths: List<String>,
+                    ): Map<String, String?> = g.readFilesBatch(repo, ref, paths)
+
+                    override suspend fun pullRequest(
+                        repo: String,
+                        number: Int,
+                    ): Pair<String?, String> = g.pullRequestHeadRef(repo, number) to g.pullRequestPatch(repo, number, Int.MAX_VALUE)
+
+                    override suspend fun pullRequestFiles(
+                        repo: String,
+                        number: Int,
+                    ): List<String> = g.pullRequestFileNames(repo, number)
+                }
+            }
+        val attachments = docBlocks.mapIndexed { i, block -> "belge-${i + 1}.txt" to block }
+        return CouncilEvidenceLoader.load(text, fetcher, attachments)
     }
 
     fun toggleKonseyPause() {

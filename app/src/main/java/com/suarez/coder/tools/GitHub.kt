@@ -752,6 +752,26 @@ class GitHub(private val token: () -> String) {
         return (0 until arr.length()).map { i -> arr.getJSONObject(i).let { "${it.optString("filename")} +${it.optInt("additions")} −${it.optInt("deletions")}" } }
     }
 
+    /** P35b: head branch of a pull request (read-only), or null. */
+    suspend fun pullRequestHeadRef(repo: String, number: Int): String? {
+        val r = call("GET", "/repos/$repo/pulls/$number")
+        if (r.code !in 200..299) throw ToolException("GitHub -> ${r.code}: ${r.body.take(300)}")
+        return runCatching { JSONObject(r.body).getJSONObject("head").optString("ref") }.getOrNull()?.ifBlank { null }
+    }
+
+    /** P35b: every changed file name of a pull request, all pages (read-only). */
+    suspend fun pullRequestFileNames(repo: String, number: Int): List<String> {
+        val out = ArrayList<String>()
+        for (page in 1..30) {
+            val r = call("GET", "/repos/$repo/pulls/$number/files?per_page=100&page=$page")
+            if (r.code !in 200..299) break
+            val arr = runCatching { JSONArray(r.body) }.getOrNull() ?: break
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("filename")?.takeIf { it.isNotBlank() }?.let { out += it }
+            if (arr.length() < 100) break
+        }
+        return out
+    }
+
     /** Unified-diff text of a pull request built from the files API (`patch` fields), capped at [maxChars]. */
     suspend fun pullRequestPatch(repo: String, number: Int, maxChars: Int = 40_000): String {
         val r = call("GET", "/repos/$repo/pulls/$number/files?per_page=100")
