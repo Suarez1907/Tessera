@@ -62,6 +62,19 @@ class CriticVerifierContext(
             "[/VERIFIER_EVIDENCE]"
     }
 
+    /**
+     * Block for a Critic that runs while the verifier is still running (speculative review). The runner does not
+     * deliver unless that verifier passes, so the Critic must not block on the evidence it cannot have yet. Without
+     * this, the speculative Critic always saw NO_VERIFIER_RUN_RECORDED, raised a HIGH VERIFIER_EVIDENCE finding and
+     * cost the job a repair cycle even when Gradle then passed.
+     */
+    fun renderPendingBlock(verifierCommand: String): String =
+        "[VERIFIER_EVIDENCE]\n" +
+            "status=RUNNING_IN_PARALLEL\ncommand=${verifierCommand.trim().ifBlank { "unknown" }}\n" +
+            "The runner is running this verifier now and will not deliver the change unless it exits 0. " +
+            "Review the diff itself. Do not report a finding about missing or pending verifier evidence.\n" +
+            "[/VERIFIER_EVIDENCE]"
+
     companion object {
         const val DEFAULT_OUTPUT_TAIL_CHARS = 6_000
     }
