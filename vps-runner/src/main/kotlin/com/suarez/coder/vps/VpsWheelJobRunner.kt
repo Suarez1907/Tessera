@@ -151,7 +151,12 @@ class VpsWheelJobRunner(
     private val roleTimeoutGuard: RoleTimeoutGuard = RoleTimeoutGuard(),
     private val checkpointStore: JobCheckpointStore =
         JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
-    private val rateBudgetScheduler: ModelRateBudgetScheduler = ModelRateBudgetScheduler(),
+    private val rateBudgetScheduler: ModelRateBudgetScheduler =
+        ModelRateBudgetScheduler(
+            cacheAwarePin = {
+                envProvider("TESSERA_CACHE_AWARE_PIN")?.trim()?.lowercase(java.util.Locale.ROOT) in setOf("on", "true", "1")
+            },
+        ),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
     private val explorationBudgetWarnThreshold: Int = ExplorationBudgetGuard.DEFAULT_WARN_THRESHOLD,
     private val explorationBudgetBlockThreshold: Int = ExplorationBudgetGuard.DEFAULT_BLOCK_THRESHOLD,
