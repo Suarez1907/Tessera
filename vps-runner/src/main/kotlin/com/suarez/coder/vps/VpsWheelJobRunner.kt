@@ -50,6 +50,7 @@ import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
+import com.suarez.coder.vps.context.ToolResultHistoryCompactor
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
@@ -2391,7 +2392,11 @@ class VpsWheelJobRunner(
             if (activeFreeRouter != null && freeActiveEndpointId != null) {
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
-            val promptMessages = compactWorkerPromptIfNeeded(workerMessages)
+            val promptMessages =
+                toolResultHistory.view(
+                    compactWorkerPromptIfNeeded(workerMessages),
+                    cacheWarm = affinityDecision.isWarm,
+                ) { type, payload -> ctx.emit(type, payload) }
             // P20b telemetry only: pin the Turn-1 static prefix and report when a later turn changes it.
             harness.observePrefix(turn, promptMessages.firstOrNull()?.toString().orEmpty())
                 ?.takeIf { it.drifted || turn == 1 }
@@ -2673,6 +2678,8 @@ class VpsWheelJobRunner(
             return finalVerify(workerMessages)
         }
 
+        /** P33b: opt-in (`TESSERA_TOOL_RESULT_COMPACTION=on`) view that shortens older tool results. Per job. */
+        private val toolResultHistory = ToolResultHistoryCompactor()
         private var lastCompactedTurn: Int = -1
         private var cachedCompactionDigest: JSONObject? = null
         private var cachedCompactedTailCount: Int = 0
