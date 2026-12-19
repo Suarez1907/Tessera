@@ -149,15 +149,15 @@ class PrefixPinningSession(
         turn: Int,
         systemPrompt: String,
         toolSchemas: List<String>,
-    ): PrefixDriftReport =
-        try {
-            if (!enabled) return PrefixDriftReport.noOp(turn, cause = "flag_off")
+    ): PromptPrefixPinningGuard.PrefixDriftReport {
+        return try {
+            if (!enabled) return PromptPrefixPinningGuard.PrefixDriftReport.noOp(turn, cause = "flag_off")
             val actual = PromptPrefixPinningGuard.fingerprint(systemPrompt, toolSchemas)
             val pinned = pinnedHash
             if (pinned == null) {
                 pinnedHash = actual
                 pinnedTurn = turn
-                return PrefixDriftReport(
+                return PromptPrefixPinningGuard.PrefixDriftReport(
                     drifted = false,
                     turn = turn,
                     expectedHash = actual,
@@ -166,7 +166,7 @@ class PrefixPinningSession(
                 )
             }
             if (actual == pinned) {
-                PrefixDriftReport(
+                PromptPrefixPinningGuard.PrefixDriftReport(
                     drifted = false,
                     turn = turn,
                     expectedHash = pinned,
@@ -174,7 +174,7 @@ class PrefixPinningSession(
                     suspectedCause = null,
                 )
             } else {
-                PrefixDriftReport(
+                PromptPrefixPinningGuard.PrefixDriftReport(
                     drifted = true,
                     turn = turn,
                     expectedHash = pinned,
@@ -185,8 +185,9 @@ class PrefixPinningSession(
                 )
             }
         } catch (t: Throwable) {
-            PrefixDriftReport.noOp(turn, cause = "guard_error:${t.javaClass.simpleName}")
+            PromptPrefixPinningGuard.PrefixDriftReport.noOp(turn, cause = "guard_error:${t.javaClass.simpleName}")
         }
+    }
 
     /** Clears the pinned fingerprint (e.g. when a job restarts). */
     fun reset() {

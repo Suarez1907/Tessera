@@ -113,7 +113,7 @@ class PromptPrefixPinningGuardTest {
         val base = PromptPrefixPinningGuard.canonicalizePrefix(systemPrompt, toolSchemas)
         val withTimestamp =
             PromptPrefixPinningGuard.canonicalizePrefix(
-                "Run at 2024-05-01T12:34:56Z. $systemPrompt",
+                "$systemPrompt Run at 2024-05-01T12:34:56Z.",
                 toolSchemas,
             )
         val withTurn =
@@ -188,6 +188,7 @@ class PromptPrefixPinningGuardTest {
         guard.observe(1, systemPrompt, toolSchemas)
         val report = guard.observe(2, "$systemPrompt (turn 2 at 2024-05-01T13:00:00Z)", toolSchemas)
         assertFalse(report.drifted)
+        assertEquals(report.expectedHash, report.actualHash)
     }
 
     @Test
@@ -224,7 +225,7 @@ class PromptPrefixPinningGuardTest {
 
     @Test
     fun no_op_report_defaults_are_safe() {
-        val report = PrefixDriftReport.noOp()
+        val report = PromptPrefixPinningGuard.PrefixDriftReport.noOp()
         assertFalse(report.drifted)
         assertEquals(0, report.turn)
         assertNull(report.expectedHash)
