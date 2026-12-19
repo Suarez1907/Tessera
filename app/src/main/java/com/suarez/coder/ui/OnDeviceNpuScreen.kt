@@ -702,6 +702,32 @@ fun OnDeviceNpuScreen(
                     NpuImpactSavingsCard(snapshot = vm.npuImpact)
                 }
 
+                item(key = "npu-device-shields") {
+                    val version = vm.settingsVersion
+                    val flags =
+                        remember(version) {
+                            com.suarez.coder.edge.OnDeviceGuardFlags(
+                                secretMask = s.guardSecretMask,
+                                duplicateWarning = s.guardDuplicateWarn,
+                                jobDigest = s.guardJobDigest,
+                                intentRouting = s.guardIntentRoute,
+                            )
+                        }
+                    OnDeviceShieldsCard(
+                        flags = flags,
+                        stats = vm.onDeviceGuardStats,
+                        onToggle = { shield, on ->
+                            when (shield) {
+                                OnDeviceShield.SECRET_MASK -> s.guardSecretMask = on
+                                OnDeviceShield.DUPLICATE -> s.guardDuplicateWarn = on
+                                OnDeviceShield.JOB_DIGEST -> s.guardJobDigest = on
+                                OnDeviceShield.INTENT_ROUTE -> s.guardIntentRoute = on
+                            }
+                            vm.refreshSettings()
+                        },
+                    )
+                }
+
                 // 3b. NPU Wheel v2 Telemetri Kartı (Çift Merkezli L1 + FailureChord + Hiperçark Önek)
                 item(key = NPU_WHEEL_V2_TELEMETRY_KEY) {
                     val wt = vm.wheelTelemetry

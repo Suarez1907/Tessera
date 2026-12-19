@@ -3,6 +3,7 @@ package com.suarez.coder.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.suarez.coder.edge.OnDeviceGuardsCoordinator
 import com.suarez.coder.execution.PersistentVpsRunnerClient
 import com.suarez.coder.ui.vps.VpsJobFilter
 import com.suarez.coder.vps.VpsJobDetail
@@ -32,6 +33,7 @@ internal fun PersistentVpsRunnerClient.FailureSummary.toVpsFailureSummary(): Vps
 class VpsJobsController(
     private val scope: CoroutineScope,
     private val client: () -> PersistentVpsRunnerClient?,
+    private val guards: () -> OnDeviceGuardsCoordinator = { OnDeviceGuardsCoordinator() },
 ) {
     var jobs by mutableStateOf<List<PersistentVpsRunnerClient.JobSummary>>(emptyList())
         private set
@@ -51,6 +53,11 @@ class VpsJobsController(
         private set
     var attachedLive by mutableStateOf("")
         private set
+
+    /** Cihaz-içi özet (1–3 satır) ve onu besleyen son olay penceresi. Yalnızca ana iş parçacığında değişir. */
+    var attachedDigest by mutableStateOf<List<String>>(emptyList())
+        private set
+    private val attachedEvents = ArrayDeque<String>()
 
     /** P6: hızlı durum filtresi (Tümü / Çalışan / Tamamlanan / İptal-Hata). */
     var filter by mutableStateOf(VpsJobFilter.ALL)
@@ -234,6 +241,8 @@ class VpsJobsController(
         streamJob?.cancel()
         attachedJobId = jobId
         attachedLive = "Canlı akışa bağlanılıyor…"
+        attachedEvents.clear()
+        attachedDigest = emptyList()
         attachedStatus = jobs.firstOrNull { it.jobId == jobId }?.status.orEmpty()
         notice = ""
         streamJob =
@@ -252,7 +261,10 @@ class VpsJobsController(
                                     ?.takeIf { it.isNotBlank() }
                                     ?.let { attachedStatus = it }
                                 evt.failureSummary?.let { recordFailureSummary(jobId, it) }
-                                if (line.isNotBlank()) attachedLive = line
+                                if (line.isNotBlank()) {
+                                    attachedLive = line
+                                    appendDigestEvent(jobId, line)
+                                }
                             }
                         })
                     }
@@ -279,6 +291,21 @@ class VpsJobsController(
         attachedJobId = null
         attachedStatus = ""
         attachedLive = ""
+        attachedEvents.clear()
+        attachedDigest = emptyList()
+    }
+
+    /** Son [DIGEST_WINDOW] olayı tutar ve cihaz-içi özeti yeniler. Eski akıştan gelen olayları yok sayar. */
+    private fun appendDigestEvent(jobId: String, line: String) {
+        if (attachedJobId != jobId) return
+        attachedEvents.addLast(line)
+        while (attachedEvents.size > DIGEST_WINDOW) attachedEvents.removeFirst()
+        attachedDigest =
+            guards().digest(attachedEvents.joinToString("\n"))?.lines().orEmpty()
+    }
+
+    private companion object {
+        const val DIGEST_WINDOW = 120
     }
 
     /** `pause` / `resume` / `cancel`: mevcut `/v2/jobs/{id}/control` sözleşmesi, yeni protokol yok. */

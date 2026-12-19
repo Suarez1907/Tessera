@@ -92,6 +92,7 @@ fun VpsJobDetailPane(
     onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
     modifier: Modifier = Modifier,
     failureSummary: VpsFailureSummary? = null,
+    liveDigest: List<String> = emptyList(),
 ) {
     val isRunning =
         when {
@@ -139,7 +140,13 @@ fun VpsJobDetailPane(
         if (detail == null) return@Column
 
         if (isRunning) {
-            RunningJobPane(detail = detail, liveStatus = liveStatus, liveLine = liveLine, onControl = onControl)
+            RunningJobPane(
+                detail = detail,
+                liveStatus = liveStatus,
+                liveLine = liveLine,
+                liveDigest = liveDigest,
+                onControl = onControl,
+            )
         } else {
             TerminalJobPane(
                 detail = detail,
@@ -342,6 +349,7 @@ private fun RunningJobPane(
     detail: VpsJobDetail,
     liveStatus: String,
     liveLine: String,
+    liveDigest: List<String>,
     onControl: (PersistentVpsRunnerClient.JobControlAction) -> Unit,
 ) {
     val status = liveStatus.ifBlank { detail.rawStatus }
@@ -357,6 +365,16 @@ private fun RunningJobPane(
         maxLines = 6,
         overflow = TextOverflow.Ellipsis,
     )
+    if (liveDigest.isNotEmpty()) {
+        Text(
+            "Yerel özet",
+            style = Mono.micro,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        liveDigest.forEach { line ->
+            Text(line, style = Mono.micro, color = coder.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
     if (detail.changedFiles.isNotEmpty()) {
         Text(
             "Değişen dosyalar (${detail.changedFiles.size}):",

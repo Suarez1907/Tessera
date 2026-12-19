@@ -225,6 +225,7 @@ fun VpsJobsDialog(
                         notice = ctl.detailNotice,
                         liveStatus = ctl.attachedStatus,
                         liveLine = ctl.attachedLive,
+                        liveDigest = ctl.attachedDigest,
                         onBack = { ctl.closeDetail() },
                         onRetry = { ctl.openJob(selectedId) },
                         onControl = { action -> ctl.control(selectedId, action) },

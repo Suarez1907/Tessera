@@ -300,7 +300,7 @@ class ChatViewModel(
     val gardener by lazy { GardenerController(viewModelScope, settings, { gardenerClientOrNull() }, { repoNow() }) }
 
     /** "VPS İşleri" dialog'u: `GET /v2/jobs` listesi + seçili işin canlı SSE akışı ve kontrolü. */
-    val vpsJobs by lazy { VpsJobsController(viewModelScope, { autopilotClientOrNull() }) }
+    val vpsJobs by lazy { VpsJobsController(viewModelScope, { autopilotClientOrNull() }, { onDeviceGuards() }) }
     internal val sessionStore = SessionStore(File(app.filesDir, "chats"), legacyChat = File(app.filesDir, "chat.json"))
 
     /** Yalnızca kilit defteri: sıkıştırmanın başladığı/bittiği yer; sohbet geçmişine dokunmaz. */
@@ -345,6 +345,9 @@ class ChatViewModel(
     var botsVersion by mutableStateOf(0)
         internal set
     var lastOmniDecision by mutableStateOf<com.suarez.coder.omni.OmniRoutingDecision?>(null)
+        internal set
+    /** Cihaz-içi kalkanların oturum sayaçları (NPU ekranında gösterilir). */
+    var onDeviceGuardStats by mutableStateOf(com.suarez.coder.edge.OnDeviceGuardStats())
         internal set
     internal var omniReadOnlyAgent: Agent? = null
 

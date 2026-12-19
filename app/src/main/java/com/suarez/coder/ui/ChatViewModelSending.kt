@@ -272,7 +272,9 @@ internal fun ChatViewModel.doSend(text: String) {
         expandSkillCommand(
             text.trim(),
         ).ifBlank { if (docBlocks.isNotEmpty()) "Ekteki belgeyi oku." else "(Ekran görüntüsüne bak.)" }
-    val masked = if (settings.tier0Redact) tier0().redact(body).masked else body
+    val redacted = if (settings.tier0Redact) tier0().redact(body).masked else body
+    val masked = noteOutboundMask(redacted)
+    noteIntentHint(body)
     if (settings.tier0Classify && offline() && tier0().classify(body) != com.suarez.coder.edge.Tier0Class.COMPLEX) {
         messages += ChatMessage.User(if (docBlocks.isEmpty()) masked else masked + "\n\n" + docBlocks.joinToString("\n\n"), images)
         com.suarez.coder.edge
@@ -797,6 +799,7 @@ internal suspend fun ChatViewModel.runVpsPersistentOrFallback(
         throw ce
     } catch (_: Throwable) {
     }
+    noteDuplicateVpsJob(promptText, work)
     val req =
         buildVpsCreateJobRequest(
             a = a,
@@ -888,6 +891,7 @@ internal suspend fun ChatViewModel.runNpuGuidedHybridVpsOrFallback(
             throw ce
         } catch (_: Throwable) {
         }
+        noteDuplicateVpsJob(promptText, work)
         val req =
             buildVpsCreateJobRequest(
                 a = a,
@@ -2819,6 +2823,46 @@ internal fun ChatViewModel.tier0() =
         com.suarez.coder.edge
             .Tier0Flags(settings.tier0Redact, settings.tier0Voice, settings.tier0Classify),
     )
+
+/** Cihaz-içi kalkanlar. Her çağrı ayarları o anki değerlerle okur; hepsi fail-open'dır. */
+internal fun ChatViewModel.onDeviceGuards() =
+    com.suarez.coder.edge.OnDeviceGuardsCoordinator(
+        com.suarez.coder.edge.OnDeviceGuardFlags(
+            secretMask = settings.guardSecretMask,
+            duplicateWarning = settings.guardDuplicateWarn,
+            jobDigest = settings.guardJobDigest,
+            intentRouting = settings.guardIntentRoute,
+        ),
+    )
+
+/** Giden buluta metnin son maskesi. Kalkan kapalıysa ya da hata verirse metni olduğu gibi döndürür. */
+internal fun ChatViewModel.noteOutboundMask(text: String): String {
+    val result = onDeviceGuards().maskOutbound(text) ?: return text
+    if (result.redactedCount > 0) {
+        onDeviceGuardStats = onDeviceGuardStats.copy(maskedSecrets = onDeviceGuardStats.maskedSecrets + result.redactedCount)
+    }
+    return result.maskedText
+}
+
+/** Niyet ipucunu NPU ekranı için kaydeder. Yönlendirmeyi değiştirmez. */
+internal fun ChatViewModel.noteIntentHint(prompt: String) {
+    val hint = onDeviceGuards().classifyIntent(prompt) ?: return
+    onDeviceGuardStats = onDeviceGuardStats.copy(lastIntent = hint.route)
+}
+
+/** Benzer bir VPS işi varsa sohbete uyarı notu ekler. İşi asla engellemez. */
+internal fun ChatViewModel.noteDuplicateVpsJob(
+    promptText: String,
+    work: MutableList<ChatMessage>,
+) {
+    val history =
+        vpsJobs.jobs.map {
+            com.suarez.coder.edge.guards.PastRequest(title = it.promptPreview, ref = "VPS ${it.jobId.take(8)}")
+        }
+    val warning = onDeviceGuards().duplicateWarning(promptText, history) ?: return
+    onDeviceGuardStats = onDeviceGuardStats.copy(duplicateWarnings = onDeviceGuardStats.duplicateWarnings + 1)
+    work += ChatMessage.Notice(warning.messageTr)
+}
 
 internal fun ChatViewModel.edgeBackend(): com.suarez.coder.edge.LocalEdgeModelBackend {
     val path = settings.tier0ModelPath
