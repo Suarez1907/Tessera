@@ -393,4 +393,24 @@ class PricingTest {
         assertEquals(10.00, stillPaid.output, 1e-9)
         assertEquals(0.20, stillPaid.cachedInput, 1e-9)
     }
+
+    @Test
+    fun grokFastModelsAreNotPricedAsGrok4() {
+        // speed-v4a stopped 8 of 12 jobs at the $0.50 cap because grok-4-1-fast-reasoning was billed at Grok 4
+        // prices ($3 / $15 per 1M) instead of its own ($0.20 / $0.50 per 1M).
+        for (model in listOf(
+            "grok-4-1-fast-reasoning",
+            "grok-4-1-fast-non-reasoning",
+            "x-ai/grok-4.1-fast",
+            "azure/grok-4-1-fast-reasoning",
+            "grok-4-fast-reasoning",
+        )) {
+            val p = Pricing.defaultFor(model)
+            assertEquals(model, 0.20, p.input, 1e-9)
+            assertEquals(model, 0.50, p.output, 1e-9)
+            assertEquals(model, 0.05, p.cachedInput, 1e-9)
+        }
+        val grok4 = Pricing.defaultFor("grok-4")
+        assertEquals(3.00, grok4.input, 1e-9)
+    }
 }
