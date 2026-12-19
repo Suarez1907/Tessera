@@ -96,15 +96,15 @@ class OnDeviceLessonRagTest {
         val embedder =
             LessonEmbedder { text ->
                 calls++
-                // Deterministic 4-dim embedder: hash of first char bucket.
+                // Deterministic 4-dim embedder keyed on the first character.
                 val c = text.firstOrNull()?.code?.plus(1) ?: 0
                 doubleArrayOf(c % 3.0, c % 5.0, c % 7.0, 1.0)
             }
         val rag = OnDeviceLessonRag(embedder = embedder)
         rag.index(listOf(lesson("x", "alpha lesson"), lesson("y", "beta lesson")))
-        assertTrue(calls >= 3) // 2 index + 1 query
+        assertEquals(2, calls) // 2 index calls; the query is answered via term overlap
         val hits = rag.retrieve("alpha")
-        assertTrue(hits.isNotEmpty())
+        assertEquals("x", hits.first().lesson.id)
     }
 
     @Test

@@ -67,13 +67,14 @@ class OnDeviceLessonRag(
 
     private fun addOne(lesson: LessonEntry): Boolean {
         if (lesson.id.isBlank() || lesson.text.isBlank()) return false
-        val combined = buildString {
-            append(lesson.text)
-            if (lesson.category.isNotBlank()) {
-                append(' ')
-                append(lesson.category)
+        val combined =
+            buildString {
+                append(lesson.text)
+                if (lesson.category.isNotBlank()) {
+                    append(' ')
+                    append(lesson.category)
+                }
             }
-        }
         val vector = embedder?.embed(combined) ?: defaultVector(combined)
         val norm = l2Norm(vector)
         if (norm <= 0.0) return false
@@ -154,7 +155,8 @@ class OnDeviceLessonRag(
         }
 
         internal fun tokenize(text: String): List<String> =
-            text.lowercase(Locale.ROOT)
+            text
+                .lowercase(Locale.ROOT)
                 .split(NON_WORD)
                 .filter { it.isNotBlank() && it.length > 1 }
 
