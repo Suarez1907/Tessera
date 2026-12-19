@@ -41,7 +41,8 @@ data class FailureSignature(
         }
 
         private fun sha256Hex(text: String): String =
-            MessageDigest.getInstance("SHA-256")
+            MessageDigest
+                .getInstance("SHA-256")
                 .digest(text.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
 
@@ -137,8 +138,7 @@ class HypothesisResetTracker(
     }
 
     /** Current consecutive repeat count for the last signature; 0 when no failure is tracked. */
-    fun currentStreak(): Int =
-        runCatching { synchronized(lock) { consecutive } }.getOrDefault(0)
+    fun currentStreak(): Int = runCatching { synchronized(lock) { consecutive } }.getOrDefault(0)
 
     private fun resetStreak() {
         lastSignature = null
