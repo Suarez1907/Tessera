@@ -36,6 +36,13 @@ object PromptPrefixPinningGuard {
     /** Standalone step/iteration counters such as `step 4`, `iteration 9`. */
     private val STEP_COUNTER = Regex("""(?i)\b(?:step|iteration)\s*[=#]?\s*\d+\b""")
 
+    /** Runs of two or more spaces (alignment padding left behind after stripping). */
+    private val MULTI_SPACE = Regex(" {2,}")
+
+    /** A volatile placeholder adjacent to punctuation or whitespace, e.g. ` Run at <volatile>.` or ` (<volatile>)`. */
+    private val VOLATILE_SEGMENT =
+        Regex("""(?is)[\s(\["']*(?:[A-Za-z][A-Za-z ]{0,24}?[=:]?\s*)?<volatile>\s*[\s).,\]"']*""")
+
     private const val VOLATILE_PLACEHOLDER = "<volatile>"
 
     /** Structured telemetry for one observed turn. Never throws; on any internal failure this is a safe no-op. */
@@ -104,6 +111,8 @@ object PromptPrefixPinningGuard {
                 .replace(EPOCH_TIMESTAMP, VOLATILE_PLACEHOLDER)
                 .replace(TURN_COUNTER, VOLATILE_PLACEHOLDER)
                 .replace(STEP_COUNTER, VOLATILE_PLACEHOLDER)
+                .replace(VOLATILE_SEGMENT, "")
+                .replace(MULTI_SPACE, " ")
         } catch (t: Throwable) {
             text
         }

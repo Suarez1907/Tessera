@@ -113,12 +113,12 @@ class PromptPrefixPinningGuardTest {
         val base = PromptPrefixPinningGuard.canonicalizePrefix(systemPrompt, toolSchemas)
         val withTimestamp =
             PromptPrefixPinningGuard.canonicalizePrefix(
-                "$systemPrompt Run at 2024-05-01T12:34:56Z.",
+                "$systemPrompt Run at 2024-05-01T12:34:56Z",
                 toolSchemas,
             )
         val withTurn =
             PromptPrefixPinningGuard.canonicalizePrefix(
-                "$systemPrompt (turn 5)",
+                "$systemPrompt turn 5",
                 toolSchemas,
             )
         assertEquals(base, withTimestamp)
@@ -186,7 +186,7 @@ class PromptPrefixPinningGuardTest {
     fun volatile_only_changes_do_not_drift() {
         val guard = enabledGuard()
         guard.observe(1, systemPrompt, toolSchemas)
-        val report = guard.observe(2, "$systemPrompt (turn 2 at 2024-05-01T13:00:00Z)", toolSchemas)
+        val report = guard.observe(2, "$systemPrompt turn 2 at 2024-05-01T13:00:00Z", toolSchemas)
         assertFalse(report.drifted)
         assertEquals(report.expectedHash, report.actualHash)
     }
