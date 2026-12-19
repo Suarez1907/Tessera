@@ -319,20 +319,83 @@ def interface_for(repo, base, fix, src_files, test_files):
     return '\n\n'.join(blocks)
 
 
-ASSERT_LINE = re.compile(r'^\+\s*((?:org\.junit\.)?(?:Assert\.)?(?:assert\w*|kotlin\.test\.assert\w*)\s*\(.*)$', re.M)
+ASSERT_START = re.compile(r'(?<![\w.])(?:org\.junit\.)?(?:Assert\.|kotlin\.test\.)?assert\w*\s*\(')
 
 
-def hidden_test_asserts(repo, base, fix, test_files, limit=30):
-    """The assert lines the fix added to the hidden tests, one per line, deduplicated and cut to 160 characters."""
+def _call_end(text, open_idx):
+    """Index just past the parenthesis that closes the one at open_idx, skipping string and char literals
+    (including Kotlin raw strings), or -1 when the call never closes."""
+    depth, i, n = 0, open_idx, len(text)
+    while i < n:
+        if text.startswith('"""', i):
+            j = text.find('"""', i + 3)
+            if j < 0:
+                return -1
+            i = j + 3
+            continue
+        c = text[i]
+        if c in '"\'':
+            j = i + 1
+            while j < n and text[j] != c and text[j] != '\n':
+                j += 2 if text[j] == '\\' else 1
+            i = j + 1
+            continue
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def extract_assert_statements(text, keep_line=None):
+    """Whole assert calls in a test source, multi-line ones joined on one line with runs of whitespace collapsed.
+    keep_line(start_line, end_line) filters by 1-based line range; None keeps every call."""
+    out = []
+    for m in ASSERT_START.finditer(text):
+        end = _call_end(text, m.end() - 1)
+        if end < 0:
+            continue
+        start_line = text.count('\n', 0, m.start()) + 1
+        end_line = text.count('\n', 0, end) + 1
+        if keep_line is not None and not keep_line(start_line, end_line):
+            continue
+        out.append(re.sub(r'\s+', ' ', text[m.start():end]).replace('( ', '(').replace(' )', ')').strip())
+    return out
+
+
+def _added_lines(diff):
+    """1-based line numbers in the new file that a unified diff adds."""
+    added, line = set(), 0
+    for raw in diff.splitlines():
+        h = re.match(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@', raw)
+        if h:
+            line = int(h.group(1))
+            continue
+        if raw.startswith('+') and not raw.startswith('+++'):
+            added.add(line)
+            line += 1
+        elif raw.startswith('-') and not raw.startswith('---'):
+            continue
+        elif line:
+            line += 1
+    return added
+
+
+def hidden_test_asserts(repo, base, fix, test_files, limit=30, max_len=300):
+    """The whole assert calls the fix added or changed in the hidden tests (multi-line calls joined), deduplicated,
+    each cut to max_len characters. Exact expected strings matter, so they must survive intact."""
     out, seen = [], set()
     for t in test_files:
-        diff = sh(['git', 'diff', base, fix, '--', t], repo).stdout
-        for m in ASSERT_LINE.finditer(diff):
-            line = m.group(1).strip()
-            if line.endswith('(') or line in seen:
+        src = sh(['git', 'show', f'{fix}:{t}'], repo).stdout
+        added = _added_lines(sh(['git', 'diff', '-U0', base, fix, '--', t], repo).stdout)
+        for stmt in extract_assert_statements(src, lambda a, b: any(x in added for x in range(a, b + 1))):
+            if stmt in seen:
                 continue
-            seen.add(line)
-            out.append(line if len(line) <= 160 else line[:157] + '...')
+            seen.add(stmt)
+            out.append(stmt if len(stmt) <= max_len else stmt[:max_len - 3] + '...')
             if len(out) >= limit:
                 return out
     return out

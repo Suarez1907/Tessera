@@ -3,7 +3,7 @@
   "repo": "Suarez1907/Tessera",
   "base_sha": "449eb6a57d7b48d5a11a46c016f7c7959916873b",
   "fix_sha": "a909ff5ce4d5c8d1513c08362166672d68bdf43d",
-  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/gardener-pol\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsRepoGardenerHttpTest: runOnceSucceedsWhenWorkspacesRootDoesNotExistYet\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\nassertFalse(missingRoot.exists())\nassertTrue(missingRoot.exists())\nassertTrue(workdirs.isNotEmpty())\n```",
+  "prompt": "feat(vps): Work on repository `Suarez1907/Tessera` from base branch `main` and create branch `feat/gardener-pol\n\nAfter your change these tests (hidden from you now) must pass:\n- VpsRepoGardenerHttpTest: runOnceSucceedsWhenWorkspacesRootDoesNotExistYet\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\nassertFalse(missingRoot.exists())\nassertTrue(\"runOnce must succeed on a fresh deployment, got: $outcome\", outcome is VpsRepoGardenerRunner.Outcome.Completed,)\nassertTrue(missingRoot.exists())\nassertTrue(workdirs.isNotEmpty())\nassertTrue(\"every git working directory must exist when invoked: $workdirs\", workdirs.all { it.second },)\n```",
   "hidden_test_files": [
     "vps-runner/src/test/kotlin/com/suarez/coder/vps/VpsRepoGardenerHttpTest.kt"
   ],
@@ -11,6 +11,6 @@
   "difficulty": 1,
   "lines_changed": 3,
   "validated": true,
-  "assert_hints": 3,
+  "assert_hints": 5,
   "interface_symbols": 0
 }
