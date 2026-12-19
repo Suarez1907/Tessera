@@ -2396,7 +2396,12 @@ class VpsWheelJobRunner(
                 toolResultHistory.view(
                     compactWorkerPromptIfNeeded(workerMessages),
                     cacheWarm = affinityDecision.isWarm,
-                ) { type, payload -> ctx.emit(type, payload) }
+                ) { type, payload ->
+                    if (type == "tool_result_compaction" && payload.optInt("compactedCount", 0) > 0) {
+                        explorationBudgetGuard.clearReadHistory()
+                    }
+                    ctx.emit(type, payload)
+                }
             // P20b telemetry only: pin the Turn-1 static prefix and report when a later turn changes it.
             harness.observePrefix(turn, promptMessages.firstOrNull()?.toString().orEmpty())
                 ?.takeIf { it.drifted || turn == 1 }
@@ -2708,6 +2713,7 @@ class VpsWheelJobRunner(
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
             val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = remainingBudget)
             if (!result.compacted) return activePrompt
+            explorationBudgetGuard.clearReadHistory()
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))
             val digest =
                 JSONObject()
@@ -4979,6 +4985,7 @@ class VpsWheelJobRunner(
         secretMasker: InMemorySecretMasker,
         freeRouter: FreeTierPoolRouter? = null,
         maxTurns: Int = maxSwarmSubWorkerTurns,
+        harness: HarnessWiring = HarnessWiring(envProvider = envProvider),
     ): VpsParallelSwarmRunner.SubWorkerOutcome {
         val bindingInfo = resolveSwarmBranchBinding(subCtx.branchIndex, subCtx.spec, freeRouter, roles)
         var binding = bindingInfo.binding
@@ -5045,22 +5052,61 @@ class VpsWheelJobRunner(
                     ),
                     recordTelemetry = true,
                 )
+            fun checkSwarmBudgetOrThrow(target: VpsModelBinding) {
+                if (subCtx.spec.maxBudgetUsd <= 0.0) return
+                if (isZeroMarginalCostEndpoint(target.baseUrl, target.model, target.provider)) return
+                val budgetDecision =
+                    harness.preCallBudgetDecision(
+                        spentUsd = telemetry.estimatedUsd,
+                        maxBudgetUsd = subCtx.spec.maxBudgetUsd,
+                        model = target.model,
+                        estimateInputTokens = {
+                            val chars = messages.sumOf { it.toString().length.toLong() }
+                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        },
+                    )
+                budgetDecision?.takeIf { !it.allow }?.let { d ->
+                    throw StopException("Pre-call budget guard stopped the job before the next LLM call. ${d.reason}.")
+                }
+            }
+            val swarmOverflowContext =
+                OverflowJobContext(subCtx.spec.bindings) { overflowModel ->
+                    subCtx.spec.maxBudgetUsd <= 0.0 ||
+                        (
+                            telemetry.estimatedUsd < subCtx.spec.maxBudgetUsd &&
+                                harness
+                                    .preCallBudgetDecision(
+                                        spentUsd = telemetry.estimatedUsd,
+                                        maxBudgetUsd = subCtx.spec.maxBudgetUsd,
+                                        model = overflowModel,
+                                        estimateInputTokens = {
+                                            val chars = messages.sumOf { it.toString().length.toLong() }
+                                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                                        },
+                                    )?.allow != false
+                        )
+                }
+            checkSwarmBudgetOrThrow(binding)
             val resp =
                 try {
-                    callLlmMessages(
-                        watchdog = watchdog,
-                        binding = binding,
-                        messages = messages,
-                        decision = decision,
-                        includeTools = true,
-                        readOnly = false,
-                        secretMasker = secretMasker,
-                        immutablePrefixCount = 2,
-                        sse = { type, payload -> subCtx.emit(type, payload) },
-                        escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
-                    )
+                    withContext(swarmOverflowContext) {
+                        callLlmMessages(
+                            watchdog = watchdog,
+                            binding = binding,
+                            messages = messages,
+                            decision = decision,
+                            includeTools = true,
+                            readOnly = false,
+                            secretMasker = secretMasker,
+                            immutablePrefixCount = 2,
+                            sse = { type, payload -> subCtx.emit(type, payload) },
+                            escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
+                        )
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (se: StopException) {
+                    throw se
                 } catch (t: Throwable) {
                     // Free Tier: 429/5xx sonrası router'a geri bildirim + bir sonraki dalda rotasyon.
                     if (freeRouter != null && bindingInfo.endpointId != null) {
@@ -5086,18 +5132,21 @@ class VpsWheelJobRunner(
                             .put("message", "Swarm alt görevi ${subCtx.subtask.id}: ${binding.model} hata verdi, ${main.model} ile sürüyor"),
                     )
                     binding = main
-                    callLlmMessages(
-                        watchdog = watchdog,
-                        binding = binding,
-                        messages = messages,
-                        decision = decision,
-                        includeTools = true,
-                        readOnly = false,
-                        secretMasker = secretMasker,
-                        immutablePrefixCount = 2,
-                        sse = { type, payload -> subCtx.emit(type, payload) },
-                        escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
-                    )
+                    checkSwarmBudgetOrThrow(binding)
+                    withContext(swarmOverflowContext) {
+                        callLlmMessages(
+                            watchdog = watchdog,
+                            binding = binding,
+                            messages = messages,
+                            decision = decision,
+                            includeTools = true,
+                            readOnly = false,
+                            secretMasker = secretMasker,
+                            immutablePrefixCount = 2,
+                            sse = { type, payload -> subCtx.emit(type, payload) },
+                            escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
+                        )
+                    }
                 }
             servedBinding = resp.servedBy ?: binding
             telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, servedBinding, resp.usage, roleOverride = "swarm")

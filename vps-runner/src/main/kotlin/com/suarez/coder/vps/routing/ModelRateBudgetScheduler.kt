@@ -284,8 +284,7 @@ class ModelRateBudgetScheduler(
         val provider = binding.provider.trim().lowercase(Locale.ROOT)
         val baseUrl = binding.baseUrl.trim().lowercase(Locale.ROOT)
         val onBedrock = provider == "aws_bedrock" || provider == "bedrock" || baseUrl.contains("bedrock-runtime.")
-        if (!onBedrock) return true
-        return binding.model.trim().lowercase(Locale.ROOT).startsWith("deepseek.v3")
+        return !onBedrock
     }
 
     private fun unavailableReason(

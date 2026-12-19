@@ -100,26 +100,26 @@ class CacheAwarePinTest {
     }
 
     @Test
-    fun bedrockDeepseekV3HasPromptCacheButOtherBedrockModelsDoNot() {
+    fun allBedrockModelsReturnFalseForStickyPromptCache() {
         val s = scheduler()
-        assertTrue(s.hasPromptCache(bedrock.copy(model = "deepseek.v3.2")))
-        assertTrue(s.hasPromptCache(bedrock.copy(provider = "bedrock", model = "DEEPSEEK.V3.2")))
+        assertFalse(s.hasPromptCache(bedrock.copy(model = "deepseek.v3.2")))
+        assertFalse(s.hasPromptCache(bedrock.copy(provider = "bedrock", model = "DEEPSEEK.V3.2")))
         assertFalse(s.hasPromptCache(bedrock.copy(model = "qwen.qwen3-coder-next")))
         assertFalse(s.hasPromptCache(bedrock.copy(model = "openai.gpt-oss-120b-1:0")))
     }
 
     @Test
-    fun pinToCachedBedrockDeepseekSurvivesPrimaryCooldown() {
+    fun pinToBedrockDeepseekReturnsToWarmPrimaryAfterCooldown() {
         val deepseek = bedrock.copy(model = "deepseek.v3.2")
         val s = scheduler()
         s.recordFailure(primary.provider, primary.model, httpStatus = 429, retryAfterSec = 60)
         s.pinFailover(primary, deepseek)
 
         nowMs += 60_000L
-        // The primary is back, but deepseek.v3.2 has a prompt cache, so the sticky pin stays on it.
+        // Bedrock serverless has replica-lottery cache, so once primary cooldown expires we return to warm primary.
         val after = s.selectCandidate(primary, listOf(deepseek), estimatedTokens = 25_000)
-        assertEquals(deepseek, after.binding)
-        assertEquals("sticky_failover_429", after.reason)
-        assertTrue(s.isPinned(primary))
+        assertEquals(primary, after.binding)
+        assertEquals("cache_aware_return", after.reason)
+        assertFalse(s.isPinned(primary))
     }
 }

@@ -231,6 +231,16 @@ class ExplorationBudgetGuard(
         }
     }
 
+    /**
+     * Clears recorded read signatures after context/tool-result compaction removes earlier file contents
+     * from the prompt, so the worker is never blocked from re-reading a range it can no longer see.
+     */
+    fun clearReadHistory() {
+        synchronized(lock) {
+            seenReads.clear()
+        }
+    }
+
     fun consecutiveCount(): Int = synchronized(lock) { consecutiveExplorationCalls }
 
     fun trackedReadCount(): Int = synchronized(lock) { seenReads.size }
