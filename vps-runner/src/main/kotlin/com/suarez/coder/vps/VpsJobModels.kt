@@ -380,14 +380,27 @@ data class VpsJobSpec(
                         redLines.optBoolean("autoRelease", false),
                 releaseTag = o.optString("releaseTag").trim(),
                 evalOnly = o.optBoolean("evalOnly", false),
-                evalBaseSha = o.optString("evalBaseSha").trim().takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }.orEmpty(),
+                evalBaseSha =
+                    o
+                        .optString("evalBaseSha")
+                        .trim()
+                        .takeIf { Regex("^[0-9a-fA-F]{7,40}$").matches(it) }
+                        .orEmpty(),
                 evalVerifyCommand = o.optString("evalVerifyCommand").trim().take(400),
                 evalFiles = parseEvalFiles(o.optJSONObject("evalFiles")),
                 l1RecentTurns = o.optInt("l1RecentTurns", DEFAULT_L1_RECENT_TURNS).coerceIn(MIN_L1_RECENT_TURNS, MAX_L1_RECENT_TURNS),
                 gear2MinFiles =
-                    o.optInt("gear2MinFiles", com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MIN_FILES).coerceIn(1, 32),
+                    o
+                        .optInt(
+                            "gear2MinFiles",
+                            com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MIN_FILES,
+                        ).coerceIn(1, 32),
                 gear2MaxFiles =
-                    o.optInt("gear2MaxFiles", com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES).coerceIn(1, 64),
+                    o
+                        .optInt(
+                            "gear2MaxFiles",
+                            com.suarez.coder.wheel.WheelGearAndThinkingController.DEFAULT_GEAR2_MAX_FILES,
+                        ).coerceIn(1, 64),
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
@@ -399,15 +412,21 @@ data class VpsJobSpec(
                             val name = k.trim()
                             if (name.isEmpty()) continue
                             when (val v = raw.opt(k)) {
-                                is Boolean -> out[name] = v
-                                is String ->
+                                is Boolean -> {
+                                    out[name] = v
+                                }
+
+                                is String -> {
                                     when (v.trim().lowercase()) {
                                         "true", "1", "on", "yes" -> out[name] = true
                                         "false", "0", "off", "no" -> out[name] = false
                                         else -> Unit
                                     }
+                                }
 
-                                else -> Unit
+                                else -> {
+                                    Unit
+                                }
                             }
                         }
                         out
