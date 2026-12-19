@@ -38,17 +38,22 @@ object ToolOutputBudget {
      * Applies the budget to a tool result. Returns [output] unchanged when disabled, when the
      * output is within limits, or on any exception (fail-safe). Emits one `tool_output_budget`
      * event when it truncates.
+     *
+     * When a `read_file` result is truncated, [onReadTruncated] receives the last line number the
+     * model actually sees (the last numbered line kept), or null when that line cannot be determined.
+     * Callers use it to record only the delivered range, not the range that was requested.
      */
     fun apply(
         toolName: String,
         args: JSONObject?,
         output: String,
         env: Map<String, String> = System.getenv(),
+        onReadTruncated: (deliveredLastLine: Int?) -> Unit = {},
         emit: (String, JSONObject) -> Unit = { _, _ -> },
     ): String {
         if (!isEnabled(env)) return output
         return try {
-            applyInternal(toolName, args, output, emit)
+            applyInternal(toolName, args, output, onReadTruncated, emit)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -60,6 +65,7 @@ object ToolOutputBudget {
         toolName: String,
         args: JSONObject?,
         output: String,
+        onReadTruncated: (Int?) -> Unit,
         emit: (String, JSONObject) -> Unit,
     ): String {
         if (toolName == "read_file") {
@@ -73,6 +79,7 @@ object ToolOutputBudget {
                     val marker =
                         "[TRUNCATED: showing lines 1-$READ_FILE_HEAD_KEEP of $total. " +
                             "Call read_file with start_line/end_line, or rg_search for a symbol, to see more.]"
+                    notifyReadTruncated(kept, onReadTruncated)
                     return emitAndJoin(kept + marker, output, toolName, "read_file_head", emit)
                 }
             } else if (numberedCount > READ_FILE_RANGE_KEEP) {
@@ -80,12 +87,13 @@ object ToolOutputBudget {
                 val kept = lines.take(READ_FILE_RANGE_KEEP)
                 val last = lastLineNumber(kept) ?: (first + READ_FILE_RANGE_KEEP - 1)
                 val marker = "[TRUNCATED: showing lines $first-$last. Request the next range to continue.]"
+                notifyReadTruncated(kept, onReadTruncated)
                 return emitAndJoin(kept + marker, output, toolName, "read_file_range", emit)
             }
             // Line-count rules passed, but long lines can still make the read huge (P20a gap: a 600-line
             // range of long lines reached 37.7k chars). Cap by characters for every read.
             if (output.length <= READ_FILE_MAX_CHARS) return output
-            return readFileCharCap(output, lines, emit)
+            return readFileCharCap(output, lines, onReadTruncated, emit)
         }
         if (output.length <= GENERIC_MAX_CHARS) return output
         return headTail(toolName, output, emit)
@@ -95,6 +103,7 @@ object ToolOutputBudget {
     private fun readFileCharCap(
         output: String,
         lines: List<String>,
+        onReadTruncated: (Int?) -> Unit,
         emit: (String, JSONObject) -> Unit,
     ): String {
         val kept = ArrayList<String>()
@@ -110,6 +119,7 @@ object ToolOutputBudget {
         val marker =
             "[TRUNCATED: output is ${output.length} chars; showing lines $first-$last within a " +
                 "$READ_FILE_CHAR_KEEP-char budget. Request a narrower start_line/end_line range to see more.]"
+        notifyReadTruncated(kept, onReadTruncated)
         return emitAndJoin(kept + marker, output, "read_file", "read_file_chars", emit)
     }
 
@@ -141,6 +151,13 @@ object ToolOutputBudget {
                 add(tail)
             }
         return emitAndJoin(parts, output, toolName, "head_tail", emit)
+    }
+
+    private fun notifyReadTruncated(
+        kept: List<String>,
+        onReadTruncated: (Int?) -> Unit,
+    ) {
+        runCatching { onReadTruncated(lastLineNumber(kept)) }
     }
 
     private fun emitAndJoin(

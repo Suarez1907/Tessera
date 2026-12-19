@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.verify
 
+import com.suarez.coder.vps.ToolOutputBudget
 import com.suarez.coder.vps.VpsAdversarialReviewer
 import com.suarez.coder.vps.VpsJobContext
 import com.suarez.coder.vps.VpsJobRegistry
@@ -287,6 +288,88 @@ class ExplorationBudgetGuardTest {
 
         guard.forgetRead(args)
         assertTrue(guard.evaluate("read_file", args).allowed)
+    }
+
+    @Test
+    fun `truncated head read marks only the delivered lines so the tail range is allowed`() {
+        val guard = ExplorationBudgetGuard()
+        val headRead = JSONObject().put("path", "src/Pricing.kt")
+        assertTrue(guard.evaluate("read_file", headRead).allowed)
+        // tool_output_budget kept lines 1..250 of the 900-line file.
+        guard.narrowRead(headRead, deliveredLastLine = 250)
+
+        val tail = guard.evaluate("read_file", range("src/Pricing.kt", 250, 449))
+        assertTrue(tail.allowed)
+        assertFalse(tail.duplicateRead)
+
+        // The delivered range is still covered, so re-reading it is a true duplicate.
+        val dup = guard.evaluate("read_file", range("src/Pricing.kt", 1, 250))
+        assertFalse(dup.allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, dup.action)
+        assertTrue(dup.directive!!.contains("src/Pricing.kt:1-250"))
+    }
+
+    @Test
+    fun `truncated range read marks only the delivered lines`() {
+        val guard = ExplorationBudgetGuard()
+        val wideRead = range("src/Pricing.kt", 1, 2_000)
+        assertTrue(guard.evaluate("read_file", wideRead).allowed)
+        guard.narrowRead(wideRead, deliveredLastLine = 600)
+
+        assertTrue(guard.evaluate("read_file", range("src/Pricing.kt", 601, 1_000)).allowed)
+        assertFalse(guard.evaluate("read_file", range("src/Pricing.kt", 100, 600)).allowed)
+    }
+
+    @Test
+    fun `narrowing to an unknown delivered line forgets the read`() {
+        val guard = ExplorationBudgetGuard()
+        val headRead = JSONObject().put("path", "src/Pricing.kt")
+        assertTrue(guard.evaluate("read_file", headRead).allowed)
+        guard.narrowRead(headRead, deliveredLastLine = null)
+
+        // Nothing is known to be delivered, so no range is blocked as a duplicate.
+        assertTrue(guard.evaluate("read_file", range("src/Pricing.kt", 1, 250)).allowed)
+        assertTrue(guard.evaluate("read_file", range("src/Pricing.kt", 250, 449)).allowed)
+    }
+
+    @Test
+    fun `narrowRead ignores reads the guard never recorded`() {
+        val guard = ExplorationBudgetGuard()
+        // A read that was never evaluated (for example in readOnly mode) must not gain coverage.
+        guard.narrowRead(JSONObject().put("path", "src/Pricing.kt"), deliveredLastLine = 250)
+        assertEquals(0, guard.trackedReadCount())
+        assertTrue(guard.evaluate("read_file", range("src/Pricing.kt", 250, 449)).allowed)
+    }
+
+    @Test
+    fun `full untruncated open-ended read still covers later ranges`() {
+        val guard = ExplorationBudgetGuard()
+        val fullRead = JSONObject().put("path", "src/Pricing.kt")
+        assertTrue(guard.evaluate("read_file", fullRead).allowed)
+        // No truncation, so narrowRead is not called and the whole file counts as delivered.
+        assertFalse(guard.evaluate("read_file", range("src/Pricing.kt", 250, 449)).allowed)
+    }
+
+    @Test
+    fun `tool_output_budget truncation of a headless read_file keeps the tail range readable`() {
+        val guard = ExplorationBudgetGuard()
+        val env = mapOf(ToolOutputBudget.ENV_FLAG to "on")
+        val numbered = (1..900).joinToString("\n") { "$it: val line$it = 0" }
+
+        val headArgs = JSONObject().put("path", "src/Pricing.kt")
+        assertTrue(guard.evaluate("read_file", headArgs).allowed)
+        val delivered =
+            ToolOutputBudget.apply(
+                "read_file",
+                headArgs,
+                numbered,
+                env = env,
+                onReadTruncated = { last -> guard.narrowRead(headArgs, last) },
+            )
+        assertTrue(delivered.contains("[TRUNCATED: showing lines 1-250 of 900."))
+
+        assertTrue(guard.evaluate("read_file", range("src/Pricing.kt", 250, 449)).allowed)
+        assertFalse(guard.evaluate("read_file", range("src/Pricing.kt", 1, 250)).allowed)
     }
 
     @Test

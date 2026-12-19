@@ -155,7 +155,12 @@ class VpsWheelJobRunner(
     private val roleTimeoutGuard: RoleTimeoutGuard = RoleTimeoutGuard(),
     private val checkpointStore: JobCheckpointStore =
         JobCheckpointStore(File(workspacesRoot.absoluteFile.parentFile ?: workspacesRoot, "tool-endpoints/job-checkpoints.json")),
-    private val rateBudgetScheduler: ModelRateBudgetScheduler = ModelRateBudgetScheduler(),
+    private val rateBudgetScheduler: ModelRateBudgetScheduler =
+        ModelRateBudgetScheduler(
+            cacheAwarePin = {
+                envProvider("TESSERA_CACHE_AWARE_PIN")?.trim()?.lowercase(java.util.Locale.ROOT) in setOf("on", "true", "1")
+            },
+        ),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
     private val explorationBudgetWarnThreshold: Int = ExplorationBudgetGuard.DEFAULT_WARN_THRESHOLD,
     private val explorationBudgetBlockThreshold: Int = ExplorationBudgetGuard.DEFAULT_BLOCK_THRESHOLD,
@@ -2764,7 +2769,13 @@ class VpsWheelJobRunner(
                         jobId = ctx.jobId,
                         harness = harness,
                     )
-                val safeOut = ToolOutputBudget.apply(normName, action, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
+                val safeOut =
+                    ToolOutputBudget.apply(
+                        normName,
+                        action,
+                        secretMasker.mask(out),
+                        onReadTruncated = { last -> explorationBudgetGuard?.narrowRead(action, last) },
+                    ) { type, payload -> ctx.emit(type, payload) }
                 toolStep = nextToolStep
                 telemetry.recordStep()
                 val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
@@ -3480,7 +3491,13 @@ class VpsWheelJobRunner(
                     val path = toolTarget(tc.args)
                     val displayArg = toolDisplayArg(normName, tc.args, tools, sensitiveValues)
                     val (out, didWrite) = results[offset]
-                    val safeOut = ToolOutputBudget.apply(normName, tc.args, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
+                    val safeOut =
+                        ToolOutputBudget.apply(
+                            normName,
+                            tc.args,
+                            secretMasker.mask(out),
+                            onReadTruncated = { last -> explorationBudgetGuard?.narrowRead(tc.args, last) },
+                        ) { type, payload -> ctx.emit(type, payload) }
                     toolStep = batchStartStep + offset + 1
                     telemetry.recordStep()
                     val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite

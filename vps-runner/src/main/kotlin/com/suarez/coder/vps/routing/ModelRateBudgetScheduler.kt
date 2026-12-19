@@ -21,6 +21,12 @@ data class SelectionResult(
  */
 class ModelRateBudgetScheduler(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * P33a (`TESSERA_CACHE_AWARE_PIN`, default off): a sticky 429 pin only keeps the target's KV-cache warm when the
+     * target has a prompt cache. When it is on, a pin to a target without one is dropped as soon as the primary is
+     * available again, so the job goes back to the primary's warm cache instead of paying full price per turn.
+     */
+    private val cacheAwarePin: () -> Boolean = { false },
 ) {
     private data class UsageEvent(
         val atMs: Long,
@@ -177,8 +183,23 @@ class ModelRateBudgetScheduler(
                 val active = pin.turnsLeft > 0 || now < pin.untilMs
                 val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
                 val targetOk = unavailableReason(pin.target, states[targetKey], estimate, now) == null
-                if (!active || !targetOk) {
+                val primaryBackWithoutCacheGain =
+                    runCatching {
+                        cacheAwarePin() &&
+                            !hasPromptCache(pin.target) &&
+                            unavailableReason(primary, states[primaryKey0], estimate, now) == null
+                    }.getOrDefault(false)
+                if (!active || !targetOk || primaryBackWithoutCacheGain) {
                     pins.remove(primaryKey0)
+                    if (primaryBackWithoutCacheGain) {
+                        return SelectionResult(
+                            binding = primary,
+                            routed = false,
+                            reason = "cache_aware_return",
+                            message =
+                                "${pin.target.model} önbelleksiz; ${primary.model} yeniden müsait, sıcak önbelleğe dönüldü.",
+                        )
+                    }
                 } else if (inCandidates) {
                     if (pin.turnsLeft > 0) pin.turnsLeft--
                     return SelectionResult(
@@ -251,6 +272,16 @@ class ModelRateBudgetScheduler(
             }
             return (waitUntil - now).coerceIn(0L, maxWaitMs.coerceAtLeast(0L))
         }
+    }
+
+    /**
+     * False for endpoints that serve no prompt cache on repeated prefixes (AWS Bedrock's OpenAI-compatible runtime for
+     * the open-weight overflow models). True otherwise, so unknown providers keep today's sticky behavior.
+     */
+    fun hasPromptCache(binding: VpsModelBinding): Boolean {
+        val provider = binding.provider.trim().lowercase(Locale.ROOT)
+        val baseUrl = binding.baseUrl.trim().lowercase(Locale.ROOT)
+        return !(provider == "aws_bedrock" || provider == "bedrock" || baseUrl.contains("bedrock-runtime."))
     }
 
     private fun unavailableReason(

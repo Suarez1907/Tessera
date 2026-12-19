@@ -134,6 +134,23 @@ data class SwarmDagPlan(
     }
 
     /**
+     * Açık `dependsOn` + örtük Gradle modül sırası bağımlılıkları (dalga gruplamasıyla aynı kaynak).
+     * Zamanlayıcı (scheduler) yalnızca `dependsOn`'a bakarsa modül-sıralı dalgalar uygulanmaz; bu yüzden
+     * yürütücüler hazır olma kararını bu haritayla vermelidir. Asla fırlatmaz.
+     */
+    fun effectiveDependencies(): Map<String, List<String>> {
+        val byId = LinkedHashMap<String, SwarmSubtask>()
+        for (s in subtasks) {
+            val id = s.id.trim()
+            if (id.isNotBlank() && id !in byId) byId[id] = s
+        }
+        return byId.mapValues { (id, s) ->
+            (s.dependsOn.map { it.trim() }.filter { it.isNotBlank() && it != id && it in byId } + implicitModuleDeps(id, byId))
+                .distinct()
+        }
+    }
+
+    /**
      * Gradle modül sırası: `:core` < `:vps-runner` < `:app`. Bir alt görevin tüm modülleri, başka bir alt görevin
      * tüm modüllerinden sonra geliyorsa (aralıklar kesişmiyorsa) bağımlı modül aynı paralel dalgaya konmaz.
      * Aralık kuralı katı bir kısmi sıra olduğundan döngü üretmez.
