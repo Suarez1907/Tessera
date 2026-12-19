@@ -70,6 +70,12 @@ class LiveCouncilOrchestrator(
     private val seatConversations = LinkedHashMap<String, SeatConversationState>()
     private var activeAgendaId: String = initialState.agendaId
     private var activeTopic: String = initialState.topic
+    /** P35a: read-only evidence for the active agenda, or null for a debate without one. */
+    @Volatile
+    private var activeEvidencePlan: CouncilEvidencePlan? = null
+
+    /** P35a: each seat's notes for every evidence page, filled before round 1. */
+    private val evidenceNotesBySeat = java.util.concurrent.ConcurrentHashMap<String, List<String?>>()
     @Volatile
     private var pauseGate: CompletableDeferred<Unit>? = null
 
@@ -94,6 +100,8 @@ class LiveCouncilOrchestrator(
             seatConversations.clear()
             activeAgendaId = next.agendaId
             activeTopic = next.topic
+            activeEvidencePlan = null
+            evidenceNotesBySeat.clear()
             targetRounds.set(next.targetRounds.coerceAtLeast(1))
             skipToChairman.set(false)
             pausedFlag.set(false)
@@ -114,6 +122,8 @@ class LiveCouncilOrchestrator(
             seatConversations.clear()
             activeAgendaId = ""
             activeTopic = ""
+            activeEvidencePlan = null
+            evidenceNotesBySeat.clear()
             targetRounds.set(KonseyConfig.DEFAULT_DEBATE_ROUNDS)
             skipToChairman.set(false)
             pausedFlag.set(false)
@@ -268,11 +278,17 @@ class LiveCouncilOrchestrator(
      * Executes a configurable multi-round Konsey session on [topic]:
      * Tur 1 (Independent takes) -> Tur 2..N (Cross-debate) -> Anonymized peer ranking + Chairman verdict.
      */
-    suspend fun runDebate(topic: String, config: KonseyConfig): ChairmanVerdict? {
+    suspend fun runDebate(
+        topic: String,
+        config: KonseyConfig,
+        evidence: CouncilEvidencePack? = null,
+    ): ChairmanVerdict? {
         val cleanTopic = topic.trim()
         if (cleanTopic.isBlank()) return null
 
         val safeConfig = config.sanitized()
+        // P35a: a pack that cannot be planned is left out, and the debate runs as before.
+        val evidencePlan = evidence?.let { pack -> runCatching { CouncilEvidencePacker.plan(pack) }.getOrNull() }
         val initialTarget = safeConfig.debateRounds.coerceIn(KonseyConfig.MIN_DEBATE_ROUNDS, KonseyConfig.MAX_DEBATE_ROUNDS)
         val agendaId = "ag-" + UUID.randomUUID().toString().take(8)
         synchronized(stateLock) {
@@ -281,6 +297,8 @@ class LiveCouncilOrchestrator(
             seatConversations.clear()
             activeAgendaId = agendaId
             activeTopic = cleanTopic
+            activeEvidencePlan = evidencePlan
+            evidenceNotesBySeat.clear()
             targetRounds.set(initialTarget)
             skipToChairman.set(false)
             pausedFlag.set(false)
@@ -314,6 +332,11 @@ class LiveCouncilOrchestrator(
             )
         }
 
+        // ---- P35a: every seat reads every evidence page before giving its first take ----
+        if (evidencePlan != null && evidencePlan.pages.isNotEmpty()) {
+            readEvidenceForSeats(agendaId, cleanTopic, safeConfig.seats, evidencePlan)
+        }
+
         val round1Messages = ArrayList<KonseyMessage>()
         val debateMessages = ArrayList<KonseyMessage>()
 
@@ -323,7 +346,7 @@ class LiveCouncilOrchestrator(
             if (skipToChairman.get() && round1Messages.isNotEmpty()) break
             val seatState = synchronized(stateLock) { seatConversationFor(seat.id) }
             val currentInterventions = interventions.toList()
-            val prompt = buildRound1Prompt(cleanTopic, seat, currentInterventions)
+            val prompt = buildRound1Prompt(cleanTopic, seat, currentInterventions, evidenceBlockFor(seat.id))
             val msg = invokeSeatTurn(
                 agendaId = agendaId,
                 seat = seat,
@@ -1068,7 +1091,7 @@ class LiveCouncilOrchestrator(
                         val seatId = m.senderSeatId ?: continue
                         val seat = seatById[seatId] ?: continue
                         val st = seatConversationFor(seatId)
-                        val prompt = buildRound1Prompt(topic, seat, replayInterventions.toList())
+                        val prompt = buildRound1Prompt(topic, seat, replayInterventions.toList(), evidenceBlockFor(seat.id))
                         st.history += ChatMessage.User(prompt)
                         st.history += ChatMessage.Assistant(m.text, model = seat.modelRef.model)
                         st.deliveredInterventionCursor = replayInterventions.size
@@ -1117,13 +1140,87 @@ class LiveCouncilOrchestrator(
         append("Görüşlerini Türkçe, somut, öz (en fazla 4–6 kısa madde veya 2 kısa paragraf) ve yapıcı tartışma odaklı paylaş.")
     }
 
+    private fun evidenceBlockFor(seatId: String): String? {
+        val plan = activeEvidencePlan ?: return null
+        val notes = evidenceNotesBySeat[seatId] ?: return null
+        return runCatching { CouncilEvidencePacker.renderNotesBlock(plan, notes) }.getOrNull()
+    }
+
+    /**
+     * P35a: each seat reads every page in a call of its own, outside its debate history, and keeps notes. A page that
+     * fails or times out is noted as unread and the seat goes on; nothing here stops the debate.
+     */
+    private suspend fun readEvidenceForSeats(
+        agendaId: String,
+        topic: String,
+        seats: List<KonseySeat>,
+        plan: CouncilEvidencePlan,
+    ) {
+        appendSystemStatus(
+            agendaId = agendaId,
+            round = 1,
+            text = "İnceleme materyali: ${plan.manifest.size} belge, ${plan.pages.size} sayfa. Her üye hepsini okuyor.",
+            isError = false,
+        )
+        for (seat in seats) {
+            val notes = ArrayList<String?>(plan.pages.size)
+            for (page in plan.pages) {
+                awaitIfPaused()
+                updateState {
+                    it.copy(
+                        activeSpeakerName = seat.shortLabel(),
+                        activeSpeakerModel = seat.modelRef.key,
+                        activeSpeakerPreview = "Sayfa ${page.index}/${page.count} okunuyor",
+                        activeSpeakerColorHex = seat.avatarColorHex,
+                    )
+                }
+                val note =
+                    try {
+                        withTimeout(seatTimeoutMs) {
+                            val client = clientFactory.create(seat.modelRef)
+                            val resp =
+                                client.complete(
+                                    system = seatSystemPrompt(seat),
+                                    history = listOf(ChatMessage.User(CouncilEvidencePacker.renderPagePrompt(plan, page, topic))),
+                                    tools = emptyList(),
+                                    options = CallOptions(maxOutputTokens = EVIDENCE_NOTE_MAX_OUTPUT_TOKENS),
+                                )
+                            val cost = resolveCallCost(seat.modelRef.model, resp.usage, resp.costUsd)
+                            recordCallStats(seat.modelRef, "council_evidence", resp.usage, cost)
+                            resp.message.text.trim().ifBlank { null }
+                        }
+                    } catch (ce: CancellationException) {
+                        if (ce !is TimeoutCancellationException) throw ce
+                        null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                if (note == null) {
+                    appendSystemStatus(
+                        agendaId = agendaId,
+                        round = 1,
+                        text = "${seat.shortLabel()} sayfa ${page.index}/${page.count} için not çıkaramadı; devam ediliyor.",
+                        isError = true,
+                    )
+                }
+                notes += note
+            }
+            evidenceNotesBySeat[seat.id] = notes
+        }
+    }
+
     private fun buildRound1Prompt(
         topic: String,
         seat: KonseySeat,
         currentInterventions: List<String>,
+        evidenceBlock: String? = null,
     ): String = buildString {
         appendLine("TUR 1 — İLK GÖRÜŞLER")
         appendLine("Konu / İkilem: $topic")
+        if (!evidenceBlock.isNullOrBlank()) {
+            appendLine()
+            appendLine(evidenceBlock)
+        }
         if (seat.lens.isNotBlank()) {
             appendLine("Senin Perspektif Açın: ${seat.lens}")
         }
@@ -1227,6 +1324,9 @@ class LiveCouncilOrchestrator(
     }
 
     companion object {
+        /** P35a: room for one page's notes. */
+        const val EVIDENCE_NOTE_MAX_OUTPUT_TOKENS = 1_200
+
         const val DEFAULT_SEAT_TIMEOUT_MS = 120_000L
         const val DEFAULT_CHAIRMAN_TIMEOUT_MS = 180_000L
     }
