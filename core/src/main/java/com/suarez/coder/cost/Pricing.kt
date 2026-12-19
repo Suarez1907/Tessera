@@ -63,6 +63,12 @@ object Pricing {
         "z-ai/glm-4.7" to Price(0.45, 1.80, 0.11),
         "minimax/minimax-m2.5" to Price(0.30, 1.20, 0.03),
         "x-ai/grok-4" to Price(3.00, 15.00, 0.75),
+        // Grok 4 Fast / 4.1 Fast (reasoning and non-reasoning), xAI and Azure Foundry list price.
+        "x-ai/grok-4-1-fast-reasoning" to Price(0.20, 0.50, 0.05),
+        "x-ai/grok-4-1-fast-non-reasoning" to Price(0.20, 0.50, 0.05),
+        "x-ai/grok-4.1-fast" to Price(0.20, 0.50, 0.05),
+        "x-ai/grok-4-fast-reasoning" to Price(0.20, 0.50, 0.05),
+        "x-ai/grok-4-fast-non-reasoning" to Price(0.20, 0.50, 0.05),
         "x-ai/grok-code-fast-1" to Price(0.20, 1.50, 0.02),
         "moonshotai/kimi-k3.1-pro" to Price(2.00, 10.00, 0.20),
         "moonshotai/kimi-k2.5" to Price(0.60, 2.50, 0.15),
@@ -361,6 +367,8 @@ object Pricing {
             m.contains("deepseek") && (m.contains("v4.1") || m.contains("v4-1") || m.contains("flash")) -> Price(0.20, 0.60, 0.02)
             m.contains("deepseek") && (m.contains("reason") || m.contains("pro") || m.contains("v4")) -> Price(0.60, 2.40, 0.14)
             m.contains("deepseek") -> Price(0.14, 0.28, 0.014)
+            m.contains("grok") && m.contains("fast") && !m.contains("code") -> Price(0.20, 0.50, 0.05)
+            m.contains("grok-4") -> Price(3.00, 15.00, 0.75)
             m.contains("ergo") -> Price(1.00, 3.00, 0.03)
             m.contains("nova") && m.contains("lite") -> Price(0.06, 0.24, 0.015)
             m.contains("nova") -> Price(0.80, 3.20, 0.20)
