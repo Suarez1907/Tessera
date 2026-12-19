@@ -208,22 +208,44 @@ class VpsWheelJobRunner(
      * hata çıktısını hatırlatıp önce kodu düzeltmesini söyler. Saf/deterministik — birim testlenebilir.
      */
     class GradleLoopGuard {
-        private var lastExitCode: Int? = null
-        private var lastOutput: String = ""
-        private var changedSinceLastRun = false
+        /** A finished Gradle run for one task, with the workspace state it ran against. */
+        private class Run(
+            val exitCode: Int,
+            val output: String,
+            val epoch: Long,
+            val fingerprint: String,
+        )
+
+        private val runs = HashMap<String, Run>()
+
+        /** Counts write_file/patch_file/apply_patch/delete_file calls; any increase means the workspace changed. */
+        private var epoch = 0L
 
         /** write_file/patch_file/delete_file çağrısı: çalışma ağacı değişti, Gradle yeniden koşabilir. */
         fun onFilesChanged() {
-            changedSinceLastRun = true
+            epoch++
         }
 
-        /** true → Gradle gerçekten çalıştırılır; false → loop-breaker mesajı döndürülür. */
-        fun shouldRun(): Boolean = lastExitCode == null || changedSinceLastRun
+        /**
+         * true → Gradle gerçekten çalıştırılır. false → aynı [task] daha önce koştu ve o zamandan beri
+         * dosya değişmedi. [fingerprint] is the current workspace fingerprint; a change in it (for example
+         * from a shell command that edited a file) also counts as a modification.
+         */
+        fun shouldRun(
+            task: String = "",
+            fingerprint: String = "",
+        ): Boolean {
+            val prev = runs[task] ?: return true
+            return prev.epoch != epoch || prev.fingerprint != fingerprint
+        }
 
-        fun recordResult(result: VpsLocalTools.GradleResult) {
-            lastExitCode = result.exitCode
-            lastOutput = result.output
-            changedSinceLastRun = false
+        /** Records a finished run. [fingerprint] must be taken after Gradle finished. */
+        fun recordResult(
+            result: VpsLocalTools.GradleResult,
+            task: String = "",
+            fingerprint: String = "",
+        ) {
+            runs[task] = Run(result.exitCode, result.output, epoch, fingerprint)
         }
 
         private var testExemplars: com.suarez.coder.vps.grounding.TestExemplarFinder? = null
@@ -238,11 +260,12 @@ class VpsWheelJobRunner(
                 finder.hintFor(verifierOutput)
             }.getOrNull()
 
-        fun loopBreakerMessage(): String {
-            val exit = lastExitCode ?: return GRADLE_LOOP_BREAKER_PREFIX
-            return "$GRADLE_LOOP_BREAKER_PREFIX Son run_gradle çağrısından bu yana hiçbir dosya değişmedi " +
-                "(write_file/patch_file/apply_patch/delete_file/run_shell çağrılmadı); Gradle yeniden çalıştırılmadı.\n" +
-                "Son Gradle çıktısı (exit=$exit):\n${lastOutput.take(1_200)}\n" +
+        fun loopBreakerMessage(task: String = ""): String {
+            val prev = runs[task] ?: return GRADLE_LOOP_BREAKER_PREFIX
+            return "$GRADLE_LOOP_BREAKER_PREFIX No files were modified since the last identical Gradle run " +
+                "(task=${task.ifBlank { "default" }}, exit=${prev.exitCode}); Gradle was NOT re-run. " +
+                "Next step: apply a concrete patch_file/write_file edit before re-running Gradle.\n" +
+                "Son Gradle çıktısı (exit=${prev.exitCode}):\n${prev.output.take(1_200)}\n" +
                 "Önce kodu düzelt (write_file/patch_file/apply_patch/delete_file/run_shell), sonra run_gradle ile doğrula."
         }
     }
@@ -2141,7 +2164,13 @@ class VpsWheelJobRunner(
                             watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
                             if (gradle.exitCode != 0) {
                                 verified = false
-                                gradleGuard.onFilesChanged()
+                                // A failed verification is a Gradle result, not a file change: record it so the
+                                // worker's next identical run_gradle needs an edit first.
+                                gradleGuard.recordResult(
+                                    VpsLocalTools.GradleResult(gradle.exitCode, gradle.output),
+                                    "$rebaseGradleTask|",
+                                    workspaceFingerprint(tools),
+                                )
                                 workerMessages +=
                                     JSONObject()
                                         .put("role", "user")
@@ -2166,7 +2195,6 @@ class VpsWheelJobRunner(
                             if (gate.blocked) {
                                 if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
                                 verified = false
-                                gradleGuard.onFilesChanged()
                                 heldSecurity = gate.checklist
                                 workerMessages +=
                                     JSONObject()
@@ -4327,6 +4355,26 @@ class VpsWheelJobRunner(
     ): List<VpsModelBinding> = distinctAvailableFailoverCandidates(primary, escalationCandidates + stallCandidates)
 
     /**
+     * 429 / 5xx / stall failover chain for a Swarm sub-worker call, in the same order the main worker uses. Free Tier
+     * runs draw from the pool; normal runs use the inner model, the escalation tiers, then the architect and worker.
+     * Without this list a rate-limited branch model had no backup and the subtask failed.
+     */
+    internal fun swarmSubWorkerFailoverCandidates(
+        primary: VpsModelBinding,
+        roles: ResolvedRoles,
+        spec: VpsJobSpec,
+        freeRouter: FreeTierPoolRouter?,
+    ): List<VpsModelBinding> =
+        if (freeRouter != null) {
+            freeTierFailoverCandidates(freeRouter, roles, primary)
+        } else {
+            distinctAvailableFailoverCandidates(
+                primary,
+                listOf(roles.inner) + spec.escalationTiers() + listOf(roles.architect, roles.outer),
+            )
+        }
+
+    /**
      * Free Tier chain for Planner/Architect calls: every other pool endpoint in router order, then the architect and
      * worker bindings. Only keyed bindings distinct from [primary] are kept.
      */
@@ -4843,7 +4891,7 @@ class VpsWheelJobRunner(
      * Deterministik statik sistem öneki + append-only mesajlar (KV-cache sıcak kalır);
      * araçlar yalnızca izole alt worktree'nin [VpsParallelSwarmRunner.SubWorkerContext.tools]'una karşı koşar.
      */
-    private suspend fun runSwarmSubWorkerLoop(
+    internal suspend fun runSwarmSubWorkerLoop(
         subCtx: VpsParallelSwarmRunner.SubWorkerContext,
         roles: ResolvedRoles,
         watchdog: ExecutionWatchdog,
@@ -4856,6 +4904,8 @@ class VpsWheelJobRunner(
     ): VpsParallelSwarmRunner.SubWorkerOutcome {
         val bindingInfo = resolveSwarmBranchBinding(subCtx.branchIndex, subCtx.spec, freeRouter, roles)
         var binding = bindingInfo.binding
+        // Model that actually answered the last turn. A 429 failover can move it off [binding].
+        var servedBinding = binding
         val systemContent = jobStaticPrefix + WORKER_PROTOCOL
         val messages =
             mutableListOf(
@@ -4910,6 +4960,7 @@ class VpsWheelJobRunner(
                         secretMasker = secretMasker,
                         immutablePrefixCount = 2,
                         sse = { type, payload -> subCtx.emit(type, payload) },
+                        escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
                     )
                 } catch (ce: CancellationException) {
                     throw ce
@@ -4948,9 +4999,11 @@ class VpsWheelJobRunner(
                         secretMasker = secretMasker,
                         immutablePrefixCount = 2,
                         sse = { type, payload -> subCtx.emit(type, payload) },
+                        escalationCandidates = swarmSubWorkerFailoverCandidates(binding, roles, subCtx.spec, freeRouter),
                     )
                 }
-            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, binding, resp.usage, roleOverride = "swarm")
+            servedBinding = resp.servedBy ?: binding
+            telemetry.record(WheelRing.OUTER_PARALLEL_WORKERS, servedBinding, resp.usage, roleOverride = "swarm")
             val assistantMsg = JSONObject(resp.rawMessage.toString())
             if (assistantMsg.optString("role").isBlank()) assistantMsg.put("role", "assistant")
             messages += assistantMsg
@@ -4967,8 +5020,8 @@ class VpsWheelJobRunner(
                     success = true,
                     summary = summary.ifBlank { "alt işçi tamamlandı" },
                     notes = notes(),
-                    assignedModel = binding.model.takeIf { it.isNotBlank() },
-                    assignedProvider = binding.provider.takeIf { it.isNotBlank() },
+                    assignedModel = servedBinding.model.takeIf { it.isNotBlank() },
+                    assignedProvider = servedBinding.provider.takeIf { it.isNotBlank() },
                 )
             }
             // Execute tool calls strictly against subCtx.tools, read-only batches in parallel.
@@ -5025,8 +5078,8 @@ class VpsWheelJobRunner(
             error = "alt işçi tur sınırı aşıldı ($turnCap tur); son yanıt: ${lastText.take(300)}",
             summary = lastText.take(1_500),
             notes = notes(),
-            assignedModel = binding.model.takeIf { it.isNotBlank() },
-            assignedProvider = binding.provider.takeIf { it.isNotBlank() },
+            assignedModel = servedBinding.model.takeIf { it.isNotBlank() },
+            assignedProvider = servedBinding.provider.takeIf { it.isNotBlank() },
         )
     }
 
@@ -5843,6 +5896,27 @@ class VpsWheelJobRunner(
 
     private fun parseUsage(u: JSONObject?): Usage = parseUsageJson(u)
 
+    /**
+     * Workspace fingerprint for the `run_gradle` loop-breaker. It covers the status list, the full `git diff HEAD`
+     * (so an edit to an already-modified file changes it), and size and mtime of untracked files. Read-only shell
+     * commands leave it unchanged. Returns "" when git is unavailable, and the guard then relies on write tools alone.
+     */
+    private fun workspaceFingerprint(tools: VpsLocalTools): String =
+        runCatching {
+            val status = tools.runCommand(listOf("git", "status", "--porcelain", "-uall")).output
+            val diff = tools.runCommand(listOf("git", "diff", "HEAD")).output
+            val untracked =
+                status
+                    .lineSequence()
+                    .filter { it.startsWith("??") }
+                    .take(GRADLE_FINGERPRINT_MAX_UNTRACKED)
+                    .joinToString("\n") { line ->
+                        val file = File(tools.root, line.substring(3).trim().removeSurrounding("\""))
+                        "$line|${file.length()}|${file.lastModified()}"
+                    }
+            SpinBreakerDetector.sha256Hex16(status + "\u0000" + diff + "\u0000" + untracked)
+        }.getOrDefault("")
+
     /** Dışsal tree hash'i: `git status --porcelain` + diff çıktısının SHA-256'sı (model öz-bildirimi değil). */
     private fun workspaceTreeHash(
         tools: VpsLocalTools,
@@ -6008,9 +6082,11 @@ class VpsWheelJobRunner(
         if (editGuardOutcome != null && !editGuardOutcome.allowed) return "ENGELLENDİ: ${editGuardOutcome.warning}" to false
         if (normTool == "run_gradle" && !tools.hasGradleWrapper()) {
             tools.godotVerifier?.let { godot ->
-                if (!gradleGuard.shouldRun()) return gradleGuard.loopBreakerMessage() to false
+                if (!gradleGuard.shouldRun("godot", workspaceFingerprint(tools))) {
+                    return gradleGuard.loopBreakerMessage("godot") to false
+                }
                 val g = godot()
-                gradleGuard.recordResult(g)
+                gradleGuard.recordResult(g, "godot", workspaceFingerprint(tools))
                 return "exit=${g.exitCode}\n${RtkOutputCompressor.compress(
                     raw = g.output,
                     command = "godot --headless",
@@ -6024,14 +6100,15 @@ class VpsWheelJobRunner(
             ) to false
         }
         if (normTool == "run_gradle") {
-            // Dosya değişmeden art arda 2. run_gradle: boşa Gradle koşusu yerine loop-breaker.
-            if (!gradleGuard.shouldRun()) {
-                return gradleGuard.loopBreakerMessage() to false
+            // Same task again with no workspace change since its last run: return the cached result instead of
+            // running Gradle again. A different task, or any edit (write tool or shell edit), runs normally.
+            val taskName = args.optString("task").ifBlank { gradleTask }
+            val testsFilter = args.optString("tests").ifBlank { args.optString("testFilter") }.trim()
+            val gradleKey = "$taskName|$testsFilter"
+            if (!gradleGuard.shouldRun(gradleKey, workspaceFingerprint(tools))) {
+                return gradleGuard.loopBreakerMessage(gradleKey) to false
             }
             return try {
-                val taskName = args.optString("task").ifBlank { gradleTask }
-                val testsFilter =
-                    args.optString("tests").ifBlank { args.optString("testFilter") }.trim()
                 val fastRes =
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
@@ -6068,7 +6145,11 @@ class VpsWheelJobRunner(
                         config = RtkOutputCompressor.Config(onEmpty = ""),
                     )
                 telemetry?.recordRtkGradleSavings(compressed.bytesSaved, compressed.estimatedTokensSaved)
-                gradleGuard.recordResult(VpsLocalTools.GradleResult(g.exitCode, compressed.output))
+                gradleGuard.recordResult(
+                    VpsLocalTools.GradleResult(g.exitCode, compressed.output),
+                    gradleKey,
+                    workspaceFingerprint(tools),
+                )
                 val keptOutput = compressed.output.take(2_000)
                 telemetry?.rtk?.note(compressed.output, keptOutput)
                 val exemplar = if (g.exitCode != 0) gradleGuard.testExemplarHint(tools.root, g.output) else null
@@ -6781,6 +6862,7 @@ class VpsWheelJobRunner(
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
         const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"
+        private const val GRADLE_FINGERPRINT_MAX_UNTRACKED = 500
         const val GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
         /** SSE keepalive cadence while a non-streaming LLM call is in flight. */
@@ -7096,7 +7178,9 @@ class VpsWheelJobRunner(
         ) {
             if (!toolMayHaveModifiedFiles(tool, output)) return
             if (tool.trim() == "run_shell") clearReads() else invalidatePath(path)
-            guard.onFilesChanged()
+            // run_shell is also used for plain reads, so it does not bump the epoch. The next run_gradle compares
+            // the workspace fingerprint instead, which catches a shell edit without re-arming on every `cat`/`grep`.
+            if (tool.trim() != "run_shell") guard.onFilesChanged()
         }
 
         fun effectiveStaticPrefix(): String {
