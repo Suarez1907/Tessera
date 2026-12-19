@@ -52,6 +52,7 @@ import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resume.JobResumeService
@@ -579,6 +580,8 @@ class VpsWheelJobRunner(
         }
 
         val telemetry = JobTelemetry(startedAtMs = watchdogClock())
+        /** Per-job harness helpers (P21b/P21c/P20b). Every flag defaults OFF; each helper is fail-open. */
+        val harness = HarnessWiring(envProvider = envProvider)
         var roles = resolveRoles(spec)
 
         // Cascade: the worker starts on the cheapest model and moves up a tier when it keeps failing verification.
@@ -2289,6 +2292,20 @@ class VpsWheelJobRunner(
                 freeTierCtx = rotateFreeTier(activeFreeRouter, workerMessages)
             }
             val promptMessages = compactWorkerPromptIfNeeded(workerMessages)
+            // P20b telemetry only: pin the Turn-1 static prefix and report when a later turn changes it.
+            harness.observePrefix(turn, promptMessages.firstOrNull()?.toString().orEmpty())
+                ?.takeIf { it.drifted || turn == 1 }
+                ?.let { report ->
+                    ctx.emit(
+                        "prefix_pinning",
+                        JSONObject()
+                            .put("turn", report.turn)
+                            .put("drifted", report.drifted)
+                            .put("expectedHash", report.expectedHash.orEmpty())
+                            .put("actualHash", report.actualHash.orEmpty())
+                            .put("cause", report.suspectedCause.orEmpty()),
+                    )
+                }
             val routeDecision = if (spec.complexityRouting) routeWorkerTurn(turn, freeTierCtx != null) else null
             val routedWorker = routeDecision?.takeIf { it.routed }?.selected
             val callWorker = routedWorker ?: roles.outer
@@ -2589,6 +2606,7 @@ class VpsWheelJobRunner(
                         speculativeEditGuard = speculativeEditGuard,
                         explorationBudgetGuard = explorationBudgetGuard,
                         jobId = ctx.jobId,
+                        harness = harness,
                     )
                 val safeOut = ToolOutputBudget.apply(normName, action, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
                 toolStep = nextToolStep
@@ -3247,6 +3265,7 @@ class VpsWheelJobRunner(
                                                 speculativeEditGuard = speculativeEditGuard,
                                                 explorationBudgetGuard = explorationBudgetGuard,
                                                 jobId = ctx.jobId,
+                                                harness = harness,
                                             )
                                         }
                                     }
@@ -3271,6 +3290,7 @@ class VpsWheelJobRunner(
                                 speculativeEditGuard = speculativeEditGuard,
                                 explorationBudgetGuard = explorationBudgetGuard,
                                 jobId = ctx.jobId,
+                                harness = harness,
                             ),
                         )
                     }
@@ -5691,6 +5711,7 @@ class VpsWheelJobRunner(
         speculativeEditGuard: SpeculativeEditGuardSession? = null,
         explorationBudgetGuard: ExplorationBudgetGuard? = null,
         jobId: String = "",
+        harness: HarnessWiring? = null,
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
         var isError = true
@@ -5712,6 +5733,7 @@ class VpsWheelJobRunner(
                     speculativeEditGuard = speculativeEditGuard,
                     explorationBudgetGuard = explorationBudgetGuard,
                     jobId = jobId,
+                    harness = harness,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
             return result
@@ -5740,6 +5762,7 @@ class VpsWheelJobRunner(
         speculativeEditGuard: SpeculativeEditGuardSession? = null,
         explorationBudgetGuard: ExplorationBudgetGuard? = null,
         jobId: String = "",
+        harness: HarnessWiring? = null,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($normTool): $it" to false }
@@ -5870,7 +5893,19 @@ class VpsWheelJobRunner(
                 val keptOutput = compressed.output.take(2_000)
                 telemetry?.rtk?.note(compressed.output, keptOutput)
                 val exemplar = if (g.exitCode != 0) gradleGuard.testExemplarHint(tools.root, g.output) else null
-                (if (exemplar == null) "exit=${g.exitCode}\n$keptOutput" else "exit=${g.exitCode}\n$keptOutput\n\n$exemplar") to false
+                val text = if (exemplar == null) "exit=${g.exitCode}\n$keptOutput" else "exit=${g.exitCode}\n$keptOutput\n\n$exemplar"
+                val gradleCommand =
+                    if (effectiveTests.isBlank()) "gradlew $effectiveTask" else "gradlew $effectiveTask --tests $effectiveTests"
+                (
+                    harness?.afterBuildOutcome(
+                        output = text,
+                        command = gradleCommand,
+                        exitCode = g.exitCode,
+                        rawBuildOutput = g.output,
+                        sourceDir = tools.root,
+                        failureText = { firstErrorLines(g.output).joinToString("\n") },
+                    ) ?: text
+                ) to false
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -5906,7 +5941,21 @@ class VpsWheelJobRunner(
                         },
                     )
                 }
-                val finalOut = if (mutated && editGuardOutcome?.warning != null) "$out\n[UYARI] ${editGuardOutcome.warning}" else out
+                val shellCommand = args.optString("command").ifBlank { args.optString("cmd") }
+                val shellOut =
+                    if (normTool == "run_shell" && harness != null && HarnessWiring.isBuildOrTestCommand(shellCommand)) {
+                        harness.afterBuildOutcome(
+                            output = out,
+                            command = shellCommand,
+                            exitCode = parseExitCode(out),
+                            rawBuildOutput = out,
+                            sourceDir = tools.root,
+                            failureText = { firstErrorLines(out).joinToString("\n") },
+                        )
+                    } else {
+                        out
+                    }
+                val finalOut = if (mutated && editGuardOutcome?.warning != null) "$shellOut\n[UYARI] ${editGuardOutcome.warning}" else shellOut
                 finalOut to mutated
             } catch (ce: CancellationException) {
                 throw ce
@@ -5990,9 +6039,9 @@ class VpsWheelJobRunner(
         return try {
             val out =
                 if (normTool in WRITE_TOOLS && path.isNotBlank()) {
-                    mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args) }
+                    mmu.ledger.withFileLocks(WORKER_ID, listOf(path)) { executeTool(tools, normTool, args, harness) }
                 } else {
-                    executeTool(tools, normTool, args)
+                    executeTool(tools, normTool, args, harness)
                 }
             val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
             if (didWrite) {
@@ -6050,6 +6099,7 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         toolName: String,
         a: JSONObject,
+        harness: HarnessWiring? = null,
     ): String =
         when (toolName) {
             "rg_search" -> {
@@ -6063,11 +6113,22 @@ class VpsWheelJobRunner(
             }
 
             "patch_file" -> {
-                tools.patchFile(
-                    a.optString("path"),
-                    a.optString("old_block").ifBlank { a.optString("oldBlock") },
-                    a.optString("new_block").ifBlank { a.optString("newBlock") },
-                )
+                val path = a.optString("path")
+                val oldBlock = a.optString("old_block").ifBlank { a.optString("oldBlock") }
+                val newBlock = a.optString("new_block").ifBlank { a.optString("newBlock") }
+                try {
+                    tools.patchFile(path, oldBlock, newBlock)
+                } catch (e: IOException) {
+                    // Exact and tolerant matching both missed. The fuzzy fallback applies only a unique match.
+                    harness?.fuzzyPatchFallback(
+                        path = path,
+                        oldBlock = oldBlock,
+                        newBlock = newBlock,
+                        failure = e,
+                        read = { p -> tools.resolve(p).takeIf { it.isFile }?.readText() },
+                        write = { p, content -> tools.writeFile(p, content) },
+                    ) ?: throw e
+                }
             }
 
             "write_file" -> {
