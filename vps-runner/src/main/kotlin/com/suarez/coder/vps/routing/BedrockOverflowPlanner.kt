@@ -9,7 +9,7 @@ import java.util.Locale
  * Behind `TESSERA_BEDROCK_OVERFLOW` (default OFF). When the primary is rate limited or cooling down, the runner
  * tries these models first, in this strict order, and only when the endpoint is configured:
  * 1. Azure deployment `DeepSeek-V4.1-Flash`
- * 2. AWS Bedrock `qwen.qwen3-coder-next`, `deepseek.v3.2`, `openai.gpt-oss-120b-1:0`
+ * 2. AWS Bedrock `deepseek.v3.2`, `qwen.qwen3-coder-next`, `openai.gpt-oss-120b-1:0`
  * The existing failover chain (for example `grok-4-1-fast-reasoning`) follows unchanged.
  *
  * Only models in [BEDROCK_ALLOWLIST] ever enter the pool. Expensive Bedrock models (Claude, Kimi, Mistral Large, ...)
@@ -30,9 +30,15 @@ object BedrockOverflowPlanner {
     const val BEDROCK_PROVIDER: String = "aws_bedrock"
     const val OVERFLOW_ROLE: String = "overflow"
 
-    /** Live-verified cheap Bedrock models, in routing order. Exact match only. */
+    /**
+     * Live-verified cheap Bedrock models, in routing order. Exact match only.
+     *
+     * `deepseek.v3.2` is first because it is the only one that gets implicit KV-cache hits on Bedrock's OpenAI
+     * endpoint (live probe, us-east-1: 3520 of 3538 prompt tokens cached on call 2). `qwen.qwen3-coder-next` and
+     * `openai.gpt-oss-120b-1:0` returned 0 cached tokens, so they pay full input price on every turn.
+     */
     val BEDROCK_ALLOWLIST: List<String> =
-        listOf("qwen.qwen3-coder-next", "deepseek.v3.2", "openai.gpt-oss-120b-1:0")
+        listOf("deepseek.v3.2", "qwen.qwen3-coder-next", "openai.gpt-oss-120b-1:0")
 
     /** Short cooldown applied to an overflow model after any error, so the next candidate is tried. */
     const val ERROR_COOLDOWN_SEC: Long = 60L
