@@ -111,10 +111,15 @@ class VpsChatClient(
             .followRedirects(false)
             .followSslRedirects(false)
             .build(),
+    /** Current value of the `browserStealthEnabled` setting, read on every [createSession] call. */
+    private val browserStealthEnabled: () -> Boolean = { true },
 ) {
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
 
-    /** `POST /v2/chat/sessions`. Blank [title] and [repo] are omitted from the body. */
+    /**
+     * `POST /v2/chat/sessions`. Blank [title] and [repo] are omitted from the body. The body always
+     * carries `"browserStealth"` with the current setting (default true).
+     */
     suspend fun createSession(
         title: String? = null,
         repo: String? = null,
@@ -125,7 +130,7 @@ class VpsChatClient(
                     .Builder()
                     .url(sessionsUrl())
                     .apiHeaders("application/json")
-                    .post(VpsChatJson.createSessionBody(title, repo).toRequestBody(JSON_MEDIA))
+                    .post(VpsChatJson.createSessionBody(title, repo, browserStealthEnabled()).toRequestBody(JSON_MEDIA))
                     .build()
             val json = VpsChatJson.parseObject(execute(req).body)
             VpsChatJson.parseSession(json.optJSONObject("session") ?: json)
@@ -275,14 +280,19 @@ class VpsChatClient(
  * format can be tested directly.
  */
 object VpsChatJson {
-    /** `{"title": ..., "repo": ...}` with blank or null fields left out. */
+    /**
+     * `{"title": ..., "repo": ..., "browserStealth": ...}` with blank or null title and repo left out.
+     * [browserStealth] is written only when non-null, so callers that omit it keep the old body.
+     */
     fun createSessionBody(
         title: String?,
         repo: String?,
+        browserStealth: Boolean? = null,
     ): String {
         val json = JSONObject()
         title?.trim()?.takeIf { it.isNotEmpty() }?.let { json.put("title", it) }
         repo?.trim()?.takeIf { it.isNotEmpty() }?.let { json.put("repo", it) }
+        browserStealth?.let { json.put("browserStealth", it) }
         return json.toString()
     }
 

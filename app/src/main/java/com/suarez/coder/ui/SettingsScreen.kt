@@ -2976,6 +2976,20 @@ private fun ExecutionPage(vm: ChatViewModel) {
         SwitchSetting("Çevrimdışı ön-sınıflandırma", "Basit işi kuyruğa alır", s.tier0Classify) { s.tier0Classify = it }
     }
     Group {
+        Title("Tarayıcı", "VPS tarayıcı araçlarının gizlenme ayarı.")
+        SwitchSetting(
+            "Tarayıcı gizlenme modu",
+            "Obscura gizlenme varsayılan açık; hata olursa otomatik normal moda döner",
+            s.browserStealthEnabled,
+            info =
+                "Açıkken VPS sohbet oturumları browserStealth=true ile açılır ve tarayıcı Obscura gizlenmesiyle çalışır. " +
+                    "Gizlenme başarısız olursa VPS normal tarayıcıya otomatik geçer. Kapatırsan gizlenme hiç denenmez.",
+        ) {
+            s.browserStealthEnabled = it
+            vm.refreshSettings()
+        }
+    }
+    Group {
         Title(
             "Kapılar & Turnuva",
             "Modellerin ürettiği yamaları doğrular; turnuva modu açıksa adaylar VPS worktree'lerde paralel derlenir.",
