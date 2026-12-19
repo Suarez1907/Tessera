@@ -61,6 +61,7 @@ import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.BedrockOverflowPlanner
 import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
+import com.suarez.coder.vps.routing.OverflowJobContext
 import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
@@ -82,11 +83,13 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -2427,8 +2430,8 @@ class VpsWheelJobRunner(
                 throw StopException("Pre-call budget guard stopped the job before the next LLM call. ${decision.reason}.")
             }
             // P32a: overflow calls respect the same cap and P30a guard as the primary call.
-            overflowJobBindings = spec.bindings
-            overflowBudgetGate = { overflowModel ->
+            val overflowContext =
+                OverflowJobContext(spec.bindings) { overflowModel ->
                 spec.maxBudgetUsd <= 0.0 ||
                     (
                         telemetry.estimatedUsd < spec.maxBudgetUsd &&
@@ -2445,6 +2448,7 @@ class VpsWheelJobRunner(
                     )
             }
             val (llmResp, usedBinding) =
+                withContext(overflowContext) {
                 callOuterWithInnerFallback(
                     watchdog,
                     if (routedWorker != null) roles.copy(outer = routedWorker) else roles,
@@ -2461,6 +2465,7 @@ class VpsWheelJobRunner(
                     escalationTiers = escalationTiers,
                     routedFrom = if (routedWorker != null) roles.outer else null,
                 )
+                }
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
             val servedBinding = llmResp.servedBy ?: usedBinding
             if (spec.complexityRouting) lastWorkerProvider = servedBinding.provider
@@ -5303,12 +5308,6 @@ class VpsWheelJobRunner(
         val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,
     )
 
-    /** P32a: all job bindings, for resolving overflow endpoints. Set per job before LLM calls. */
-    @Volatile private var overflowJobBindings: List<VpsModelBinding> = emptyList()
-
-    /** P32a: per-model pre-call budget gate (P30a guard + hard cap) for overflow calls. Null means no cap. */
-    @Volatile private var overflowBudgetGate: ((String) -> Boolean)? = null
-
     private suspend fun callLlmMessages(
         watchdog: ExecutionWatchdog,
         binding: VpsModelBinding,
@@ -5337,13 +5336,14 @@ class VpsWheelJobRunner(
                 .joinToString("\n") { it.optString("content") }
         val estimatedTokens = rateBudgetScheduler.estimateTokens(systemPrompt, userPrompt)
         // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
+        val overflowJob = currentCoroutineContext()[OverflowJobContext]
         val overflowCandidates =
             if (BedrockOverflowPlanner.isEnabled(envProvider(BedrockOverflowPlanner.ENV_FLAG))) {
                 BedrockOverflowPlanner.plan(
                     primary = binding,
-                    configured = overflowJobBindings,
+                    configured = overflowJob?.bindings ?: emptyList(),
                     env = envProvider,
-                    budgetAllows = overflowBudgetGate ?: { true },
+                    budgetAllows = overflowJob?.budgetGate ?: { true },
                 )
             } else {
                 emptyList()
