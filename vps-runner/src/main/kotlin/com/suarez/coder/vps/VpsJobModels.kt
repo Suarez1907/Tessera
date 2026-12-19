@@ -316,7 +316,8 @@ data class VpsJobSpec(
                         )
                     },
                 freeTierMode = o.optBoolean("freeTierMode", false) || o.optBoolean("freeTierModeEnabled", false),
-                freeTierPool = parseFreeTierPool(o.opt("freeTierPool") ?: o.opt("freePool")),
+                // freeTierPool boş veya JSON null ise freePool takma adına düşer (JSON null, `?:` ile atlanmaz).
+                freeTierPool = parseFreeTierPool(o.opt("freeTierPool")).ifEmpty { parseFreeTierPool(o.opt("freePool")) },
                 parallelSwarmEnabled =
                     !readOnly &&
                         (
@@ -405,6 +406,7 @@ data class VpsJobSpec(
             val arr =
                 when (raw) {
                     is JSONArray -> raw
+                    is JSONObject -> JSONArray().put(raw)
                     is String -> runCatching { JSONArray(raw.trim()) }.getOrNull()
                     else -> null
                 } ?: return emptyList()
