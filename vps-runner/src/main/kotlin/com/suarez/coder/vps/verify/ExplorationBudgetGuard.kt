@@ -204,6 +204,25 @@ class ExplorationBudgetGuard(
         }
     }
 
+    /**
+     * Narrows the read signature that [evaluate] recorded for [args] to the lines actually delivered.
+     * Call it after `tool_output_budget` truncates a `read_file` result. [evaluate] records an open-ended
+     * read as covering line 1 to end of file, but the model only sees the head. [deliveredLastLine] is the
+     * last line the model received, or null when unknown. The read is then forgotten, so a later read of
+     * the same range is allowed rather than wrongly blocked. A signature that was never recorded is left alone.
+     */
+    fun narrowRead(
+        args: JSONObject,
+        deliveredLastLine: Int?,
+    ) {
+        val signature = extractReadSignature(args) ?: return
+        synchronized(lock) {
+            if (!seenReads.remove(signature)) return
+            if (deliveredLastLine == null || deliveredLastLine < signature.firstLine()) return
+            seenReads += ReadSignature(signature.path, signature.firstLine(), deliveredLastLine)
+        }
+    }
+
     /** Removes a recorded read signature when the underlying `read_file` call returned an error. */
     fun forgetRead(args: JSONObject) {
         val signature = extractReadSignature(args) ?: return
