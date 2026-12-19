@@ -58,6 +58,7 @@ import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
 import com.suarez.coder.vps.resume.JobResumeService
+import com.suarez.coder.vps.routing.BedrockOverflowPlanner
 import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.ComplexitySignals
@@ -2396,6 +2397,24 @@ class VpsWheelJobRunner(
                 }
             preCallDecision?.takeIf { !it.allow }?.let { decision ->
                 throw StopException("Pre-call budget guard stopped the job before the next LLM call. ${decision.reason}.")
+            }
+            // P32a: overflow calls respect the same cap and P30a guard as the primary call.
+            overflowJobBindings = spec.bindings
+            overflowBudgetGate = { overflowModel ->
+                spec.maxBudgetUsd <= 0.0 ||
+                    (
+                        telemetry.estimatedUsd < spec.maxBudgetUsd &&
+                            harness
+                                .preCallBudgetDecision(
+                                    spentUsd = telemetry.estimatedUsd,
+                                    maxBudgetUsd = spec.maxBudgetUsd,
+                                    model = overflowModel,
+                                    estimateInputTokens = {
+                                        val chars = callMessages.sumOf { it.toString().length.toLong() }
+                                        PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                                    },
+                                )?.allow != false
+                    )
             }
             val (llmResp, usedBinding) =
                 callOuterWithInnerFallback(
@@ -5231,6 +5250,12 @@ class VpsWheelJobRunner(
         val buildHandoffMessages: (fromProvider: String, toEndpoint: FreePoolEndpoint) -> List<JSONObject>,
     )
 
+    /** P32a: all job bindings, for resolving overflow endpoints. Set per job before LLM calls. */
+    @Volatile private var overflowJobBindings: List<VpsModelBinding> = emptyList()
+
+    /** P32a: per-model pre-call budget gate (P30a guard + hard cap) for overflow calls. Null means no cap. */
+    @Volatile private var overflowBudgetGate: ((String) -> Boolean)? = null
+
     private suspend fun callLlmMessages(
         watchdog: ExecutionWatchdog,
         binding: VpsModelBinding,
@@ -5258,6 +5283,21 @@ class VpsWheelJobRunner(
                 .filter { it.optString("role") != "system" }
                 .joinToString("\n") { it.optString("content") }
         val estimatedTokens = rateBudgetScheduler.estimateTokens(systemPrompt, userPrompt)
+        // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
+        val overflowCandidates =
+            if (BedrockOverflowPlanner.isEnabled(envProvider(BedrockOverflowPlanner.ENV_FLAG))) {
+                BedrockOverflowPlanner.plan(
+                    primary = binding,
+                    configured = overflowJobBindings,
+                    env = envProvider,
+                    budgetAllows = overflowBudgetGate ?: { true },
+                )
+            } else {
+                emptyList()
+            }
+        @Suppress("NAME_SHADOWING")
+        val escalationCandidates =
+            if (overflowCandidates.isEmpty()) escalationCandidates else overflowCandidates + escalationCandidates
         val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens)
         var activeBinding = budgetSelection.binding
         if (budgetSelection.routed) {
@@ -5428,6 +5468,18 @@ class VpsWheelJobRunner(
                     return "${b.provider.trim().lowercase(Locale.ROOT)}|${b.model.trim().lowercase(Locale.ROOT)}|$base"
                 }
 
+                /** P32a: when an overflow model fails and nothing else is left, go back to the primary (wait/retry path). */
+                fun revertOverflowToPrimary(failed: VpsModelBinding) {
+                    if (overflowCandidates.isEmpty() || !BedrockOverflowPlanner.isOverflowBinding(failed)) return
+                    activeBinding = binding
+                    url = resolveChatCompletionsUrl(activeBinding.baseUrl)
+                    outgoingMessages = stripProviderSpecificMessageKeys(outgoingMessages)
+                    strippedParams.clear()
+                    body = buildPayload(activeBinding, outgoingMessages)
+                    currentRequest = buildRequest(body)
+                    transientRetries = 0
+                }
+
                 fun tryFailoverAfterFailure(
                     candidates: List<VpsModelBinding>,
                     eventType: String,
@@ -5453,6 +5505,14 @@ class VpsWheelJobRunner(
                             failedBinding.model,
                         )
                     }
+                    if (overflowCandidates.isNotEmpty() && BedrockOverflowPlanner.isOverflowBinding(failedBinding)) {
+                        // P32a: any overflow error (4xx/5xx/network) puts that model in short cooldown.
+                        rateBudgetScheduler.recordTimeoutFailure(
+                            failedBinding.provider,
+                            failedBinding.model,
+                            BedrockOverflowPlanner.ERROR_COOLDOWN_SEC,
+                        )
+                    }
                     failedFailoverKeys += failoverKey(failedBinding)
                     val remaining =
                         candidates.filter { candidate ->
@@ -5460,14 +5520,20 @@ class VpsWheelJobRunner(
                                 candidate.baseUrl.isNotBlank() &&
                                 failoverKey(candidate) !in failedFailoverKeys
                         }
-                    if (remaining.isEmpty()) return false
+                    if (remaining.isEmpty()) {
+                        revertOverflowToPrimary(failedBinding)
+                        return false
+                    }
                     val failover =
                         rateBudgetScheduler.selectCandidate(
                             failedBinding,
                             remaining,
                             estimatedTokens,
                         )
-                    if (!failover.routed) return false
+                    if (!failover.routed) {
+                        revertOverflowToPrimary(failedBinding)
+                        return false
+                    }
                     activeBinding = failover.binding
                     if (reasonCode == "instant_failover_429") {
                         // Stay on the failover model for a sticky window; flipping back drops its warm KV-cache.
@@ -5498,6 +5564,29 @@ class VpsWheelJobRunner(
                             .put("estimatedTokens", estimatedTokens),
                     )
                     return true
+                }
+
+                /**
+                 * P32a: any error on an overflow model (4xx/5xx/network/bad body) moves on to the next candidate, or back
+                 * to the primary wait/retry path. Returns true when the request was rebuilt and the loop should continue.
+                 */
+                fun overflowFallthrough(
+                    httpCode: Int?,
+                    description: String,
+                ): Boolean {
+                    if (overflowCandidates.isEmpty() || !BedrockOverflowPlanner.isOverflowBinding(activeBinding)) return false
+                    if (tryFailoverAfterFailure(
+                            candidates = escalationCandidates,
+                            eventType = "model_budget_routed",
+                            reasonCode = "overflow_error_fallthrough",
+                            failureDescription = description,
+                            httpCode = httpCode,
+                        )
+                    ) {
+                        return true
+                    }
+                    // tryFailoverAfterFailure reverted to the primary when nothing else was left.
+                    return !BedrockOverflowPlanner.isOverflowBinding(activeBinding)
                 }
 
                 suspend fun tryScheduleTransientRetry(
@@ -5590,6 +5679,7 @@ class VpsWheelJobRunner(
                             ) {
                                 continue
                             }
+                            if (overflowFallthrough(null, "ağ hatası (${io.javaClass.simpleName})")) continue
                             throw io
                         }
 
@@ -5666,6 +5756,7 @@ class VpsWheelJobRunner(
                                 continue
                             }
                         }
+                        if (overflowFallthrough(res.code, "HTTP ${res.code} döndürdü")) continue
                         if (freeTier != null && (res.code == 429 || res.code in 500..599)) {
                             if (tryFreeTierRotate("http_${res.code}")) {
                                 currentRequest = buildRequest(body)
@@ -5709,6 +5800,7 @@ class VpsWheelJobRunner(
                     ) {
                         continue
                     }
+                    if (overflowFallthrough(res.code, "geçersiz yanıt")) continue
                     throw IOException(parsed.errorMessage)
                 }
                 @Suppress("UNREACHABLE_CODE")

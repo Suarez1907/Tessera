@@ -452,3 +452,13 @@ class PricingTest {
 
     private data class Row(val model: String, val input: Double, val output: Double, val cached: Double)
 }
+
+class PricingOverflowModelsTest {
+    @org.junit.Test
+    fun bedrockOverflowModelsHaveExactPrices() {
+        for (m in listOf("qwen.qwen3-coder-next", "deepseek.v3.2", "openai.gpt-oss-120b-1:0", "DeepSeek-V4.1-Flash")) {
+            org.junit.Assert.assertTrue("$m known", Pricing.isKnown(m))
+        }
+        org.junit.Assert.assertEquals(Price(0.20, 1.00, 0.05), Pricing.defaultFor("qwen.qwen3-coder-next"))
+    }
+}
