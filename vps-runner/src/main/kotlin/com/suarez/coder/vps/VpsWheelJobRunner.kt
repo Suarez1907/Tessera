@@ -742,6 +742,9 @@ class VpsWheelJobRunner(
         var ciRepairs = 0
         var heldPrUrl: String? = null
         var heldCiStatus = VpsGitHubCiWatcher.STATUS_SKIPPED
+        /** PR açıldıktan sonra doğrulanmamış işçi turu sayısı ve üst üste araçsız-mesajsız tur sayısı (P22b). */
+        var postPrWorkerTurns = 0
+        var postPrNoToolStreak = 0
         /** Decided before the push: a trusted repo's job does not wait for CI (see [CiParityLedger]). */
         var backgroundCi = false
         var ciParityRecorded = false
@@ -910,15 +913,13 @@ class VpsWheelJobRunner(
                 // ---- Free Tier Modu: sert ücretsiz izolasyon + fail-fast + proaktif rotasyon ----
                 // freeTierMode == false (varsayılan) iken bu blok hiç çalışmaz → Normal Mode bit-bit değişmez.
                 if (spec.freeTierMode) {
-                    val router = FreeTierPoolRouter(spec.freeTierPool.map { it.toCoreFreeEndpoint() })
-                    val rejected = router.rejectedEndpoints()
-                    if (rejected.isNotEmpty()) {
-                        throw FreeTierPoolException(
-                            "Free Tier Modu: havuzda ücretli/izin verilmeyen sağlayıcı var (" +
-                                rejected.joinToString(", ") { "${it.provider}/${it.model}" } +
-                                "); ücretli sağlayıcılar sert şekilde reddedilir.",
-                        )
+                    // AMD Token Lab profilleri (havuz girdisi veya modelBindings) ücretsiz uç olarak çözülür.
+                    // Ücretli sağlayıcılar çözümleyicide havuzdan çıkarılır; kalan ücretsiz uç yoksa iş başlamaz.
+                    val resolution = FreeTierEndpointResolver.resolve(spec)
+                    if (resolution.endpoints.isEmpty()) {
+                        throw FreeTierPoolException(resolution.noEndpointMessage())
                     }
+                    val router = FreeTierPoolRouter(resolution.endpoints.map { it.toCoreFreeEndpoint() })
                     val selection = router.selectOrThrow()
                     val outerBinding = selection.endpoint.toFreeBinding("worker")
                     roles =
@@ -937,6 +938,8 @@ class VpsWheelJobRunner(
                             .put("provider", selection.endpoint.provider)
                             .put("model", selection.endpoint.model)
                             .put("rotationCount", 1)
+                            .put("droppedPaid", JSONArray(resolution.droppedPaid))
+                            .put("skipped", JSONArray(resolution.skipped))
                             .put("status", router.status().renderSummary())
                             .put("message", "Free Tier Modu aktif · ${selection.endpoint.label} (ücretli uçlar kapalı)"),
                     )
@@ -1357,6 +1360,25 @@ class VpsWheelJobRunner(
         }
 
         /**
+         * P22b: PR açık ve CI kırmızı değilken işi mevcut PR ile tamamlar. PR'a yeni bir push yapılmaz; açık PR,
+         * yerel doğrulamayı geçmiş commit'tir. Doğrulanmamış sonraki değişiklikler teslim edilmez.
+         */
+        private fun finalizeWithExistingPr(reason: String) {
+            allowWipCheckpointOnStop = false
+            val note = PostPrCompletionPolicy.describe(reason)
+            heldStopNote = if (heldStopNote.isBlank()) note else "$heldStopNote\n$note"
+            ctx.emit(
+                "post_pr_finalize",
+                JSONObject()
+                    .put("reason", reason)
+                    .put("turns", postPrWorkerTurns)
+                    .put("prUrl", heldPrUrl ?: JSONObject.NULL)
+                    .put("ciStatus", heldCiStatus)
+                    .put("message", note),
+            )
+        }
+
+        /**
          * Delivery after the worker turns: verified check, read-only finish, commit/push, Draft PR, CI watch and
          * repair, critic and security gates, rebase retries, then opt-in auto-merge. RETRY runs another delivery
          * pass (more worker turns); STOP ends delivery.
@@ -1369,6 +1391,13 @@ class VpsWheelJobRunner(
         ): DeliveryStep {
             if (!verified) {
                 val blocked = gateBlockFeedback
+                // P22b: PR zaten açık ve CI kırmızı değilse tur bütçesinin dolması işi ERROR yapmaz.
+                if (blocked == null &&
+                    PostPrCompletionPolicy.canCompleteWithExistingPr(heldPrUrl, heldCiStatus, spec.readOnly, spec.evalOnly)
+                ) {
+                    finalizeWithExistingPr(PostPrCompletionPolicy.REASON_TURN_BUDGET)
+                    return DeliveryStep.STOP
+                }
                 if (blocked != null) allowWipCheckpointOnStop = false
                 throw StopException(
                     if (blocked != null) {
@@ -2156,6 +2185,17 @@ class VpsWheelJobRunner(
         ): TurnResult {
             turn++
             ctx.checkpoint()
+            // P22b: PR zaten açık ve CI kırmızı değilse, PR sonrası ek turlar iş sonucunu ERROR'a çevirmemeli.
+            if (!heldPrUrl.isNullOrBlank()) {
+                postPrWorkerTurns++
+                val stop = PostPrCompletionPolicy.stopReason(postPrWorkerTurns, postPrNoToolStreak)
+                if (stop != null &&
+                    PostPrCompletionPolicy.canCompleteWithExistingPr(heldPrUrl, heldCiStatus, spec.readOnly, spec.evalOnly)
+                ) {
+                    finalizeWithExistingPr(stop)
+                    return TurnResult.STOP_DELIVERY
+                }
+            }
             when (val verdict = watchdog.evaluate()) {
                 is ExecutionWatchdog.Verdict.HandoffToLockedArchitect -> {
                     ctx.emit(
@@ -2334,12 +2374,19 @@ class VpsWheelJobRunner(
             val touched = ArrayList<String>()
 
             if (llmResp.toolCalls.isNotEmpty()) {
+                postPrNoToolStreak = 0
                 handleNativeToolCalls(llmResp, workerMessages, outputs, touched)
                 return TurnResult.NEXT
             }
 
             // Legacy JSON-protokol yanıtı (tool_calls olmadan content içinde actions/done)
             val reply = parseWorkerReply(llmResp.text)
+            // P22b: PR açıkken araç çağrısı ya da bitiş işareti olmayan metin turları "durma" sinyali sayılır.
+            if (reply.actions.isNotEmpty() || reply.done) {
+                postPrNoToolStreak = 0
+            } else if (!heldPrUrl.isNullOrBlank()) {
+                postPrNoToolStreak++
+            }
             reply.summary
                 .trim()
                 .takeIf { it.isNotBlank() }
