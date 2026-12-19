@@ -55,6 +55,7 @@ import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
+import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
@@ -676,6 +677,8 @@ class VpsWheelJobRunner(
         val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
+        // P27c: null when TESSERA_RUN_SHELL_LOOP_NUDGE is off, so the tool paths below run unchanged.
+        val runShellNudge = RunShellLoopNudgeInjector.createIfEnabled(envProvider = envProvider)
         val gitErrorLoopDetector = GitErrorLoopDetector()
 
         // SpinBreaker: iş-ömürlü, epoch/handoff ile sıfırlanmaz. Varsayılan Shadow (enforce=false).
@@ -2607,6 +2610,21 @@ class VpsWheelJobRunner(
             return prefix + digest + result.keptTurns.mapNotNull { it.rawMessage }
         }
 
+        /** P27c: telemetry/SSE note for an injected soft or urgent `run_shell` nudge. It never aborts the job. */
+        private fun emitRunShellNudge(
+            tool: String,
+            nudge: RunShellLoopNudgeInjector.Nudge,
+        ) {
+            ctx.emit(
+                "loop_nudge",
+                JSONObject()
+                    .put("tool", tool)
+                    .put("level", nudge.level.name.lowercase())
+                    .put("count", nudge.streak)
+                    .put("message", nudge.message),
+            )
+        }
+
         /** Legacy JSON-protocol actions (no native tool_calls): runs them and reports the loop-guard state. */
         private suspend fun runLegacyActions(
             reply: WorkerReply,
@@ -2645,8 +2663,11 @@ class VpsWheelJobRunner(
                 val safeOut = ToolOutputBudget.apply(normName, action, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
                 toolStep = nextToolStep
                 telemetry.recordStep()
-                outputs += "[$tool] $safeOut"
                 val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
+                val modelOut = nudge?.modelOutput ?: safeOut
+                nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                outputs += "[$tool] $modelOut"
                 if (isFileEdit) {
                     gitErrorLoopDetector.reset()
                 }
@@ -2677,7 +2698,7 @@ class VpsWheelJobRunner(
                     legacyShellDecision = shellDecision
                 }
                 if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
-                history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, safeOut)
+                history += ChatMessage.ToolResult("t$turn-${outputs.size}", tool, modelOut)
                 val toolPayload =
                     JSONObject()
                         .put("step", toolStep)
@@ -3358,8 +3379,11 @@ class VpsWheelJobRunner(
                     val safeOut = ToolOutputBudget.apply(normName, tc.args, secretMasker.mask(out)) { type, payload -> ctx.emit(type, payload) }
                     toolStep = batchStartStep + offset + 1
                     telemetry.recordStep()
-                    outputs += "[${tc.name}] $safeOut"
                     val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
+                    val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
+                    val modelOut = nudge?.modelOutput ?: safeOut
+                    nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                    outputs += "[${tc.name}] $modelOut"
                     if (isFileEdit) {
                         gitErrorLoopDetector.reset()
                     }
@@ -3390,13 +3414,13 @@ class VpsWheelJobRunner(
                         batchShellDecision = shellDecision
                     }
                     if (safeOut == LOOP_BREAKER_WARNING || safeOut.startsWith(GRADLE_LOOP_BREAKER_PREFIX)) loopBreakerHits++
-                    history += ChatMessage.ToolResult(tc.id, tc.name, safeOut)
+                    history += ChatMessage.ToolResult(tc.id, tc.name, modelOut)
                     // Eksiksiz tool_call_id eşleşmesiyle role="tool" çıktısını kalıcı geçmişe ekle.
                     workerMessages +=
                         JSONObject()
                             .put("role", "tool")
                             .put("tool_call_id", tc.id)
-                            .put("content", safeOut)
+                            .put("content", modelOut)
                     val toolPayload =
                         JSONObject()
                             .put("step", toolStep)
