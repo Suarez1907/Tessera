@@ -33,7 +33,9 @@ object Pricing {
         "deepseek-chat" to Price(0.14, 0.28, 0.014),
         "deepseek-reasoner" to Price(0.55, 2.19, 0.14),
         "deepseek/deepseek-v4-pro" to Price(0.60, 2.40, 0.14),
-        "deepseek/deepseek-v4.1-flash" to Price(0.20, 0.60, 0.02),
+        // Azure AI Foundry Global Standard list price.
+        "deepseek/deepseek-v4.1-flash" to Price(0.30, 1.20, 0.03),
+        "deepseek-v4.1-flash-1017" to Price(0.30, 1.20, 0.03),
         "anthropic/claude-opus-4.6" to Price(5.00, 25.00, 0.50),
         "anthropic/claude-sonnet-4.6" to Price(3.00, 15.00, 0.30),
         "anthropic/claude-sonnet-4.5" to Price(3.00, 15.00, 0.30),
@@ -73,6 +75,12 @@ object Pricing {
         "moonshotai/kimi-k3.1-pro" to Price(2.00, 10.00, 0.20),
         "moonshotai/kimi-k2.5" to Price(0.60, 2.50, 0.15),
         "moonshotai/kimi-k2" to Price(0.50, 2.00, 0.15),
+        "moonshotai/kimi-k2.7-code" to Price(0.95, 4.00, 0.19),
+        "moonshotai/kimi-k3" to Price(3.00, 15.00, 0.30),
+        "moonshotai/kimi-k3.1" to Price(2.00, 10.00, 0.20),
+        "x-ai/grok-4.6" to Price(2.00, 6.00, 0.50),
+        "mistralai/mistral-large-4" to Price(0.70, 2.10, 0.175),
+        "mistral-large-4-latest" to Price(0.70, 2.10, 0.175),
         "microsoft/mai-thinking-1" to Price(2.00, 8.00, 0.20),
         "mistralai/devstral-medium" to Price(0.40, 2.00, 0.40),
         "nvidia/nemotron-3-ultra" to Price(0.60, 1.80, 0.60),
@@ -81,7 +89,21 @@ object Pricing {
         // ---- AWS Bedrock & Flagship Offline Fallbacks ----
         "amazon.ergo-1.0" to Price(1.00, 3.00, 0.03),
         "amazon.nova-pro" to Price(0.80, 3.20, 0.20),
-        "amazon.nova-2-lite" to Price(0.06, 0.24, 0.015),
+        "amazon.nova-2-lite" to Price(0.30, 2.50, 0.075),
+        "amazon.nova-lite" to Price(0.06, 0.24, 0.015),
+        "amazon.nova-micro" to Price(0.035, 0.14, 0.00875),
+        // Open-weight models live-verified on Bedrock us-east-1.
+        "openai/gpt-oss-120b" to Price(0.15, 0.60, 0.075),
+        "openai/gpt-oss-20b" to Price(0.07, 0.30, 0.035),
+        "deepseek/v3.2" to Price(0.62, 1.85, 0.31),
+        "mistralai/devstral-2-123b" to Price(0.40, 2.00, 0.20),
+        "mistralai/mistral-large-3-675b-instruct" to Price(0.50, 1.50, 0.25),
+        "mistralai/magistral-small-2509" to Price(0.50, 1.50, 0.25),
+        "mistralai/ministral-3-14b-instruct" to Price(0.20, 0.20, 0.10),
+        "mistralai/ministral-3-8b-instruct" to Price(0.15, 0.15, 0.075),
+        "mistralai/pixtral-large-2502" to Price(2.00, 6.00, 1.00),
+        "nvidia/nemotron-nano-3-30b" to Price(0.06, 0.24, 0.03),
+        "google/gemma-4-31b-it" to Price(0.14, 0.40, 0.07),
     )
 
     private val REGIONAL_PREFIX_REGEX = Regex("^(?:global|us|eu|apac|ap)\\.")
@@ -126,6 +148,8 @@ object Pricing {
         "moonshotai." to "moonshotai/",
         "moonshot." to "moonshotai/",
         "microsoft." to "microsoft/",
+        "zai." to "z-ai/",
+        "minimax." to "minimax/",
         "azure." to "",
     )
 

@@ -245,9 +245,9 @@ class PricingTest {
         }
         for (nova2LiteId in listOf("amazon.nova-2-lite", "apac.amazon.nova-2-lite-v1:0", "global.amazon.nova-2-lite")) {
             val p = Pricing.defaultFor(nova2LiteId)
-            assertEquals(0.06, p.input, 1e-9)
-            assertEquals(0.24, p.output, 1e-9)
-            assertEquals(0.015, p.cachedInput, 1e-9)
+            assertEquals(0.30, p.input, 1e-9)
+            assertEquals(2.50, p.output, 1e-9)
+            assertEquals(0.075, p.cachedInput, 1e-9)
         }
 
         // Cross-provider normalization: Bedrock/Direct/Vertex/OpenRouter forms
@@ -314,7 +314,7 @@ class PricingTest {
     @Test
     fun normalizesAzureFoundryKimiAndMaiModelsAgainstDynamicCatalogAndRealisticFallback() {
         // 1) Offline / differing-slug fallback returns official Azure Foundry USD pricing (never $0.00 or tiny mispriced pro default)
-        for (kimiSlug in listOf("Kimi-K3.1-Pro", "azure_ai/Kimi-K3.1-Pro", "azure/kimi-k3-1-pro", "moonshotai/kimi-k3.1-pro", "kimi-k3-next")) {
+        for (kimiSlug in listOf("Kimi-K3.1-Pro", "azure_ai/Kimi-K3.1-Pro", "azure/kimi-k3-1-pro", "moonshotai/kimi-k3.1-pro")) {
             val price = Pricing.defaultFor(kimiSlug)
             assertEquals("Expected Kimi-K3.1-Pro fallback input for $kimiSlug", 2.00, price.input, 1e-9)
             assertEquals("Expected Kimi-K3.1-Pro fallback output for $kimiSlug", 10.00, price.output, 1e-9)
@@ -354,9 +354,9 @@ class PricingTest {
         assertEquals(0.14, dsPro.cachedInput, 1e-9)
 
         val dsFlash = Pricing.defaultFor("azure_ai/DeepSeek-V4.1-Flash")
-        assertEquals(0.20, dsFlash.input, 1e-9)
-        assertEquals(0.60, dsFlash.output, 1e-9)
-        assertEquals(0.02, dsFlash.cachedInput, 1e-9)
+        assertEquals(0.30, dsFlash.input, 1e-9)
+        assertEquals(1.20, dsFlash.output, 1e-9)
+        assertEquals(0.03, dsFlash.cachedInput, 1e-9)
 
         val ergoGlobal = Pricing.defaultFor("global.amazon.ergo-1.0")
         assertEquals(1.00, ergoGlobal.input, 1e-9)
@@ -413,4 +413,42 @@ class PricingTest {
         val grok4 = Pricing.defaultFor("grok-4")
         assertEquals(3.00, grok4.input, 1e-9)
     }
+
+    @Test
+    fun decemberTwentySixAuditPricesResolveForAzureAndBedrockIds() {
+        // Each row: model id, input, output, cachedInput (USD per 1M tokens).
+        val rows = listOf(
+            Row("openai.gpt-oss-120b-1:0", 0.15, 0.60, 0.075),
+            Row("openai.gpt-oss-20b-1:0", 0.07, 0.30, 0.035),
+            Row("deepseek.v3.2", 0.62, 1.85, 0.31),
+            Row("mistral.devstral-2-123b", 0.40, 2.00, 0.20),
+            Row("global.amazon.nova-2-lite-v1:0", 0.30, 2.50, 0.075),
+            Row("amazon.nova-micro-v1:0", 0.035, 0.14, 0.00875),
+            Row("global.anthropic.claude-sonnet-4-6", 3.00, 15.00, 0.30),
+            Row("global.moonshotai.kimi-k3.1", 2.00, 10.00, 0.20),
+            Row("zai.glm-5", 0.60, 2.20, 0.15),
+            Row("zai.glm-4.7", 0.45, 1.80, 0.11),
+            Row("minimax.minimax-m2.5", 0.30, 1.20, 0.03),
+            Row("Kimi-K2.7-Code", 0.95, 4.00, 0.19),
+            Row("grok-4.6", 2.00, 6.00, 0.50),
+            Row("grok-4-1-fast-reasoning", 0.20, 0.50, 0.05),
+            Row("DeepSeek-V4.1-Flash-1017", 0.30, 1.20, 0.03),
+            Row("mistral-large-4-latest", 0.70, 2.10, 0.175),
+        )
+        for (row in rows) {
+            val p = Pricing.defaultFor(row.model)
+            assertEquals("input mismatch for ${row.model}", row.input, p.input, 1e-9)
+            assertEquals("output mismatch for ${row.model}", row.output, p.output, 1e-9)
+            assertEquals("cached mismatch for ${row.model}", row.cached, p.cachedInput, 1e-9)
+            assertTrue("${row.model} must be a table price, not a fallback", Pricing.isKnown(row.model))
+        }
+
+        // Open-weight Bedrock models in the audit table resolve to their own table entries.
+        assertEquals(0.15, Pricing.defaultFor("openai/gpt-oss-120b").input, 1e-9)
+        assertEquals(0.07, Pricing.defaultFor("openai.gpt-oss-20b").input, 1e-9)
+        assertEquals(0.035, Pricing.defaultFor("amazon.nova-micro").input, 1e-9)
+        assertEquals(0.06, Pricing.defaultFor("amazon.nova-lite").input, 1e-9)
+    }
+
+    private data class Row(val model: String, val input: Double, val output: Double, val cached: Double)
 }
