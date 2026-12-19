@@ -1,0 +1,43 @@
+package com.suarez.coder.vps
+
+import com.suarez.coder.vps.tools.DifftasticTool
+import com.suarez.coder.vps.tools.MarkItDownTool
+import com.suarez.coder.vps.tools.OptInWorkerTools
+import com.suarez.coder.vps.tools.RepomixContextTool
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VpsWheelOptInToolSchemaTest {
+    private val allOn: (String) -> String? = {
+        if (it == RepomixContextTool.FLAG || it == MarkItDownTool.FLAG || it == DifftasticTool.FLAG) "1" else null
+    }
+
+    private fun names(arr: JSONArray): List<String> =
+        (0 until arr.length()).map { arr.getJSONObject(it).getJSONObject("function").getString("name") }
+
+    @Test
+    fun `flags off leave the worker tool schema unchanged`() {
+        val off = names(VpsWheelJobRunner.workerToolDefinitions(readOnly = false) { null })
+        assertFalse(off.any { it in OptInWorkerTools.TOOL_NAMES })
+        assertEquals(off, names(VpsWheelJobRunner.workerToolDefinitions(readOnly = false) { "0" }))
+    }
+
+    @Test
+    fun `flags on add exactly the opt-in tools and keep the schema sorted`() {
+        val off = names(VpsWheelJobRunner.workerToolDefinitions(readOnly = false) { null })
+        val on = names(VpsWheelJobRunner.workerToolDefinitions(readOnly = false, envProvider = allOn))
+
+        assertEquals(off.toSet() + OptInWorkerTools.TOOL_NAMES, on.toSet())
+        assertEquals(off.size + OptInWorkerTools.TOOL_NAMES.size, on.size)
+        assertEquals(on.sorted(), on)
+    }
+
+    @Test
+    fun `read-only jobs never receive the opt-in tools`() {
+        val readOnlyOn = names(VpsWheelJobRunner.workerToolDefinitions(readOnly = true, envProvider = allOn))
+        assertTrue(readOnlyOn.none { it in OptInWorkerTools.TOOL_NAMES })
+    }
+}
