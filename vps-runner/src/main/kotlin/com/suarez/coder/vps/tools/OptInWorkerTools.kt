@@ -5,9 +5,11 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Worker tool schemas and dispatch for the three opt-in tools: `repomix_pack`, `markitdown_convert` and
- * `difftastic_diff`. Each tool is offered to the model only when its own feature flag is truthy. While a flag is off,
- * the tool is absent from the schema, so the prompt does not grow.
+ * Worker tool schemas and dispatch for the opt-in tools. Each tool is offered to the model only when its own feature flag
+ * is truthy. While a flag is off, the tool is absent from the schema, so the prompt does not grow.
+ *
+ * P28 tools: `repomix_pack`, `markitdown_convert`, `difftastic_diff`.
+ * P29 tools: `osv_scan`, `compress_context`, `tokei_stats`, `structured_query`.
  *
  * Every call fails open. A disabled tool, a rejected argument or a CLI error returns a short text message for the
  * model. Nothing here throws into the worker loop.
@@ -17,6 +19,10 @@ import java.io.File
  * @param repomixRunner runs `repomix`. Replaceable in tests.
  * @param markItDownRunner runs `markitdown`. Replaceable in tests.
  * @param difftasticRunner runs `difft`. Replaceable in tests.
+ * @param osvScannerRunner runs `osv-scanner`. Replaceable in tests.
+ * @param promptCompressorRunner runs the external prompt compressor CLI. Replaceable in tests.
+ * @param tokeiRunner runs `tokei`. Replaceable in tests.
+ * @param structuredQueryRunner runs `jq` and `yq`. Replaceable in tests.
  */
 class OptInWorkerTools(
     private val workspaceRoot: File,
@@ -24,6 +30,10 @@ class OptInWorkerTools(
     private val repomixRunner: RepomixContextTool.ProcessRunner = RepomixContextTool.DefaultProcessRunner(),
     private val markItDownRunner: ProcessRunner = SystemProcessRunner,
     private val difftasticRunner: ProcessRunner = SystemProcessRunner,
+    private val osvScannerRunner: ProcessRunner = SystemProcessRunner,
+    private val promptCompressorRunner: ProcessRunner = SystemProcessRunner,
+    private val tokeiRunner: ProcessRunner = SystemProcessRunner,
+    private val structuredQueryRunner: StructuredJsonQueryTool.ProcessRunner = StructuredJsonQueryTool.CommandProcessRunner,
 ) {
     /**
      * Runs the tool named [name] with the model's [args].
@@ -35,6 +45,10 @@ class OptInWorkerTools(
             REPOMIX_TOOL -> repomixPack(args)
             MARKITDOWN_TOOL -> markItDownConvert(args)
             DIFFTASTIC_TOOL -> difftasticDiff(args)
+            OSV_SCAN_TOOL -> osvScan(args)
+            COMPRESS_CONTEXT_TOOL -> compressContext(args)
+            TOKEI_STATS_TOOL -> tokeiStats(args)
+            STRUCTURED_QUERY_TOOL -> structuredQuery(args)
             else -> null
         }
 
@@ -102,17 +116,129 @@ class OptInWorkerTools(
         return withTruncationNote("$DIFFTASTIC_TOOL diff of $before and $after", result.diff, result.truncated)
     }
 
+    private fun osvScan(args: JSONObject): String {
+        if (!flagOn(envProvider, OsvScannerTool.FLAG)) return disabled(OSV_SCAN_TOOL)
+        val path = args.optString("path")
+        if (path.isBlank()) return "$OSV_SCAN_TOOL: 'path' is required."
+        val summary =
+            OsvScannerTool(
+                workspaceRoot = workspaceRoot,
+                processRunner = osvScannerRunner,
+                envProvider = envProvider,
+            ).scan(path)
+        if (!summary.ok) return failed(OSV_SCAN_TOOL, summary.fallbackReason)
+        val lines = mutableListOf(
+            "$OSV_SCAN_TOOL results for $path: ${summary.vulnerabilityCount} vulnerabilities, " +
+                "${summary.highSeverityCount} high or critical.",
+        )
+        for (finding in summary.findings) {
+            val summaryText = if (finding.summary.isEmpty()) "" else ": ${finding.summary}"
+            lines += "- ${finding.id} (${finding.packageName})$summaryText"
+        }
+        if (summary.truncated) lines += "... more vulnerabilities omitted."
+        return lines.joinToString("\n")
+    }
+
+    private fun compressContext(args: JSONObject): String {
+        if (!flagOn(envProvider, PromptCompressorTool.FLAG)) return disabled(COMPRESS_CONTEXT_TOOL)
+        val text = args.optString("text")
+        if (text.isBlank()) return "$COMPRESS_CONTEXT_TOOL: 'text' is required."
+        val targetChars = args.optInt("target_chars", PromptCompressorTool.DEFAULT_TARGET_CHARS)
+        val result =
+            PromptCompressorTool(
+                processRunner = promptCompressorRunner,
+                envProvider = envProvider,
+            ).compress(text, targetChars)
+        if (!result.ok) {
+            return "$COMPRESS_CONTEXT_TOOL failed: ${result.fallbackReason ?: "unknown_error"}. Use the original text."
+        }
+        return "$COMPRESS_CONTEXT_TOOL output (engine=${result.engine}, ${result.originalChars} -> " +
+            "${result.compressedChars} chars, ${result.savingsPct}% saved):\n${result.compressedText}"
+    }
+
+    private fun tokeiStats(args: JSONObject): String {
+        if (!flagOn(envProvider, TokeiStatsTool.FLAG)) return disabled(TOKEI_STATS_TOOL)
+        val path = args.optString("path")
+        if (path.isBlank()) return "$TOKEI_STATS_TOOL: 'path' is required."
+        val summary =
+            TokeiStatsTool(
+                workspaceRoot = workspaceRoot,
+                processRunner = tokeiRunner,
+                envProvider = envProvider,
+            ).stats(path)
+        if (!summary.ok) return failed(TOKEI_STATS_TOOL, summary.fallbackReason)
+        val engine =
+            if (summary.engine == TokeiStatsTool.ENGINE_BUILTIN) {
+                "builtin_fallback, comment counts approximate"
+            } else {
+                summary.engine
+            }
+        val header =
+            "$TOKEI_STATS_TOOL for $path (engine=$engine): ${summary.totalFiles} files, " +
+                "${summary.totalCodeLines} code, ${summary.totalCommentLines} comment, " +
+                "${summary.totalBlankLines} blank lines."
+        val lines = mutableListOf(header)
+        for (language in summary.languages) {
+            lines += "- ${language.language}: ${language.files} files, ${language.codeLines} code, " +
+                "${language.commentLines} comment, ${language.blankLines} blank"
+        }
+        if (summary.truncated) lines += "... more languages omitted."
+        return lines.joinToString("\n")
+    }
+
+    private fun structuredQuery(args: JSONObject): String {
+        if (!flagOn(envProvider, StructuredJsonQueryTool.FLAG)) return disabled(STRUCTURED_QUERY_TOOL)
+        val path = args.optString("path")
+        if (path.isBlank()) return "$STRUCTURED_QUERY_TOOL: 'path' is required."
+        val expr = args.optString("expr")
+        if (expr.isBlank()) return "$STRUCTURED_QUERY_TOOL: 'expr' is required."
+        val format = args.optString("format").trim().lowercase()
+        if (format.isNotEmpty()) {
+            val allowedExtensions =
+                FORMAT_EXTENSIONS[format] ?: return "$STRUCTURED_QUERY_TOOL: 'format' must be json or yaml."
+            if (File(path).extension.lowercase() !in allowedExtensions) {
+                return "$STRUCTURED_QUERY_TOOL: format $format does not match the extension of $path."
+            }
+        }
+        val result =
+            StructuredJsonQueryTool(
+                workspaceRoot = workspaceRoot,
+                processRunner = structuredQueryRunner,
+                envProvider = envProvider,
+            ).query(path, expr)
+        if (!result.ok) return failed(STRUCTURED_QUERY_TOOL, result.failureReason)
+        val engine = result.engine?.name?.lowercase() ?: "unknown"
+        return withTruncationNote("$STRUCTURED_QUERY_TOOL output for $path (engine=$engine)", result.output, result.truncated)
+    }
+
     companion object {
         const val REPOMIX_TOOL = "repomix_pack"
         const val MARKITDOWN_TOOL = "markitdown_convert"
         const val DIFFTASTIC_TOOL = "difftastic_diff"
+        const val OSV_SCAN_TOOL = "osv_scan"
+        const val COMPRESS_CONTEXT_TOOL = "compress_context"
+        const val TOKEI_STATS_TOOL = "tokei_stats"
+        const val STRUCTURED_QUERY_TOOL = "structured_query"
 
         /** Names of all opt-in tools. Each one is advertised only while its flag is on. */
-        val TOOL_NAMES: Set<String> = setOf(REPOMIX_TOOL, MARKITDOWN_TOOL, DIFFTASTIC_TOOL)
+        val TOOL_NAMES: Set<String> =
+            setOf(
+                REPOMIX_TOOL,
+                MARKITDOWN_TOOL,
+                DIFFTASTIC_TOOL,
+                OSV_SCAN_TOOL,
+                COMPRESS_CONTEXT_TOOL,
+                TOKEI_STATS_TOOL,
+                STRUCTURED_QUERY_TOOL,
+            )
+
+        /** File extensions that match each `format` value of `structured_query`. */
+        private val FORMAT_EXTENSIONS: Map<String, Set<String>> =
+            mapOf("json" to setOf("json"), "yaml" to setOf("yaml", "yml"))
 
         /**
          * Tool schemas for the flags that are on, in the same OpenAI function-tool shape as the worker's other tools.
-         * An empty list when all three flags are off.
+         * An empty list when all flags are off.
          */
         fun schemas(envProvider: (String) -> String? = System::getenv): List<JSONObject> =
             buildList {
@@ -166,6 +292,69 @@ class OptInWorkerTools(
                         ),
                     )
                 }
+                if (flagOn(envProvider, OsvScannerTool.FLAG)) {
+                    add(
+                        schema(
+                            name = OSV_SCAN_TOOL,
+                            description =
+                                "Scans a worktree directory for known vulnerable dependencies with osv-scanner. " +
+                                    "Reads lockfiles and manifests and matches them against the OSV database. " +
+                                    "Read-only.",
+                            properties = JSONObject().put("path", JSONObject().put("type", "string")),
+                            required = listOf("path"),
+                        ),
+                    )
+                }
+                if (flagOn(envProvider, PromptCompressorTool.FLAG)) {
+                    add(
+                        schema(
+                            name = COMPRESS_CONTEXT_TOOL,
+                            description =
+                                "Shrinks long text, such as logs or tool output, to about target_chars characters. " +
+                                    "Uses an external prompt compressor when one is installed, otherwise a built-in " +
+                                    "deterministic compressor. Does not touch files.",
+                            properties =
+                                JSONObject()
+                                    .put("text", JSONObject().put("type", "string"))
+                                    .put("target_chars", JSONObject().put("type", "integer")),
+                            required = listOf("text"),
+                        ),
+                    )
+                }
+                if (flagOn(envProvider, TokeiStatsTool.FLAG)) {
+                    add(
+                        schema(
+                            name = TOKEI_STATS_TOOL,
+                            description =
+                                "Counts files and lines per language in a worktree directory with tokei. Returns the " +
+                                    "top languages by code lines. Read-only.",
+                            properties = JSONObject().put("path", JSONObject().put("type", "string")),
+                            required = listOf("path"),
+                        ),
+                    )
+                }
+                if (flagOn(envProvider, StructuredJsonQueryTool.FLAG)) {
+                    add(
+                        schema(
+                            name = STRUCTURED_QUERY_TOOL,
+                            description =
+                                "Runs a jq expression on a worktree .json file, or a yq expression on a .yaml or " +
+                                    ".yml file, and returns the result. format, when given, must match the file " +
+                                    "extension. Read-only.",
+                            properties =
+                                JSONObject()
+                                    .put("path", JSONObject().put("type", "string"))
+                                    .put("expr", JSONObject().put("type", "string"))
+                                    .put(
+                                        "format",
+                                        JSONObject()
+                                            .put("type", "string")
+                                            .put("enum", JSONArray(listOf("json", "yaml"))),
+                                    ),
+                            required = listOf("path", "expr"),
+                        ),
+                    )
+                }
             }
 
         private fun schema(
@@ -190,7 +379,7 @@ class OptInWorkerTools(
                         ),
                 )
 
-        /** Same truthy set as the three tool classes: `1`, `true`, `yes`, `on`, case-insensitive. */
+        /** Same truthy set as the tool classes: `1`, `true`, `yes`, `on`, case-insensitive. */
         private fun flagOn(envProvider: (String) -> String?, flag: String): Boolean =
             try {
                 envProvider(flag)?.trim()?.lowercase() in TRUTHY

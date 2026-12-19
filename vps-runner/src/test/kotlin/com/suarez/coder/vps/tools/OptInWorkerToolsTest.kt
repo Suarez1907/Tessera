@@ -26,6 +26,10 @@ class OptInWorkerToolsTest {
             RepomixContextTool.FLAG to "1",
             MarkItDownTool.FLAG to "1",
             DifftasticTool.FLAG to "1",
+            OsvScannerTool.FLAG to "1",
+            PromptCompressorTool.FLAG to "1",
+            TokeiStatsTool.FLAG to "1",
+            StructuredJsonQueryTool.FLAG to "1",
         )
 
     private var repomixResult: RepomixContextTool.ProcessResult = RepomixContextTool.ProcessResult(0, "packed")
@@ -35,6 +39,16 @@ class OptInWorkerToolsTest {
     private var checkOutput = ProcessOutput(exitCode = 0, stdout = "")
     private var diffOutput = ProcessOutput(exitCode = 0, stdout = "")
     private var difftThrows: Throwable? = null
+    private var osvOutput = ProcessOutput(exitCode = 0, stdout = OSV_EMPTY_REPORT)
+    private var osvThrows: Throwable? = null
+    private var compressorOutput = ProcessOutput(exitCode = 0, stdout = "")
+
+    /** Default: the compressor CLI is not installed, so the built-in engine runs. */
+    private var compressorThrows: Throwable? = IOException("Cannot run program \"prompt-compressor\"")
+    private var tokeiOutput = ProcessOutput(exitCode = 0, stdout = TOKEI_REPORT)
+    private var tokeiThrows: Throwable? = null
+    private var jqResult = StructuredJsonQueryTool.ProcessResult(exitCode = 0, stdout = "\"value\"\n")
+    private var jqThrows: Throwable? = null
 
     private val repomixRunner =
         RepomixContextTool.ProcessRunner { command, _, _ ->
@@ -67,7 +81,37 @@ class OptInWorkerToolsTest {
         File(workspace, "report.pdf").writeText("%PDF-1.4 placeholder")
         File(workspace, "before.kt").writeText("fun a() = 1")
         File(workspace, "after.kt").writeText("fun a()   =   1")
+        File(workspace, "data.json").writeText("{\"a\": 1}")
+        File(workspace, "config.yaml").writeText("name: tessera")
     }
+
+    private val osvRunner =
+        ProcessRunner { command, _, _ ->
+            calls += command
+            osvThrows?.let { throw it }
+            osvOutput
+        }
+
+    private val compressorRunner =
+        ProcessRunner { command, _, _ ->
+            calls += command
+            compressorThrows?.let { throw it }
+            compressorOutput
+        }
+
+    private val tokeiRunnerFake =
+        ProcessRunner { command, _, _ ->
+            calls += command
+            tokeiThrows?.let { throw it }
+            tokeiOutput
+        }
+
+    private val jqRunner =
+        StructuredJsonQueryTool.ProcessRunner { command, _, _ ->
+            calls += command
+            jqThrows?.let { throw it }
+            jqResult
+        }
 
     private fun tools(env: Map<String, String> = allOn) =
         OptInWorkerTools(
@@ -76,6 +120,10 @@ class OptInWorkerToolsTest {
             repomixRunner = repomixRunner,
             markItDownRunner = markItDownRunner,
             difftasticRunner = difftRunner,
+            osvScannerRunner = osvRunner,
+            promptCompressorRunner = compressorRunner,
+            tokeiRunner = tokeiRunnerFake,
+            structuredQueryRunner = jqRunner,
         )
 
     private fun args(vararg pairs: Pair<String, Any>): JSONObject {
@@ -143,7 +191,7 @@ class OptInWorkerToolsTest {
     }
 
     @Test
-    fun `all three schemas are advertised with the expected required fields`() {
+    fun `all opt-in schemas are advertised with the expected required fields`() {
         val schemas = OptInWorkerTools.schemas { allOn[it] }
         assertEquals(OptInWorkerTools.TOOL_NAMES, names(schemas))
         val byName = schemas.associateBy { it.getJSONObject("function").getString("name") }
@@ -162,6 +210,217 @@ class OptInWorkerToolsTest {
         assertEquals(listOf("before_path", "after_path"), requiredOf(difft))
         val difftProps = difft.getJSONObject("function").getJSONObject("parameters").getJSONObject("properties")
         assertEquals("boolean", difftProps.getJSONObject("check_only").getString("type"))
+
+        assertEquals(listOf("path"), requiredOf(byName.getValue(OptInWorkerTools.OSV_SCAN_TOOL)))
+        assertEquals(listOf("text"), requiredOf(byName.getValue(OptInWorkerTools.COMPRESS_CONTEXT_TOOL)))
+        val compressProps = propertiesOf(byName.getValue(OptInWorkerTools.COMPRESS_CONTEXT_TOOL))
+        assertEquals("integer", compressProps.getJSONObject("target_chars").getString("type"))
+        assertEquals(listOf("path"), requiredOf(byName.getValue(OptInWorkerTools.TOKEI_STATS_TOOL)))
+
+        val structured = byName.getValue(OptInWorkerTools.STRUCTURED_QUERY_TOOL)
+        assertEquals(listOf("path", "expr"), requiredOf(structured))
+        val formatValues = propertiesOf(structured).getJSONObject("format").getJSONArray("enum")
+        assertEquals(listOf("json", "yaml"), (0 until formatValues.length()).map { formatValues.getString(it) })
+    }
+
+    @Test
+    fun `each new schema is advertised only with its own flag`() {
+        val flagToTool =
+            listOf(
+                OsvScannerTool.FLAG to OptInWorkerTools.OSV_SCAN_TOOL,
+                PromptCompressorTool.FLAG to OptInWorkerTools.COMPRESS_CONTEXT_TOOL,
+                TokeiStatsTool.FLAG to OptInWorkerTools.TOKEI_STATS_TOOL,
+                StructuredJsonQueryTool.FLAG to OptInWorkerTools.STRUCTURED_QUERY_TOOL,
+            )
+        for ((flag, tool) in flagToTool) {
+            assertEquals(flag, setOf(tool), names(OptInWorkerTools.schemas { if (it == flag) "1" else null }))
+        }
+    }
+
+    @Test
+    fun `osv_scan reports the vulnerability count and each finding`() {
+        osvOutput = ProcessOutput(exitCode = 1, stdout = OSV_REPORT)
+        val result = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "src"))!!
+
+        assertEquals(listOf("osv-scanner", "scan", "--format", "json", "-r", File(workspace, "src").canonicalPath), calls.single())
+        assertEquals(
+            "osv_scan results for src: 2 vulnerabilities, 1 high or critical.\n" +
+                "- GHSA-aaaa (lodash): Prototype pollution\n" +
+                "- GHSA-bbbb (lodash): Minor issue",
+            result,
+        )
+    }
+
+    @Test
+    fun `osv_scan reports an empty scan as zero vulnerabilities`() {
+        val result = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "src"))!!
+        assertEquals("osv_scan results for src: 0 vulnerabilities, 0 high or critical.", result)
+    }
+
+    @Test
+    fun `osv_scan rejects a blank path and path traversal before running the CLI`() {
+        val blank = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "  "))!!
+        assertTrue(blank, blank.contains("'path' is required"))
+        val traversal = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "../outside"))!!
+        assertTrue(traversal, traversal.contains("path_traversal"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `osv_scan reports a missing CLI as a failure`() {
+        osvThrows = IOException("Cannot run program \"osv-scanner\"")
+        val result = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "src"))!!
+        assertTrue(result, result.contains("osv_scanner_unavailable"))
+    }
+
+    @Test
+    fun `compress_context uses the built-in engine when no compressor CLI is installed`() {
+        val text = "line\n".repeat(500)
+        val result = tools().execute(OptInWorkerTools.COMPRESS_CONTEXT_TOOL, args("text" to text, "target_chars" to 200))!!
+
+        assertEquals(listOf("prompt-compressor", "llmlingua"), calls.map { it.first() })
+        assertTrue(result, result.startsWith("compress_context output (engine=builtin_fallback, "))
+        assertTrue(result, result.contains("line [x500]"))
+    }
+
+    @Test
+    fun `compress_context returns the CLI output when a compressor CLI answers`() {
+        compressorThrows = null
+        compressorOutput = ProcessOutput(exitCode = 0, stdout = "short summary\n")
+        val result = tools().execute(OptInWorkerTools.COMPRESS_CONTEXT_TOOL, args("text" to "a long log body"))!!
+
+        assertEquals(1, calls.size)
+        assertTrue(result, result.startsWith("compress_context output (engine=prompt-compressor, "))
+        assertTrue(result, result.endsWith("short summary"))
+    }
+
+    @Test
+    fun `compress_context rejects blank text`() {
+        val result = tools().execute(OptInWorkerTools.COMPRESS_CONTEXT_TOOL, args("text" to "   "))!!
+        assertTrue(result, result.contains("'text' is required"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `tokei_stats reports per-language counts from tokei`() {
+        val result = tools().execute(OptInWorkerTools.TOKEI_STATS_TOOL, args("path" to "src"))!!
+
+        assertEquals(listOf("tokei", "-o", "json", File(workspace, "src").canonicalPath), calls.single())
+        assertEquals(
+            "tokei_stats for src (engine=tokei): 1 files, 10 code, 1 comment, 2 blank lines.\n" +
+                "- Kotlin: 1 files, 10 code, 1 comment, 2 blank",
+            result,
+        )
+    }
+
+    @Test
+    fun `tokei_stats marks the built-in counter as approximate`() {
+        tokeiThrows = IOException("Cannot run program \"tokei\"")
+        val result = tools().execute(OptInWorkerTools.TOKEI_STATS_TOOL, args("path" to "src"))!!
+
+        assertTrue(result, result.contains("(engine=builtin_fallback, comment counts approximate)"))
+        assertTrue(result, result.contains("- Kotlin: 1 files, 1 code, 0 comment, 0 blank"))
+    }
+
+    @Test
+    fun `tokei_stats rejects a blank path and path traversal before counting`() {
+        val blank = tools().execute(OptInWorkerTools.TOKEI_STATS_TOOL, args("path" to ""))!!
+        assertTrue(blank, blank.contains("'path' is required"))
+        val traversal = tools().execute(OptInWorkerTools.TOKEI_STATS_TOOL, args("path" to "../outside"))!!
+        assertTrue(traversal, traversal.contains("path_traversal"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `structured_query runs jq on a json file`() {
+        val result = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "data.json", "expr" to ".a"))!!
+
+        assertEquals(listOf("jq", "-r", "--", ".a", File(workspace, "data.json").canonicalPath), calls.single())
+        assertEquals("structured_query output for data.json (engine=jq):\n\"value\"\n", result)
+    }
+
+    @Test
+    fun `structured_query runs yq on a yaml file when format matches the extension`() {
+        val result =
+            tools().execute(
+                OptInWorkerTools.STRUCTURED_QUERY_TOOL,
+                args("path" to "config.yaml", "expr" to ".name", "format" to "yaml"),
+            )!!
+
+        assertEquals(listOf("yq", "-r", ".name", File(workspace, "config.yaml").canonicalPath), calls.single())
+        assertTrue(result, result.startsWith("structured_query output for config.yaml (engine=yq):"))
+    }
+
+    @Test
+    fun `structured_query rejects a format that does not match the extension`() {
+        val result =
+            tools().execute(
+                OptInWorkerTools.STRUCTURED_QUERY_TOOL,
+                args("path" to "data.json", "expr" to ".a", "format" to "yaml"),
+            )!!
+        assertTrue(result, result.contains("does not match the extension"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `structured_query rejects an unknown format value`() {
+        val result =
+            tools().execute(
+                OptInWorkerTools.STRUCTURED_QUERY_TOOL,
+                args("path" to "data.json", "expr" to ".a", "format" to "xml"),
+            )!!
+        assertTrue(result, result.contains("'format' must be json or yaml"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `structured_query rejects missing arguments, traversal and option-like expressions`() {
+        val noExpr = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "data.json"))!!
+        assertTrue(noExpr, noExpr.contains("'expr' is required"))
+        val traversal = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "../x.json", "expr" to ".a"))!!
+        assertTrue(traversal, traversal.contains("path_traversal"))
+        val optionLike = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "data.json", "expr" to "-i"))!!
+        assertTrue(optionLike, optionLike.contains("invalid_expression"))
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun `structured_query reports a missing CLI as a failure`() {
+        jqThrows = IOException("Cannot run program \"jq\"")
+        val result = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "data.json", "expr" to ".a"))!!
+        assertTrue(result, result.contains("cli_unavailable"))
+    }
+
+    @Test
+    fun `new runners that throw never escape execute`() {
+        osvThrows = RuntimeException("boom")
+        jqThrows = RuntimeException("boom")
+        tokeiThrows = RuntimeException("boom")
+        compressorThrows = RuntimeException("boom")
+
+        val osv = tools().execute(OptInWorkerTools.OSV_SCAN_TOOL, args("path" to "src"))!!
+        assertTrue(osv, osv.contains("failed"))
+        val query = tools().execute(OptInWorkerTools.STRUCTURED_QUERY_TOOL, args("path" to "data.json", "expr" to ".a"))!!
+        assertTrue(query, query.contains("failed"))
+        // tokei and the compressor fall back to their built-in engines when the CLI throws.
+        assertTrue(tools().execute(OptInWorkerTools.TOKEI_STATS_TOOL, args("path" to "src"))!!.contains("tokei_stats"))
+        assertTrue(tools().execute(OptInWorkerTools.COMPRESS_CONTEXT_TOOL, args("text" to "x"))!!.contains("compress_context"))
+    }
+
+    private fun propertiesOf(schema: JSONObject): JSONObject =
+        schema.getJSONObject("function").getJSONObject("parameters").getJSONObject("properties")
+
+    companion object {
+        private const val OSV_EMPTY_REPORT = """{"results":[]}"""
+
+        private const val OSV_REPORT =
+            """{"results":[{"packages":[{"package":{"name":"lodash","version":"4.17.15","ecosystem":"npm"},""" +
+                """"vulnerabilities":[{"id":"GHSA-aaaa","summary":"Prototype pollution","database_specific":{"severity":"HIGH"}},""" +
+                """{"id":"GHSA-bbbb","summary":"Minor issue","database_specific":{"severity":"LOW"}}]}]}]}"""
+
+        private const val TOKEI_REPORT =
+            """{"Kotlin":{"blanks":2,"code":10,"comments":1,"reports":[{"name":"src/App.kt"}]},""" +
+                """"Total":{"blanks":2,"code":10,"comments":1,"reports":[{"name":"src/App.kt"}]}}"""
     }
 
     @Test

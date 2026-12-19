@@ -3,7 +3,11 @@ package com.suarez.coder.vps
 import com.suarez.coder.vps.tools.DifftasticTool
 import com.suarez.coder.vps.tools.MarkItDownTool
 import com.suarez.coder.vps.tools.OptInWorkerTools
+import com.suarez.coder.vps.tools.OsvScannerTool
+import com.suarez.coder.vps.tools.PromptCompressorTool
 import com.suarez.coder.vps.tools.RepomixContextTool
+import com.suarez.coder.vps.tools.StructuredJsonQueryTool
+import com.suarez.coder.vps.tools.TokeiStatsTool
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,9 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VpsWheelOptInToolSchemaTest {
-    private val allOn: (String) -> String? = {
-        if (it == RepomixContextTool.FLAG || it == MarkItDownTool.FLAG || it == DifftasticTool.FLAG) "1" else null
-    }
+    private val allFlags =
+        setOf(
+            RepomixContextTool.FLAG,
+            MarkItDownTool.FLAG,
+            DifftasticTool.FLAG,
+            OsvScannerTool.FLAG,
+            PromptCompressorTool.FLAG,
+            TokeiStatsTool.FLAG,
+            StructuredJsonQueryTool.FLAG,
+        )
+    private val allOn: (String) -> String? = { if (it in allFlags) "1" else null }
 
     private fun names(arr: JSONArray): List<String> =
         (0 until arr.length()).map { arr.getJSONObject(it).getJSONObject("function").getString("name") }
