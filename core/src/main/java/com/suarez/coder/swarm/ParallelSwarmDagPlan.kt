@@ -59,7 +59,7 @@ data class SwarmDagPlan(
                 s.dependsOn
                     .map { it.trim() }
                     .filter { it.isNotBlank() && it != id && byId.containsKey(it) }
-                    .distinct()
+                    .let { (it + implicitModuleDeps(id, byId)).distinct() }
             indegree[id] = deps.size
             for (d in deps) dependents.getOrPut(d) { ArrayList() } += id
         }
@@ -110,7 +110,7 @@ data class SwarmDagPlan(
                     .filter { it.isNotBlank() }
                     .distinct()
             if (deps.any { it == id || it !in byId }) blocked += id
-            val known = deps.filter { it in byId && it != id }
+            val known = (deps.filter { it in byId && it != id } + implicitModuleDeps(id, byId)).distinct()
             indegree[id] = known.size
             for (d in known) dependents.getOrPut(d) { ArrayList() } += id
         }
@@ -131,6 +131,44 @@ data class SwarmDagPlan(
             ready = next.distinct().sorted()
         }
         return waves
+    }
+
+    /**
+     * Gradle modül sırası: `:core` < `:vps-runner` < `:app`. Bir alt görevin tüm modülleri, başka bir alt görevin
+     * tüm modüllerinden sonra geliyorsa (aralıklar kesişmiyorsa) bağımlı modül aynı paralel dalgaya konmaz.
+     * Aralık kuralı katı bir kısmi sıra olduğundan döngü üretmez.
+     */
+    private fun implicitModuleDeps(
+        id: String,
+        byId: Map<String, SwarmSubtask>,
+    ): List<String> {
+        val mine = moduleRanks(byId.getValue(id)) ?: return emptyList()
+        return byId.entries
+            .filter { (otherId, other) ->
+                otherId != id &&
+                    (moduleRanks(other)?.let { it.last() < mine.first() } ?: false) &&
+                    !explicitlyDependsOn(otherId, id, byId)
+            }.map { it.key }
+    }
+
+    /** Açık `dependsOn` zincirinde [from], [target]'a (dolaylı olarak) bağlı mı? Açık ters bağımlılık kullanıcı kararıdır. */
+    private fun explicitlyDependsOn(
+        from: String,
+        target: String,
+        byId: Map<String, SwarmSubtask>,
+    ): Boolean {
+        val seen = HashSet<String>()
+        val stack = ArrayDeque<String>()
+        stack.addLast(from)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            if (!seen.add(cur)) continue
+            for (d in byId[cur]?.dependsOn.orEmpty().map { it.trim() }) {
+                if (d == target) return true
+                stack.addLast(d)
+            }
+        }
+        return false
     }
 
     /**
@@ -282,6 +320,26 @@ data class SwarmDagPlan(
     }
 
     companion object {
+        /** Bağımlılık sırası: küçük rank önce tamamlanmalıdır. */
+        val MODULE_ORDER: List<String> = listOf("core", "vps-runner", "app")
+
+        /** Alt görevin dokunduğu bilinen modüllerin sıralı rank'leri; hiç yoksa null. */
+        internal fun moduleRanks(s: SwarmSubtask): List<Int>? {
+            fun rankOf(name: String) = MODULE_ORDER.indexOf(name)
+            // Sahip olunan yollar belirleyicidir; moduleScope yalnızca yol modül vermiyorsa kullanılır.
+            var ranks =
+                s.ownedPaths
+                    .map { rankOf(normalizePath(it).substringBefore('/')) }
+                    .filter { it >= 0 }
+                    .distinct()
+                    .sorted()
+            if (ranks.isEmpty()) {
+                val scope = s.moduleScope.trim().trimStart(':', '/').substringBefore('/').substringBefore(':')
+                ranks = listOf(rankOf(scope)).filter { it >= 0 }
+            }
+            return ranks.ifEmpty { null }
+        }
+
         const val MIN_BRANCHES = 2
         const val MAX_BRANCHES = 3
 
