@@ -116,7 +116,7 @@ import com.suarez.coder.data.RoleEndpointBinding
 import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.components.TesseraLiveStatusPill
+import com.suarez.coder.ui.components.TesseraTopBarStatus
 import com.suarez.coder.ui.components.TesseraSegmentedControl
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
@@ -1503,7 +1503,7 @@ private fun BotsReadableHeader(
                 modifier = Modifier.widthIn(min = 84.dp),
             )
             Spacer(Modifier.weight(1f))
-            TesseraLiveStatusPill(
+            TesseraTopBarStatus(
                 vm = vm,
                 telemetry = telemetry,
                 modifier = Modifier.widthIn(max = 112.dp),

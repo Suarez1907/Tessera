@@ -79,6 +79,12 @@ import com.suarez.coder.tools.GitHub
 import com.suarez.coder.ui.theme.SapphirePalette
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraSpatialShapes
+import com.suarez.coder.ui.vps.UnifiedThread
+import com.suarez.coder.ui.vps.UnifiedThreadBadge
+import com.suarez.coder.ui.vps.UnifiedThreadFilter
+import com.suarez.coder.ui.vps.UnifiedThreadKind
+import com.suarez.coder.ui.vps.buildUnifiedThreads
+import com.suarez.coder.ui.vps.filterUnifiedThreads
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -161,6 +167,17 @@ fun HistoryDrawer(
         results = vm.searchSessions(query)
     }
     val list = results ?: vm.sessions
+    var threadFilter by remember { mutableStateOf(UnifiedThreadFilter.ALL) }
+    var vpsJobDialogOpen by remember { mutableStateOf(false) }
+    val sessionsById = remember(list) { list.associateBy { it.id } }
+    // Sohbet satırları arama sonucundan gelir; sorgu yalnızca VPS işi satırlarını yerel olarak süzer.
+    val visibleThreads =
+        remember(list, vm.vpsJobs.jobs, threadFilter, query) {
+            filterUnifiedThreads(buildUnifiedThreads(list, vm.vpsJobs.jobs), threadFilter, query)
+        }
+    LaunchedEffect(tab, vm.settingsVersion) {
+        if (tab == 0 && vm.isVpsConfiguredForAutopilot()) vm.vpsJobs.refresh()
+    }
     // Store reads run on IO; the drawer opens at once and fills in a frame later.
     val profiles by produceState(initialValue = emptyList<com.suarez.coder.bots.BotProfile>(), vm.botsVersion) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.botProfileStore.all() }
@@ -241,35 +258,42 @@ fun HistoryDrawer(
                         )
                     }
                 }
-                if (tab == 0 && list.isEmpty()) item {
+                if (tab == 0) item(key = "thread-filter") {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(if (isDark) SapphirePalette.Panel else Color(0xFFF0F2F5)).padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        UnifiedThreadFilter.entries.forEach { f ->
+                            DrawerTabPill(f.label, threadFilter == f, Modifier.weight(1f)) { threadFilter = f }
+                        }
+                    }
+                }
+                if (tab == 0 && visibleThreads.isEmpty()) item {
                     Text(if (query.isBlank()) "Henüz kayıtlı sohbet yok." else "Sonuç yok.", style = MaterialTheme.typography.bodySmall,
                         color = coder.muted, modifier = Modifier.padding(8.dp))
                 }
-                if (tab == 0) items(list, key = { it.id }) { s ->
-                    val active = !vm.konseyOpen && s.id == vm.currentSessionId
-                    val repoLabel = s.repo.substringAfterLast('/').ifBlank { s.repo }.ifBlank { null }
-                    DrawerSessionCard(active = active, isDark = isDark, onClick = { onOpen(s.id) }) {
-                        Row(
-                            Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            DrawerAvatar(repoLabel ?: s.title, s.repo.ifBlank { s.id })
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    readableSessionTitle(s.title),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    repoLabel?.let { DrawerPill(it, coder.architect) }
-                                    DrawerPill(Pricing.formatUsd(s.costUsd), coder.cost)
-                                    Text(fmt.format(Date(s.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
-                                }
-                            }
-                            IconButton(onClick = { confirmDelete = s }) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
+                if (tab == 0) items(visibleThreads, key = { "${it.kind}-${it.id}" }) { thread ->
+                    when (thread.kind) {
+                        UnifiedThreadKind.CHAT -> sessionsById[thread.id]?.let { s ->
+                            DrawerSessionRow(
+                                session = s,
+                                badge = thread.badge,
+                                active = !vm.konseyOpen && s.id == vm.currentSessionId,
+                                isDark = isDark,
+                                fmt = fmt,
+                                onOpen = { onOpen(s.id) },
+                                onDelete = { confirmDelete = s },
+                            )
                         }
+                        UnifiedThreadKind.VPS_JOB -> DrawerVpsJobRow(
+                            thread = thread,
+                            isDark = isDark,
+                            fmt = fmt,
+                            onOpen = {
+                                vm.vpsJobs.openJob(thread.id)
+                                vpsJobDialogOpen = true
+                            },
+                        )
                     }
                 }
                 if (tab == 1 && profiles.isEmpty()) item {
@@ -337,6 +361,15 @@ fun HistoryDrawer(
             }
         }
     }
+    if (vpsJobDialogOpen) {
+        VpsJobsDialog(
+            vm = vm,
+            onDismiss = {
+                vm.vpsJobs.closeDetail()
+                vpsJobDialogOpen = false
+            },
+        )
+    }
     confirmDelete?.let { s ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
@@ -347,6 +380,92 @@ fun HistoryDrawer(
         )
     }
 }
+
+@Composable
+private fun DrawerSessionRow(
+    session: SessionMeta,
+    badge: UnifiedThreadBadge,
+    active: Boolean,
+    isDark: Boolean,
+    fmt: SimpleDateFormat,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val repoLabel = session.repo.substringAfterLast('/').ifBlank { session.repo }.ifBlank { null }
+    DrawerSessionCard(active = active, isDark = isDark, onClick = onOpen) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawerAvatar(repoLabel ?: session.title, session.repo.ifBlank { session.id })
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    readableSessionTitle(session.title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    repoLabel?.let { DrawerPill(it, coder.architect) }
+                    if (badge.label.isNotBlank()) DrawerPill(badge.label, badgeAccent(badge))
+                    DrawerPill(Pricing.formatUsd(session.costUsd), coder.cost)
+                    Text(fmt.format(Date(session.updatedAt)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
+                }
+            }
+            IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, "Sil", tint = coder.muted, modifier = Modifier.size(16.dp)) }
+        }
+    }
+}
+
+/** VPS işi satırı: başlık, dal adı, durum rozeti ve son güncelleme. Dokunmak işi açar / canlı akışa bağlar. */
+@Composable
+private fun DrawerVpsJobRow(
+    thread: UnifiedThread,
+    isDark: Boolean,
+    fmt: SimpleDateFormat,
+    onOpen: () -> Unit,
+) {
+    DrawerSessionCard(active = false, isDark = isDark, onClick = onOpen) {
+        Row(
+            Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DrawerAvatar(thread.title, thread.id)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    thread.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    thread.subtitle,
+                    style = Mono.micro,
+                    color = coder.muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DrawerPill("VPS İşi", coder.architect)
+                    if (thread.badge.label.isNotBlank()) DrawerPill(thread.badge.label, badgeAccent(thread.badge))
+                    if (thread.sortAtMs > 0L) {
+                        Text(fmt.format(Date(thread.sortAtMs)), style = Mono.tiny, color = coder.muted, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun badgeAccent(badge: UnifiedThreadBadge): Color =
+    when (badge) {
+        UnifiedThreadBadge.RUNNING -> TesseraSpatialPalette.PrimaryBlue
+        UnifiedThreadBadge.COMPLETED -> TesseraSpatialPalette.SuccessEmerald
+        UnifiedThreadBadge.FAILED -> coder.warn
+        UnifiedThreadBadge.CANCELLED, UnifiedThreadBadge.NONE -> coder.muted
+    }
 
 @Composable
 private fun PinnedKonseyDrawerRow(

@@ -124,7 +124,7 @@ import com.suarez.coder.llm.RoleBindingResolver
 import com.suarez.coder.ui.components.DisclosureSection
 import com.suarez.coder.ui.components.TesseraDuotoneIcon
 import com.suarez.coder.ui.components.TesseraFacetSwitch
-import com.suarez.coder.ui.components.TesseraLiveStatusPill
+import com.suarez.coder.ui.components.TesseraTopBarStatus
 import com.suarez.coder.ui.components.TesseraScreenHeader
 import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.components.tesseraSpatialCanvas
@@ -240,7 +240,7 @@ fun SettingsScreen(
                             }
                         },
                         actions = {
-                            TesseraLiveStatusPill(
+                            TesseraTopBarStatus(
                                 vm = vm,
                                 telemetry = shaderTelemetry,
                                 modifier = Modifier.padding(end = 10.dp),

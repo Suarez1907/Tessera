@@ -48,6 +48,7 @@ import com.suarez.coder.ui.components.TesseraSurfaceCard
 import com.suarez.coder.ui.theme.TesseraSpatialPalette
 import com.suarez.coder.ui.theme.TesseraTone
 import com.suarez.coder.ui.vps.JobCardLabels
+import com.suarez.coder.ui.vps.VpsErrorBlock
 import com.suarez.coder.ui.vps.VpsFailureSummaryCallout
 import com.suarez.coder.ui.vps.VpsJobDetailPane
 import com.suarez.coder.ui.vps.VpsJobFilter
@@ -449,13 +450,7 @@ private fun VpsJobRow(
             if (isFailureOrCancelled && failureSummary != null && failureSummary.hasContent) {
                 VpsFailureSummaryCompactPreview(summary = failureSummary)
             } else if (job.lastError.isNotBlank() && isFailureOrCancelled) {
-                Text(
-                    job.lastError,
-                    style = Mono.micro,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                VpsErrorBlock(rawError = job.lastError, stateKey = job.jobId)
             }
             if (job.isTerminalState && isFailureOrCancelled) {
                 TextButton(onClick = onResume) {

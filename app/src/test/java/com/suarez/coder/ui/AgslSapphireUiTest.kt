@@ -16,6 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
+import androidx.compose.runtime.CompositionLocalProvider
+import com.suarez.coder.ui.LocalDeveloperTelemetry
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -66,8 +68,10 @@ class AgslSapphireUiTest {
     fun cockpitScreenDisplaysVpsAndBalanceSapphireCards() {
         val vm = ChatViewModel(ApplicationProvider.getApplicationContext())
         compose.setContent {
-            CoderTheme("oled") {
-                CockpitScreen(vm = vm, onOpenSettings = {})
+            CompositionLocalProvider(LocalDeveloperTelemetry provides true) {
+                CoderTheme("oled") {
+                    CockpitScreen(vm = vm, onOpenSettings = {})
+                }
             }
         }
         compose.waitForIdle()
@@ -75,6 +79,8 @@ class AgslSapphireUiTest {
         compose.onNode(hasText("0 FPS · IDLE", substring = true)).assertIsDisplayed()
         compose.onNodeWithText("Canlı VPS & LSP Kokpiti").assertIsDisplayed()
         compose.onNodeWithText("Canlı API Bakiyeleri & Anahtar Havuzu").assertIsDisplayed()
+        compose.onNodeWithText("Gelişmiş Telemetri").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("AGSL Sapphire Studio Motoru").performScrollTo().assertIsDisplayed()
     }
 

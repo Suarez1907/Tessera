@@ -87,8 +87,10 @@ import com.suarez.coder.cost.Pricing
 import com.suarez.coder.orchestrator.PlanState
 import com.suarez.coder.orchestrator.TaskStatus
 import com.suarez.coder.ui.ChatViewModel
+import com.suarez.coder.ui.LocalDeveloperTelemetry
 import com.suarez.coder.ui.LocalIsDark
 import com.suarez.coder.ui.Mono
+import com.suarez.coder.ui.cleanStatusLabel
 import com.suarez.coder.ui.coder
 import com.suarez.coder.ui.motion.pressScale
 import com.suarez.coder.ui.shader.AuraState
@@ -691,6 +693,54 @@ private fun ThreeBarWaveEqualizer(
 }
 
 /**
+ * Varsayılan üst çubuk durum etiketi: yalnızca "Çalışıyor", "VPS Hazır" veya "Hazır".
+ * Maliyet ve AGSL kare hızı gibi geliştirici telemetrisi içermez.
+ */
+@Composable
+fun TesseraCleanStatusChip(
+    vm: ChatViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDark.current
+    val plan = vm.activePlan
+    val working = vm.running || plan?.state == PlanState.RUNNING || !vm.activeVpsJobId.isNullOrBlank()
+    val label = cleanStatusLabel(working = working, vpsReady = vm.vpsTelemetry?.ok == true)
+    val accent = if (working) TesseraSpatialPalette.PrimaryBlue else TesseraSpatialPalette.SuccessEmerald
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = accent.copy(alpha = if (isDark) 0.18f else 0.11f),
+        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.28f)),
+        modifier = modifier,
+    ) {
+        Text(
+            text = label,
+            style = Mono.micro.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isDark) SapphirePalette.TextPrimary else accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp).testTag("clean_status_chip"),
+        )
+    }
+}
+
+/**
+ * Üst çubuk durum alanı. Geliştirici telemetrisi açıkken eski canlı hap (kare hızı + maliyet),
+ * kapalıyken [TesseraCleanStatusChip] gösterilir.
+ */
+@Composable
+fun TesseraTopBarStatus(
+    vm: ChatViewModel,
+    telemetry: ShaderTelemetryState,
+    modifier: Modifier = Modifier,
+) {
+    if (LocalDeveloperTelemetry.current) {
+        TesseraLiveStatusPill(vm = vm, telemetry = telemetry, modifier = modifier)
+    } else {
+        TesseraCleanStatusChip(vm = vm, modifier = modifier)
+    }
+}
+
+/**
  * Büyük `26sp–28sp` ekran başlığı + alt başlık + tıklanabilir canlı durum hapı.
  */
 @Composable
@@ -747,7 +797,7 @@ fun TesseraScreenHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TesseraLiveStatusPill(vm = vm, telemetry = telemetry)
+            TesseraTopBarStatus(vm = vm, telemetry = telemetry)
         }
     }
 }

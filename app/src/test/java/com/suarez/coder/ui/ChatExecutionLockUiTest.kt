@@ -1,6 +1,8 @@
 package com.suarez.coder.ui
 
 import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import com.suarez.coder.ui.LocalDeveloperTelemetry
 import android.os.Looper
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -132,8 +134,10 @@ class ChatExecutionLockUiTest {
         val vm = offlineChatVm(server.url("/").toString())
 
         compose.setContent {
-            CoderTheme("spatial") {
-                ChatScreen(vm = vm, onOpenSettings = {})
+            CompositionLocalProvider(LocalDeveloperTelemetry provides true) {
+                CoderTheme("spatial") {
+                    ChatScreen(vm = vm, onOpenSettings = {})
+                }
             }
         }
         compose.waitForIdle()
@@ -195,8 +199,10 @@ class ChatExecutionLockUiTest {
         val vm = offlineChatVm(server.url("/").toString())
 
         compose.setContent {
-            CoderTheme("spatial") {
-                ChatScreen(vm = vm, onOpenSettings = {})
+            CompositionLocalProvider(LocalDeveloperTelemetry provides true) {
+                CoderTheme("spatial") {
+                    ChatScreen(vm = vm, onOpenSettings = {})
+                }
             }
         }
         compose.waitForIdle()
