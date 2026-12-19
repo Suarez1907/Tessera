@@ -323,4 +323,19 @@ class ParallelSwarmDagPlanTest {
             )
         assertEquals(listOf(listOf("v"), listOf("c")), p.topologicalWaves().map { w -> w.map { it.id } })
     }
+
+    @Test
+    fun effectiveDependenciesMatchModuleOrderedWaves() {
+        val p =
+            plan(
+                subtask("core-gh", listOf("core/src/GH.kt")),
+                subtask("app-tools", listOf("app/src/Tools.kt")),
+                subtask("ui-radar", listOf("app/src/Radar.kt")),
+            )
+        assertEquals(listOf(listOf("core-gh"), listOf("app-tools", "ui-radar")), p.topologicalWaves().map { w -> w.map { it.id } })
+        val deps = p.effectiveDependencies()
+        assertEquals(emptyList<String>(), deps["core-gh"])
+        assertEquals(listOf("core-gh"), deps["app-tools"])
+        assertEquals(listOf("core-gh"), deps["ui-radar"])
+    }
 }

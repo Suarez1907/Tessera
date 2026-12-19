@@ -325,10 +325,16 @@ class VpsParallelSwarmRunner(
         val mergedIds = ConcurrentHashMap.newKeySet<String>()
         val skippedIds = ConcurrentHashMap.newKeySet<String>()
         val byId = ordered.associateBy { it.id }
+        // P33c: hazır olma ve atlama kararları açık dependsOn + örtük modül bağımlılıklarına (swarm_plan
+        // dalgalarıyla aynı kaynak) dayanır; yalnızca dependsOn'a bakmak dalgaları yok sayıyordu.
+        val effectiveDeps: Map<String, List<String>> =
+            SwarmDagPlan(plan.sharedInterfaceContract, ordered, plan.integrationVerifyCommand).effectiveDependencies()
+        val waveIndexById: Map<String, Int> =
+            waves.flatMapIndexed { wi, w -> w.map { it.id to wi } }.toMap()
         val dependentsById: Map<String, List<String>> =
             buildMap {
                 for (s in ordered) {
-                    for (dep in s.dependsOn) {
+                    for (dep in effectiveDeps[s.id].orEmpty()) {
                         val cur = get(dep).orEmpty()
                         put(dep, cur + s.id)
                     }
@@ -444,12 +450,22 @@ class VpsParallelSwarmRunner(
                 val pending = LinkedHashSet(ordered.map { it.id })
                 val running = HashMap<String, kotlinx.coroutines.Deferred<SubtaskRunResult>>()
 
+                // Dalga bariyeri: N. dalga alt görevleri, önceki dalgaların tümü sonuçlanıp (birleştirildi,
+                // başarısız ya da atlandı) entegrasyon dalına işlenmeden başlamaz. Böylece N+1. dalga
+                // worktree'leri (startRef = entegrasyon HEAD) N. dalganın dosyalarını görür.
+                fun waveSettled(wave: Int): Boolean =
+                    ordered.none { s ->
+                        (waveIndexById[s.id] ?: Int.MAX_VALUE) < wave &&
+                            (s.id in running || (s.id in pending && s.id !in skippedIds))
+                    }
+
                 fun readyIds(): List<String> =
                     ordered
                         .filter { subtask ->
                             subtask.id in pending &&
                                 subtask.id !in skippedIds &&
-                                subtask.dependsOn.all { it in mergedIds }
+                                effectiveDeps[subtask.id].orEmpty().all { it in mergedIds } &&
+                                waveSettled(waveIndexById[subtask.id] ?: 0)
                         }.map { it.id }
 
                 fun dispatchReady() {

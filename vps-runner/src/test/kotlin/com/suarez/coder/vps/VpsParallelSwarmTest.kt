@@ -671,14 +671,13 @@ class VpsParallelSwarmTest {
         }
 
     @Test
-    fun dynamicDag_cStartsBeforeSlowBSiblingFinishes() =
+    fun waveBarrier_cWaitsForSlowBSiblingOfWaveZero() =
         runBlocking {
+            // P33c: c yalnızca a'ya bağlı olsa da dalga 1'dedir; dalga 0'daki yavaş b bitmeden başlamamalı.
             val (tools, spec, ctx) = dynamicSwarmFixture("swarm-dynamic-ready", "job-swarm-dynamic")
             val dir = tools.root.parentFile
-            val bStarted = CountDownLatch(1)
-            val bRelease = CompletableDeferred<Unit>()
-            val cCompletedBeforeB = AtomicBoolean(false)
             val bFinished = AtomicBoolean(false)
+            val cStartedAfterB = AtomicBoolean(false)
             val order = CopyOnWriteArrayList<String>()
             val runner =
                 VpsParallelSwarmRunner(
@@ -688,22 +687,15 @@ class VpsParallelSwarmTest {
                     order += "start:${subCtx.subtask.id}"
                     when (subCtx.subtask.id) {
                         "b" -> {
-                            bStarted.countDown()
-                            withTimeout(10_000) { bRelease.await() }
+                            kotlinx.coroutines.delay(300)
                             bFinished.set(true)
-                            order += "done:b"
                         }
 
                         "c" -> {
-                            order += "done:c"
-                            cCompletedBeforeB.set(!bFinished.get())
-                            bRelease.complete(Unit)
-                        }
-
-                        else -> {
-                            order += "done:${subCtx.subtask.id}"
+                            cStartedAfterB.set(bFinished.get())
                         }
                     }
+                    order += "done:${subCtx.subtask.id}"
                     VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
                 }
             val dagJson =
@@ -714,9 +706,8 @@ class VpsParallelSwarmTest {
             ]}"""
             val result = withTimeout(15_000) { runner.runSwarm(ctx, spec, dagJson, tools) }
             assertTrue("fallback=${result.fallbackReason} order=$order", result.success)
-            assertTrue("order=$order", bStarted.await(1, TimeUnit.SECONDS) || order.contains("start:b"))
-            assertTrue("c must complete before slow b finishes; order=$order", cCompletedBeforeB.get())
-            assertTrue("order=$order", order.indexOf("done:c") < order.indexOf("done:b"))
+            assertTrue("c must wait for wave 0 (incl. slow b); order=$order", cStartedAfterB.get())
+            assertTrue("order=$order", order.indexOf("done:b") < order.indexOf("start:c"))
             assertEquals(
                 setOf(
                     "feat/killer1-parallel-swarm-dag-part-1",
