@@ -186,12 +186,31 @@ data class VpsJobSpec(
     /** Auto-WIP resume lineage. These values contain no credentials. */
     val resumedFromJobId: String = "",
     val resumeHeadSha: String = "",
+    /**
+     * P25b: per-job harness flag overrides for parallel A/B benchmarking without restarting the runner.
+     * Empty (default) keeps every flag on its env/default resolution; old payloads never send the key.
+     */
+    val harnessFlags: Map<String, Boolean> = emptyMap(),
 ) {
     /** Cascade tiers above the worker, cheapest first, in the order the client sent them. */
     fun escalationTiers(): List<VpsModelBinding> =
         bindings.filter { it.role.trim().equals("escalation", ignoreCase = true) && it.model.isNotBlank() }
 
     val blockMain: Boolean get() = true
+
+    /**
+     * P25b: serializes the spec for persistence/echo. `harnessFlags` is included only when non-empty so old
+     * payloads and default specs produce byte-identical output (zero regression).
+     */
+    fun toJson(): JSONObject =
+        JSONObject()
+            .put("repo", repo)
+            .put("baseBranch", baseBranch)
+            .put("newBranch", newBranch)
+            .put("prompt", prompt)
+            .put("readOnly", readOnly)
+            .put("evalOnly", evalOnly)
+            .apply { if (harnessFlags.isNotEmpty()) put("harnessFlags", JSONObject(harnessFlags)) }
 
     fun effectiveAutoRebase(): Boolean = autoRebase && !readOnly && !evalOnly
 
@@ -372,6 +391,18 @@ data class VpsJobSpec(
                 cascadeAfterFailures = o.optInt("cascadeAfterFailures", DEFAULT_CASCADE_AFTER_FAILURES).coerceIn(1, 10),
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
+                harnessFlags =
+                    com.suarez.coder.vps.harness.HarnessFlagOverrides
+                        .fromJson(o.optJSONObject("harnessFlags"))
+                        .let { resolved ->
+                            // Keep the raw map (trimmed keys) so toJson round-trips exactly what the client sent.
+                            o.optJSONObject("harnessFlags")?.let { raw ->
+                                raw.keys().asSequence()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .associateWith { k -> resolved.isEnabled(k) { null } }
+                            }.orEmpty()
+                        },
             )
         }
 
