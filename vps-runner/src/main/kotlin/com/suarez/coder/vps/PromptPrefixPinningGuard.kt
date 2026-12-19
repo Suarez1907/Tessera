@@ -55,7 +55,10 @@ object PromptPrefixPinningGuard {
     ) {
         companion object {
             /** Safe no-op result used when the flag is off or an internal error occurred. */
-            fun noOp(turn: Int = 0, cause: String? = null): PrefixDriftReport =
+            fun noOp(
+                turn: Int = 0,
+                cause: String? = null,
+            ): PrefixDriftReport =
                 PrefixDriftReport(
                     drifted = false,
                     turn = turn,
@@ -144,11 +147,12 @@ class PrefixPinningSession(
 
     /** True when the env flag enables the guard. Evaluated per call so tests can flip it. */
     val enabled: Boolean
-        get() = try {
-            PromptPrefixPinningGuard.isEnabled(envProvider())
-        } catch (t: Throwable) {
-            false
-        }
+        get() =
+            try {
+                PromptPrefixPinningGuard.isEnabled(envProvider())
+            } catch (t: Throwable) {
+                false
+            }
 
     /**
      * Observes one turn. On turn 1 (or the first observed turn) the fingerprint is pinned. On later turns the

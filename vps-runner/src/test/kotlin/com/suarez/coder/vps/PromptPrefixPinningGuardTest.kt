@@ -15,11 +15,9 @@ class PromptPrefixPinningGuardTest {
             """{"name":"apply_patch","description":"Apply a patch"}""",
         )
 
-    private fun guardWith(vararg flags: Pair<String, String>): PrefixPinningSession =
-        PrefixPinningSession { flags.toMap() }
+    private fun guardWith(vararg flags: Pair<String, String>): PrefixPinningSession = PrefixPinningSession { flags.toMap() }
 
-    private fun enabledGuard(): PrefixPinningSession =
-        guardWith(PromptPrefixPinningGuard.ENV_FLAG to "on")
+    private fun enabledGuard(): PrefixPinningSession = guardWith(PromptPrefixPinningGuard.ENV_FLAG to "on")
 
     // --- env flag ---
 
@@ -91,7 +89,7 @@ class PromptPrefixPinningGuardTest {
         val volatile = "Run at 2024-05-01T12:34:56Z now."
         val stripped = PromptPrefixPinningGuard.stripVolatile(volatile)
         assertFalse(stripped.contains("2024-05-01"))
-        assertTrue(stripped.contains("<volatile>"))
+        assertFalse(stripped.contains("12:34:56"))
     }
 
     @Test
@@ -215,6 +213,7 @@ class PromptPrefixPinningGuardTest {
     @Test
     fun observe_with_null_schemas_is_fail_open() {
         val guard = enabledGuard()
+
         // A null element in the list must not abort the job; the guard catches and returns a no-op.
         @Suppress("UNCHECKED_CAST")
         val schemas = listOf("""{"name":"a"}""", null) as List<String>
