@@ -5962,7 +5962,7 @@ class VpsWheelJobRunner(
                 val target = args.optString("path")
                 if (target.isNotBlank()) {
                     val exists = runCatching { tools.resolve(target).isFile }.getOrDefault(false)
-                    speculativeEditGuard.evaluateEdit(tools.root.toPath(), jobId, target, exists).also { o ->
+                    speculativeEditGuard.evaluateEdit(tools.root.toPath(), jobId, target, exists, tool = normTool).also { o ->
                         if (!o.allowed || o.blindEdit || o.snapshotCaptured) {
                             emitEvent?.invoke("speculative_edit_guard", o.toSsePayload(normTool))
                         }

@@ -318,6 +318,57 @@ class FastVerifyWiringTest {
             }
         }
 
+    @Test
+    fun `explicit worker filter on a compile task moves to the module test task`() {
+        val res =
+            FastVerifyWiring.resolveFastVerifyGradle(
+                configuredTask = ":core:compileKotlin",
+                explicitTests = "FooTest",
+                changedPaths = listOf("core/src/main/kotlin/com/suarez/coder/core/Alpha.kt"),
+                isFinalGate = false,
+            )
+
+        assertEquals(":core:test", res.task)
+        assertEquals("FooTest", res.testsFilter)
+        val cmd = VpsLocalTools.buildGradleCommand(res.task, tests = res.testsFilter)
+        assertEquals(1, cmd.count { it == "--tests" })
+        assertFalse(cmd.contains(":core:compileKotlin"))
+    }
+
+    @Test
+    fun `derived fast verify filter on a compile task never reaches the compile task`() {
+        val res =
+            FastVerifyWiring.resolveFastVerifyGradle(
+                configuredTask = ":core:compileKotlin",
+                changedPaths = listOf("core/src/main/kotlin/com/suarez/coder/core/Alpha.kt"),
+                isFinalGate = false,
+            )
+
+        assertTrue(res.narrowed)
+        assertEquals(":core:test", res.task)
+        assertEquals("AlphaTest", res.testsFilter)
+        val cmd = VpsLocalTools.buildGradleCommand(res.task, tests = res.testsFilter)
+        assertTrue(cmd.contains(":core:test"))
+        assertFalse(cmd.contains(":core:compileKotlin"))
+    }
+
+    @Test
+    fun `explicit filter on a bare compile task is dropped so the compile runs unfiltered`() {
+        val res =
+            FastVerifyWiring.resolveFastVerifyGradle(
+                configuredTask = "compileKotlin",
+                explicitTests = "FooTest",
+                changedPaths = listOf("core/src/main/kotlin/com/suarez/coder/core/Alpha.kt"),
+                isFinalGate = false,
+            )
+
+        assertEquals("compileKotlin", res.task)
+        assertNull(res.testsFilter)
+        assertFalse(res.narrowed)
+        val cmd = VpsLocalTools.buildGradleCommand(res.task, tests = res.testsFilter)
+        assertFalse(cmd.contains("--tests"))
+    }
+
     private fun testSpec(
         parallelSwarmEnabled: Boolean,
         readOnly: Boolean,

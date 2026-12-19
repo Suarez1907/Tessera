@@ -6,6 +6,7 @@ import com.suarez.coder.prompt.RtkOutputCompressor
 import com.suarez.coder.vps.edit.TolerantBlockMatcher
 import com.suarez.coder.vps.sandbox.OsSandboxConfig
 import com.suarez.coder.vps.sandbox.OsWorktreeSandbox
+import com.suarez.coder.vps.verify.GradleTestTaskPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -941,8 +942,9 @@ class VpsLocalTools(
         tests: String? = null,
         enableConfigurationCache: Boolean? = null,
     ): GradleResult {
+        val (effTask, effTests) = GradleTestTaskPolicy.sanitize(task, tests)
         val existingTokens =
-            (task.trim().split(Regex("\\s+")) + extraArgs.flatMap { it.trim().split(Regex("\\s+")) })
+            (effTask.trim().split(Regex("\\s+")) + extraArgs.flatMap { it.trim().split(Regex("\\s+")) })
                 .filter { it.isNotBlank() }
                 .toSet()
         val cacheArgs =
@@ -954,16 +956,16 @@ class VpsLocalTools(
             }
         val allExtraArgs = extraArgs + cacheArgs
         val buildRoot = BuildRootDetector.gradleRoot(root) ?: root
-        val cmd = buildGradleCommand(task, allExtraArgs, tests).let { c ->
+        val cmd = buildGradleCommand(effTask, allExtraArgs, effTests).let { c ->
             val exe = gradleExecutable
             if (exe != null && buildRoot == root && !File(root, "gradlew").isFile) listOf(exe) + c.drop(1) else c
         }
         gradleRunner?.let {
             val effectiveTask =
-                if (tests.isNullOrBlank()) {
-                    task
+                if (effTests.isNullOrBlank()) {
+                    effTask
                 } else {
-                    "$task --tests ${tests.trim()}"
+                    "$effTask --tests ${effTests.trim()}"
                 }
             return it(effectiveTask)
         }
@@ -1054,8 +1056,9 @@ class VpsLocalTools(
         glob: String = "",
         maxResults: Int = DEFAULT_LIST_MAX,
     ): String {
-        val base = resolve(path.ifBlank { "." })
-        if (!base.exists()) return "Dizin bulunamadı: $path"
+        val listPath = normalizeListPath(path)
+        val base = resolve(listPath)
+        if (!base.exists()) return "Dizin bulunamadı: $listPath"
         val cap = maxResults.coerceIn(1, 2_000)
         val matcher = glob.trim().takeIf { it.isNotBlank() }?.let { globToRegex(it) }
         val hits = ArrayList<String>(cap)
@@ -1076,7 +1079,17 @@ class VpsLocalTools(
                 .forEach { accept(it) }
         }
         val shown = hits.sorted().take(cap)
-        return if (shown.isEmpty()) "Dosya yok: ${path.ifBlank { "." }}" else shown.joinToString("\n")
+        return if (shown.isEmpty()) "Dosya yok: $listPath" else shown.joinToString("\n")
+    }
+
+    /** `""`, `"."`, `"./"` and `"./src/"` become the workspace root or a clean relative path such as `"src"`. */
+    internal fun normalizeListPath(path: String): String {
+        val trimmed = path.trim().replace('\\', '/')
+        // Absolute paths are left as-is so resolve() keeps rejecting them.
+        if (trimmed.startsWith("/")) return trimmed
+        var clean = trimmed.trimEnd('/')
+        while (clean.startsWith("./")) clean = clean.removePrefix("./")
+        return if (clean.isBlank() || clean == ".") "." else clean
     }
 
     /**
@@ -4063,11 +4076,13 @@ class VpsLocalTools(
             extraArgs: List<String> = emptyList(),
             tests: String? = null,
         ): List<String> {
+            // `--tests` is attached only to test tasks; compile and assemble tasks never receive it.
+            val (safeTask, safeTests) = GradleTestTaskPolicy.sanitize(task, tests)
             val rawTokens =
                 buildList {
-                    addAll(task.trim().split(Regex("\\s+")).filter { it.isNotBlank() })
+                    addAll(safeTask.trim().split(Regex("\\s+")).filter { it.isNotBlank() })
                     addAll(extraArgs.flatMap { it.trim().split(Regex("\\s+")) }.filter { it.isNotBlank() })
-                    val testFilter = tests?.trim().orEmpty()
+                    val testFilter = safeTests?.trim().orEmpty()
                     if (testFilter.isNotBlank()) {
                         add("--tests")
                         addAll(testFilter.split(Regex("\\s+")).filter { it.isNotBlank() })
