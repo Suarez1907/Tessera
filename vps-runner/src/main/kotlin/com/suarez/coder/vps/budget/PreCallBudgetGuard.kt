@@ -23,6 +23,18 @@ object PreCallBudgetGuard {
     /** Safety margin used when the caller passes a non-finite value. */
     const val DEFAULT_SAFETY_MARGIN_PCT: Double = 0.05
 
+    /** Feature flag for the runner's pre-call check (P30a). Default OFF. */
+    const val ENV_FLAG: String = "TESSERA_PRE_CALL_BUDGET_GUARD"
+
+    /**
+     * Output-token estimate for a call whose output size is unknown. Matches the `maxOutputTokens` default of
+     * `ModelRateBudgetScheduler.estimateTokens`.
+     */
+    const val DEFAULT_OUTPUT_TOKEN_ESTIMATE: Int = 2048
+
+    /** True only when the flag value is exactly `on` (case-insensitive, surrounding whitespace ignored). */
+    fun isEnabled(flagValue: String?): Boolean = flagValue?.trim()?.equals("on", ignoreCase = true) == true
+
     private const val TOKENS_PER_MILLION: Double = 1_000_000.0
 
     /**
