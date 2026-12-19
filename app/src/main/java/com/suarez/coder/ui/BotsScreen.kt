@@ -83,6 +83,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -313,7 +314,7 @@ fun BotsScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize().testTag("bots_lazy_list"),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // Tek katmanlı sekme çubuğu: her sekme yalnızca kendi içeriğini gösterir.
                 item(key = "bots-primary-segmented") {
@@ -995,7 +996,7 @@ private fun BotProfileCard(
     TesseraSurfaceCard(
         borderColor = if (paidInFreeMode) TesseraSpatialPalette.WarningAmber.copy(alpha = 0.55f) else null,
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1030,16 +1031,13 @@ private fun BotProfileCard(
                     Text(
                         String.format(
                             Locale.US,
-                            "%s · $%.2f (Günlük $%.2f) · %d tur · %s",
+                            "%s · günlük $%.2f",
                             bot.workerModelPolicy.label,
-                            bot.maxBudgetUsd,
                             bot.dailyUsdCap,
-                            bot.maxSupervisorTurns,
-                            bot.branchPrefix,
                         ),
                         style = Mono.tiny,
                         color = dim,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1065,53 +1063,22 @@ private fun BotProfileCard(
                         binding.locked -> SapphirePalette.SapphireAccent
                         else -> Color(0xFF10B981)
                     }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeAccent.copy(alpha = 0.14f),
-                    border = BorderStroke(0.8.dp, badgeAccent.copy(alpha = 0.45f)),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            if (binding?.locked == true) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                            contentDescription = null,
-                            tint = badgeAccent,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            if (binding != null && binding.modelId.isNotBlank()) {
-                                "${binding.badgeLabel()} · ${shortModel(binding.modelId)}"
-                            } else {
-                                "Rol Varsayılanı"
-                            },
-                            style = Mono.micro,
-                            color = badgeAccent,
-                        )
-                    }
-                }
+                BotStatusBadge(
+                    text =
+                        if (binding != null && binding.modelId.isNotBlank()) {
+                            "${binding.badgeLabel()} · ${shortModel(binding.modelId)}"
+                        } else {
+                            "Rol Varsayılanı"
+                        },
+                    accent = badgeAccent,
+                    icon = if (binding?.locked == true) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                )
                 if (paidInFreeMode) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFFBBF24).copy(alpha = 0.16f),
-                        border = BorderStroke(0.8.dp, Color(0xFFFBBF24).copy(alpha = 0.65f)),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.WarningAmber,
-                                contentDescription = null,
-                                tint = Color(0xFFFBBF24),
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(stringResource(R.string.ui_ucretsiz_modda_parali_api), style = Mono.micro, color = Color(0xFFFBBF24))
-                        }
-                    }
+                    BotStatusBadge(
+                        text = stringResource(R.string.ui_ucretsiz_modda_parali_api),
+                        accent = Color(0xFFFBBF24),
+                        icon = Icons.Outlined.WarningAmber,
+                    )
                 }
             }
             if (bot.roleInstruction.isNotBlank()) {
@@ -1169,6 +1136,29 @@ private fun BotProfileCard(
                     Text(stringResource(R.string.ui_ayarlar_duzenle), style = Mono.micro, color = ink)
                 }
             }
+        }
+    }
+}
+
+/** Small status pill used on bot cards. Every badge on the card uses this shape, height, and type. */
+@Composable
+private fun BotStatusBadge(
+    text: String,
+    accent: Color,
+    icon: ImageVector,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(12.dp))
+            Text(text, style = Mono.micro, color = accent)
         }
     }
 }
