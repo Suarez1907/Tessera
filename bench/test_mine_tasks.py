@@ -50,5 +50,80 @@ class ExtractAssertStatementsTest(unittest.TestCase):
         self.assertEqual(mt._added_lines(diff), {11, 12, 22})
 
 
+BASE_SRC = '''package demo
+
+class GitHub(private val fetch: suspend (String) -> String) {
+    fun old(): Int = 1
+}
+'''
+
+FIX_SRC = '''package demo
+
+class GitHub(private val fetch: suspend (String) -> String) {
+    fun old(): Int = 1
+
+    suspend fun listOpen(repo: String, limit: Int = 8): List<Row> {
+        val local = 3
+        return parseOpen(fetch(repo), emptyMap(), limit)
+    }
+
+    companion object {
+        fun parseOpen(
+            pullsJson: String,
+            checksBySha: Map<String, String> = emptyMap(),
+            limit: Int = 8,
+        ): List<Row> {
+            val inner = 1
+            return emptyList()
+        }
+
+        private fun hidden(): Int = 2
+    }
+}
+
+data class Row(val number: Int)
+'''
+
+TEST_SRC = '''package demo
+class GitHubTest {
+    fun t() {
+        val rows = GitHub.parseOpen("[]", emptyMap())
+        val r: Row = rows.first()
+        GitHub { it }.listOpen("a/b")
+    }
+}
+'''
+
+
+class InterfaceForTest(unittest.TestCase):
+    def test_companion_object_members_used_by_tests_are_in_the_interface(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(['git', *a], cwd=d, check=True, capture_output=True)
+            git('init', '-q')
+            git('config', 'user.email', 't@t')
+            git('config', 'user.name', 't')
+            src, test = 'core/src/main/java/demo/GitHub.kt', 'core/src/test/java/demo/GitHubTest.kt'
+            os.makedirs(os.path.join(d, os.path.dirname(src)))
+            os.makedirs(os.path.join(d, os.path.dirname(test)))
+            open(os.path.join(d, src), 'w').write(BASE_SRC)
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            open(os.path.join(d, src), 'w').write(FIX_SRC)
+            open(os.path.join(d, test), 'w').write(TEST_SRC)
+            git('add', '.')
+            git('commit', '-qm', 'fix')
+            iface = mt.interface_for(d, 'HEAD~1', 'HEAD', [src], [test])
+        self.assertIn('companion object', iface)
+        self.assertIn('fun parseOpen(', iface)
+        self.assertIn('checksBySha: Map<String, String> = emptyMap(),', iface)
+        self.assertIn('suspend fun listOpen(repo: String, limit: Int = 8): List<Row>', iface)
+        self.assertIn('data class Row(val number: Int)', iface)
+        for leaked in ('hidden', 'val inner', 'val local', 'return emptyList'):
+            self.assertNotIn(leaked, iface)
+
+
 if __name__ == '__main__':
     unittest.main()
