@@ -1781,6 +1781,14 @@ class Settings(
     }
 
     /** Pinned Konsey group chat roster + chairman JSON (independent of locked RoleRoutingMatrix bindings). */
+    /**
+     * P35b: Konsey reads "kaynak:" lines and GitHub links in a message (and attached files) as a read-only review
+     * pack. On by default because nothing changes until a message carries a source; off restores the old path.
+     */
+    var konseyEvidenceEnabled: Boolean
+        get() = prefs.getBoolean("konsey_evidence_enabled", true)
+        set(v) = prefs.edit().putBoolean("konsey_evidence_enabled", v).apply()
+
     var konseyConfigJson: String
         get() = str("konsey_config_json", "")
         set(v) = put("konsey_config_json", v)

@@ -1366,7 +1366,7 @@ private fun KonseyComposerBar(
         when {
             isDebateActive -> "Müdahil ol: konseye mesaj gönder…"
             isRevisionMode -> "Revize notunu yaz…"
-            else -> "Konseye fikrini veya ikilemini yaz…"
+            else -> "Konseye fikrini yaz; incelensin diye GitHub linki ya da kaynak: github sahip/repo ekle…"
         }
     Surface(
         shape = shape,

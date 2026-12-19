@@ -3275,6 +3275,8 @@ class ChatViewModel(
 
             override fun clearPendingDocs() = this@ChatViewModel.clearPendingDocs()
 
+            override fun councilGitHub() = runCatching { this@ChatViewModel.agent.tools.github }.getOrNull()
+
             override fun modelOptions() = this@ChatViewModel.modelOptions()
 
             override val botRateLimiter get() = this@ChatViewModel.botRateLimiter
