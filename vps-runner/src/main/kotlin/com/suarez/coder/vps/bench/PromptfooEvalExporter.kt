@@ -71,17 +71,18 @@ object PromptfooEvalExporter {
                     sb.append("  - description: ").append(quote(c.id)).append('\n')
                     sb.append("    vars:\n")
                     sb.append("      prompt: ").append(quote(c.prompt)).append('\n')
-                    val asserts = buildList {
-                        for (sub in c.expectedSubstrings) {
-                            add("      - type: icontains\n        value: ${quote(sub)}")
+                    val asserts =
+                        buildList {
+                            for (sub in c.expectedSubstrings) {
+                                add("      - type: icontains\n        value: ${quote(sub)}")
+                            }
+                            c.maxLatencyMs?.let {
+                                add("      - type: latency\n        threshold: $it")
+                            }
+                            c.maxCostUsd?.let {
+                                add("      - type: cost\n        threshold: ${formatDouble(it)}")
+                            }
                         }
-                        c.maxLatencyMs?.let {
-                            add("      - type: latency\n        threshold: $it")
-                        }
-                        c.maxCostUsd?.let {
-                            add("      - type: cost\n        threshold: ${formatDouble(it)}")
-                        }
-                    }
                     if (asserts.isEmpty()) {
                         sb.append("    assert: []\n")
                     } else {
