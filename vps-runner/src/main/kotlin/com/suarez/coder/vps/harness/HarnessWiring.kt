@@ -13,6 +13,10 @@ import java.io.IOException
  * - [FuzzyPatchMatcher] (`TESSERA_FUZZY_PATCH`): fallback for `patch_file` when the exact block is not found.
  * - [HypothesisResetTracker] (`TESSERA_HYPOTHESIS_RESET`): appends a steering note on the second identical failure.
  * - [PromptPrefixPinningGuard] (`TESSERA_PREFIX_PINNING`): pins the Turn-1 static prefix and reports drift.
+ * - [AtomicMicroPlanBuilder] (`TESSERA_ATOMIC_MICRO_PLAN`, P23a): symbol slice and micro-steps for the first worker
+ *   message. Cheap-tier workers only, see [CheapTierGate].
+ * - [BestOfNVerificationSelector] (`TESSERA_BEST_OF_N`, P23b): shadow decision on a failed verification. It reports
+ *   whether a second attempt would be warranted and never launches one. Cheap-tier workers only.
  *
  * Every flag defaults to OFF. With all flags off each method returns its input unchanged and calls no helper. Every
  * method catches exceptions and falls back to the original value, so no harness failure can fail a job.
@@ -29,6 +33,10 @@ class HarnessWiring(
         HypothesisResetTracker(envProvider = { envProvider(HypothesisResetTracker.ENV_FLAG) }),
     private val prefixSession: PrefixPinningSession =
         PrefixPinningSession(envProvider = { flagEnvironment(envProvider) }),
+    private val microPlanBuilder: (String, File?, Map<String, String>) -> AtomicMicroPlanBuilder.Plan? =
+        { prompt, root, env -> AtomicMicroPlanBuilder.build(prompt, root, env) },
+    private val bestOfNDecider: (CandidateAttempt, Double, Map<String, String>) -> Boolean =
+        { attempt, remainingBudgetUsd, env -> BestOfNVerificationSelector.shouldLaunchSecondAttempt(attempt, remainingBudgetUsd, env = env) },
 ) {
     /**
      * Appends the compile-error card and/or the hypothesis-reset note to the output of a finished build or test run.
@@ -130,6 +138,64 @@ class HarnessWiring(
             null
         }
 
+    /**
+     * Symbol slice and micro-steps for the first worker message. Returns "" when the flag is off, the worker is not
+     * cheap-tier (see [CheapTierGate]), nothing matched, or anything threw. A Frontier worker never reaches the builder.
+     */
+    fun atomicMicroPlanBlock(
+        taskPrompt: String,
+        repoRoot: File?,
+        workerModel: String,
+        zeroMarginalCost: Boolean,
+    ): String =
+        try {
+            val env = flagEnvironment(envProvider)
+            if (!AtomicMicroPlanBuilder.isEnabled(env) || !CheapTierGate.isCheapTier(workerModel, zeroMarginalCost)) {
+                ""
+            } else {
+                microPlanBuilder(taskPrompt, repoRoot, env)?.render().orEmpty()
+            }
+        } catch (e: Throwable) {
+            ""
+        }
+
+    /**
+     * Shadow decision after a verification attempt: true when a best-of-2 second attempt would be warranted. Returns
+     * null when the flag is off, the worker is not cheap-tier, or anything threw. Nothing is launched here.
+     *
+     * The launch rule reads only the pass or fail result, the cost, the model's cost class, and the remaining budget.
+     * Diff size and lint counts are not passed, so they stay at 0 in the attempt.
+     */
+    fun bestOfNShadowDecision(
+        workerModel: String,
+        zeroMarginalCost: Boolean,
+        verificationPassed: Boolean,
+        failedTestCount: Int,
+        costUsd: Double,
+        remainingBudgetUsd: Double,
+    ): Boolean? =
+        try {
+            val env = flagEnvironment(envProvider)
+            if (!BestOfNVerificationSelector.isEnabled(env) || !CheapTierGate.isCheapTier(workerModel, zeroMarginalCost)) {
+                null
+            } else {
+                val attempt =
+                    CandidateAttempt(
+                        attemptId = "attempt-1",
+                        compilePassed = verificationPassed,
+                        testsPassed = verificationPassed,
+                        failedTestCount = failedTestCount,
+                        diffLinesChanged = 0,
+                        lintWarnings = 0,
+                        costUsd = costUsd,
+                        isZeroCostModel = zeroMarginalCost,
+                    )
+                bestOfNDecider(attempt, remainingBudgetUsd, env)
+            }
+        } catch (e: Throwable) {
+            null
+        }
+
     companion object {
         /** Message fragment of the `patch_file` not-found error raised by `VpsLocalTools.patchFile`. */
         const val NOT_FOUND_MARK = "old_block bulunamadı"
@@ -142,6 +208,8 @@ class HarnessWiring(
                 FuzzyPatchMatcher.ENV_FLAG,
                 HypothesisResetTracker.ENV_FLAG,
                 PromptPrefixPinningGuard.ENV_FLAG,
+                AtomicMicroPlanBuilder.ENV_FLAG,
+                BestOfNVerificationSelector.ENV_FLAG,
             )
 
         private val BUILD_OR_TEST_COMMAND =
@@ -150,7 +218,7 @@ class HarnessWiring(
         /** True when a shell command runs a compiler, build or test tool; only those outcomes reach the harness. */
         fun isBuildOrTestCommand(command: String): Boolean = BUILD_OR_TEST_COMMAND.containsMatchIn(command)
 
-        /** Copies only the four harness flags from [provider]. A throwing provider yields an empty map (all OFF). */
+        /** Copies only the harness flags from [provider]. A throwing provider yields an empty map (all OFF). */
         internal fun flagEnvironment(provider: (String) -> String?): Map<String, String> =
             try {
                 FLAG_NAMES.mapNotNull { name -> provider(name)?.let { name to it } }.toMap()
