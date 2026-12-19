@@ -1557,6 +1557,23 @@ class Settings(
         get() = bool("tier0_classify", true)
         set(v) = putBool("tier0_classify", v)
 
+    /** On-device shields (NPU screen). Each one is fail-open and defaults on. */
+    var guardSecretMask: Boolean
+        get() = bool("guard_secret_mask", true)
+        set(v) = putBool("guard_secret_mask", v)
+
+    var guardDuplicateWarn: Boolean
+        get() = bool("guard_duplicate_warn", true)
+        set(v) = putBool("guard_duplicate_warn", v)
+
+    var guardJobDigest: Boolean
+        get() = bool("guard_job_digest", true)
+        set(v) = putBool("guard_job_digest", v)
+
+    var guardIntentRoute: Boolean
+        get() = bool("guard_intent_route", true)
+        set(v) = putBool("guard_intent_route", v)
+
     /** On-demand EmbeddingGemma 2 unified LiteRT-LM (.litertlm) URL (never bundled in APK). */
     var embeddingGemmaModelUrl: String
         get() {
