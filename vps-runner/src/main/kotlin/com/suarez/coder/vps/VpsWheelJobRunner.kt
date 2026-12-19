@@ -1578,15 +1578,29 @@ class VpsWheelJobRunner(
                         spec.evalVerifyCommand.ifBlank {
                             "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
                         }
+                    // Gradle's report directory keeps only a second's precision on some filesystems.
+                    val verifyStartedMs = System.currentTimeMillis() - 2_000L
                     val verify =
                         runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
                             .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
+                    // Which hidden test failed and why: Gradle's console output names neither.
+                    val failedTests =
+                        if (verify.exitCode == 0) {
+                            emptyList()
+                        } else {
+                            runCatching {
+                                com.suarez.coder.vps.verify.JUnitFailureReader
+                                    .read(tools.root, verifyStartedMs)
+                                    .map { it.copy(message = tools.redactSensitiveText(it.message, sensitiveValues)) }
+                            }.getOrDefault(emptyList())
+                        }
                     ctx.emit(
                         "eval_result",
                         JSONObject()
                             .put("passed", verify.exitCode == 0)
                             .put("verifyExit", verify.exitCode)
                             .put("changedFiles", tools.changedPaths().size)
+                            .put("failedTests", com.suarez.coder.vps.verify.JUnitFailureReader.toJson(failedTests))
                             .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
                     )
                 }

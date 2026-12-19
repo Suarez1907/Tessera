@@ -286,7 +286,7 @@ def run_tessera(task, timeout, extra=None, repo='.'):
     req = urllib.request.Request(url + '/v2/jobs', data=json.dumps(body).encode(), headers=hdr, method='POST')
     job = json.loads(urllib.request.urlopen(req, timeout=60).read())
     jid = job.get('jobId') or job.get('job_id') or job.get('id')
-    passed, tele, steps, last = None, {}, 0, ''
+    passed, tele, steps, last, failed_tests = None, {}, 0, '', []
     req = urllib.request.Request(f"{url}/v2/jobs/{jid}/events", headers={'Authorization': f'Bearer {token}', 'Accept': 'text/event-stream'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         ev = None
@@ -301,6 +301,7 @@ def run_tessera(task, timeout, extra=None, repo='.'):
                     data = {}
                 if ev == 'eval_result':
                     passed = bool(data.get('passed'))
+                    failed_tests = data.get('failedTests') or []
                 if ev in ('telemetry', 'usage') or 'estimatedUsd' in data:
                     tele.update({k: data[k] for k in ('estimatedUsd', 'inputTokens', 'outputTokens', 'cachedTokens') if k in data})
                 if ev and ('step' in ev or 'turn' in ev or ev == 'tool'):
@@ -313,7 +314,7 @@ def run_tessera(task, timeout, extra=None, repo='.'):
                 break
     return dict(passed_remote=passed, cost_usd=tele.get('estimatedUsd'), input_tokens=tele.get('inputTokens'),
                 output_tokens=tele.get('outputTokens'), cached_tokens=tele.get('cachedTokens'), turns=steps,
-                agent_exit=last, seconds=round(time.time() - t0, 1), job_id=jid)
+                agent_exit=last, seconds=round(time.time() - t0, 1), job_id=jid, failed_tests=failed_tests)
 
 
 def main():
