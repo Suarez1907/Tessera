@@ -1,7 +1,9 @@
 package com.suarez.coder.vps.harness
 
+import com.suarez.coder.cost.Pricing
 import com.suarez.coder.vps.PrefixPinningSession
 import com.suarez.coder.vps.PromptPrefixPinningGuard
+import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.resilience.HypothesisResetTracker
 import java.io.File
 import java.io.IOException
@@ -193,6 +195,39 @@ class HarnessWiring(
                 bestOfNDecider(attempt, remainingBudgetUsd, env)
             }
         } catch (e: Throwable) {
+            null
+        }
+
+    /**
+     * P30a: checks the next LLM call against the job cap before it is sent, behind `TESSERA_PRE_CALL_BUDGET_GUARD`.
+     *
+     * Returns the guard decision when the flag is on. Returns null when the flag is off or anything throws, so the
+     * caller sends the call as it did before. [estimateInputTokens] runs only when the flag is on. The price comes
+     * from [Pricing.defaultFor] for [model]. The caller decides whether the job is capped and whether the endpoint
+     * is paid.
+     */
+    fun preCallBudgetDecision(
+        spentUsd: Double,
+        maxBudgetUsd: Double,
+        model: String,
+        estimateInputTokens: () -> Int,
+        estimatedOutputTokens: Int = PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+    ): PreCallBudgetGuard.Decision? =
+        try {
+            if (!PreCallBudgetGuard.isEnabled(envProvider(PreCallBudgetGuard.ENV_FLAG))) {
+                null
+            } else {
+                val price = Pricing.defaultFor(model)
+                PreCallBudgetGuard.checkBeforeCall(
+                    spentUsd = spentUsd,
+                    maxBudgetUsd = maxBudgetUsd,
+                    estimatedInputTokens = estimateInputTokens(),
+                    estimatedOutputTokens = estimatedOutputTokens,
+                    inputUsdPer1M = price.input,
+                    outputUsdPer1M = price.output,
+                )
+            }
+        } catch (e: Exception) {
             null
         }
 

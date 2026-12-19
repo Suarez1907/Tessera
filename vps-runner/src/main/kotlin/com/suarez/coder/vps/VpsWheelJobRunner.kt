@@ -47,6 +47,7 @@ import com.suarez.coder.wheel.WheelGearAndThinkingController
 import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
+import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.TurnContextCompactor
@@ -2353,6 +2354,25 @@ class VpsWheelJobRunner(
                     lastWorkerProvider != null &&
                     !callWorker.provider.equals(lastWorkerProvider, ignoreCase = true)
             val callMessages = if (providerSwitched) stripProviderSpecificMessageKeys(promptMessages) else promptMessages
+            // P30a: behind TESSERA_PRE_CALL_BUDGET_GUARD (default OFF). Blocks the call before it is sent when its projected
+            // cost would pass the cap. Same exemptions as the post-call shouldStopForBudget: uncapped and zero-cost jobs skip it.
+            val preCallDecision =
+                if (spec.maxBudgetUsd > 0.0 && !isZeroMarginalCostEndpoint(callWorker.baseUrl, callWorker.model, callWorker.provider)) {
+                    harness.preCallBudgetDecision(
+                        spentUsd = telemetry.estimatedUsd,
+                        maxBudgetUsd = spec.maxBudgetUsd,
+                        model = callWorker.model,
+                        estimateInputTokens = {
+                            val chars = callMessages.sumOf { it.toString().length.toLong() }
+                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        },
+                    )
+                } else {
+                    null
+                }
+            preCallDecision?.takeIf { !it.allow }?.let { decision ->
+                throw StopException("Pre-call budget guard stopped the job before the next LLM call. ${decision.reason}.")
+            }
             val (llmResp, usedBinding) =
                 callOuterWithInnerFallback(
                     watchdog,
