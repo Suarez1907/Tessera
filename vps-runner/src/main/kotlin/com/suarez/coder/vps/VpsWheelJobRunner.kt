@@ -1125,10 +1125,16 @@ class VpsWheelJobRunner(
                         ),
                         recordTelemetry = true,
                     )
+                val freeTierPlannerChain =
+                    freeRouter?.let { freeTierFailoverCandidates(it, roles, roles.inner) }.orEmpty()
                 val plannerEscalationCandidates =
-                    if (freeRouter != null) emptyList() else distinctAvailableFailoverCandidates(roles.inner, spec.escalationTiers())
+                    if (freeRouter != null) {
+                        freeTierPlannerChain
+                    } else {
+                        distinctAvailableFailoverCandidates(roles.inner, spec.escalationTiers())
+                    }
                 val plannerStallCandidates =
-                    if (freeRouter != null) emptyList() else plannerFailoverCandidates(spec, roles, roles.inner)
+                    if (freeRouter != null) freeTierPlannerChain else plannerFailoverCandidates(spec, roles, roles.inner)
                 val plannerFallback = plannerStallCandidates.firstOrNull() ?: roles.architect
 
                 suspend fun callPlanner(
@@ -1145,6 +1151,7 @@ class VpsWheelJobRunner(
                         sse = { type, payload -> ctx.emit(type, payload) },
                         escalationCandidates = providerFailoverChain(binding, escalationCandidates, stallCandidates),
                         stallFailoverCandidates = stallCandidates,
+                        freeRouter = freeRouter,
                     )
                 val planResult =
                     bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
@@ -1950,7 +1957,16 @@ class VpsWheelJobRunner(
                             JSONObject()
                                 .put("status", "UNAVAILABLE_DEGRADED")
                                 .put("degraded", true)
-                                .put("reason", if (diffUnavailableWarning != null) "diff_unavailable" else "critic_unavailable")
+                                .put(
+                                    "reason",
+                                    when {
+                                        diffUnavailableWarning != null -> "diff_unavailable"
+                                        review.warning.contains("429") ||
+                                            review.warning.contains("capacity", ignoreCase = true) ||
+                                            RoleTimeoutGuard.isRateLimitOrQuotaText(review.warning) -> "rate_limited"
+                                        else -> "critic_unavailable"
+                                    },
+                                )
                                 .put("attempts", attemptsUsed)
                                 .put("allowAutoMerge", false)
                                 .put("warning", safeWarning)
@@ -2241,6 +2257,7 @@ class VpsWheelJobRunner(
                             telemetry,
                             handoff = watchdogHandoff,
                             sse = { type, payload -> ctx.emit(type, payload) },
+                            freeRouter = freeRouter,
                         )
                     handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                     workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
@@ -3152,6 +3169,7 @@ class VpsWheelJobRunner(
                                 telemetry,
                                 handoff = spinHandoff,
                                 sse = { type, payload -> ctx.emit(type, payload) },
+                                freeRouter = freeRouter,
                             )
                         handoffLedger.recordVerifiedFact("SpinBreaker mimar kararı: ${spinAdvice.take(160)}")
                         workerMessages +=
@@ -3228,6 +3246,7 @@ class VpsWheelJobRunner(
                                     telemetry,
                                     handoff = architectHandoff,
                                     sse = { type, payload -> ctx.emit(type, payload) },
+                                    freeRouter = freeRouter,
                                 )
                             handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
                             bus.publishToHub(
@@ -4238,6 +4257,40 @@ class VpsWheelJobRunner(
         stallCandidates: List<VpsModelBinding>,
     ): List<VpsModelBinding> = distinctAvailableFailoverCandidates(primary, escalationCandidates + stallCandidates)
 
+    /**
+     * Free Tier chain for Planner/Architect calls: every other pool endpoint in router order, then the architect and
+     * worker bindings. Only keyed bindings distinct from [primary] are kept.
+     */
+    internal fun freeTierFailoverCandidates(
+        router: FreeTierPoolRouter,
+        roles: ResolvedRoles,
+        primary: VpsModelBinding,
+    ): List<VpsModelBinding> {
+        val pool =
+            router
+                .rotationOrder()
+                .map { it.toFreeBinding("planner") }
+                .filter { it.apiKey.isNotBlank() }
+        return distinctAvailableFailoverCandidates(primary, pool + listOf(roles.architect, roles.outer))
+    }
+
+    /** A 429 or 5xx from a free endpoint cools that endpoint in the router, so Worker rotation also avoids it. */
+    private fun markFreeEndpointFailure(
+        router: FreeTierPoolRouter,
+        binding: VpsModelBinding,
+        httpCode: Int,
+        headers: Map<String, String>,
+    ) {
+        if (httpCode != 429 && httpCode !in 500..599) return
+        val endpoint =
+            router.rotationOrder().firstOrNull { ep ->
+                ep.provider.equals(binding.provider, ignoreCase = true) &&
+                    ep.model == binding.model &&
+                    ep.baseUrl.trimEnd('/').equals(binding.baseUrl.trimEnd('/'), ignoreCase = true)
+            } ?: return
+        router.recordResponse(endpoint.id, httpCode, snapshot = rateLimitSnapshotFromHeaders(headers))
+    }
+
     private fun distinctAvailableFailoverCandidates(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
@@ -4466,6 +4519,7 @@ class VpsWheelJobRunner(
         telemetry: JobTelemetry,
         handoff: ModelHandoffPacket? = null,
         sse: ((String, JSONObject) -> Unit)? = null,
+        freeRouter: FreeTierPoolRouter? = null,
     ): String {
         gearCtl.enterInnerStrategyRing(WheelNode.PLANNER)
         val decision =
@@ -4478,6 +4532,7 @@ class VpsWheelJobRunner(
                 ),
                 recordTelemetry = true,
             )
+        val freeTierChain = freeRouter?.let { freeTierFailoverCandidates(it, roles, roles.architect) }.orEmpty()
         return try {
             val resp =
                 callLlm(
@@ -4497,8 +4552,10 @@ class VpsWheelJobRunner(
                     },
                     decision,
                     sse,
+                    escalationCandidates = freeTierChain,
                     stallFailoverCandidates =
-                        if (spec.freeTierMode) emptyList() else plannerFailoverCandidates(spec, roles, roles.architect),
+                        if (spec.freeTierMode) freeTierChain else plannerFailoverCandidates(spec, roles, roles.architect),
+                    freeRouter = freeRouter,
                 )
             telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: roles.architect, resp.usage, roleOverride = "architect")
             resp.text.take(4_000)
@@ -4558,6 +4615,7 @@ class VpsWheelJobRunner(
                         ),
                         recordTelemetry = true,
                     )
+                val swarmFreeChain = freeRouter?.let { freeTierFailoverCandidates(it, roles, architect) }.orEmpty()
                 val resp =
                     callLlm(
                         watchdog,
@@ -4568,8 +4626,10 @@ class VpsWheelJobRunner(
                         ),
                         decision,
                         sse = { type, payload -> ctx.emit(type, payload) },
+                        escalationCandidates = swarmFreeChain,
                         stallFailoverCandidates =
-                            if (freeRouter != null) emptyList() else plannerFailoverCandidates(spec, roles, architect),
+                            if (freeRouter != null) swarmFreeChain else plannerFailoverCandidates(spec, roles, architect),
+                        freeRouter = freeRouter,
                     )
                 telemetry.record(WheelRing.INNER_STRATEGY, resp.servedBy ?: architect, resp.usage, roleOverride = "architect")
                 resp.text
@@ -5075,6 +5135,7 @@ class VpsWheelJobRunner(
         sse: ((String, JSONObject) -> Unit)? = null,
         escalationCandidates: List<VpsModelBinding> = emptyList(),
         stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
+        freeRouter: FreeTierPoolRouter? = null,
     ): LlmResponse =
         callLlmMessages(
             watchdog = watchdog,
@@ -5089,6 +5150,7 @@ class VpsWheelJobRunner(
             sse = sse,
             escalationCandidates = escalationCandidates,
             stallFailoverCandidates = stallFailoverCandidates,
+            freeRouter = freeRouter,
         )
 
     /** Free Tier runtime context threaded into [callLlmMessages]; null in Normal Mode. */
@@ -5113,6 +5175,7 @@ class VpsWheelJobRunner(
         freeTier: FreeTierCallContext? = null,
         escalationCandidates: List<VpsModelBinding> = emptyList(),
         stallFailoverCandidates: List<VpsModelBinding> = emptyList(),
+        freeRouter: FreeTierPoolRouter? = null,
     ): LlmResponse {
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
@@ -5477,6 +5540,9 @@ class VpsWheelJobRunner(
 
                     if (res.code !in 200..299) {
                         recordFreeResponse(res.code, res.rateLimitHeaders)
+                        if (freeTier == null && freeRouter != null) {
+                            markFreeEndpointFailure(freeRouter, activeBinding, res.code, res.rateLimitHeaders)
+                        }
                         if (res.code == 408) {
                             if (tryFailoverAfterFailure(
                                     candidates = allStallCandidates,
