@@ -4865,6 +4865,7 @@ class VpsWheelJobRunner(
         watchdog: ExecutionWatchdog? = null,
     ): Pair<String, Boolean> {
         val norm = toolName.trim()
+        ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($norm): $it" to false }
         watchdog?.recordProgress(
             ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
             "swarm_${subCtx.subtask.id}_t${System.nanoTime()}",
@@ -5584,10 +5585,7 @@ class VpsWheelJobRunner(
                     }
 
                     is String -> {
-                        runCatching {
-                            val t = rawArgs.trim()
-                            if (t.isBlank()) JSONObject() else JSONObject(t)
-                        }.getOrDefault(JSONObject())
+                        ToolArgsRepair.parseArguments(rawArgs, envProvider)
                     }
 
                     else -> {
@@ -5744,6 +5742,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
+        ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($normTool): $it" to false }
         if (readOnly && normTool !in READ_ONLY_TOOLS) {
             return "ARAÇ ENGELLENDİ (readOnly=true): '$normTool' Salt-okunur işlerde yalnızca inceleme araçları kullanılabilir." to false
         }
