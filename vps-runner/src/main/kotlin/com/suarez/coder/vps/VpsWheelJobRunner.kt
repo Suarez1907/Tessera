@@ -1279,6 +1279,22 @@ class VpsWheelJobRunner(
                         sensitiveValues = sensitiveValues,
                     )
                 emitHandoff("PLANNER", "WORKER", plannerHandoff)
+                // P23a: behind TESSERA_ATOMIC_MICRO_PLAN (default OFF) and cheap-tier only. Frontier workers get no block.
+                val atomicPlanBlock =
+                    harness.atomicMicroPlanBlock(
+                        taskPrompt = spec.prompt,
+                        repoRoot = workdir,
+                        workerModel = roles.outer.model,
+                        zeroMarginalCost = isZeroMarginalCostEndpoint(roles.outer.baseUrl, roles.outer.model, roles.outer.provider),
+                    )
+                if (atomicPlanBlock.isNotBlank()) {
+                    ctx.emit(
+                        "atomic_micro_plan",
+                        JSONObject()
+                            .put("chars", atomicPlanBlock.length)
+                            .put("message", "Atomic micro-plan · first worker turn (cheap-tier model ${roles.outer.model})"),
+                    )
+                }
                 val workerMessages =
                     AppendOnlyTail.of(
                         listOf(
@@ -1300,6 +1316,7 @@ class VpsWheelJobRunner(
                                     autoPrefetchBlock = autoPrefetch.block,
                                     repoRulesBlock = repoRulesBlock,
                                     planGroundingWarning = planGroundingWarning,
+                                    atomicPlanBlock = atomicPlanBlock,
                                 ),
                             ),
                         ),
@@ -3050,6 +3067,25 @@ class VpsWheelJobRunner(
                     }
                 val failureDigest =
                     VerifierRepairLoopPolicy.classifyAndExtract(verifierCommand, gradle.exitCode, failureOutput)
+                // P23b: behind TESSERA_BEST_OF_N (default OFF), cheap-tier only. Shadow decision: it reports whether a
+                // best-of-2 second attempt would be warranted, and does not launch one.
+                harness.bestOfNShadowDecision(
+                    workerModel = roles.outer.model,
+                    zeroMarginalCost = isZeroMarginalCostEndpoint(roles.outer.baseUrl, roles.outer.model, roles.outer.provider),
+                    verificationPassed = false,
+                    failedTestCount = currentFailures ?: 0,
+                    costUsd = telemetry.estimatedUsd,
+                    remainingBudgetUsd =
+                        if (spec.maxBudgetUsd > 0.0) spec.maxBudgetUsd - telemetry.estimatedUsd else Double.POSITIVE_INFINITY,
+                )?.let { warranted ->
+                    ctx.emit(
+                        "best_of_n_decision",
+                        JSONObject()
+                            .put("launched", false)
+                            .put("secondAttemptWarranted", warranted)
+                            .put("message", "Best-of-N shadow · second attempt warranted=$warranted (not launched)"),
+                    )
+                }
                 var repairPrompt: String? = null
                 if (VerifierRepairLoopPolicy.shouldAttemptMicroRepair(failureDigest, verifierRepairAttempts)) {
                     verifierRepairAttempts++
@@ -6505,6 +6541,7 @@ class VpsWheelJobRunner(
         autoPrefetchBlock: String = "",
         repoRulesBlock: String = "",
         planGroundingWarning: String = "",
+        atomicPlanBlock: String = "",
     ): String =
         buildString {
             // The whole task: a long request (with a patch or a list of fixes) used to be cut at 3,000 characters.
@@ -6512,6 +6549,7 @@ class VpsWheelJobRunner(
             appendLine("Plan:\n${plan.take(2_500)}")
             if (starterPack.isNotBlank()) appendLine(starterPack)
             if (autoPrefetchBlock.isNotBlank()) appendLine(autoPrefetchBlock)
+            if (atomicPlanBlock.isNotBlank()) appendLine(atomicPlanBlock.take(3_000))
             if (!spec.readOnly && isBugFixTask(spec.prompt)) appendLine(TEST_FIRST_DIRECTIVE)
             appendLine(mmu.ledger.renderDeterministicContractSummary(includeActiveLocks = true).take(1_500))
             if (graphBlock.isNotBlank()) appendLine(graphBlock.take(1_800))
