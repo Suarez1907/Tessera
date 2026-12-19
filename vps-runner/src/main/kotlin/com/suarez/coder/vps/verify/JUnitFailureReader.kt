@@ -75,7 +75,12 @@ object JUnitFailureReader {
                 (case.getElementsByTagName("failure").item(0) ?: case.getElementsByTagName("error").item(0)) as? Element
                     ?: continue
             val raw = problem.getAttribute("message").ifBlank { problem.textContent.orEmpty() }
-            val firstLine = raw.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val firstLine =
+                raw
+                    .lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.isNotEmpty() }
+                    .orEmpty()
             out +=
                 Failure(
                     testClass = case.getAttribute("classname"),

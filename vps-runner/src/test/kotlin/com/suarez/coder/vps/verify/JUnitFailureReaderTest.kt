@@ -41,7 +41,10 @@ class JUnitFailureReaderTest {
         assertEquals("com.suarez.coder.wheel.ProactiveCancellationCoreTest", failures[0].testClass)
         assertEquals("failureRootCause_redeclarationAddsExactFixHint", failures[0].test)
         assertEquals("java.lang.AssertionError: expected:<Redeclaration> but was:<Other>", failures[0].message)
-        assertEquals("failureRootCause_redeclarationAddsExactFixHint", JUnitFailureReader.toJson(failures).getJSONObject(0).getString("test"))
+        assertEquals(
+            "failureRootCause_redeclarationAddsExactFixHint",
+            JUnitFailureReader.toJson(failures).getJSONObject(0).getString("test"),
+        )
     }
 
     @Test
@@ -59,7 +62,8 @@ class JUnitFailureReaderTest {
 
     @Test
     fun ignoresStaleBrokenAndOutsideReports() {
-        val stale = report("core", "Old", """<testsuite><testcase name="old" classname="Old"><failure message="x"/></testcase></testsuite>""")
+        val stale =
+            report("core", "Old", """<testsuite><testcase name="old" classname="Old"><failure message="x"/></testcase></testsuite>""")
         stale.setLastModified(1_000)
         report("core", "Broken", "<testsuite><testcase")
         tmp.root.resolve("notes/TEST-Elsewhere.xml").apply {
