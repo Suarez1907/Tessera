@@ -1,13 +1,5 @@
 package com.suarez.coder.vps.bench
 
-/**
- * P28e: PromptfooEvalExporter — exports Tessera benchmark/eval tasks into the
- * MIT-licensed Promptfoo declarative YAML config format.
- *
- * Pure Kotlin, fail-open: no external YAML library is required and exportYaml
- * never throws; malformed inputs degrade to safe, valid YAML.
- */
-
 /** A single eval task case to export as a Promptfoo test entry. */
 data class EvalTaskCase(
     val id: String,
@@ -23,6 +15,13 @@ data class ProviderSpec(
     val label: String,
 )
 
+/**
+ * P28e: PromptfooEvalExporter — exports Tessera benchmark/eval tasks into the
+ * MIT-licensed Promptfoo declarative YAML config format.
+ *
+ * Pure Kotlin, fail-open: no external YAML library is required and exportYaml
+ * never throws; malformed inputs degrade to safe, valid YAML.
+ */
 object PromptfooEvalExporter {
     /**
      * Renders a clean, valid Promptfoo YAML document.
