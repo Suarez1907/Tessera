@@ -754,4 +754,16 @@ class ExplorationBudgetGuardTest {
         p.inputStream.bufferedReader().readText()
         return p.waitFor() == 0
     }
+
+    @Test
+    fun clearReadHistoryAllowsReReadingPreviouslyReadRangeAfterCompaction() {
+        val guard = ExplorationBudgetGuard()
+        val args = JSONObject().put("path", "core/Foo.kt").put("start_line", 1).put("end_line", 80)
+        assertTrue(guard.evaluate("read_file", args).allowed)
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, guard.evaluate("read_file", args).action)
+
+        guard.clearReadHistory()
+        assertEquals(0, guard.trackedReadCount())
+        assertTrue(guard.evaluate("read_file", args).allowed)
+    }
 }
