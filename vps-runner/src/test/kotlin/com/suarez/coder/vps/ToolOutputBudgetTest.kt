@@ -173,4 +173,46 @@ class ToolOutputBudgetTest {
         val b = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
         assertEquals(a, b)
     }
+
+    @Test
+    fun `read_file range of 600 long lines is capped by chars`() {
+        // Passes the 600-line rule but holds ~57k chars: the P20a gap that let a range reach 37.7k chars.
+        val out = (1..600).joinToString("\n") { "$it: " + "x".repeat(90) }
+        assertTrue(out.length > 50_000)
+        val args = JSONObject().put("start_line", 1).put("end_line", 600)
+        var rule = ""
+        val result = ToolOutputBudget.apply("read_file", args, out, env = on) { _, p -> rule = p.optString("rule") }
+        assertEquals("read_file_chars", rule)
+        assertTrue("kept ${result.length} chars", result.length <= 16_000 + 250)
+        assertTrue(result.lines().first().startsWith("1: "))
+        assertTrue(result.contains("[TRUNCATED: output is ${out.length} chars; showing lines 1-"))
+    }
+
+    @Test
+    fun `read_file without numbered lines is capped by chars`() {
+        // No "N:" prefixes and under 400 lines: the old line rules never fired, so this was never capped.
+        val out = (1..300).joinToString("\n") { "minified_line_$it " + "y".repeat(200) }
+        assertTrue(out.length > 60_000)
+        var rule = ""
+        val result = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on) { _, p -> rule = p.optString("rule") }
+        assertEquals("read_file_chars", rule)
+        assertTrue(result.length < 17_000)
+        assertTrue(result.startsWith("minified_line_1 "))
+    }
+
+    @Test
+    fun `read_file single oversized line is cut to the char budget`() {
+        val out = "z".repeat(100_000)
+        val result = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
+        assertTrue(result.length < 17_000)
+        assertTrue(result.startsWith("zzz"))
+    }
+
+    @Test
+    fun `read_file under the char budget is unchanged`() {
+        val out = (1..200).joinToString("\n") { "$it: " + "x".repeat(90) }
+        assertTrue(out.length < 24_000)
+        val args = JSONObject().put("start_line", 1).put("end_line", 200)
+        assertEquals(out, ToolOutputBudget.apply("read_file", args, out, env = on))
+    }
 }

@@ -16,6 +16,10 @@ object ToolOutputBudget {
     private const val READ_FILE_LINE_TRIGGER = 400
     private const val READ_FILE_HEAD_KEEP = 250
     private const val READ_FILE_RANGE_KEEP = 600
+
+    /** A read whose text exceeds this many chars is cut to [READ_FILE_CHAR_KEEP] chars, whatever its line count. */
+    private const val READ_FILE_MAX_CHARS = 24_000
+    private const val READ_FILE_CHAR_KEEP = 16_000
     private const val GENERIC_MAX_CHARS = 24_000
     private const val GENERIC_HEAD_CHARS = 16_000
     private const val GENERIC_TAIL_CHARS = 6_000
@@ -63,23 +67,50 @@ object ToolOutputBudget {
             val lines = output.split('\n')
             val numberedCount = lines.count { NUMBERED_LINE.containsMatchIn(it) }
             if (startLine <= 0) {
-                if (numberedCount <= READ_FILE_LINE_TRIGGER) return output
-                val total = totalLines(lines)
-                val kept = lines.take(READ_FILE_HEAD_KEEP)
-                val marker =
-                    "[TRUNCATED: showing lines 1-$READ_FILE_HEAD_KEEP of $total. " +
-                        "Call read_file with start_line/end_line, or rg_search for a symbol, to see more.]"
-                return emitAndJoin(kept + marker, output, toolName, "read_file_head", emit)
+                if (numberedCount > READ_FILE_LINE_TRIGGER) {
+                    val total = totalLines(lines)
+                    val kept = lines.take(READ_FILE_HEAD_KEEP)
+                    val marker =
+                        "[TRUNCATED: showing lines 1-$READ_FILE_HEAD_KEEP of $total. " +
+                            "Call read_file with start_line/end_line, or rg_search for a symbol, to see more.]"
+                    return emitAndJoin(kept + marker, output, toolName, "read_file_head", emit)
+                }
+            } else if (numberedCount > READ_FILE_RANGE_KEEP) {
+                val first = firstLineNumber(lines) ?: 1
+                val kept = lines.take(READ_FILE_RANGE_KEEP)
+                val last = lastLineNumber(kept) ?: (first + READ_FILE_RANGE_KEEP - 1)
+                val marker = "[TRUNCATED: showing lines $first-$last. Request the next range to continue.]"
+                return emitAndJoin(kept + marker, output, toolName, "read_file_range", emit)
             }
-            if (numberedCount <= READ_FILE_RANGE_KEEP) return output
-            val first = firstLineNumber(lines) ?: 1
-            val kept = lines.take(READ_FILE_RANGE_KEEP)
-            val last = lastLineNumber(kept) ?: (first + READ_FILE_RANGE_KEEP - 1)
-            val marker = "[TRUNCATED: showing lines $first-$last. Request the next range to continue.]"
-            return emitAndJoin(kept + marker, output, toolName, "read_file_range", emit)
+            // Line-count rules passed, but long lines can still make the read huge (P20a gap: a 600-line
+            // range of long lines reached 37.7k chars). Cap by characters for every read.
+            if (output.length <= READ_FILE_MAX_CHARS) return output
+            return readFileCharCap(output, lines, emit)
         }
         if (output.length <= GENERIC_MAX_CHARS) return output
         return headTail(toolName, output, emit)
+    }
+
+    /** Keeps whole leading lines up to [READ_FILE_CHAR_KEEP] chars; a single oversized line is cut to that length. */
+    private fun readFileCharCap(
+        output: String,
+        lines: List<String>,
+        emit: (String, JSONObject) -> Unit,
+    ): String {
+        val kept = ArrayList<String>()
+        var used = 0
+        for (line in lines) {
+            if (used + line.length + 1 > READ_FILE_CHAR_KEEP) break
+            kept += line
+            used += line.length + 1
+        }
+        if (kept.isEmpty()) kept += lines.first().take(READ_FILE_CHAR_KEEP)
+        val first = firstLineNumber(lines) ?: 1
+        val last = lastLineNumber(kept) ?: kept.size
+        val marker =
+            "[TRUNCATED: output is ${output.length} chars; showing lines $first-$last within a " +
+                "$READ_FILE_CHAR_KEEP-char budget. Request a narrower start_line/end_line range to see more.]"
+        return emitAndJoin(kept + marker, output, "read_file", "read_file_chars", emit)
     }
 
     private fun headTail(
