@@ -451,6 +451,14 @@ class Settings(
         get() = bool("npu_guided_vps_execution", true)
         set(v) = putBool("npu_guided_vps_execution", v)
 
+    /**
+     * Tarayıcı gizlenme modu (Obscura stealth). Açıkken VPS oturumu `browserStealth: true` ile açılır; stealth
+     * başarısız olursa VPS tarafı normal tarayıcıya otomatik döner. Varsayılan true.
+     */
+    var browserStealthEnabled: Boolean
+        get() = bool("browser_stealth_enabled", true)
+        set(v) = putBool("browser_stealth_enabled", v)
+
     /** "provider/model" */
     var architectModel: String
         get() = str("architect_model", "gemini/gemini-2.5-pro")

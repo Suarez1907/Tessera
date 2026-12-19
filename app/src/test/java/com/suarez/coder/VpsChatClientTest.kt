@@ -163,7 +163,46 @@ class VpsChatClientTest {
         assertEquals("POST", req.method)
         assertEquals("/v2/chat/sessions", req.path)
         assertEquals("Bearer tok-123", req.getHeader("Authorization"))
-        assertEquals("""{"title":"T"}""", req.body.readUtf8())
+        val body = JSONObject(req.body.readUtf8())
+        assertEquals("T", body.getString("title"))
+        assertEquals(true, body.getBoolean("browserStealth"))
+        assertEquals(2, body.length())
+    }
+
+    @Test
+    fun createSession_sendsBrowserStealthFromSettingAndDefaultsToTrue() {
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"session":{"id":"s2"}}"""))
+        val stealthOff =
+            VpsChatClient(
+                baseUrl = server.url("/").toString(),
+                token = "tok",
+                http = OkHttpClient(),
+                browserStealthEnabled = { false },
+            )
+
+        runBlocking { stealthOff.createSession(title = "T", repo = "Suarez1907/Tessera") }
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(false, body.getBoolean("browserStealth"))
+        assertEquals("T", body.getString("title"))
+        assertEquals("Suarez1907/Tessera", body.getString("repo"))
+    }
+
+    @Test
+    fun createSession_defaultConstructorSendsBrowserStealthTrue() {
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"session":{"id":"s3"}}"""))
+
+        runBlocking { client.createSession() }
+
+        assertEquals(true, JSONObject(server.takeRequest().body.readUtf8()).getBoolean("browserStealth"))
+    }
+
+    @Test
+    fun createSessionBody_withoutBrowserStealth_keepsLegacyShape() {
+        assertEquals(setOf("title"), JSONObject(VpsChatJson.createSessionBody("T", null)).keys().asSequence().toSet())
+        val withFlag = JSONObject(VpsChatJson.createSessionBody("T", null, false))
+        assertEquals(false, withFlag.getBoolean("browserStealth"))
+        assertEquals("T", withFlag.getString("title"))
     }
 
     @Test
