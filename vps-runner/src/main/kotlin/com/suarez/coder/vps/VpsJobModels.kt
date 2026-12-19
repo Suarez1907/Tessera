@@ -392,17 +392,26 @@ data class VpsJobSpec(
                 complexityRouting = strictBoolean(o, "complexityRouting"),
                 complexityTier = TaskComplexity.parse(o.optString("complexityTier")),
                 harnessFlags =
-                    com.suarez.coder.vps.harness.HarnessFlagOverrides
-                        .fromJson(o.optJSONObject("harnessFlags"))
-                        .let { resolved ->
-                            // Keep the raw map (trimmed keys) so toJson round-trips exactly what the client sent.
-                            o.optJSONObject("harnessFlags")?.let { raw ->
-                                raw.keys().asSequence()
-                                    .map { it.trim() }
-                                    .filter { it.isNotEmpty() }
-                                    .associateWith { k -> resolved.isEnabled(k) { null } }
-                            }.orEmpty()
-                        },
+                    runCatching {
+                        val raw = o.optJSONObject("harnessFlags") ?: return@runCatching emptyMap()
+                        val out = LinkedHashMap<String, Boolean>()
+                        for (k in raw.keys()) {
+                            val name = k.trim()
+                            if (name.isEmpty()) continue
+                            when (val v = raw.opt(k)) {
+                                is Boolean -> out[name] = v
+                                is String ->
+                                    when (v.trim().lowercase()) {
+                                        "true", "1", "on", "yes" -> out[name] = true
+                                        "false", "0", "off", "no" -> out[name] = false
+                                        else -> Unit
+                                    }
+
+                                else -> Unit
+                            }
+                        }
+                        out
+                    }.getOrDefault(emptyMap()),
             )
         }
 

@@ -8,6 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HarnessFlagOverridesTest {
+    private val noEnv: (String) -> String? = { null }
+
     private fun envOf(vararg pairs: Pair<String, String?>): (String) -> String? {
         val map = pairs.toMap()
         return { map[it] }
@@ -100,7 +102,7 @@ class HarnessFlagOverridesTest {
             )
         val json = spec.toJson()
         assertTrue(json.has("harnessFlags"))
-        val restored = VpsJobSpec.fromJson(json)
+        val restored = VpsJobSpec.fromJson(json, "job-p25b-test", noEnv)
         assertEquals(spec.harnessFlags, restored.harnessFlags)
 
         // Old payloads without the key keep the empty default.
