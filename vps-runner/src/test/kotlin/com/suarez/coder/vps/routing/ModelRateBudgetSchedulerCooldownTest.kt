@@ -86,4 +86,52 @@ class ModelRateBudgetSchedulerCooldownTest {
     fun unknownModelHasNoCooldown() {
         assertEquals(0L, scheduler.cooldownRemainingMs("nobody", "nothing"))
     }
+
+    @Test
+    fun failoverFrom429StaysPinnedForMinTurnsAndWindowThenReturnsToPrimary() {
+        val primary = binding("azure", "deepseek-v4-pro")
+        val grok = binding("xai", "grok-4.6")
+        scheduler.recordFailure(primary.provider, primary.model, httpStatus = 429, retryAfterSec = 5)
+        scheduler.pinFailover(primary, grok)
+
+        // Primary cooldown (5s) expired, but the 60s window still pins the role to grok.
+        nowMs += 6_000L
+        repeat(4) {
+            val sel = scheduler.selectCandidate(primary, listOf(grok), 500)
+            assertTrue(sel.routed)
+            assertEquals(grok, sel.binding)
+            assertEquals("sticky_failover_429", sel.reason)
+            nowMs += 1_000L
+        }
+        assertTrue(scheduler.isPinned(primary))
+
+        nowMs += 60_000L
+        // Window over and 3 turns used: back to the primary.
+        val back = scheduler.selectCandidate(primary, listOf(grok), 500)
+        assertFalse(back.routed)
+        assertEquals(primary, back.binding)
+        assertFalse(scheduler.isPinned(primary))
+    }
+
+    @Test
+    fun pinKeepsMinTurnsEvenAfterWindowExpires() {
+        val primary = binding("azure", "deepseek-v4-pro")
+        val grok = binding("xai", "grok-4.6")
+        scheduler.pinFailover(primary, grok)
+        nowMs += 120_000L
+        repeat(3) { assertEquals(grok, scheduler.selectCandidate(primary, listOf(grok), 500).binding) }
+        assertEquals(primary, scheduler.selectCandidate(primary, listOf(grok), 500).binding)
+    }
+
+    @Test
+    fun pinIsDroppedWhenFailoverTargetIsItselfRateLimited() {
+        val primary = binding("azure", "deepseek-v4-pro")
+        val grok = binding("xai", "grok-4.6")
+        scheduler.pinFailover(primary, grok)
+        scheduler.recordFailure(grok.provider, grok.model, httpStatus = 429, retryAfterSec = 30)
+
+        val sel = scheduler.selectCandidate(primary, listOf(grok), 500)
+        assertEquals(primary, sel.binding)
+        assertFalse(scheduler.isPinned(primary))
+    }
 }

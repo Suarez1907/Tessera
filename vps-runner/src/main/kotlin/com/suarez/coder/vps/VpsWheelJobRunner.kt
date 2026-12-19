@@ -62,6 +62,7 @@ import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
+import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
@@ -162,6 +163,9 @@ class VpsWheelJobRunner(
     private val explorationDuplicateReadBlock: Boolean = false,
 ) : VpsJobEngine {
     private val toolCallLoopGuard = ToolCallLoopGuard()
+
+    /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
+    private val unsupportedParams = UnsupportedLlmParamCache()
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -5328,6 +5332,7 @@ class VpsWheelJobRunner(
             } else {
                 payload.put("reasoning_effort", decision.wireValue)
             }
+            unsupportedParams.stripKnownUnsupported(binding.baseUrl, binding.model, payload)
             return payload
         }
         var body = buildPayload(activeBinding, outgoingMessages)
@@ -5380,6 +5385,7 @@ class VpsWheelJobRunner(
                         body = buildBody(activeBinding, outgoingMessages)
                         if (includeTools) body.put("tools", workerToolDefinitions(readOnly))
                         body.put("reasoning_effort", decision.wireValue)
+                        unsupportedParams.stripKnownUnsupported(activeBinding.baseUrl, activeBinding.model, body)
                     } else {
                         body.put("model", activeBinding.model)
                     }
@@ -5463,6 +5469,11 @@ class VpsWheelJobRunner(
                         )
                     if (!failover.routed) return false
                     activeBinding = failover.binding
+                    if (reasonCode == "instant_failover_429") {
+                        // Stay on the failover model for a sticky window; flipping back drops its warm KV-cache.
+                        rateBudgetScheduler.pinFailover(failedBinding, activeBinding)
+                        if (!sameModelBinding(binding, failedBinding)) rateBudgetScheduler.pinFailover(binding, activeBinding)
+                    }
                     url = resolveChatCompletionsUrl(activeBinding.baseUrl)
                     if (!activeBinding.provider.equals(failedBinding.provider, ignoreCase = true) ||
                         !activeBinding.baseUrl.trimEnd('/').equals(failedBinding.baseUrl.trimEnd('/'), ignoreCase = true)
@@ -5586,6 +5597,7 @@ class VpsWheelJobRunner(
                         val toStrip = detectUnsupportedLlmParams(res.body).filter { body.has(it) && strippedParams.add(it) }
                         if (toStrip.isNotEmpty()) {
                             toStrip.forEach { body.remove(it) }
+                            unsupportedParams.record(activeBinding.baseUrl, activeBinding.model, toStrip)
                             currentRequest = buildRequest(body)
                             sse?.invoke(
                                 "llm_retry",

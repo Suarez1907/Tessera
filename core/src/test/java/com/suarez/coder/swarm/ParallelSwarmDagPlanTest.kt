@@ -286,4 +286,41 @@ class ParallelSwarmDagPlanTest {
         assertEquals(emptyList<String>(), clean.subtasks.single { it.id == "c" }.dependsOn)
         assertTrue(clean.validate(3).errors.none { it.contains("ownedPaths") })
     }
+
+    @Test
+    fun moduleOrderSeparatesCoreVpsRunnerAndAppWaves() {
+        val p =
+            plan(
+                subtask("vps-ledger", listOf("vps-runner/src/main/kotlin/L.kt")),
+                subtask("core-handoff", listOf("core/src/main/java/H.kt")),
+                subtask("app-ui", listOf("app/src/main/java/U.kt")),
+            )
+        val expected = listOf(listOf("core-handoff"), listOf("vps-ledger"), listOf("app-ui"))
+        assertEquals(expected, p.topologicalWaves().map { w -> w.map { it.id } })
+        val validated = p.validate()
+        assertTrue(validated.ok)
+        assertEquals(expected, validated.topologicalWaves.map { w -> w.map { it.id } })
+        assertEquals(listOf("core-handoff", "vps-ledger", "app-ui"), validated.topologicalOrderIds)
+    }
+
+    @Test
+    fun sameModuleSubtasksStillShareAWave() {
+        val p =
+            plan(
+                subtask("a", listOf("core/src/A.kt")),
+                subtask("b", listOf("core/src/B.kt")),
+                subtask("c", listOf("vps-runner/src/C.kt")),
+            )
+        assertEquals(listOf(listOf("a", "b"), listOf("c")), p.topologicalWaves().map { w -> w.map { it.id } })
+    }
+
+    @Test
+    fun explicitReverseDependencyIsNotOverriddenByModuleOrder() {
+        val p =
+            plan(
+                subtask("c", listOf("core/src/C.kt"), dependsOn = listOf("v")),
+                subtask("v", listOf("vps-runner/src/V.kt")),
+            )
+        assertEquals(listOf(listOf("v"), listOf("c")), p.topologicalWaves().map { w -> w.map { it.id } })
+    }
 }

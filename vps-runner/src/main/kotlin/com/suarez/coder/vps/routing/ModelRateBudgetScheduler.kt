@@ -38,8 +38,44 @@ class ModelRateBudgetScheduler(
         val rpm: Long,
     )
 
+    private class FailoverPin(
+        val target: VpsModelBinding,
+        var untilMs: Long,
+        var turnsLeft: Int,
+    )
+
     private val lock = Any()
     private val states = HashMap<String, ModelState>()
+    private val pins = HashMap<String, FailoverPin>()
+
+    /**
+     * Pins [primary] to [target] after a 429 failover so the next turns stay on the warm KV-cache of [target]
+     * instead of retrying [primary] (which 429s again and flips back, dropping the cache on both sides).
+     * The pin lasts at least [minTurns] pinned selections and at least [minMs] / the primary's cooldown,
+     * whichever is longer. It is dropped as soon as [target] itself becomes unavailable.
+     */
+    fun pinFailover(
+        primary: VpsModelBinding,
+        target: VpsModelBinding,
+        minTurns: Int = STICKY_MIN_TURNS,
+        minMs: Long = STICKY_MIN_MS,
+    ) {
+        val primaryKey = key(primary.provider, primary.model)
+        if (primaryKey == key(target.provider, target.model)) return
+        synchronized(lock) {
+            val now = clockMs()
+            val cooldownEnd = states[primaryKey]?.cooldownUntilMs ?: 0L
+            val until = maxOf(now.saturatingAdd(minMs), cooldownEnd)
+            pins[primaryKey] = FailoverPin(target, until, minTurns.coerceAtLeast(0))
+        }
+    }
+
+    /** True while [primary] is pinned to a failover target. */
+    fun isPinned(primary: VpsModelBinding): Boolean =
+        synchronized(lock) {
+            val pin = pins[key(primary.provider, primary.model)] ?: return false
+            pin.turnsLeft > 0 || clockMs() < pin.untilMs
+        }
 
     fun estimateTokens(
         systemPrompt: String,
@@ -135,6 +171,25 @@ class ModelRateBudgetScheduler(
         val estimate = estimatedTokens.coerceAtLeast(0).toLong()
         synchronized(lock) {
             val now = clockMs()
+            val primaryKey0 = key(primary.provider, primary.model)
+            pins[primaryKey0]?.let { pin ->
+                val targetKey = key(pin.target.provider, pin.target.model)
+                val active = pin.turnsLeft > 0 || now < pin.untilMs
+                val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
+                val targetOk = unavailableReason(pin.target, states[targetKey], estimate, now) == null
+                if (!active || !targetOk) {
+                    pins.remove(primaryKey0)
+                } else if (inCandidates) {
+                    if (pin.turnsLeft > 0) pin.turnsLeft--
+                    return SelectionResult(
+                        binding = pin.target,
+                        routed = true,
+                        reason = "sticky_failover_429",
+                        message =
+                            "${primary.model} 429 sonrası ${pin.target.model} modeline sabitlendi (KV-cache korunuyor).",
+                    )
+                }
+            }
             val primaryState = states[key(primary.provider, primary.model)]
             val primaryReason = unavailableReason(primary, primaryState, estimate, now)
             if (primaryReason == null) return SelectionResult(primary)
@@ -270,6 +325,8 @@ class ModelRateBudgetScheduler(
     private fun Long.saturatingAdd(other: Long): Long = if (other > 0L && this > Long.MAX_VALUE - other) Long.MAX_VALUE else this + other
 
     private companion object {
+        const val STICKY_MIN_TURNS = 3
+        const val STICKY_MIN_MS = 60_000L
         const val WINDOW_MS = 60_000L
         const val DEFAULT_RPM = 10_000L
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L
