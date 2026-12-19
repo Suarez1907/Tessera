@@ -72,6 +72,40 @@ class ToolOutputBudgetTest {
     }
 
     @Test
+    fun `read_file head truncation reports the last delivered line to onReadTruncated`() {
+        val reported = mutableListOf<Int?>()
+        ToolOutputBudget.apply("read_file", JSONObject(), numberedFile(900), env = on, onReadTruncated = { reported += it })
+        assertEquals(listOf<Int?>(250), reported)
+    }
+
+    @Test
+    fun `read_file range truncation reports the last delivered line to onReadTruncated`() {
+        val sb = StringBuilder()
+        for (i in 100..1_000) {
+            if (i > 100) sb.append('\n')
+            sb.append(i).append(": line")
+        }
+        val reported = mutableListOf<Int?>()
+        ToolOutputBudget.apply(
+            "read_file",
+            JSONObject().put("start_line", 100),
+            sb.toString(),
+            env = on,
+            onReadTruncated = { reported += it },
+        )
+        assertEquals(listOf<Int?>(699), reported)
+    }
+
+    @Test
+    fun `onReadTruncated is not called when output is untouched or budget is off`() {
+        val reported = mutableListOf<Int?>()
+        ToolOutputBudget.apply("read_file", JSONObject(), numberedFile(300), env = on, onReadTruncated = { reported += it })
+        ToolOutputBudget.apply("read_file", JSONObject(), numberedFile(900), env = off, onReadTruncated = { reported += it })
+        ToolOutputBudget.apply("run_shell", null, "x".repeat(30_000), env = on, onReadTruncated = { reported += it })
+        assertTrue(reported.isEmpty())
+    }
+
+    @Test
     fun `read_file total uses EOF marker count`() {
         val out = numberedFile(500, eof = true)
         val result = ToolOutputBudget.apply("read_file", JSONObject(), out, env = on)
