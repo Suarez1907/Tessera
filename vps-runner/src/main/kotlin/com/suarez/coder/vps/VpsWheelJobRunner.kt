@@ -4939,6 +4939,36 @@ class VpsWheelJobRunner(
      * Deterministik statik sistem öneki + append-only mesajlar (KV-cache sıcak kalır);
      * araçlar yalnızca izole alt worktree'nin [VpsParallelSwarmRunner.SubWorkerContext.tools]'una karşı koşar.
      */
+    private val swarmBudgetHarness: HarnessWiring by lazy { HarnessWiring(envProvider = envProvider) }
+
+    /**
+     * P34a: the reason a swarm sub-worker call must not be sent because it would pass the job's cap, or null when it may
+     * go ahead. Null when the job is uncapped, the endpoint costs nothing, the flag is off, or the check itself fails.
+     */
+    internal fun swarmSubWorkerBudgetBlock(
+        spec: VpsJobSpec,
+        binding: VpsModelBinding,
+        telemetry: JobTelemetry,
+        messages: List<JSONObject>,
+    ): String? =
+        runCatching {
+            if (spec.maxBudgetUsd <= 0.0 || isZeroMarginalCostEndpoint(binding.baseUrl, binding.model, binding.provider)) {
+                null
+            } else {
+                swarmBudgetHarness
+                    .preCallBudgetDecision(
+                        spentUsd = telemetry.estimatedUsd,
+                        maxBudgetUsd = spec.maxBudgetUsd,
+                        model = binding.model,
+                        estimateInputTokens = {
+                            val chars = messages.sumOf { it.toString().length.toLong() }
+                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        },
+                    )?.takeIf { !it.allow }
+                    ?.reason
+            }
+        }.getOrNull()
+
     internal suspend fun runSwarmSubWorkerLoop(
         subCtx: VpsParallelSwarmRunner.SubWorkerContext,
         roles: ResolvedRoles,
@@ -4988,6 +5018,25 @@ class VpsWheelJobRunner(
                 ExecutionWatchdog.ProgressKind.STAGE_CHANGED,
                 "swarm_${subCtx.subtask.id}_t$turn",
             )
+            // P34a: swarm sub-workers share the job's budget. Without this check parallel branches spent past the cap
+            // (gate run Dec 19: job-70635da7f738 reached $1.27 against $0.50) before the main loop's guard ran again.
+            // Same TESSERA_PRE_CALL_BUDGET_GUARD flag as the main loop; any error in the check lets the call go ahead.
+            swarmSubWorkerBudgetBlock(subCtx.spec, binding, telemetry, messages)?.let { reason ->
+                subCtx.emit(
+                    "swarm_budget_stop",
+                    JSONObject()
+                        .put("subtaskId", subCtx.subtask.id)
+                        .put("message", "Bütçe koruması alt görevi durdurdu · ${subCtx.subtask.id}: $reason"),
+                )
+                return VpsParallelSwarmRunner.SubWorkerOutcome(
+                    success = false,
+                    error = "Bütçe koruması alt görevi durdurdu: $reason",
+                    summary = lastText.take(1_500),
+                    notes = notes(),
+                    assignedModel = servedBinding.model.takeIf { it.isNotBlank() },
+                    assignedProvider = servedBinding.provider.takeIf { it.isNotBlank() },
+                )
+            }
             val decision =
                 gearCtl.resolveTurnEffort(
                     WheelGearAndThinkingController.TurnEffortContext(
