@@ -54,15 +54,21 @@ class HarnessFlagOverrides(
                     val name = k.trim()
                     if (name.isEmpty()) continue
                     when (val raw = obj.opt(k)) {
-                        is Boolean -> out[name] = raw
-                        is String ->
+                        is Boolean -> {
+                            out[name] = raw
+                        }
+
+                        is String -> {
                             when (raw.trim().lowercase()) {
                                 in TRUE_VALUES -> out[name] = true
                                 in FALSE_VALUES -> out[name] = false
                                 else -> Unit
                             }
+                        }
 
-                        else -> Unit
+                        else -> {
+                            Unit
+                        }
                     }
                 }
                 HarnessFlagOverrides(out)
