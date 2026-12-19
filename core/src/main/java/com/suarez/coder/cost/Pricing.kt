@@ -96,6 +96,10 @@ object Pricing {
         "openai/gpt-oss-120b" to Price(0.15, 0.60, 0.075),
         "openai/gpt-oss-20b" to Price(0.07, 0.30, 0.035),
         "deepseek/v3.2" to Price(0.62, 1.85, 0.31),
+        // P32a: exact prices for the Bedrock overflow allowlist (no heuristic fallback).
+        "qwen.qwen3-coder-next" to Price(0.20, 1.00, 0.05),
+        "deepseek.v3.2" to Price(0.62, 1.85, 0.31),
+        "openai.gpt-oss-120b-1:0" to Price(0.15, 0.60, 0.075),
         "mistralai/devstral-2-123b" to Price(0.40, 2.00, 0.20),
         "mistralai/mistral-large-3-675b-instruct" to Price(0.50, 1.50, 0.25),
         "mistralai/magistral-small-2509" to Price(0.50, 1.50, 0.25),
