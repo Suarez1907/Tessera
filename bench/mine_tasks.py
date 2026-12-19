@@ -257,13 +257,17 @@ def _depths(lines):
     return out
 
 
+# Leading visibility only: `class A(private val x: X)` is still a public class.
+HIDDEN_MOD = re.compile(r'^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:\w+\s+)*?(?:private|protected)\s')
+
 NAME = re.compile(r'\b(?:class|interface|object|fun|val|var|typealias)\s+(?:<[^>]*>\s*)?(?:[\w.<>?]+\.)?(\w+)')
 
 
 def interface_for(repo, base, fix, src_files, test_files):
     """Public/internal declarations the fix added in production files and the hidden tests use: signatures only.
     Like SWE-bench Pro's interface field: says what to build without the body of the answer.
-    Only top-level declarations and members of top-level types (brace depth 0-1); locals never leak."""
+    Only top-level declarations, members of top-level types (brace depth 0-1) and members of their
+    `companion object` (depth 2); locals never leak."""
     used = set()
     for t in test_files:
         used |= set(re.findall(r'\b[A-Za-z_]\w*\b', sh(['git', 'show', f'{fix}:{t}'], repo).stdout))
@@ -275,11 +279,21 @@ def interface_for(repo, base, fix, src_files, test_files):
         depth = _depths(after)
         owners = []  # [name, lines, used, new]
         owner = None
+        in_companion = False  # inside `companion object` of the current top-level type
+        companion_shown = False
         i = 0
         while i < len(after):
             ln = after[i]
+            if depth[i] <= 1:
+                in_companion = False
+            if depth[i] == 1 and re.match(r'^\s*companion\s+object\b', ln):
+                # Members of a companion object are called as Type.member(...) by tests (depth 2).
+                in_companion, companion_shown = True, False
+                i += 1
+                continue
             m = DECL.match(ln)
-            if not m or depth[i] > 1 or 'private ' in ln or 'protected ' in ln:
+            if (not m or depth[i] > 2 or (depth[i] == 2 and not in_companion)
+                    or HIDDEN_MOD.match(ln)):
                 i += 1
                 continue
             name = NAME.search(ln)
@@ -305,7 +319,13 @@ def interface_for(repo, base, fix, src_files, test_files):
                 owner = [nm, [sig], nm in used and is_new, is_new]
                 owners.append(owner)
             elif owner is not None and nm in used and (is_new or owner[3]):
-                owner[1].append('    ' + sig.strip().replace('\n', '\n    '))
+                if depth[i] == 2:
+                    if not companion_shown:
+                        owner[1].append('    companion object')
+                        companion_shown = True
+                    owner[1].append('        ' + sig.strip().replace('\n', '\n        '))
+                else:
+                    owner[1].append('    ' + sig.strip().replace('\n', '\n    '))
             i = end + 1
         keep = [o for o in owners if o[2] or len(o[1]) > 1]
         text = '\n'.join('\n'.join(o[1]) for o in keep)
