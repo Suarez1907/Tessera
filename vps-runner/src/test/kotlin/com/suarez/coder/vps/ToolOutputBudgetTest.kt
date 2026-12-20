@@ -249,4 +249,25 @@ class ToolOutputBudgetTest {
         val args = JSONObject().put("start_line", 1).put("end_line", 200)
         assertEquals(out, ToolOutputBudget.apply("read_file", args, out, env = on))
     }
+
+    @Test
+    fun `single-line minified output over 24k is truncated without throwing`() {
+        val minified = "a".repeat(30_000)
+        val out = ToolOutputBudget.apply("run_shell", null, minified, on)
+        assertTrue("must be truncated, was ${out.length}", out.length < minified.length)
+        assertTrue(out.contains("[TRUNCATED run_shell"))
+    }
+
+    @Test
+    fun `single-line minified read_file over 24k is capped`() {
+        val out = ToolOutputBudget.apply("read_file", JSONObject().put("startLine", 5), "1:" + "b".repeat(30_000), on)
+        assertTrue(out.length < 30_000)
+    }
+
+    @Test
+    fun `generic output just over limit with few newlines is truncated`() {
+        val text = "x".repeat(23_000) + "\n" + "y".repeat(2_000)
+        val out = ToolOutputBudget.apply("run_shell", null, text, on)
+        assertTrue(out.contains("[TRUNCATED run_shell"))
+    }
 }

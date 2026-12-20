@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -173,4 +174,81 @@ class VpsParallelSwarmHardeningTest {
         gitOk("-c", "user.name=T", "-c", "user.email=t@t.local", "commit", "-m", "ahead", workdir = fx.integration)
         assertTrue(fx.tools.hasCommitsAheadOf("main"))
     }
+
+    @Test
+    fun cancelledSwarmCleansUpSubWorktrees() {
+        assumeGitAvailable()
+        val parent = tmp.newFolder("hardening-cancel")
+        val fx = setup(parent)
+        val spec = specJson("job-hardening-cancel")
+        val registry = VpsJobRegistry()
+        val job = registry.create(spec, "job-hardening-cancel")
+        val ctx = VpsJobContext(job, registry)
+        val dirs = java.util.concurrent.ConcurrentHashMap.newKeySet<File>()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val runner =
+            VpsParallelSwarmRunner(workspacesRoot = parent) { subCtx ->
+                dirs += subCtx.worktreeDir
+                if (dirs.size == 2) started.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        val dag =
+            """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+              {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+              {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"}
+            ]}"""
+        val worktree =
+            runBlocking {
+                kotlinx.coroutines.withTimeout(60_000) {
+                    val deferred = async(kotlinx.coroutines.Dispatchers.Default) { runner.runSwarm(ctx, spec, dag, fx.tools) }
+                    val ok =
+                        kotlinx.coroutines.selects.select<Boolean> {
+                            started.onAwait { true }
+                            deferred.onAwait { false }
+                        }
+                    assertTrue("sub-workers never started: ${if (!ok) deferred.await() else ""}", ok)
+                    assertTrue("worktrees must exist while running", dirs.all { it.exists() })
+                    deferred.cancel()
+                    deferred.join()
+                    dirs.toList()
+                }
+            }
+        assertEquals(2, worktree.size)
+        for (dir in worktree) assertFalse("worktree must be removed after cancellation: $dir", dir.exists())
+        val list = git("-C", fx.mirror.absolutePath, "worktree", "list", workdir = parent).output
+        assertFalse("no leaked sub worktree: $list", list.contains("-swarm-"))
+        val branches = git("-C", fx.mirror.absolutePath, "branch", "--list", "feat/vps-hardening-part-*", workdir = parent).output
+        assertTrue("no leaked sub branch: $branches", branches.isBlank())
+    }
+
+    @Test
+    fun outOfScopeWorkerEditsAreNeverMerged() =
+        runBlocking {
+            assumeGitAvailable()
+            val parent = tmp.newFolder("hardening-oos")
+            val fx = setup(parent)
+            val spec = specJson("job-hardening-oos")
+            val registry = VpsJobRegistry()
+            val ctx = VpsJobContext(registry.create(spec, "job-hardening-oos"), registry)
+            val runner =
+                VpsParallelSwarmRunner(workspacesRoot = parent) { subCtx ->
+                    if (subCtx.subtask.id == "a") {
+                        File(subCtx.worktreeDir, "core/A.kt").writeText("// A edited\n")
+                        File(subCtx.worktreeDir, "core/Shared.kt").writeText("// stolen by a\n")
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = false, error = "boom")
+                    } else {
+                        File(subCtx.worktreeDir, "core/B.kt").writeText("// B\n")
+                        VpsParallelSwarmRunner.SubWorkerOutcome(success = true, summary = "ok")
+                    }
+                }
+            val dag =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+                  {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+                  {"id":"b","title":"B","ownedPaths":["core/B.kt","core/Shared.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v","dependsOn":["a"]}
+                ]}"""
+            val result = runner.runSwarm(ctx, spec, dag, fx.tools)
+            assertTrue("swarm must actually run subtask a: $result", result.subtaskResults.any { it.subtask.id == "a" })
+            assertFalse("sibling-owned file must not be merged", File(fx.integration, "core/Shared.kt").exists())
+            assertFalse(File(fx.integration, "core/A.kt").readText().contains("edited"))
+        }
 }

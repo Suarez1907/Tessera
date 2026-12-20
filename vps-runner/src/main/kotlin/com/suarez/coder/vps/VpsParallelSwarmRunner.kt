@@ -7,6 +7,7 @@ import com.suarez.coder.vps.swarm.SwarmBranchTask
 import com.suarez.coder.vps.swarm.SwarmDagAuditor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
@@ -445,6 +446,13 @@ class VpsParallelSwarmRunner(
             return result.subBranch in mergedNow
         }
 
+        // Oluşturulan (ya da oluşturulmak üzere olan) alt worktree'ler; iptal/hata halinde finally'de temizlenir.
+        val trackedWorktrees = ConcurrentHashMap<String, File>()
+
+        fun untrack(subBranch: String) {
+            trackedWorktrees.remove(subBranch)
+        }
+
         try {
             coroutineScope {
                 val pending = LinkedHashSet(ordered.map { it.id })
@@ -475,6 +483,8 @@ class VpsParallelSwarmRunner(
                         pending.remove(nextId)
                         ownership.markStarted(nextId)
                         val index = indexById[nextId] ?: 0
+                        trackedWorktrees["${spec.newBranch}-part-${index + 1}"] =
+                            File(workspacesRoot, "${ctx.jobId}-swarm-${index + 1}")
                         val startRef =
                             runCatching { integrationTools.resolveHeadSha(integrationTools.root) }
                                 .getOrDefault("")
@@ -514,13 +524,18 @@ class VpsParallelSwarmRunner(
                     if (clean) {
                         mergeCleanResult(result)
                         runCatching { cleanupAll(spec, listOf(result), integrationTools) }
+                        untrack(result.subBranch)
                     } else {
                         // Yarım kalan ama sahiplik içindeki iş atılmaz: entegrasyon dalına alınır,
                         // tek-dal işçisi sıfırdan başlamak yerine kalanını bitirir.
-                        if (result.partial && result.committed) {
+                        // Sahiplik dışı düzenleme içeren kısmi iş asla birleştirilmez.
+                        if (result.partial && result.committed &&
+                            ownership.violations(result.subtask, result.changedFiles).isEmpty()
+                        ) {
                             runCatching { mergeCleanResult(result) }
                         }
                         runCatching { cleanupAll(spec, listOf(result), integrationTools) }
+                        untrack(result.subBranch)
                         val detail =
                             when {
                                 !result.success -> {
@@ -555,6 +570,16 @@ class VpsParallelSwarmRunner(
             }
         } catch (ce: CancellationException) {
             throw ce
+        } finally {
+            // İptal (CancellationException/StopException) dahil hiçbir yolda git worktree sızmasın.
+            if (trackedWorktrees.isNotEmpty()) {
+                withContext(NonCancellable) {
+                    for ((branch, dir) in trackedWorktrees.entries.toList()) {
+                        runCatching { integrationTools.cleanupSubWorktree(spec.repo, dir, branch) }
+                        trackedWorktrees.remove(branch)
+                    }
+                }
+            }
         }
 
         val orderedResults = ordered.mapNotNull { results[it.id] }
