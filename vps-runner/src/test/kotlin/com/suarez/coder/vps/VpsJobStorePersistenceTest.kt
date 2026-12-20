@@ -184,6 +184,20 @@ class VpsJobStorePersistenceTest {
     }
 
     @Test
+    fun event_snapshots_are_replaced_without_deleting_a_failed_destination() {
+        val dir = tmp.newFolder("events")
+        val store = VpsJobStore(dir)
+        store.saveEvents("job-a", listOf(VpsJobStore.StoredEvent(1L, "start", "first", 1L)))
+        store.saveEvents("job-a", listOf(VpsJobStore.StoredEvent(2L, "done", "second", 2L)))
+        assertEquals("second", store.eventsOf("job-a").single().message)
+
+        val destination = File(dir, "events/job-b.jsonl")
+        assertTrue(destination.mkdir())
+        store.saveEvents("job-b", listOf(VpsJobStore.StoredEvent(3L, "done", "third", 3L)))
+        assertTrue(destination.isDirectory)
+    }
+
+    @Test
     fun stale_running_records_become_interrupted_on_load() {
         val dir = tmp.newFolder("job-history")
         val store = VpsJobStore(dir)
