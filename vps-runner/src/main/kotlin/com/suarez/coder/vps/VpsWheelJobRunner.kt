@@ -55,6 +55,7 @@ import com.suarez.coder.vps.context.ToolResultHistoryCompactor
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
@@ -588,6 +589,12 @@ class VpsWheelJobRunner(
         val ctx: VpsJobContext,
     ) {
         val spec = ctx.spec
+
+        /**
+         * Every switch this job reads goes through this lookup, which shadows the runner-wide [envProvider] for the
+         * whole job. The job's `harnessFlags` override the process environment for the keys they set (A/B runs).
+         */
+        val envProvider: (String) -> String? = HarnessFlagOverrides(spec.harnessFlags).wrap(this@VpsWheelJobRunner.envProvider)
         val adversarialReviewer = VpsAdversarialReviewer()
         val effectiveGithubToken = VpsJobSpec.resolveGithubToken(spec.githubToken, envProvider)
 
@@ -1383,7 +1390,7 @@ class VpsWheelJobRunner(
                 val workerPrefix =
                     ImmutablePrefix.of(
                         workerMessages[0].getString("content"),
-                        workerToolDefinitions(spec.readOnly),
+                        workerToolDefinitions(spec.readOnly, envProvider),
                     )
                 ctx.emit(
                     "prefix",
@@ -2381,7 +2388,7 @@ class VpsWheelJobRunner(
                 }
             // P20b telemetry only: pin the Turn-1 static prefix (canonical JSON + canonical tool definitions) and report
             // when a later turn changes it, or when a volatile timestamp/turn value sits inside the static prefix.
-            val promptTools = workerToolDefinitions(readOnly = spec.readOnly)
+            val promptTools = workerToolDefinitions(readOnly = spec.readOnly, envProvider = envProvider)
             harness
                 .observePrefix(
                     turn = turn,
@@ -2415,7 +2422,7 @@ class VpsWheelJobRunner(
             fun estimateCallInputTokens(): Int =
                 PreCallBudgetGuard.estimateInputTokens(
                     messageChars = callMessages.sumOf { it.toString().length.toLong() },
-                    toolSchemaChars = workerToolDefinitions(spec.readOnly).toString().length.toLong(),
+                    toolSchemaChars = workerToolDefinitions(spec.readOnly, envProvider).toString().length.toLong(),
                 )
             val preCallDecision =
                 if (spec.maxBudgetUsd > 0.0 && !isZeroMarginalCostEndpoint(callWorker.baseUrl, callWorker.model, callWorker.provider)) {
