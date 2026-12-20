@@ -1328,15 +1328,26 @@ def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
             return None
 
 
+LSP_ACTIONS = ("definition", "references", "hover", "diagnostics")
+LSP_METHODS = {
+    "definition": "textDocument/definition",
+    "references": "textDocument/references",
+    "hover": "textDocument/hover",
+    "diagnostics": "textDocument/definition",
+}
+
+
 @app.post("/v1/lsp/query")
 def lsp_query(payload: dict, authorization: str | None = Header(default=None)):
-    """Persistent background LSP query (<100ms definition / hover / live diagnostics)."""
+    """Persistent background LSP query (<100ms definition / references / hover / live diagnostics)."""
     require_token(authorization)
     t0 = time.time()
     repo = str(payload.get("repo") or "").strip()
     branch = str(payload.get("branch") or "").strip()
     rel_path = str(payload.get("path") or "").strip().lstrip("/")
     action = str(payload.get("action") or "definition").strip().lower()
+    if action not in LSP_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"unsupported action: {action}")
     try:
         line = max(0, int(payload.get("line") or 0))
         character = max(0, int(payload.get("character") or 0))
@@ -1375,12 +1386,16 @@ def lsp_query(payload: dict, authorization: str | None = Header(default=None)):
                 "method": "textDocument/didOpen",
                 "params": {"textDocument": {"uri": uri, "languageId": lang, "version": req_id, "text": str(text)}},
             })
-            method = "textDocument/hover" if action == "hover" else "textDocument/definition"
+            method = LSP_METHODS[action]
+            params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
+            if action == "references":
+                # Usages only: the declaration is already what find_definition returns.
+                params["context"] = {"includeDeclaration": False}
             _lsp_send(daemon["proc"], {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "method": method,
-                "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}},
+                "params": params,
             })
             diags = []
             result = None

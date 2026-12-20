@@ -47,6 +47,10 @@ class VpsAutopilotHealer(
         data class Invalid(
             val message: String,
         ) : HealOutcome()
+
+        data class Failed(
+            val jobId: String,
+        ) : HealOutcome()
     }
 
     suspend fun heal(
@@ -148,9 +152,14 @@ class VpsAutopilotHealer(
             jobStarter(job)
         } catch (ce: CancellationException) {
             ledger.complete(cleanRepo, diagnosis.fingerprint, effectiveJobId, "cancelled")
+            registry.finish(job, "cancelled", JSONObject().put("message", "Autopilot işi başlatılmadan iptal edildi."))
+            spec.wipeSecrets()
             throw ce
         } catch (_: Throwable) {
             ledger.complete(cleanRepo, diagnosis.fingerprint, effectiveJobId, "error")
+            registry.finish(job, "error", JSONObject().put("message", "Autopilot işi başlatılamadı."))
+            spec.wipeSecrets()
+            return HealOutcome.Failed(effectiveJobId)
         }
         return HealOutcome.Started(effectiveJobId, branch, diagnosis)
     }

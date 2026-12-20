@@ -119,6 +119,80 @@ class RoleLlmCallExecutorTest {
             assertFalse((System.nanoTime() - start) / 1_000_000 >= 5_000)
         }
 
+    @Test
+    fun retryAfterCooldownSkipsTheProviderInLaterCallsOnTheSharedTracker() =
+        runBlocking {
+            var now = 0L
+            val tracker = ProviderEscalationTracker(clockMs = { now })
+            val limited = ScriptedClient(exhaustionKey = "a|m", model = "m", error = LlmException("rate limited", httpCode = 429, retryAfter = "60"))
+            val fallback = ScriptedClient(exhaustionKey = "b|m", model = "m", text = "ok")
+            val executor = PlannerExecutor(maxAttemptsPerProvider = 1, retryBaseBackoffMs = 0, providerTracker = tracker)
+
+            assertEquals("ok", executor.complete(listOf(limited, fallback), "system", emptyList()).message.text)
+            assertEquals(1, limited.calls)
+
+            // Within the Retry-After window the rate-limited provider is not called again.
+            assertEquals("ok", executor.complete(listOf(limited, fallback), "system", emptyList()).message.text)
+            assertEquals(1, limited.calls)
+            assertEquals(2, fallback.calls)
+
+            // After the window it is tried again.
+            now += 61_000L
+            executor.complete(listOf(limited, fallback), "system", emptyList())
+            assertEquals(2, limited.calls)
+        }
+
+    @Test
+    fun cooldownIsScopedToTheProviderAndNotToOtherModels() =
+        runBlocking {
+            val tracker = ProviderEscalationTracker(clockMs = { 0L })
+            tracker.markCooldown("a|m", 60_000L)
+            assertEquals(60_000L, tracker.cooldownRemainingMs("a|m"))
+            assertEquals(0L, tracker.cooldownRemainingMs("b|m"))
+
+            val cooling = ScriptedClient(exhaustionKey = "a|m", model = "m", text = "cooling")
+            val ready = ScriptedClient(exhaustionKey = "b|m", model = "m", text = "ready")
+            val executor = PlannerExecutor(maxAttemptsPerProvider = 1, retryBaseBackoffMs = 0, providerTracker = tracker)
+
+            assertEquals("ready", executor.complete(listOf(cooling, ready), "system", emptyList()).message.text)
+            assertEquals(0, cooling.calls)
+        }
+
+    @Test
+    fun whenEveryProviderIsCoolingDownTheCallWaitsForTheShortestCooldown() =
+        runBlocking {
+            val tracker = ProviderEscalationTracker(clockMs = { 0L })
+            tracker.markCooldown("a|m", 150L)
+            tracker.markCooldown("b|m", 10_000L)
+            val first = ScriptedClient(exhaustionKey = "a|m", model = "m", text = "a")
+            val second = ScriptedClient(exhaustionKey = "b|m", model = "m", text = "b")
+            val executor = PlannerExecutor(maxAttemptsPerProvider = 1, retryBaseBackoffMs = 0, providerTracker = tracker)
+            val start = System.nanoTime()
+
+            val result = executor.complete(listOf(first, second), "system", emptyList())
+
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("elapsed=$elapsedMs", elapsedMs >= 120)
+            assertEquals("a", result.message.text)
+            assertEquals(0, second.calls)
+        }
+
+    @Test
+    fun cooldownOnlyComesFromRateLimitsWithRetryAfter() =
+        runBlocking {
+            var now = 0L
+            val tracker = ProviderEscalationTracker(clockMs = { now })
+            val unavailable = ScriptedClient(exhaustionKey = "a|m", model = "m", error = LlmException("boom", httpCode = 503, retryAfter = "60"))
+            val fallback = ScriptedClient(exhaustionKey = "b|m", model = "m", text = "ok")
+            val executor = PlannerExecutor(maxAttemptsPerProvider = 1, retryBaseBackoffMs = 0, providerTracker = tracker)
+
+            executor.complete(listOf(unavailable, fallback), "system", emptyList())
+
+            assertEquals(0L, tracker.cooldownRemainingMs("a|m"))
+            executor.complete(listOf(unavailable, fallback), "system", emptyList())
+            assertEquals(2, unavailable.calls)
+        }
+
     private class ScriptedClient(
         override val exhaustionKey: String,
         override val model: String,

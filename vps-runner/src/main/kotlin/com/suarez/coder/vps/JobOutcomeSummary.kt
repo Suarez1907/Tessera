@@ -13,6 +13,8 @@ data class JobOutcomeSummary(
     val modifiedFiles: List<String> = emptyList(),
     val durationMs: Long = 0L,
     val costUsd: Double = 0.0,
+    /** D12: the planner error that made the job skip planning, or null when the planner ran. */
+    val plannerFailure: PlannerFailureTrace? = null,
 ) {
     fun toJson(): JSONObject =
         JSONObject()
@@ -25,6 +27,7 @@ data class JobOutcomeSummary(
             .put("modifiedFiles", JSONArray(modifiedFiles.distinct().sorted().take(MAX_FILES)))
             .put("durationMs", durationMs.coerceAtLeast(0L))
             .put("costUsd", if (costUsd.isFinite()) costUsd.coerceAtLeast(0.0) else 0.0)
+            .put("plannerFailure", plannerFailure?.toJson() ?: JSONObject.NULL)
 
     private companion object {
         const val MAX_ERROR_CHARS = 1_000

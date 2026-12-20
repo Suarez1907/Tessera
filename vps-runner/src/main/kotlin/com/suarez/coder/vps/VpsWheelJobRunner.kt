@@ -25,6 +25,7 @@ import com.suarez.coder.llm.ChatMessage
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.Http
 import com.suarez.coder.llm.OpenAiMessageSanitizer
+import com.suarez.coder.llm.RetryPolicy
 import com.suarez.coder.llm.Usage
 import com.suarez.coder.orchestrator.SecretScanner
 import com.suarez.coder.prompt.AppendOnlyTail
@@ -40,6 +41,7 @@ import com.suarez.coder.proof.InvariantMiner
 import com.suarez.coder.proof.ProofCarryingPatchGate
 import com.suarez.coder.repair.AutoRecoveryPolicy
 import com.suarez.coder.swarm.SwarmDagPlan
+import com.suarez.coder.memory.CoreEmbeddingBackend
 import com.suarez.coder.wheel.NpuVirtualMemoryMmu
 import com.suarez.coder.wheel.SemanticWheelBus
 import com.suarez.coder.wheel.WheelGear
@@ -49,6 +51,8 @@ import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
 import com.suarez.coder.vps.routing.ProviderSwitchPolicy
+import com.suarez.coder.vps.budget.PromptTokenAnchor
+import com.suarez.coder.vps.budget.TokenEstimator
 import com.suarez.coder.vps.checklist.ChecklistCoverage
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
@@ -63,6 +67,7 @@ import com.suarez.coder.vps.evolution.LessonPrompt
 import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.HarnessWiring
+import com.suarez.coder.vps.lsp.HotSandboxLspClient
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
@@ -73,6 +78,7 @@ import com.suarez.coder.vps.routing.ComplexityRouteDecision
 import com.suarez.coder.vps.routing.ComplexityRouter
 import com.suarez.coder.vps.routing.OverflowJobContext
 import com.suarez.coder.vps.routing.ComplexitySignals
+import com.suarez.coder.vps.routing.JobPinScope
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
 import com.suarez.coder.policy.HarnessThresholds
@@ -173,7 +179,7 @@ class VpsWheelJobRunner(
     private val rateBudgetScheduler: ModelRateBudgetScheduler =
         ModelRateBudgetScheduler(
             cacheAwarePin = {
-                envProvider("TESSERA_CACHE_AWARE_PIN")?.trim()?.lowercase(java.util.Locale.ROOT) in setOf("on", "true", "1")
+                DefaultOnFlag.isActive(envProvider("TESSERA_CACHE_AWARE_PIN"))
             },
         ),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
@@ -585,7 +591,7 @@ class VpsWheelJobRunner(
     override suspend fun run(ctx: VpsJobContext) {
         activeJobCount.incrementAndGet()
         try {
-            JobRun(ctx).execute()
+            withContext(JobPinScope(ctx.jobId)) { JobRun(ctx).execute() }
         } finally {
             activeJobCount.decrementAndGet()
         }
@@ -683,13 +689,15 @@ class VpsWheelJobRunner(
 
         var freeRouter: FreeTierPoolRouter? = null
         var freeActiveEndpointId: String? = null
-        val backend = JvmCoreEmbeddingBackend()
-        val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
+        // ONNX MiniLM (384) when TESSERA_EMBEDDING_MODEL_DIR + SHA-256 are valid; otherwise JVM hash backend (768).
+        val backend = OnnxMiniLmEmbeddingBackend.sharedOrFallback(envProvider)
+        val targetDims = (backend as? OnnxMiniLmEmbeddingBackend)?.dims ?: CoreEmbeddingBackend.DEFAULT_TARGET_DIMS
+        val mmu = NpuVirtualMemoryMmu(embeddingManager = backend, targetDim = targetDims)
         // Per-job harness thresholds (D9). The env var is read once per job; unset, blank or invalid means the defaults.
         val envThresholds =
             envProvider(HARNESS_THRESHOLDS_ENV)?.takeIf { it.isNotBlank() }?.let { HarnessThresholds.fromJson(it) }
         val thresholds = envThresholds ?: HarnessThresholds.DEFAULT
-        val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu, thresholds = thresholds)
+        val bus = SemanticWheelBus(embeddingManager = backend, targetDim = targetDims, memoryMmu = mmu, thresholds = thresholds)
         val gearCtl = WheelGearAndThinkingController()
         val watchdog =
             ExecutionWatchdog(
@@ -706,7 +714,13 @@ class VpsWheelJobRunner(
         val workdir = File(workspacesRoot, ctx.jobId)
         val tools =
             toolsFactory?.invoke(spec, workdir)
-                ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+                ?: VpsLocalTools(
+                    workdir,
+                    githubApiBase = githubApiBase,
+                    httpClient = httpClient,
+                    envProvider = envProvider,
+                    lspClient = HotSandboxLspClient.fromEnv(envProvider, spec.repo, spec.baseBranch, httpClient),
+                )
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
@@ -734,6 +748,8 @@ class VpsWheelJobRunner(
         var rateLimit429Count = 0
         var loopBreakerHits = 0
         var jobSummaryEmitted = false
+        /** D12: the planner error that caused a planner bypass in this job, if any. Shown in the job summary. */
+        private var plannerFailureTrace: PlannerFailureTrace? = null
 
         /** The last few tool calls, so a failed job's summary can say what it was doing when it stopped. */
         val recentToolCalls = ArrayDeque<JobFailureSummaryFormatter.ToolCall>()
@@ -974,6 +990,7 @@ class VpsWheelJobRunner(
                     modifiedFiles = modified,
                     durationMs = elapsedMs,
                     costUsd = telemetry.estimatedUsd,
+                    plannerFailure = plannerFailureTrace,
                 ).toJson()
             runCatching {
                 JobFailureSummaryFormatter.summarize(
@@ -1092,6 +1109,8 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                // E10: warm the Gradle caches in the background while the planner runs. Eval-only jobs skip it.
+                if (!spec.evalOnly) tools.startGradlePrewarm()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
@@ -1256,12 +1275,14 @@ class VpsWheelJobRunner(
                         freeRouter = freeRouter,
                     )
                 val plannerSkipped = FastVerifyWiring.shouldSkipPlanner(spec.prompt)
+                var plannerFailureCapture: PlannerFailureTrace? = null
                 val planResult =
                     if (plannerSkipped) {
                         null
                     } else {
                         bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
                             val (resp, usedBinding) =
+                                recordPlannerFailure(onFailure = { trace -> plannerFailureCapture = trace }) {
                                 roleTimeoutGuard.execute(
                                     role = "planner",
                                     fallbackModel = plannerFallback.model,
@@ -1280,6 +1301,7 @@ class VpsWheelJobRunner(
                                     isBlank = { pair -> pair.first.text.isBlank() },
                                     onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
                                 )
+                                }
                             telemetry.record(WheelRing.INNER_STRATEGY, usedBinding, resp.usage, roleOverride = "planner")
                             resp.text
                         }
@@ -1300,6 +1322,13 @@ class VpsWheelJobRunner(
                             .put("node", "PLANNER")
                             .put("reason", planResult.reason)
                             .put("message", "PLANNER kısa devre · ${planResult.reason.take(80)}"),
+                    )
+                    // D12: keep the error type and message. A timeout or empty reply has no exception, so it is recorded as "bypass".
+                    val trace = plannerFailureCapture ?: PlannerFailureTrace("bypass", planResult.reason)
+                    plannerFailureTrace = trace
+                    ctx.emit(
+                        "planner_failed",
+                        trace.toJson().put("message", "Planlayıcı başarısız (${trace.errorType}); görev doğrudan uygulanacak"),
                     )
                 }
                 val plan =
@@ -1499,6 +1528,7 @@ class VpsWheelJobRunner(
                 }
                 speculativeCritic?.second?.cancel()
                 speculativeCritic = null
+                runCatching { tools.cancelGradlePrewarm() }
                 mmu.ledger.releaseFileLocks(WORKER_ID)
                 // Tüm API/GitHub token'ları ve oturum sır maskeleri bellekten temizlenir (diske zaten hiç yazılmadı).
                 secretMasker.wipe()
@@ -2376,7 +2406,7 @@ class VpsWheelJobRunner(
                             tools = tools,
                         )
                     handoffLedger.recordVerifiedFact("Mimar kararı: ${advice.take(160)}")
-                    workerMessages += JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice")
+                    workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", "Mimar yönlendirmesi:\n$advice"))
                     hasBackpressure = true
                     watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "architect_handoff")
                 }
@@ -2499,18 +2529,39 @@ class VpsWheelJobRunner(
             // P30a: behind TESSERA_PRE_CALL_BUDGET_GUARD (default OFF). Blocks the call before it is sent when its projected
             // cost would pass the cap. Same exemptions as the post-call shouldStopForBudget: uncapped and zero-cost jobs skip it.
             // Messages plus the serialized tool schema, because the runner sends tools on every outer call.
+            // B13: the shared estimator. It is anchored to the previous call's real usage.input, and it counts decoded text.
             fun estimateCallInputTokens(): Int =
-                PreCallBudgetGuard.estimateInputTokens(
-                    messageChars = callMessages.sumOf { it.toString().length.toLong() },
-                    toolSchemaChars = workerToolDefinitions(spec.readOnly, envProvider).toString().length.toLong(),
+                TokenEstimator.estimateInputTokens(
+                    messageChars = TokenEstimator.messagesChars(callMessages),
+                    toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(spec.readOnly, envProvider)),
+                    anchor = promptAnchor.current(),
                 )
+            // B14: price the model the scheduler will pick for this call, not always callWorker. The chain mirrors the
+            // inner-model escalation that callLlmMessages uses for this call.
+            val guardChain = if (freeTierCtx != null || routedWorker != null) emptyList() else listOf(roles.inner)
             val preCallDecision =
                 if (spec.maxBudgetUsd > 0.0 && !isZeroMarginalCostEndpoint(callWorker.baseUrl, callWorker.model, callWorker.provider)) {
+                    val pickedModel =
+                        rateBudgetScheduler
+                            .previewCandidate(
+                                callWorker,
+                                guardChain,
+                                estimateCallInputTokens() + PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+                                scope = ctx.jobId,
+                            ).model
                     harness.preCallBudgetDecision(
                         spentUsd = telemetry.estimatedUsd,
                         maxBudgetUsd = spec.maxBudgetUsd,
-                        model = callWorker.model,
+                        model = pickedModel,
                         estimateInputTokens = { estimateCallInputTokens() },
+                        cacheHitRatio = promptAnchor.cacheHitRatio(),
+                        // B16: an unpriced model in a capped job is priced at the highest tier of its chain.
+                        pricedModels =
+                            if (Pricing.isKnown(pickedModel)) {
+                                listOf(pickedModel)
+                            } else {
+                                listOf(pickedModel) + guardChain.map { it.model }
+                            },
                     )
                 } else {
                     null
@@ -2554,6 +2605,19 @@ class VpsWheelJobRunner(
                 }
             // 200 kaydı callLlmMessages içinde header snapshot ile yapıldı; burada tekrar yok.
             val servedBinding = llmResp.servedBy ?: usedBinding
+            promptAnchor.record(llmResp.usage.input, llmResp.usage.cached, TokenEstimator.messagesChars(callMessages))
+            // B16: an unpriced model is reported once per job, so the cost figure is not silently a guess.
+            if (!Pricing.isKnown(servedBinding.model) && priceFallbackSeen.add(servedBinding.model.lowercase())) {
+                val fallback = Pricing.defaultFor(servedBinding.model)
+                ctx.emit(
+                    "price_fallback",
+                    JSONObject()
+                        .put("model", servedBinding.model)
+                        .put("inputUsdPer1M", fallback.input)
+                        .put("outputUsdPer1M", fallback.output)
+                        .put("message", "Fiyat tablosunda yok: ${servedBinding.model}; genel yedek fiyat kullanıldı"),
+                )
+            }
             if (spec.complexityRouting) {
                 lastWorkerProvider = servedBinding.provider
                 lastServedWorker = servedBinding
@@ -2676,7 +2740,7 @@ class VpsWheelJobRunner(
                 val msg =
                     "Yanıtında geçerli araç çağrısı yok. Yalnızca araç çağrısı veya JSON protokolüyle yanıtla.\n" +
                         reply.summary.take(800)
-                workerMessages += JSONObject().put("role", "user").put("content", msg)
+                workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", msg))
                 hasBackpressure = true
                 return TurnResult.NEXT
             }
@@ -2742,7 +2806,7 @@ class VpsWheelJobRunner(
                             .put("missingNumbers", JSONArray(check.missingItems.map { it.number }))
                             .put("message", nudge),
                     )
-                    workerMessages += JSONObject().put("role", "user").put("content", nudge)
+                    workerMessages.appendStrippingOlderReasoning(JSONObject().put("role", "user").put("content", nudge))
                     hasBackpressure = true
                     return TurnResult.NEXT
                 }
@@ -2762,6 +2826,12 @@ class VpsWheelJobRunner(
 
         /** P33b: view that shortens older tool results. Per job. */
         private val toolResultHistory = ToolResultHistoryCompactor()
+
+        /** B13/B14: the last call's real usage, used to anchor the next pre-call estimate and cache discount. Per job. */
+        private val promptAnchor = PromptTokenAnchor()
+
+        /** B16: models already reported with a `price_fallback` event in this job. Each model is reported once. */
+        private val priceFallbackSeen = HashSet<String>()
         private var lastCompactedTurn: Int = -1
         private var cachedCompactionDigest: JSONObject? = null
         private var cachedCompactedTailCount: Int = 0
@@ -3122,6 +3192,104 @@ class VpsWheelJobRunner(
             ctx.emit("critic_review", JSONObject().put("status", "SPECULATIVE").put("message", "Critic, Gradle çalışırken aynı değişikliği inceliyor."))
         }
 
+        /**
+         * X1: the change touches no Gradle module, so no Gradle run happens. A changed `.py` file runs pytest instead
+         * (when python3 is available); its exit code is the verification result. Otherwise the check is skipped.
+         */
+        private suspend fun verifyWithoutGradleModule(
+            workerMessages: AppendOnlyTail,
+            changedPaths: List<String>,
+        ): TurnResult {
+            val python3 = runCatching { tools.runShell("command -v python3").exitCode == 0 }.getOrDefault(false)
+            val pytest = VpsLocalTools.pythonVerifyCommand(changedPaths, python3)
+            if (pytest == null) {
+                val note = "Gradle modülü değişmedi; Gradle doğrulaması atlandı"
+                ctx.emit(
+                    "verify",
+                    JSONObject()
+                        .put("task", "")
+                        .put("round", turn)
+                        .put("skipped", true)
+                        .put("message", note),
+                )
+                val skippedSummary = "SKIPPED — değişiklik hiçbir Gradle modülüne dokunmuyor; Gradle çalıştırılmadı."
+                if (securityGateBlocksNonGradle(workerMessages, skippedSummary)) return TurnResult.NEXT
+                handoffLedger.recordVerifiedFact(note)
+                verified = true
+                gradleSummary = skippedSummary
+                return TurnResult.NEXT
+            }
+            ctx.emit(
+                "verify",
+                JSONObject()
+                    .put("task", pytest)
+                    .put("round", turn)
+                    .put("message", "Doğrulama · $pytest (tur $turn)"),
+            )
+            watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            val result = tools.runShell(pytest)
+            val tail = result.output.lines().takeLast(40).joinToString("\n").take(1_500)
+            ctx.emit(
+                "gradle",
+                JSONObject()
+                    .put("exitCode", result.exitCode)
+                    .put("output", tail)
+                    .put(
+                        "message",
+                        if (result.exitCode == 0) "pytest geçti · $pytest" else "pytest başarısız (exit=${result.exitCode})",
+                    ),
+            )
+            if (result.exitCode != 0) {
+                workerMessages +=
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", "pytest başarısız (exit=${result.exitCode}) · $pytest\n$tail\nHatayı düzelt ve yeniden doğrula.")
+                hasBackpressure = true
+                return TurnResult.NEXT
+            }
+            val pytestSummary = "pytest doğrulaması geçti · $pytest · exit=0"
+            if (securityGateBlocksNonGradle(workerMessages, pytestSummary)) return TurnResult.NEXT
+            verified = true
+            gradleSummary = pytestSummary
+            handoffLedger.recordVerifiedFact("pytest geçti · $pytest · exit=0")
+            handoffLedger.clearOpenFailures("gradle")
+            bus.markVerifierPassed()
+            return TurnResult.NEXT
+        }
+
+        /**
+         * X1: a change outside every Gradle module still goes through the Security & Lint Gate (secrets, banned
+         * patterns) before it counts as verified. Returns true when the gate blocked the push.
+         */
+        private suspend fun securityGateBlocksNonGradle(workerMessages: AppendOnlyTail, summary: String): Boolean {
+            val gate =
+                tools.runSecurityLintGate(
+                    gradleSummary = summary,
+                    baselineBranch = if (tools.hasCommitsAheadOf(spec.baseBranch)) spec.baseBranch else null,
+                    allowKtlintWarnOnly = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS,
+                )
+            if (!gate.blocked) {
+                gateBlockFeedback = null
+                return false
+            }
+            if (gate.blockedOnlyByKtlint) ktlintRepairTurns++
+            gateBlockFeedback = gate.feedback
+            ctx.emit(
+                "security_gate",
+                JSONObject()
+                    .put("blocked", true)
+                    .put("round", turn)
+                    .put("feedback", gate.feedback.take(1_500))
+                    .put("message", "Security & Lint Gate · push engellendi (tur $turn)"),
+            )
+            workerMessages +=
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", securityGateFeedback(gate.feedback))
+            hasBackpressure = true
+            return true
+        }
+
         /** The speculative verdict when it reviewed exactly the current diff; null means review now. */
         private suspend fun takeSpeculativeCritic(): VpsAdversarialReviewer.Result? {
             val (fingerprint, deferred) = speculativeCritic ?: return null
@@ -3153,6 +3321,19 @@ class VpsWheelJobRunner(
                 gradleSummary = "SKIPPED — repoda gradlew yok; yerel derleme/test çalıştırılmadı, doğrulama CI'da."
                 return TurnResult.NEXT
             }
+            // X1: the change touches no Gradle module (bench scripts, docs): the module suite is not run at all.
+            val changedForFinal =
+                if (hasGradle && godot == null) {
+                    currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get)
+                } else {
+                    emptyList()
+                }
+            if (changedForFinal.isNotEmpty() && gradleTask.trim() == DEFAULT_GRADLE_TASK &&
+                VpsLocalTools.resolveAffectedGradleTask(changedForFinal, DEFAULT_GRADLE_TASK, spec.evalOnly) ==
+                VpsLocalTools.NO_GRADLE_MODULE_TASK
+            ) {
+                return verifyWithoutGradleModule(workerMessages, changedForFinal)
+            }
             startSpeculativeCritic()
             // ---- Kör Denetçi: Gradle doğrulaması ----
             val finalGradleTask =
@@ -3161,7 +3342,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get),
+                        changedPaths = changedForFinal,
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
@@ -5025,7 +5206,9 @@ class VpsWheelJobRunner(
                     gearCtl.resolveTurnEffort(
                         WheelGearAndThinkingController.TurnEffortContext(
                             modelId = architect.model,
-                            isArchitectRecovery = true,
+                            // F7: the swarm split is not a recovery turn, so it never asks for xhigh.
+                            isSplitTurn = true,
+                            splitPartCount = null,
                             wheelNode = WheelNode.PLANNER,
                             isPlanOrAuditTurn = true,
                         ),
@@ -5224,8 +5407,11 @@ class VpsWheelJobRunner(
                         maxBudgetUsd = spec.maxBudgetUsd,
                         model = binding.model,
                         estimateInputTokens = {
-                            val chars = messages.sumOf { it.toString().length.toLong() }
-                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                            TokenEstimator.estimateInputTokens(
+                                messageChars = TokenEstimator.messagesChars(messages),
+                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(spec.readOnly)),
+                                anchor = null,
+                            )
                         },
                     )?.takeIf { !it.allow }
                     ?.reason
@@ -5318,8 +5504,11 @@ class VpsWheelJobRunner(
                         maxBudgetUsd = subCtx.spec.maxBudgetUsd,
                         model = target.model,
                         estimateInputTokens = {
-                            val chars = messages.sumOf { it.toString().length.toLong() }
-                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                            TokenEstimator.estimateInputTokens(
+                                messageChars = TokenEstimator.messagesChars(messages),
+                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(subCtx.spec.readOnly)),
+                                anchor = null,
+                            )
                         },
                     )
                 budgetDecision?.takeIf { !it.allow }?.let { d ->
@@ -5337,8 +5526,11 @@ class VpsWheelJobRunner(
                                         maxBudgetUsd = subCtx.spec.maxBudgetUsd,
                                         model = overflowModel,
                                         estimateInputTokens = {
-                                            val chars = messages.sumOf { it.toString().length.toLong() }
-                                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                                            TokenEstimator.estimateInputTokens(
+                                                messageChars = TokenEstimator.messagesChars(messages),
+                                                toolSchemaChars = TokenEstimator.schemaChars(workerToolDefinitions(subCtx.spec.readOnly)),
+                                                anchor = null,
+                                            )
                                         },
                                     )?.allow != false
                         )
@@ -5704,17 +5896,16 @@ class VpsWheelJobRunner(
         if (binding.model.isBlank() || binding.baseUrl.isBlank()) {
             throw IOException("Rol '${binding.role}' için model/baseUrl eksik")
         }
-        val systemPrompt =
-            messages
-                .filter { it.optString("role") == "system" }
-                .joinToString("\n") { it.optString("content") }
-        val userPrompt =
-            messages
-                .filter { it.optString("role") != "system" }
-                .joinToString("\n") { it.optString("content") }
-        val estimatedTokens = rateBudgetScheduler.estimateTokens(systemPrompt, userPrompt)
+        // B13: the same estimator as the pre-call guard. It counts message text and tool_calls arguments, plus the tool schema when sent.
+        val estimatedTokens =
+            rateBudgetScheduler.estimateTokens(
+                messages = messages,
+                toolSchemaChars = if (includeTools) TokenEstimator.schemaChars(workerToolDefinitions(readOnly)) else 0L,
+            )
         // P32a: flag OFF (default) leaves the chain untouched. Overflow candidates go first, the existing chain follows.
         val overflowJob = currentCoroutineContext()[OverflowJobContext]
+        // Failover pins belong to this job only. Two jobs on the same runner never share a sticky model.
+        val pinScope = currentCoroutineContext()[JobPinScope]?.jobId.orEmpty()
         val overflowCandidates =
             if (BedrockOverflowPlanner.isEnabled(envProvider(BedrockOverflowPlanner.ENV_FLAG))) {
                 BedrockOverflowPlanner.plan(
@@ -5729,7 +5920,7 @@ class VpsWheelJobRunner(
         @Suppress("NAME_SHADOWING")
         val escalationCandidates =
             if (overflowCandidates.isEmpty()) escalationCandidates else overflowCandidates + escalationCandidates
-        val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens)
+        val budgetSelection = rateBudgetScheduler.selectCandidate(binding, escalationCandidates, estimatedTokens, scope = pinScope)
         var activeBinding = budgetSelection.binding
         if (budgetSelection.routed) {
             sse?.invoke(
@@ -5888,6 +6079,9 @@ class VpsWheelJobRunner(
                 var currentRequest = buildRequest(body)
                 var transientRetries = 0
                 var rateLimitWaits = 0
+                // Tokens billed by attempts that returned no usable answer. Added to the answer that finally succeeds,
+                // so telemetry and cost count them once.
+                var emptyAttemptUsage = Usage()
                 val strippedParams = HashSet<String>(2)
                 val failedFailoverKeys = HashSet<String>()
                 val allStallCandidates =
@@ -5964,6 +6158,7 @@ class VpsWheelJobRunner(
                             failedBinding,
                             remaining,
                             estimatedTokens,
+                            scope = pinScope,
                         )
                     if (!failover.routed) {
                         revertOverflowToPrimary(failedBinding)
@@ -5972,9 +6167,19 @@ class VpsWheelJobRunner(
                     activeBinding = failover.binding
                     if (reasonCode == "instant_failover_429") {
                         // Stay on the failover model for a sticky window; flipping back drops its warm KV-cache.
-                        rateBudgetScheduler.pinFailover(failedBinding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                        rateBudgetScheduler.pinFailover(
+                            failedBinding,
+                            activeBinding,
+                            minMs = watchdog.thresholds.stickyRoutePinMs,
+                            scope = pinScope,
+                        )
                         if (!sameModelBinding(binding, failedBinding)) {
-                            rateBudgetScheduler.pinFailover(binding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                            rateBudgetScheduler.pinFailover(
+                                binding,
+                                activeBinding,
+                                minMs = watchdog.thresholds.stickyRoutePinMs,
+                                scope = pinScope,
+                            )
                         }
                     }
                     url = resolveChatCompletionsUrl(activeBinding.baseUrl)
@@ -6221,7 +6426,8 @@ class VpsWheelJobRunner(
                                     reasonCode = reason,
                                     failureDescription = description,
                                     httpCode = if (rateLimited) 429 else res.code,
-                                    retryAfterSec = res.retryAfter?.trim()?.toLongOrNull(),
+                                    // Same parser as the wait path: delta-seconds and HTTP-date both count.
+                                    retryAfterSec = RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)?.let { (it + 999L) / 1_000L },
                                 )
                             ) {
                                 continue
@@ -6264,9 +6470,20 @@ class VpsWheelJobRunner(
                             activeBinding.model,
                             RateLimitObservation.fromHeaders(res.rateLimitHeaders),
                         )
-                        return@awaitWithSseHeartbeat parsed.response.copy(servedBy = activeBinding)
+                        return@awaitWithSseHeartbeat parsed.response.copy(
+                            usage = parsed.response.usage + emptyAttemptUsage,
+                            servedBy = activeBinding,
+                        )
                     }
-                    recordFreeResponse(res.code, res.rateLimitHeaders)
+                    // An empty or malformed 200 can still carry a usage block. The provider bills it, so count it.
+                    val billed = parsed.emptyUsage
+                    if (billed != null) {
+                        emptyAttemptUsage += billed
+                        recordFreeResponse(res.code, res.rateLimitHeaders, tokensUsed = billed.input + billed.output)
+                        rateBudgetScheduler.recordUsage(activeBinding.provider, activeBinding.model, billed.input, billed.output)
+                    } else {
+                        recordFreeResponse(res.code, res.rateLimitHeaders)
+                    }
                     if (parsed.retryable &&
                         tryScheduleTransientRetry(
                             httpCode = res.code,
@@ -6294,7 +6511,11 @@ class VpsWheelJobRunner(
                 ?: return ParsedLlmBody(errorMessage = "LLM geçersiz JSON yanıtı ($role)", retryable = true)
         val rawMsg =
             json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: return ParsedLlmBody(errorMessage = "LLM message eksik ($role)", retryable = true)
+                ?: return ParsedLlmBody(
+                    errorMessage = "LLM message eksik ($role)",
+                    retryable = true,
+                    emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
+                )
         dropNullReasoningContent(rawMsg)
         val content = rawMsg.opt("content")
         val text =
@@ -6315,7 +6536,11 @@ class VpsWheelJobRunner(
             }
         val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
         if (text.isBlank() && toolCalls.isEmpty()) {
-            return ParsedLlmBody(errorMessage = "LLM boş yanıt ($role)", retryable = true)
+            return ParsedLlmBody(
+                errorMessage = "LLM boş yanıt ($role)",
+                retryable = true,
+                emptyUsage = parseUsage(json.optJSONObject("usage")).takeIf { it.input > 0L || it.output > 0L },
+            )
         }
         val usage = parseUsage(json.optJSONObject("usage"))
         return ParsedLlmBody(
@@ -6332,6 +6557,8 @@ class VpsWheelJobRunner(
         val response: LlmResponse? = null,
         val errorMessage: String = "",
         val retryable: Boolean = false,
+        /** Usage reported with an unusable 200 body (no choices or empty text). Null when the body had none. */
+        val emptyUsage: Usage? = null,
     )
 
     // ---------------------------------------------------------------- yardımcılar
@@ -6639,12 +6866,19 @@ class VpsWheelJobRunner(
             if (!gradleGuard.shouldRun(gradleKey, workspaceFingerprint(tools))) {
                 return gradleGuard.loopBreakerMessage(gradleKey) to false
             }
+            val changedNow = runCatching { changedPaths() }.getOrDefault(emptyList())
+            // X1: the default task on a change that touches no Gradle module (bench scripts, docs): nothing to verify.
+            if (taskName.trim() == DEFAULT_GRADLE_TASK && changedNow.isNotEmpty() &&
+                VpsLocalTools.resolveAffectedGradleTask(changedNow, DEFAULT_GRADLE_TASK) == VpsLocalTools.NO_GRADLE_MODULE_TASK
+            ) {
+                return "SKIPPED — değişiklik hiçbir Gradle modülüne ya da build dosyasına dokunmuyor; Gradle çalıştırılmadı." to false
+            }
             return try {
                 val fastRes =
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = taskName,
                         explicitTests = testsFilter,
-                        changedPaths = runCatching { changedPaths() }.getOrDefault(emptyList()),
+                        changedPaths = changedNow,
                         isFinalGate = false,
                         resolveFinalTask = { task, paths -> resolveFinalGradleTask(task, paths) },
                         repoRoot = tools.root,
@@ -6901,6 +7135,14 @@ class VpsWheelJobRunner(
         when (toolName) {
             "rg_search" -> {
                 tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
+            }
+
+            "find_definition" -> {
+                tools.findDefinition(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
+            }
+
+            "find_references" -> {
+                tools.findReferences(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
             }
 
             "read_file" -> {
@@ -7709,6 +7951,8 @@ class VpsWheelJobRunner(
             setOf(
                 "read_file",
                 "rg_search",
+                "find_definition",
+                "find_references",
                 "list_files",
                 "git_inspect",
                 "verify_web_ui",
@@ -8277,6 +8521,26 @@ class VpsWheelJobRunner(
                             .put("query", JSONObject().put("type", "string"))
                             .put("path", JSONObject().put("type", "string")),
                         listOf("query"),
+                    ),
+                ).put(
+                    toolDef(
+                        "find_definition",
+                        "Symbol definition at path:line (line 1-based, character 0-based) via live LSP. If LSP is down, use rg_search.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("line", JSONObject().put("type", "integer"))
+                            .put("character", JSONObject().put("type", "integer")),
+                        listOf("path", "line"),
+                    ),
+                ).put(
+                    toolDef(
+                        "find_references",
+                        "Usages of the symbol at path:line (line 1-based, character 0-based) via live LSP, declaration excluded, max 200. If LSP is down, use rg_search.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("line", JSONObject().put("type", "integer"))
+                            .put("character", JSONObject().put("type", "integer")),
+                        listOf("path", "line"),
                     ),
                 ).put(
                     toolDef(

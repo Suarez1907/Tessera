@@ -105,6 +105,22 @@ class TaskComplexityTierRouterTest {
         assertEquals(1L, client.telemetry.snapshot().fallbackCalls)
     }
 
+    @Test
+    fun a_malformed_decision2_answer_falls_back_to_local_rules() = runBlocking {
+        val client = Decision2Client(
+            Decision2Config(enabled = true, apiKey = "k"),
+            Decision2Transport { _, _ ->
+                Decision2HttpResponse(200, """{"answers":{"tier":{"choice":"SIMPLE_FIX","confidence":"invalid"}}}""")
+            },
+        )
+
+        val result = router(client).classify("Redesign the pipeline")
+
+        assertEquals(TierSource.LOCAL_RULES, result.source)
+        assertEquals(TaskTier.COMPLEX_ARCH, result.tier)
+        assertEquals(1L, client.telemetry.snapshot().fallbackCalls)
+    }
+
     // --- escalation -----------------------------------------------------------------------------------------
 
     @Test

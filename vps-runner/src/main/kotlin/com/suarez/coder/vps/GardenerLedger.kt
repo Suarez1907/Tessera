@@ -68,9 +68,8 @@ class GardenerLedger(
      */
     fun recordRun(report: GardenerRunReport): Pair<List<GardenerFinding>, Int> =
         synchronized(lock) {
-            val fresh = report.findings.filter { it.fingerprint !in fingerprints }
+            val fresh = report.findings.filter { fingerprints.add(it.fingerprint) }
             val suppressed = report.findings.size - fresh.size
-            report.findings.forEach { fingerprints += it.fingerprint }
             while (fingerprints.size > MAX_FINGERPRINTS) {
                 fingerprints.remove(fingerprints.first())
             }
