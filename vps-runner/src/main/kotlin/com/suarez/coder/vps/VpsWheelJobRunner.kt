@@ -2669,7 +2669,7 @@ class VpsWheelJobRunner(
         }
 
         /** P33b: opt-in (`TESSERA_TOOL_RESULT_COMPACTION=on`) view that shortens older tool results. Per job. */
-        private val toolResultHistory = ToolResultHistoryCompactor(envProvider = envProvider)
+        private val toolResultHistory = ToolResultHistoryCompactor()
         private var lastCompactedTurn: Int = -1
         private var cachedCompactionDigest: JSONObject? = null
         private var cachedCompactedTailCount: Int = 0
