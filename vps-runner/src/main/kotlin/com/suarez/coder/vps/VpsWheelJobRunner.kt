@@ -3585,7 +3585,10 @@ class VpsWheelJobRunner(
                 gateBlockFeedback = null
                 verified = true
                 gradleSummary = passedSummary
-                handoffLedger.recordVerifiedFact(passedSummary)
+                // Keep the handoff wording for a normal green run; only a baseline pass records the baseline note.
+                handoffLedger.recordVerifiedFact(
+                    if (baselinePassed) passedSummary else "$verifierName geçti · $finalGradleTask · exit=0",
+                )
                 handoffLedger.clearOpenFailures("gradle")
                 bus.markVerifierPassed()
                 bus.publishToHub(
