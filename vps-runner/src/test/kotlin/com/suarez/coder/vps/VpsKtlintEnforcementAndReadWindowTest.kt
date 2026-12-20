@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.verify.PromptTestTargets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,6 +55,38 @@ class VpsKtlintEnforcementAndReadWindowTest {
         assertTrue(VpsWheelJobRunner.isBugFixTask("Uygulama açılışta çöküyor"))
         assertTrue(VpsWheelJobRunner.isBugFixTask("fix the crash in the parser"))
         assertFalse(VpsWheelJobRunner.isBugFixTask("Ayarlar ekranına koyu tema seçeneği ekle"))
+    }
+
+    @Test
+    fun bareNounHataDoesNotMakeATaskABugFix() {
+        assertFalse(VpsWheelJobRunner.isBugFixTask("Hata mesajlarını Türkçeleştir ve ayarlar ekranına ekle"))
+        assertFalse(VpsWheelJobRunner.isBugFixTask("Hata kodu tablosunu dokümana yaz"))
+        assertTrue(VpsWheelJobRunner.isBugFixTask("Ayrıştırıcıdaki hatayı gider"))
+        assertTrue(VpsWheelJobRunner.isBugFixTask("hataları gider, bug raporunu kapat"))
+    }
+
+    @Test
+    fun testFirstOnlyForUnnamedBugFixesInWritableTasks() {
+        val namedFix = "Hatayı düzelt. Testler: ParserCoreTest içinde trimEdges"
+        val plainFix = "Ayrıştırıcıdaki hatayı düzelt"
+        assertFalse(VpsWheelJobRunner.testFirstApplies(namedFix, readOnly = false))
+        assertTrue(VpsWheelJobRunner.testFirstApplies(plainFix, readOnly = false))
+        assertFalse(VpsWheelJobRunner.testFirstApplies(plainFix, readOnly = true))
+        assertFalse(VpsWheelJobRunner.testFirstApplies("Ayarlar ekranına tema ekle", readOnly = false))
+    }
+
+    @Test
+    fun namedTestsDirectiveListsEveryTargetInTurkish() {
+        val targets =
+            PromptTestTargets.Targets(
+                classes = listOf("ParserCoreTest"),
+                methods = listOf("trims edges"),
+                files = emptyList(),
+            )
+        assertEquals(
+            "Bu testlerle puanlanacaksın: ParserCoreTest, trims edges. Aynı ad ve yolla oluştur, beklenen genel API'ye uy.",
+            VpsWheelJobRunner.namedTestsDirective(targets),
+        )
     }
 
     @Test
