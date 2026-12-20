@@ -1,5 +1,7 @@
 package com.suarez.coder.mesh
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * 3. MicroConsultChannel (Tier-2.5 Cerrahi Mimar Danışması).
  *
@@ -26,15 +28,18 @@ class MicroConsultChannel(
         focusLineHint: Int? = null,
     ): ConsultResult {
         val prompt = buildSurgicalPrompt(packet, relevantFiles, focusLineHint)
-        val res = runCatching { consultLockedArchitect(lockedArchitectId, prompt) }
-            .getOrElse { e ->
-                ConsultResult(
-                    resolved = false,
-                    guidance = "MicroConsult hatası: ${e.message?.take(120)}",
-                    lockedArchitectId = lockedArchitectId,
-                    promptChars = prompt.length,
-                )
-            }
+        val res = try {
+            consultLockedArchitect(lockedArchitectId, prompt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConsultResult(
+                resolved = false,
+                guidance = "MicroConsult hatası: ${e.message?.take(120)}",
+                lockedArchitectId = lockedArchitectId,
+                promptChars = prompt.length,
+            )
+        }
         return res.copy(
             lockedArchitectId = lockedArchitectId,
             promptChars = prompt.length,
