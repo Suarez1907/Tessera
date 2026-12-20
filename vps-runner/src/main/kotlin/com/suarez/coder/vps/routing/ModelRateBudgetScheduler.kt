@@ -90,6 +90,10 @@ class ModelRateBudgetScheduler(
     private val cacheAwarePin: () -> Boolean = { true },
     /** Source of jitter in [0, 1) for backoff after consecutive 429/5xx failures. Tests inject a fixed value. */
     private val jitter: () -> Double = { Random.nextDouble() },
+    /**
+     * Reads `TESSERA_RATE_LIMIT_<MODEL>=tpm:rpm` overrides (B2). Used before a provider's headers are seen; live headers win.
+     */
+    private val envProvider: (String) -> String? = System::getenv,
 ) {
     private data class UsageEvent(
         val atMs: Long,
@@ -114,7 +118,7 @@ class ModelRateBudgetScheduler(
         var learnedRpm: Long? = null
     }
 
-    private data class Limits(
+    internal data class Limits(
         val tpm: Long,
         val rpm: Long,
     )
@@ -548,7 +552,20 @@ class ModelRateBudgetScheduler(
         model: String,
     ): String = "${provider.trim().lowercase(Locale.ROOT)}:${model.trim().lowercase(Locale.ROOT)}"
 
+    /**
+     * B2: `TESSERA_RATE_LIMIT_<MODEL>=tpm:rpm`, where MODEL is the model id upper-cased with every non-alphanumeric
+     * character replaced by `_`. `rpm` is optional and falls back to [DEFAULT_RPM]. Returns null when unset or malformed.
+     */
+    internal fun envLimitsFor(model: String): Limits? {
+        val name = "TESSERA_RATE_LIMIT_" + model.trim().uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9]"), "_")
+        val parts = envProvider(name)?.trim()?.split(':') ?: return null
+        val tpm = parts.getOrNull(0)?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: return null
+        val rpm = parts.getOrNull(1)?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: DEFAULT_RPM
+        return Limits(tpm = tpm, rpm = rpm)
+    }
+
     private fun limitsFor(model: String): Limits {
+        envLimitsFor(model)?.let { return it }
         val normalized = model.trim().lowercase(Locale.ROOT)
         val known =
             when {
@@ -622,7 +639,7 @@ class ModelRateBudgetScheduler(
         val STICKY_MIN_MS = com.suarez.coder.policy.HarnessThresholds.DEFAULT.stickyRoutePinMs
         const val WINDOW_MS = 60_000L
         const val DEFAULT_RPM = 10_000L
-        const val DEFAULT_UNKNOWN_TPM = 100_000_000L
+        const val DEFAULT_UNKNOWN_TPM = 2_000_000L
         const val MAX_PACING_WAIT_MS = 60_000L
         const val DEFAULT_TIMEOUT_COOLDOWN_SEC = 30L
         const val MODEL_UNAVAILABLE_COOLDOWN_SEC = 15L * 60L

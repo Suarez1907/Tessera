@@ -578,6 +578,8 @@ class VpsWheelJobRunnerTest {
         assertEquals("gemini-4-pro", roles.architect.model) // locked=true → üstüne yazılmadı
         assertEquals("fast-model", roles.outer.model)
         assertEquals("gemini-4-pro", roles.inner.model)
+        // B3: an unbound planner falls to the worker binding, not the architect.
+        assertEquals("fast-model", roles.planner.model)
 
         val unlocked = spec.copy(bindings = listOf(lockedArchitect.copy(locked = false), binding("implementer", "impl")))
         assertEquals("baska-model", runner.resolveRoles(unlocked).architect.model)
