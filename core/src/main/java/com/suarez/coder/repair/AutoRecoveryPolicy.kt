@@ -5,6 +5,7 @@ import com.suarez.coder.orchestrator.RecoveryDecision
 import com.suarez.coder.orchestrator.RecoveryVerdict
 import com.suarez.coder.orchestrator.RedLineCheck
 import com.suarez.coder.orchestrator.SecretScanner
+import com.suarez.coder.policy.HarnessThresholds
 
 /**
  * Ortak Otonom Kurtarma Politikası.
@@ -20,9 +21,9 @@ import com.suarez.coder.orchestrator.SecretScanner
  * SecretScanner ve kırmızı çizgi kurallarına dokunmaz; yalnızca engel SONRASI akışı yönetir.
  */
 class AutoRecoveryPolicy(
-    private val maxWorkerRounds: Int = 2,
-    private val maxArchitectRounds: Int = 1,
-    private val maxBuildWorkerRounds: Int = 6,
+    private val maxWorkerRounds: Int = HarnessThresholds.DEFAULT.autoRecoveryWorkerRounds,
+    private val maxArchitectRounds: Int = HarnessThresholds.DEFAULT.autoRecoveryArchitectRounds,
+    private val maxBuildWorkerRounds: Int = HarnessThresholds.DEFAULT.autoRecoveryBuildWorkerRounds,
     val ledger: AutoRecoveryLedger = AutoRecoveryLedger(),
 ) {
     enum class Kind { SECRET_SCAN, BUILD, CROSS_MODEL, SYMBOL_CONTRACT, OTHER }

@@ -2,6 +2,7 @@ package com.suarez.coder.agent
 
 import com.suarez.coder.llm.GeminiClient
 import com.suarez.coder.llm.LlmException
+import com.suarez.coder.policy.HarnessThresholds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -86,16 +87,20 @@ class ExecutionWatchdog(
     val hardStopStagnationMs: Long = STAGNATION_HARD_STOP_MS,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val onProgressUpdated: ((Long) -> Unit)? = null,
+    /** Per-job policy. The VPS runner passes its job's thresholds; `callLlmMessages` reads the sticky pin from here. */
+    val thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
+    /** One-time grace added to the hard stop after an architect handoff (see [ARCHITECT_HANDOFF_GRACE_MS]). */
+    val architectGraceMs: Long = thresholds.watchdogArchitectGraceMs,
 ) {
     companion object {
         const val STREAM_IDLE_TIMEOUT_MS = 60_000L
-        const val HEAVY_TOOL_IDLE_TIMEOUT_MS = 180_000L
+        val HEAVY_TOOL_IDLE_TIMEOUT_MS = HarnessThresholds.DEFAULT.watchdogHeavyToolIdleMs
         const val MAX_CLEAN_SOCKET_RETRIES = 1
         const val PROGRESS_ARCHITECT_HANDOFF_MS = 180_000L
         const val STAGNATION_HARD_STOP_MS = 360_000L
 
         /** VPS uzun Gradle/shell koşuları için Seviye 3 ilerlemesiz kesin durdurma eşiği (15 dk). */
-        const val VPS_STAGNATION_HARD_STOP_MS = 15 * 60_000L
+        val VPS_STAGNATION_HARD_STOP_MS = HarnessThresholds.DEFAULT.watchdogHardStopMs
 
         private val VERIFICATION_SHELL_CMD_REGEX =
             Regex(
@@ -171,7 +176,7 @@ class ExecutionWatchdog(
         }
 
         /** Seviye 2 Mimar devri sonrası Seviye 3 kesin durdurma için tek seferlik nefes payı (+3 dk). */
-        const val ARCHITECT_HANDOFF_GRACE_MS = 180_000L
+        val ARCHITECT_HANDOFF_GRACE_MS = HarnessThresholds.DEFAULT.watchdogArchitectGraceMs
 
         private val HEAVY_IDLE_TOOLS = setOf(
             "github_write_files",
@@ -192,12 +197,16 @@ class ExecutionWatchdog(
          * LLM akışı 60 sn ([STREAM_IDLE_TIMEOUT_MS]) kalırken; `github_write_files`, `patch_file`
          * ve Gradle derleme/test araçları için 180 sn ([HEAVY_TOOL_IDLE_TIMEOUT_MS]) idle timeout döndürür.
          */
-        fun idleTimeoutForTool(toolName: String, argsText: String? = null): Long {
+        fun idleTimeoutForTool(
+            toolName: String,
+            argsText: String? = null,
+            heavyToolIdleMs: Long = HEAVY_TOOL_IDLE_TIMEOUT_MS,
+        ): Long {
             val clean = toolName.trim().lowercase()
-            if (clean in HEAVY_IDLE_TOOLS) return HEAVY_TOOL_IDLE_TIMEOUT_MS
-            if (clean.contains("gradle") || clean.startsWith("build_")) return HEAVY_TOOL_IDLE_TIMEOUT_MS
+            if (clean in HEAVY_IDLE_TOOLS) return heavyToolIdleMs
+            if (clean.contains("gradle") || clean.startsWith("build_")) return heavyToolIdleMs
             if (!argsText.isNullOrBlank() && argsText.contains("gradle", ignoreCase = true)) {
-                return HEAVY_TOOL_IDLE_TIMEOUT_MS
+                return heavyToolIdleMs
             }
             return STREAM_IDLE_TIMEOUT_MS
         }
@@ -354,7 +363,7 @@ class ExecutionWatchdog(
     fun evaluate(): Verdict {
         val stagnantMs = idleSinceLastProgressMs()
         // Mimar devri yapıldıysa Seviye 3'e tek seferlik +180 sn nefes payı eklenir.
-        val effectiveHardStopMs = hardStopStagnationMs + if (architectGraceApplied) ARCHITECT_HANDOFF_GRACE_MS else 0L
+        val effectiveHardStopMs = hardStopStagnationMs + if (architectGraceApplied) architectGraceMs else 0L
         if (stagnantMs >= effectiveHardStopMs) {
             return Verdict.HardStopStagnation(stagnantMs, buildThreeLineRootCause(stagnantMs))
         }
