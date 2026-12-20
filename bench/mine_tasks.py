@@ -432,20 +432,52 @@ def hidden_test_names(repo, base, fix, test_files):
     return names
 
 
-def build_prompt(message, interface, tests=(), lang='kotlin', asserts=()):
+# Longest prompt build_prompt() returns before it drops optional sections (never cuts text inside a section).
+PROMPT_MAX_CHARS = 20000
+ASSERT_HINT_RE = re.compile(r"\n\nThe hidden tests check, among others, these assertions \(exact values matter\):\n```\w*\n.*?\n```", re.S)
+
+
+def strip_assert_hints(prompt):
+    """The prompt without its exact-assert section (for --no-assert-hints runs of tasks already written)."""
+    return ASSERT_HINT_RE.sub('', prompt)
+
+
+def build_prompt(message, interface, tests=(), lang='kotlin', asserts=(), max_chars=PROMPT_MAX_CHARS):
     msg = message.strip()
+    tests_s = asserts_s = iface_s = ''
     if tests:
-        msg += "\n\nAfter your change these tests (hidden from you now) must pass:\n" + "\n".join(f"- {t}" for t in list(tests)[:40])
+        tests_s = "\n\nAfter your change these tests (hidden from you now) must pass:\n" + "\n".join(f"- {t}" for t in list(tests)[:40])
     if asserts:
         # Commit messages rarely name the exact values the tests check (an error category, a message, a flag), so
         # without these a correct-looking change fails on a name it could not know. Only the assert lines go in,
         # not the setup, so the agent still has to find where and how to make them hold.
-        msg += ("\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```" + lang + "\n"
-                + "\n".join(list(asserts)[:30]) + "\n```")
+        asserts_s = ("\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```" + lang + "\n"
+                     + "\n".join(list(asserts)) + "\n```")
     if interface:
-        msg += ("\n\nThe change must provide at least this interface (signatures only; hidden tests call it, "
-                f"bodies are yours to write):\n```{lang}\n" + interface[:6000] + "\n```")
-    return msg[:9000]
+        iface_s = ("\n\nThe change must provide at least this interface (signatures only; hidden tests call it, "
+                   f"bodies are yours to write):\n```{lang}\n" + interface + "\n```")
+    # Over the limit, whole optional sections go, least important first (asserts, then the test names). The message
+    # and the interface are never cut: the interface is what the hidden tests call.
+    prompt = msg + tests_s + asserts_s + iface_s
+    if len(prompt) > max_chars:
+        asserts_s = ''
+        prompt = msg + tests_s + iface_s
+    if len(prompt) > max_chars:
+        tests_s = ''
+        prompt = msg + iface_s
+    return prompt
+
+
+def load_tasks(directory):
+    return [json.load(open(os.path.join(directory, fn))) for fn in sorted(os.listdir(directory)) if fn.endswith('.json')]
+
+
+def duplicate_fix_shas(tasks):
+    """fix_sha -> task ids, for each commit that more than one task names (the same commit mined twice)."""
+    by_sha = {}
+    for t in tasks:
+        by_sha.setdefault(t.get('fix_sha'), []).append(t.get('id'))
+    return {sha: ids for sha, ids in by_sha.items() if sha and len(ids) > 1}
 
 
 def verify_cmd(module, classes):
@@ -476,8 +508,19 @@ def main():
     ap.add_argument('--lang', choices=('kotlin', 'rust'), default='kotlin')
     ap.add_argument('--refresh-prompts', action='store_true',
                     help='rewrite the prompts of the tasks already in --out (message + interface) and exit')
+    ap.add_argument('--no-assert-hints', action='store_true',
+                    help='with --refresh-prompts: leave the exact hidden-test assert lines out of the prompts')
+    ap.add_argument('--check-duplicates', action='store_true',
+                    help='print the commits that more than one task in --out names, and exit 1 if there are any')
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
+    if a.check_duplicates:
+        tasks = load_tasks(a.out)
+        dups = duplicate_fix_shas(tasks)
+        for sha, ids in sorted(dups.items()):
+            print(sha, *ids)
+        print(f"{len(dups)} fix_sha shared by several tasks, {len(tasks)} tasks in {a.out}")
+        sys.exit(1 if dups else 0)
     if a.refresh_prompts:
         if a.lang != 'kotlin':
             sys.exit('--refresh-prompts supports Kotlin tasks only')
@@ -491,7 +534,7 @@ def main():
                                  repo).stdout.split() if '/src/main/' in f and f.endswith('.kt')]
             iface = interface_for(repo, t['base_sha'], t['fix_sha'], src, t['hidden_test_files'])
             tests = hidden_test_names(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
-            asserts = hidden_test_asserts(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
+            asserts = [] if a.no_assert_hints else hidden_test_asserts(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
             t['prompt'] = build_prompt(msg, iface, tests, asserts=asserts)
             t['assert_hints'] = len(asserts)
             t['interface_symbols'] = iface.count('\n') + 1 if iface else 0
@@ -503,6 +546,7 @@ def main():
     workroot = tempfile.mkdtemp(prefix='bench-mine-')
     # --max is the total for this module: tasks already in --out count, and their commits are not re-validated.
     existing = {fn[:-5] for fn in os.listdir(a.out) if fn.endswith('.json')}
+    mined = {t.get('fix_sha') for t in load_tasks(a.out)}  # a commit that already has a task is not mined again
     rust = a.lang == 'rust'
     prefix = f"rust-{crate_name(repo, a.module, a.branch)}" if rust else a.module
     kept = sum(1 for t in existing if t.startswith(f"{prefix}-"))
@@ -510,7 +554,7 @@ def main():
     for c in found:
         if kept >= a.max:
             break
-        if f"{prefix}-{c['fix_sha'][:10]}" in existing:
+        if f"{prefix}-{c['fix_sha'][:10]}" in existing or c['fix_sha'] in mined:
             continue
         cmd = rust_verify_cmd(a.module, c['test_classes']) if rust else verify_cmd(a.module, c['test_classes'])
         if not a.skip_validate:
