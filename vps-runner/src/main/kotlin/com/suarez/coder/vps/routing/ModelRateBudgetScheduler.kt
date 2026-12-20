@@ -84,6 +84,8 @@ class ModelRateBudgetScheduler(
      * P33a (`TESSERA_CACHE_AWARE_PIN`, default off): a sticky 429 pin only keeps the target's KV-cache warm when the
      * target has a prompt cache. When it is on, a pin to a target without one is dropped as soon as the primary is
      * available again, so the job goes back to the primary's warm cache instead of paying full price per turn.
+     * P34: [hasPromptCache] is false for every Bedrock binding, whatever the model. So any pin to a Bedrock target counts
+     * as cache-less, even for `deepseek.v3*`, which does get implicit cache hits there.
      */
     private val cacheAwarePin: () -> Boolean = { false },
     /** Source of jitter in [0, 1) for backoff after consecutive 429/5xx failures. Tests inject a fixed value. */
@@ -126,16 +128,24 @@ class ModelRateBudgetScheduler(
     private val pins = HashMap<String, FailoverPin>()
 
     /**
-     * Pins [primary] to [target] after a 429 failover so the next turns stay on the warm KV-cache of [target]
-     * instead of retrying [primary] (which 429s again and flips back, dropping the cache on both sides).
+     * P2-3: pins are per job. Keying them by (jobId, provider, model) means a 429 in one job cannot reroute another
+     * job. Cooldowns stay global in [states], because a rate limit is a property of the provider account.
+     */
+    private fun pinKey(jobId: String, provider: String, model: String): String =
+        "${jobId.trim()}\u0001${key(provider, model)}"
+
+    /**
+     * Pins [primary] to [target] for job [jobId] after a 429 failover, so that job's next turns stay on the warm
+     * KV-cache of [target] instead of retrying [primary] (which 429s again and flips back, dropping the cache on both sides).
      * The pin lasts at least [minTurns] pinned selections and at least [minMs] / the primary's cooldown,
-     * whichever is longer. It is dropped as soon as [target] itself becomes unavailable.
+     * whichever is longer. It is dropped as soon as [target] itself becomes unavailable. Other jobs are not affected.
      */
     fun pinFailover(
         primary: VpsModelBinding,
         target: VpsModelBinding,
         minTurns: Int = STICKY_MIN_TURNS,
         minMs: Long = STICKY_MIN_MS,
+        jobId: String = "",
     ) {
         val primaryKey = key(primary.provider, primary.model)
         if (primaryKey == key(target.provider, target.model)) return
@@ -143,14 +153,14 @@ class ModelRateBudgetScheduler(
             val now = clockMs()
             val cooldownEnd = states[primaryKey]?.cooldownUntilMs ?: 0L
             val until = maxOf(now.saturatingAdd(minMs), cooldownEnd)
-            pins[primaryKey] = FailoverPin(target, until, minTurns.coerceAtLeast(0))
+            pins[pinKey(jobId, primary.provider, primary.model)] = FailoverPin(target, until, minTurns.coerceAtLeast(0))
         }
     }
 
-    /** True while [primary] is pinned to a failover target. */
-    fun isPinned(primary: VpsModelBinding): Boolean =
+    /** True while [primary] is pinned to a failover target for job [jobId]. */
+    fun isPinned(primary: VpsModelBinding, jobId: String = ""): Boolean =
         synchronized(lock) {
-            val pin = pins[key(primary.provider, primary.model)] ?: return false
+            val pin = pins[pinKey(jobId, primary.provider, primary.model)] ?: return false
             pin.turnsLeft > 0 || clockMs() < pin.untilMs
         }
 
@@ -278,12 +288,14 @@ class ModelRateBudgetScheduler(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
         estimatedTokens: Int,
+        jobId: String = "",
     ): SelectionResult {
         val estimate = estimatedTokens.coerceAtLeast(0).toLong()
         synchronized(lock) {
             val now = clockMs()
             val primaryKey0 = key(primary.provider, primary.model)
-            pins[primaryKey0]?.let { pin ->
+            val pinKey0 = pinKey(jobId, primary.provider, primary.model)
+            pins[pinKey0]?.let { pin ->
                 val targetKey = key(pin.target.provider, pin.target.model)
                 val active = pin.turnsLeft > 0 || now < pin.untilMs
                 val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
@@ -297,7 +309,7 @@ class ModelRateBudgetScheduler(
                             unavailableReason(primary, states[primaryKey0], estimate, now) == null
                     }.getOrDefault(false)
                 if (!active || !targetOk || primaryBackWithoutCacheGain) {
-                    pins.remove(primaryKey0)
+                    pins.remove(pinKey0)
                     if (primaryBackWithoutCacheGain) {
                         return SelectionResult(
                             binding = primary,

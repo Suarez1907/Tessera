@@ -30,7 +30,8 @@ object PrefixInvariants {
             violations += "append-only ihlali: mesaj sayısı azaldı (${current.size} < ${prefixBytes.size})"
         }
         for (i in prefixBytes.indices) {
-            val now = current.getOrNull(i)?.toString()
+            // Canonical text on both sides, so the comparison matches how the frozen prefix was recorded.
+            val now = current.getOrNull(i)?.let { CanonicalJson.write(it) }
             if (now != prefixBytes[i]) {
                 violations += "önek mesajı[$i] bayt değişimi (KV-cache öneki bozuldu)"
             }

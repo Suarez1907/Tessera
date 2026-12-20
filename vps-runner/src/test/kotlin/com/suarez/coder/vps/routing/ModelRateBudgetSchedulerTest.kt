@@ -36,6 +36,25 @@ class ModelRateBudgetSchedulerTest {
     }
 
     @Test
+    fun p2_3_a_429_pin_is_scoped_to_its_job() {
+        val primary = binding("Kimi-K2.7-Code")
+        val target = binding("Kimi-K3.1-Pro")
+        scheduler.pinFailover(primary, target, minMs = 60_000L, jobId = "job-A")
+
+        // Job A stays on its pinned failover target.
+        val a = scheduler.selectCandidate(primary, listOf(target), estimatedTokens = 100, jobId = "job-A")
+        assertTrue(a.routed)
+        assertEquals(target, a.binding)
+
+        // Job B is not rerouted by job A's pin.
+        val b = scheduler.selectCandidate(primary, listOf(target), estimatedTokens = 100, jobId = "job-B")
+        assertFalse(b.routed)
+        assertEquals(primary, b.binding)
+        assertTrue(scheduler.isPinned(primary, jobId = "job-A"))
+        assertFalse(scheduler.isPinned(primary, jobId = "job-B"))
+    }
+
+    @Test
     fun largeContextRoutesFromLowTpmToHigherTpmCandidate() {
         val primary = binding("Kimi-K2.7-Code")
         val fallback = binding("Kimi-K3.1-Pro")
