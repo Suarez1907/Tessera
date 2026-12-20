@@ -22,6 +22,8 @@ class ToolLatencySummaryTest {
         val summary = ToolLatencySummary()
         summary.recordLlmUsage(Long.MAX_VALUE, Long.MAX_VALUE / 2)
         assertEquals(50, summary.cacheHitPct)
+        val record = VpsJobStore.Record(jobId = "job", inputTokens = Long.MAX_VALUE, cachedTokens = Long.MAX_VALUE / 2)
+        assertEquals(50, record.effectiveCacheHitPct)
     }
 
     @Test

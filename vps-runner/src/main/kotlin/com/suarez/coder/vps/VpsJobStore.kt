@@ -71,7 +71,7 @@ class VpsJobStore(
                 if (cacheHitPct > 0) {
                     cacheHitPct
                 } else if (inputTokens > 0L) {
-                    ((cachedTokens.coerceAtLeast(0L) * 100L) / inputTokens).toInt().coerceIn(0, 100)
+                    (cachedTokens.coerceAtLeast(0L).toDouble() * 100.0 / inputTokens).toInt().coerceIn(0, 100)
                 } else {
                     0
                 }

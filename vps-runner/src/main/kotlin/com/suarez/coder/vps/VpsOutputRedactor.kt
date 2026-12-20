@@ -21,7 +21,8 @@ internal object VpsOutputRedactor {
     fun json(value: JSONObject, secrets: Collection<String>): JSONObject {
         val result = JSONObject()
         for (key in value.keySet()) {
-            result.put(key, if (secretKey.matches(key)) "[redacted]" else clean(value.opt(key), secrets))
+            val item = value.opt(key)
+            result.put(text(key, secrets), if (secretKey.matches(key) && item is String) "[redacted]" else clean(item, secrets))
         }
         return result
     }

@@ -16,13 +16,16 @@ class VpsOutputHygieneTest {
             val store = VpsJobStore(dir)
             val registry = VpsJobRegistry(store = store, serverSecrets = listOf("server-sensitive-value"))
             val spec = VpsJobSpec(
-                repo = "owner/repo", baseBranch = "main", newBranch = "fix/test", prompt = "test",
+                repo = "owner/repo", baseBranch = "main", newBranch = "fix/test", prompt = "model-sensitive-value",
                 apiKey = "model-sensitive-value",
             )
             val job = registry.create(spec, "job-test")
             val message = "Bearer" + " short server-sensitive-value model-sensitive-value /home/private/work/file.kt"
-            registry.finish(job, "error", JSONObject().put("message", message)
-                .put("nested", JSONArray().put(JSONObject().put("apiKey", "arbitrary-value").put("detail", message))))
+            job.emit("progress", JSONObject().put("message", message))
+            spec.wipeSecrets()
+            val terminalMessage = "Bearer" + " short server-sensitive-value /home/private/work/file.kt"
+            registry.finish(job, "error", JSONObject().put("message", terminalMessage)
+                .put("nested", JSONArray().put(JSONObject().put("apiKey", "arbitrary-value").put("detail", terminalMessage))))
 
             val event = JSONObject(job.events.last().data)
             val all = event.toString() + job.terminalPayload.toString() +
