@@ -283,4 +283,23 @@ class JobLessonLogTest {
     fun recent_on_a_missing_log_is_empty() {
         assertTrue(JobLessonLog(logFile()).recent().isEmpty())
     }
+
+    @Test
+    fun log_keeps_only_the_newest_records_even_when_existing_file_is_oversized() {
+        val log = JobLessonLog(logFile())
+        val first = log.record(failed("old", "3 tests failed", 1L))!!
+        logFile().writeText(
+            (0..JobLessonLog.MAX_RECORDS).joinToString("\n", postfix = "\n") {
+                first.copy(jobId = "job-$it", recordedAtMs = it.toLong()).toJson().toString()
+            },
+        )
+
+        log.record(failed("new", "disk full", 9_000L))
+
+        assertEquals(JobLessonLog.MAX_RECORDS, logFile().readLines().size)
+        val restarted = JobLessonLog(logFile())
+        assertEquals("new", restarted.recent().first().jobId)
+        assertNull(restarted.record(failed("new", "disk full", 9_000L)))
+        assertFalse(logFile().readText().contains("\"jobId\":\"job-0\""))
+    }
 }

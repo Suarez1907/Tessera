@@ -550,7 +550,7 @@ class ModelRateBudgetScheduler(
 
     private companion object {
         const val STICKY_MIN_TURNS = 3
-        const val STICKY_MIN_MS = 60_000L
+        val STICKY_MIN_MS = com.suarez.coder.policy.HarnessThresholds.DEFAULT.stickyRoutePinMs
         const val WINDOW_MS = 60_000L
         const val DEFAULT_RPM = 10_000L
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L

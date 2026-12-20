@@ -1,11 +1,150 @@
 package com.suarez.coder.vps.context
 
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class TurnContextCompactorTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun oldTurnsWithError(): List<TurnEntry> =
+        listOf(
+            TurnEntry(role = "tool", content = "read_file src/Budget.kt\nfun parseBudget(x: Int) = x\n" + "filler\n".repeat(30)),
+            TurnEntry(role = "tool", content = "e: src/Budget.kt:1: error: parseBudget mismatch", toolName = "run_gradle", exitCode = 1),
+        ) + List(4) { TurnEntry(role = "assistant", content = "recent $it " + "y".repeat(20_000)) }
+
+    private class FakeRecall(
+        private val pages: List<L2RecalledPage>,
+        private val workdir: File? = null,
+    ) : L2PageRecall {
+        var lastQuery: String? = null
+
+        override suspend fun search(query: String, topK: Int): List<L2RecalledPage> {
+            lastQuery = query
+            return pages.take(topK)
+        }
+
+        override fun isStale(sourceLabel: String, storedAtMs: Long): Boolean =
+            workdir?.let { isStaleFilePage(it, sourceLabel, storedAtMs) } ?: false
+    }
+
+    private fun sectionOf(summary: String): String =
+        summary.substringAfter("[L2 GERİ ÇAĞRILAN", missingDelimiterValue = "").substringBefore("[/COMPACTED_OLD_TURNS]")
+
+    @Test
+    fun l2RecallAddsRelevantExcerptWithPathAndLinesWithinBudget() = runBlocking {
+        val recall =
+            FakeRecall(
+                listOf(
+                    L2RecalledPage("src/Budget.kt", "noise\nfun parseBudget(x: Int) = x\nmore", storedAtMs = 0L),
+                    L2RecalledPage("src/Other.kt", "x".repeat(4_000), storedAtMs = 0L),
+                ),
+            )
+
+        val result =
+            TurnContextCompactor.compactWithL2Recall(
+                oldTurnsWithError(),
+                keepRecentTurns = 4,
+                targetTokenBudget = 1_000,
+                jobPrompt = "Fix parseBudget in Budget.kt",
+                recall = recall,
+            )
+
+        assertTrue(result.compacted)
+        assertTrue(recall.lastQuery!!.contains("Fix parseBudget in Budget.kt"))
+        assertTrue(recall.lastQuery!!.contains("parseBudget mismatch"))
+        assertTrue(result.summaryBlock.contains("- src/Budget.kt:1-3"))
+        assertTrue(result.summaryBlock.contains("fun parseBudget(x: Int) = x"))
+        assertTrue(result.summaryBlock.endsWith("[/COMPACTED_OLD_TURNS]"))
+        assertTrue(sectionOf(result.summaryBlock).length <= TurnContextCompactor.L2_RECALL_BUDGET_CHARS)
+    }
+
+    @Test
+    fun l2RecallIsCappedAtFourPagesAndBudgetChars() = runBlocking {
+        val pages = List(10) { i ->
+            L2RecalledPage("src/File$i.kt", "fun parseBudget$i() {}\n" + "line\n".repeat(400), storedAtMs = 0L)
+        }
+        val result =
+            TurnContextCompactor.compactWithL2Recall(
+                oldTurnsWithError(),
+                keepRecentTurns = 4,
+                targetTokenBudget = 1_000,
+                jobPrompt = "parseBudget",
+                recall = FakeRecall(pages),
+            )
+
+        val section = sectionOf(result.summaryBlock)
+        assertTrue(section.length <= TurnContextCompactor.L2_RECALL_BUDGET_CHARS)
+        assertTrue(section.lineSequence().count { it.startsWith("- src/File") } <= TurnContextCompactor.L2_RECALL_MAX_PAGES)
+        assertTrue(section.contains("src/File0.kt"))
+    }
+
+    @Test
+    fun stalePageWhoseFileChangedIsSkipped() = runBlocking {
+        val workdir = tmp.newFolder("wt")
+        val file = File(workdir, "src/Budget.kt").apply { parentFile.mkdirs(); writeText("fun parseBudget(x: Int) = x\n") }
+        file.setLastModified(10_000L)
+        val recall =
+            FakeRecall(
+                listOf(L2RecalledPage("src/Budget.kt", "fun parseBudget(x: Int) = old\n", storedAtMs = 5_000L)),
+                workdir = workdir,
+            )
+
+        val result =
+            TurnContextCompactor.compactWithL2Recall(
+                oldTurnsWithError(),
+                keepRecentTurns = 4,
+                targetTokenBudget = 1_000,
+                jobPrompt = "parseBudget",
+                recall = recall,
+            )
+
+        assertFalse(result.summaryBlock.contains("= old"))
+        assertFalse(result.summaryBlock.contains("[L2 GERİ ÇAĞRILAN"))
+        assertEquals(TurnContextCompactor.compact(oldTurnsWithError(), 4, 1_000).summaryBlock, result.summaryBlock)
+    }
+
+    @Test
+    fun l2FailureLeavesTodaysSummaryUnchanged() = runBlocking {
+        val failing =
+            object : L2PageRecall {
+                override suspend fun search(query: String, topK: Int): List<L2RecalledPage> =
+                    throw IllegalStateException("embedding backend down")
+
+                override fun isStale(sourceLabel: String, storedAtMs: Long): Boolean = false
+            }
+        val turns = oldTurnsWithError()
+
+        val result = TurnContextCompactor.compactWithL2Recall(turns, 4, 1_000, "parseBudget", failing)
+
+        assertTrue(result.compacted)
+        assertEquals(TurnContextCompactor.compact(turns, 4, 1_000).summaryBlock, result.summaryBlock)
+    }
+
+    @Test
+    fun cancellationFromRecallIsNotSwallowed() {
+        val cancelling =
+            object : L2PageRecall {
+                override suspend fun search(query: String, topK: Int): List<L2RecalledPage> =
+                    throw kotlinx.coroutines.CancellationException("cancelled")
+
+                override fun isStale(sourceLabel: String, storedAtMs: Long): Boolean = false
+            }
+        try {
+            runBlocking { TurnContextCompactor.compactWithL2Recall(oldTurnsWithError(), 4, 1_000, "parseBudget", cancelling) }
+            fail("cancellation must propagate")
+        } catch (expected: kotlinx.coroutines.CancellationException) {
+            assertEquals("cancelled", expected.message)
+        }
+    }
+
     @Test
     fun `tail thresholds ignore fixed prefix and retain model specific hysteresis`() {
         val budget = TurnContextCompactor.budgetForContextWindow(128_000)

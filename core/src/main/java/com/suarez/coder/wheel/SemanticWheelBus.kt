@@ -1,6 +1,7 @@
 package com.suarez.coder.wheel
 
 import com.suarez.coder.memory.Bm25Scorer
+import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.CoreEmbeddingBackend
 import com.suarez.coder.memory.EmbeddingRole
@@ -36,6 +37,7 @@ class SemanticWheelBus(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     @Volatile var memoryMmu: NpuVirtualMemoryMmu? = null,
     @Volatile var impactTelemetry: NpuImpactTelemetry? = null,
+    private val thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
 ) {
 
     enum class VerifierDefectClass {
@@ -605,7 +607,7 @@ class SemanticWheelBus(
         fullErrorOrStacktrace: String = "",
         consecutiveLocalFailures: Int = 0,
     ): VerifierDefectClass {
-        if (consecutiveLocalFailures >= CONSECUTIVE_LOCAL_FAILURE_ESCALATION) {
+        if (consecutiveLocalFailures >= thresholds.semanticChordThreshold) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
         if (brokenContract.isNotBlank()) {
@@ -992,7 +994,6 @@ class SemanticWheelBus(
         const val DEFAULT_RECALL_TOP_K = 3
         const val RRF_K = 60
         const val DEFAULT_PLANNER_BYPASS_TIMEOUT_MS = 120_000L
-        const val CONSECUTIVE_LOCAL_FAILURE_ESCALATION = 2
 
         private val CONTRACT_DEFECT_REGEX = Regex(
             """SymbolContractGuard|imza/sembol ihlali|sözleşme|contract\s+mismatch|signature\s+mismatch|overrides\s+nothing|does\s+not\s+implement|ProofCarryingPatchGate|Değişmez\s+Kapısı|kırmızı\s+çizgi|allowAutoMerge|architectModel""",

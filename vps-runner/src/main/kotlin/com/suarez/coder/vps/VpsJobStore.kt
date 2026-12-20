@@ -3,13 +3,18 @@ package com.suarez.coder.vps
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Kalıcı iş geçmişi deposu (P6): `index.jsonl` (satır başına bir kayıt snapshot'ı, append-only —
  * aynı `jobId` için SON satır kazanır) + `events/<jobId>.jsonl` (kompakt olay zaman çizelgesi).
  *
  * - Sınırsız saklama: eviction YOKTUR; RAM tarafındaki `VpsJobRegistry` yalnızca canlı önbellektir.
- * - Yazmalar tek kilitle serileştirilir; dosya yazımı tmp + atomic rename ile yapılır.
+ * - Yazmalar tek kilitle serileştirilir; index append edilir, snapshot'lar atomik değiştirilir.
  * - Bozuk satırlar toleransla atlanır (skip + stderr log); hata mesajları sır içermez.
  * - Tüm IO hataları yutulur: geçmiş özelliği asıl iş akışını (POST /v2/jobs, SSE) ASLA bozamaz.
  */
@@ -221,27 +226,31 @@ class VpsJobStore(
         synchronized(lock) {
             records.clear()
             val file = indexFile
-            if (file.isFile) {
-                runCatching {
-                    file.useLines { lines ->
-                        lines.forEach { line ->
-                            val trimmed = line.trim()
-                            if (trimmed.isBlank()) return@forEach
-                            val parsed =
-                                runCatching { JSONObject(trimmed) }
-                                    .getOrNull()
-                                    ?.let { runCatching { Record.fromJson(it) }.getOrNull() }
-                            if (parsed == null) {
-                                System.err.println("[vps-job-store] bozuk index satırı atlandı (${trimmed.length} karakter)")
-                            } else {
-                                records[parsed.jobId] = parsed
+            val readSucceeded =
+                if (file.isFile) {
+                    runCatching {
+                        file.useLines { lines ->
+                            lines.forEach { line ->
+                                val trimmed = line.trim()
+                                if (trimmed.isBlank()) return@forEach
+                                val parsed =
+                                    runCatching { JSONObject(trimmed) }
+                                        .getOrNull()
+                                        ?.let { runCatching { Record.fromJson(it) }.getOrNull() }
+                                if (parsed == null) {
+                                    System.err.println("[vps-job-store] bozuk index satırı atlandı (${trimmed.length} karakter)")
+                                } else {
+                                    records[parsed.jobId] = parsed
+                                }
                             }
                         }
+                    }.onFailure {
+                        System.err.println("[vps-job-store] index okunamadı: ${it.javaClass.simpleName}")
                     }
-                }.onFailure {
-                    System.err.println("[vps-job-store] index okunamadı: ${it.javaClass.simpleName}")
+                        .isSuccess
+                } else {
+                    false
                 }
-            }
             var interrupted = 0
             for ((id, rec) in records.toMap()) {
                 if (!rec.terminal && rec.status !in setOf("completed", "cancelled", "canceled", "error", "done")) {
@@ -255,6 +264,13 @@ class VpsJobStore(
                     interrupted++
                 }
             }
+            if (readSucceeded) {
+                runCatching {
+                    replaceFile(file, records.values.joinToString("") { it.toJson().toString() + "\n" })
+                }.onFailure {
+                    System.err.println("[vps-job-store] index sıkıştırılamadı: ${it.javaClass.simpleName}")
+                }
+            }
             loaded = true
             records.size + interrupted
         }
@@ -264,7 +280,7 @@ class VpsJobStore(
         if (record.jobId.isBlank()) return
         synchronized(lock) {
             records[record.jobId] = record
-            appendLineAtomic(indexFile, record.toJson().toString())
+            appendLine(indexFile, record.toJson().toString())
         }
     }
 
@@ -287,13 +303,7 @@ class VpsJobStore(
         synchronized(lock) {
             val file = eventsFile(jobId)
             runCatching {
-                file.parentFile?.mkdirs()
-                val tmp = File(file.parentFile, file.name + ".tmp")
-                tmp.writeText(bounded.joinToString("\n") { it.toJson().toString() } + if (bounded.isNotEmpty()) "\n" else "")
-                if (!tmp.renameTo(file)) {
-                    file.delete()
-                    if (!tmp.renameTo(file)) tmp.delete()
-                }
+                replaceFile(file, bounded.joinToString("\n") { it.toJson().toString() } + if (bounded.isNotEmpty()) "\n" else "")
             }.onFailure {
                 System.err.println("[vps-job-store] events yazılamadı: ${it.javaClass.simpleName}")
             }
@@ -323,22 +333,55 @@ class VpsJobStore(
             out.takeLast(MAX_STORED_EVENTS)
         }
 
-    /** Append + fsync yerine tmp'ye yazıp rename: satır asla yarım kalmaz. */
-    private fun appendLineAtomic(
+    private fun appendLine(
         file: File,
         line: String,
     ) {
         runCatching {
             file.parentFile?.mkdirs()
-            val existing = if (file.isFile) file.readText() else ""
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(existing + line + "\n")
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                if (!tmp.renameTo(file)) tmp.delete()
+            val needsNewline =
+                if (file.isFile && file.length() > 0) {
+                    RandomAccessFile(file, "r").use {
+                        it.seek(it.length() - 1)
+                        it.read() != '\n'.code
+                    }
+                } else {
+                    false
+                }
+            FileOutputStream(file, true).use { output ->
+                if (needsNewline) output.write('\n'.code)
+                output.write((line + "\n").toByteArray(Charsets.UTF_8))
+                output.flush()
+                output.fd.sync()
             }
         }.onFailure {
             System.err.println("[vps-job-store] index yazılamadı: ${it.javaClass.simpleName}")
+        }
+    }
+
+    private fun replaceFile(
+        file: File,
+        content: String,
+    ) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        var opened = false
+        try {
+            FileOutputStream(tmp).use { output ->
+                opened = true
+                output.write(content.toByteArray(Charsets.UTF_8))
+                output.flush()
+                output.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: AtomicMoveNotSupportedException) {
+                // A non-atomic replacement can remove the destination before a failed move.
+                if (Files.exists(file.toPath())) throw e
+                Files.move(tmp.toPath(), file.toPath())
+            }
+        } finally {
+            if (opened) tmp.delete()
         }
     }
 

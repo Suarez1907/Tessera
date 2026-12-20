@@ -129,25 +129,67 @@ class VpsJobEventStoreTest {
         val eventsDir = tmp.newFolder("events-cap")
         val countCapped = VpsJobEventStore(eventsDir, maxEventsPerJob = 3, maxBytesPerJob = 1024 * 1024L)
         for (i in 1L..5L) {
-            val ok = countCapped.append("job-count", i, "step", JSONObject().put("message", "evt-$i").toString())
-            if (i <= 3L) assertTrue("event $i should fit", ok) else assertFalse("event $i should be capped", ok)
+            assertTrue(countCapped.append("job-count", i, "step", JSONObject().put("message", "evt-$i").toString()))
         }
-        assertEquals(listOf(1L, 2L, 3L), countCapped.read("job-count").map { it.id })
+        assertEquals(listOf(3L, 4L, 5L), countCapped.read("job-count").map { it.id })
 
-        // Fresh store instance on same directory must still honor the cap.
         val reloaded = VpsJobEventStore(eventsDir, maxEventsPerJob = 3, maxBytesPerJob = 1024 * 1024L)
-        assertFalse(reloaded.append("job-count", 4L, "step", JSONObject().put("message", "evt-4").toString()))
-        assertEquals(3, reloaded.read("job-count").size)
+        assertTrue(reloaded.append("job-count", 6L, "step", JSONObject().put("message", "evt-6").toString()))
+        assertEquals(listOf(4L, 5L, 6L), reloaded.read("job-count").map { it.id })
 
         val byteCapped = VpsJobEventStore(tmp.newFolder("events-bytes"), maxEventsPerJob = 100, maxBytesPerJob = 320L)
         val payload = JSONObject().put("message", "x".repeat(80)).toString()
-        var accepted = 0
         for (i in 1L..10L) {
-            if (byteCapped.append("job-bytes", i, "step", payload)) accepted++
+            assertTrue(byteCapped.append("job-bytes", i, "step", payload))
         }
-        assertTrue("at least one event should be written", accepted >= 1)
-        assertTrue("byte cap should stop further appends", accepted < 10)
+        assertEquals(10L, byteCapped.read("job-bytes").last().id)
+        assertTrue(byteCapped.read("job-bytes").first().id > 1L)
         assertTrue("file size must stay within maxBytesPerJob", byteCapped.eventFile("job-bytes")!!.length() <= 320L)
+    }
+
+    @Test
+    fun summary_and_terminal_events_survive_caps_and_restart() {
+        val eventsDir = tmp.newFolder("events-protected")
+        val store = VpsJobEventStore(eventsDir, maxEventsPerJob = 3, maxBytesPerJob = 1024 * 1024L)
+        assertTrue(store.append("job", 1, "step", "{}"))
+        assertTrue(store.append("job", 2, "benchmark_summary", "{}"))
+        assertTrue(store.append("job", 3, "step", "{}"))
+        assertTrue(store.append("job", 4, "job_summary", "{}"))
+        assertTrue(store.append("job", 5, "completed", """{"terminal":true}"""))
+        assertFalse(store.append("job", 6, "step", "{}"))
+
+        val reloaded = VpsJobEventStore(eventsDir, maxEventsPerJob = 3, maxBytesPerJob = 1024 * 1024L)
+        assertEquals(listOf(2L, 4L, 5L), reloaded.read("job").map { it.id })
+        assertTrue(reloaded.read("job", afterEventId = 4).single().terminal)
+    }
+
+    @Test
+    fun protected_events_can_exceed_tiny_caps_without_losing_existing_protected_events() {
+        val eventsDir = tmp.newFolder("events-tiny")
+        val store = VpsJobEventStore(eventsDir, maxEventsPerJob = 1, maxBytesPerJob = 100)
+        assertTrue(store.append("job", 1, "step", "{}"))
+        val largeSummary = JSONObject().put("message", "é".repeat(200)).toString()
+        assertTrue(store.append("job", 2, "job_summary", largeSummary))
+        assertTrue(store.append("job", 3, "cancelled", "{}"))
+        assertFalse(store.append("job", 4, "step", "{}"))
+        assertEquals(listOf(2L, 3L), VpsJobEventStore(eventsDir).read("job").map { it.id })
+        assertEquals(largeSummary, store.read("job").first().data)
+    }
+
+    @Test
+    fun byte_cap_evicts_ordinary_events_for_summary_and_terminal() {
+        val eventsDir = tmp.newFolder("events-byte-protected")
+        val store = VpsJobEventStore(eventsDir, maxEventsPerJob = 100, maxBytesPerJob = 500)
+        val payload = JSONObject().put("message", "é".repeat(70)).toString()
+        assertTrue(store.append("job", 1, "step", payload))
+        assertTrue(store.append("job", 2, "step", payload))
+        assertTrue(store.append("job", 3, "job_summary", payload))
+        assertTrue(store.append("job", 4, "failed", "{}"))
+
+        val reloaded = VpsJobEventStore(eventsDir, maxEventsPerJob = 100, maxBytesPerJob = 500)
+        assertEquals(listOf(3L, 4L), reloaded.read("job").map { it.id })
+        assertTrue(reloaded.read("job").last().terminal)
+        assertTrue(reloaded.eventFile("job")!!.length() <= 500L)
     }
 
     @Test
@@ -327,6 +369,25 @@ class VpsJobEventStoreTest {
         assertTrue(afterAll!!.isEmpty())
 
         assertNull("unknown job must return null for 404", registry2.readPersistedEvents("job-unknown-999"))
+    }
+
+    @Test
+    fun registry_replays_summary_and_terminal_after_event_cap_and_restart() {
+        val storeDir = tmp.newFolder("registry-cap-restart")
+        val store = VpsJobStore(storeDir).apply { load() }
+        val events = VpsJobEventStore.forStoreDir(storeDir, maxEventsPerJob = 3)
+        val registry = VpsJobRegistry(store = store, eventStore = events)
+        val spec = VpsJobSpec("Suarez1907/coder", "main", "feat/event-store", "test restart")
+        val job = registry.create(spec, "job-capped")
+        repeat(5) { job.emit("step", JSONObject().put("message", "step $it")) }
+        job.emit("job_summary", JSONObject().put("message", "summary"))
+        registry.finish(job, "completed", JSONObject().put("summary", "done"))
+
+        val restarted = VpsJobRegistry(store = VpsJobStore(storeDir).apply { load() })
+        val replayed = restarted.readPersistedEvents("job-capped")!!
+        assertEquals(listOf("step", "job_summary", "completed"), replayed.map { it.type })
+        assertTrue(replayed.last().terminal)
+        assertEquals(listOf("completed"), restarted.readPersistedEvents("job-capped", afterEventId = 6)!!.map { it.type })
     }
 
     @Test

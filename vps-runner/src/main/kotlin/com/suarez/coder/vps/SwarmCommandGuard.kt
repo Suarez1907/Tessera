@@ -4,16 +4,14 @@ package com.suarez.coder.vps
  * Swarm alt işçisinin ortam kurulum komutlarını engeller.
  * Projenin kendi derleme/test komutları (./gradlew, npm test, npm run, pytest, godot --headless) serbesttir.
  *
- * Açık izin yalnızca tek bir basit komut için geçerlidir. Komut zincirleme (`;`, `&&`, `||`, `|`, `&`),
- * yeni satır, komut yerine koyma (`$(...)`, backtick, `<(...)`, `>(...)`) içeriyorsa izin uygulanmaz ve
- * kurulum kalıbı engellenir.
+ * Zincirlerde her basit komut ayrı denetlenir. Ayrıştırılamayan shell sözdizimi engellenir.
  */
 object SwarmCommandGuard {
     const val BLOCKED_MESSAGE =
         "Ortam kurulumu alt işçide yapılmaz; doğrulamayı atla ve özetinde belirt"
 
     /** Shell operators and substitutions that let a second command run behind an allowed prefix. */
-    private val shellChainPattern = Regex("""[;&|`\n\r]|\$\(|<\(|>\(""")
+    private val shellChainPattern = Regex("""[;&|`\n\r()<>$]""")
 
     /** Quotes and backslashes are removed before matching, so `ap""t-get` or `"apt"-get` cannot split a pattern. */
     private val quoteNoise = Regex("""["'\\]""")
@@ -41,12 +39,63 @@ object SwarmCommandGuard {
     fun blockedReason(command: String?): String? {
         if (command.isNullOrBlank()) return null
         val cmd = command.trim()
-        val matchable = quoteNoise.replace(cmd, "")
-        val hasInstallPattern = blockedPatterns.any { it.containsMatchIn(matchable) }
-        if (!hasInstallPattern) return null
-        // İzin yalnızca zincir/komut yerine koyma içermeyen tek komutlarda geçerli.
-        if (isAllowedProjectCommand(cmd)) return null
-        return BLOCKED_MESSAGE
+        val parts = splitCommands(cmd) ?: return BLOCKED_MESSAGE
+        if (blockedPatterns.any { it.containsMatchIn(quoteNoise.replace(cmd, "")) } &&
+            Regex("""\b(?:curl|wget)\b[^|;&]*\|""").containsMatchIn(cmd)
+        ) return BLOCKED_MESSAGE
+        for (part in parts) {
+            val matchable = quoteNoise.replace(part, "")
+            if (Regex("""(?:^|[\s/])(?:sh|bash|zsh|dash|eval|source)(?:\s|$)""").containsMatchIn(matchable) ||
+                Regex("""^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function|\.|!)\s""").containsMatchIn(matchable) ||
+                Regex("""^[A-Za-z_][A-Za-z0-9_]*=""").containsMatchIn(matchable)
+            ) {
+                return BLOCKED_MESSAGE
+            }
+            if (blockedPatterns.none { it.containsMatchIn(matchable) }) continue
+            val withoutQuotedArguments = quotedArgument.replace(part, " ")
+            if (!isAllowedProjectCommand(part) ||
+                blockedPatterns.any { it.containsMatchIn(quoteNoise.replace(withoutQuotedArguments, "")) }
+            ) return BLOCKED_MESSAGE
+        }
+        return null
+    }
+
+    private val quotedArgument = Regex("""(?<=\s)(?:"[^"]*"|'[^']*')(?=\s|$)""")
+
+    private fun splitCommands(command: String): List<String>? {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var i = 0
+        while (i < command.length) {
+            val c = command[i]
+            if (c == '`' || c == '$' || c == '\r' || c == '\\' && i + 1 == command.length) return null
+            if (c == '\\' && quote != '\'') {
+                if (command[i + 1] == '\n' || command[i + 1] == '\r') return null
+                current.append(c).append(command[++i])
+            } else if (quote != null) {
+                current.append(c)
+                if (c == quote) quote = null
+            } else when (c) {
+                '\'', '"' -> {
+                    quote = c
+                    current.append(c)
+                }
+                '(', ')', '{', '}', '<', '>', '#', '*', '?', '[', ']', '~' -> return null
+                ';', '&', '|', '\n' -> {
+                    val part = current.toString().trim()
+                    if (part.isEmpty()) return null
+                    parts.add(part)
+                    current.setLength(0)
+                    if ((c == '&' || c == '|') && i + 1 < command.length && command[i + 1] == c) i++
+                }
+                else -> current.append(c)
+            }
+            i++
+        }
+        if (quote != null || current.isBlank()) return null
+        parts.add(current.toString().trim())
+        return parts
     }
 
     fun isBlocked(command: String?): Boolean = blockedReason(command) != null
@@ -54,8 +103,7 @@ object SwarmCommandGuard {
     fun isAllowedProjectCommand(command: String): Boolean {
         val cmd = command.trim()
         if (shellChainPattern.containsMatchIn(cmd)) return false
-        return cmd.startsWith("./gradlew") ||
-            cmd.startsWith("gradlew") ||
+        return Regex("""^(?:\./)?gradlew(?:\s|$)""").containsMatchIn(cmd) ||
             Regex("""^npm\s+(test|run)\b""").containsMatchIn(cmd) ||
             Regex("""^pytest\b""").containsMatchIn(cmd) ||
             Regex("""^python3?\s+-m\s+pytest\b""").containsMatchIn(cmd) ||
