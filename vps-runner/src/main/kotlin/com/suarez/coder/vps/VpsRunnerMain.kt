@@ -17,6 +17,16 @@ fun main() {
             "Üretmek için: openssl rand -hex 32. Kimlik doğrulamasız başlatılmıyor.")
         kotlin.system.exitProcess(2)
     }
+    // F14: optional scoped tokens. The admin token (SANDBOX_TOKEN) keeps full access; these two only narrow access.
+    val readToken = System.getenv("TESSERA_RUNNER_TOKEN_READ").orEmpty().trim()
+    val jobsToken = System.getenv("TESSERA_RUNNER_TOKEN_JOBS").orEmpty().trim()
+    for ((name, scoped) in listOf("TESSERA_RUNNER_TOKEN_READ" to readToken, "TESSERA_RUNNER_TOKEN_JOBS" to jobsToken)) {
+        if (scoped.isEmpty()) continue
+        if (scoped.length < VpsHttpServer.MIN_TOKEN_CHARS || scoped == token) {
+            System.err.println("[vps-runner] $name kısa veya SANDBOX_TOKEN ile aynı. Başlatılmıyor.")
+            kotlin.system.exitProcess(2)
+        }
+    }
     val dataDir =
         System.getenv("VPS_RUNNER_DATA_DIR")?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
             ?: java.io.File("/opt/workspaces/tool-endpoints")
@@ -25,6 +35,8 @@ fun main() {
         requestedPort = port,
         host = host,
         token = token,
+        readToken = readToken,
+        jobsToken = jobsToken,
         engine =
             VpsWheelJobRunner(
                 speculativeCriticEnabled = System.getenv("TESSERA_SPECULATIVE_CRITIC") != "0",

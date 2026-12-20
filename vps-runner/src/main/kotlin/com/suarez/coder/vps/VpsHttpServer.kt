@@ -55,10 +55,20 @@ import java.util.concurrent.Executors
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
  */
+/**
+ * Bearer token scopes. A token grants its scope and every scope below it: ADMIN > JOBS > READ.
+ * [VpsHttpServer.requiredScope] says which scope each route needs.
+ */
+internal enum class TokenScope(val rank: Int) { READ(1), JOBS(2), ADMIN(3) }
+
 class VpsHttpServer(
     private val requestedPort: Int = DEFAULT_PORT,
     private val host: String = DEFAULT_HOST,
     private val token: String = "",
+    /** Optional read-only token (GET routes only). Blank means not granted. See [TokenScope]. */
+    private val readToken: String = "",
+    /** Optional jobs token: read routes plus creating, controlling and streaming jobs. Blank means not granted. */
+    private val jobsToken: String = "",
     private val engine: VpsJobEngine,
     private val keepAliveMs: Long = 10_000L,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -278,8 +288,8 @@ class VpsHttpServer(
 
     private fun route(exchange: HttpExchange) {
         val path = exchange.requestURI.path.trimEnd('/')
-        val toolEndpoint = path in TOOL_ENDPOINT_PATHS
-        if ((toolEndpoint && token.isBlank()) || !authorized(exchange)) {
+        val required = requiredScope(exchange.requestMethod, path)
+        if (!authorized(exchange, required)) {
             sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
             return
         }
@@ -749,16 +759,25 @@ class VpsHttpServer(
         )
     }
 
-    /** Closed by default: an empty token never means "anyone may run shells, merge or release". Constant-time compare. */
-    private fun authorized(exchange: HttpExchange): Boolean {
-        if (token.isBlank()) return false
-        val got = exchange.requestHeaders.getFirst("Authorization") ?: return false
-        return java.security.MessageDigest.isEqual(got.toByteArray(Charsets.UTF_8), "Bearer $token".toByteArray(Charsets.UTF_8))
+    /**
+     * True when the request's bearer token grants at least [required]. Closed by default: a blank token grants nothing,
+     * so an empty token never means "anyone may run shells, merge or release". Every configured token is compared in
+     * constant time, and no comparison short-circuits.
+     */
+    private fun authorized(exchange: HttpExchange, required: TokenScope = TokenScope.ADMIN): Boolean {
+        val got = exchange.requestHeaders.getFirst("Authorization")?.toByteArray(Charsets.UTF_8) ?: return false
+        var granted: TokenScope? = null
+        for ((tok, scope) in listOf(token to TokenScope.ADMIN, jobsToken to TokenScope.JOBS, readToken to TokenScope.READ)) {
+            if (tok.isBlank()) continue
+            val matches = java.security.MessageDigest.isEqual(got, "Bearer $tok".toByteArray(Charsets.UTF_8))
+            if (matches && (granted == null || scope.rank > granted.rank)) granted = scope
+        }
+        return granted != null && granted.rank >= required.rank
     }
 
     private fun handleHealthAlias(exchange: HttpExchange) {
         try {
-            if (!authorized(exchange)) {
+            if (!authorized(exchange, TokenScope.READ)) {
                 sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
                 return
             }
@@ -2097,11 +2116,38 @@ class VpsHttpServer(
         const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
         private const val RESTART_INTERRUPTION_REASON = "runner restarted; resubmit the job"
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
-        private val TOOL_ENDPOINT_PATHS =
+        /**
+         * Scope a route needs. READ: GET on the status, list and stream routes. JOBS: READ plus creating, controlling and
+         * messaging jobs. ADMIN: everything else, including shells, verify, security gate, merge, release, deploy,
+         * autopilot, gardener, benchmarks and chat. Unknown routes default to ADMIN.
+         */
+        internal fun requiredScope(method: String, rawPath: String): TokenScope {
+            val path = rawPath.trimEnd('/')
+            if (method == "GET") {
+                if (path in READ_GET_PATHS) return TokenScope.READ
+                if (DETAIL_PATH.matches(path) || EVENTS_PATH.matches(path) || REPORT_PATH.matches(path) ||
+                    ROOM_MESSAGES_PATH.matches(path)
+                ) {
+                    return TokenScope.READ
+                }
+                return TokenScope.ADMIN
+            }
+            if (method == "POST") {
+                if (path == "/v2/jobs") return TokenScope.JOBS
+                if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
+            }
+            return TokenScope.ADMIN
+        }
+
+        private val READ_GET_PATHS =
             setOf(
-                "/v2/jobs/tools/shell",
-                "/v2/jobs/tools/verify-web-ui",
-                "/v2/jobs/tools/security-gate",
+                "/health",
+                "/v2/health",
+                "/v2/jobs",
+                "/v2/jobs/health",
+                "/v2/jobs/ci-parity",
+                "/v2/rooms/status",
+                "/v2/queue",
             )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")
