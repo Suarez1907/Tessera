@@ -1889,10 +1889,22 @@ class VpsLocalTools(
         if (parseAheadCount(listed.output) <= 0) {
             return RebaseResult(RebaseResult.Kind.UP_TO_DATE, summary = "FETCH_HEAD ($base) HEAD içinde; rebase gerekmedi")
         }
-        val rebase = commandRunner.run(listOf("git", "rebase", "FETCH_HEAD"), root)
+        // --autostash stashes the worker's uncommitted edits and re-applies them after the rebase.
+        val rebase = commandRunner.run(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), root)
         if (rebase.exitCode != 0) {
+            if (isDirtyTreeRebaseOutput(rebase.output)) {
+                // Git refused before touching anything: this is not a conflict and there are no conflict files.
+                return RebaseResult(
+                    RebaseResult.Kind.ERROR,
+                    summary =
+                        "git rebase FETCH_HEAD ($base) başlatılamadı: çalışma ağacında commit edilmemiş değişiklikler " +
+                            "var ve otomatik stash uygulanamadı. Çatışma yok; değişiklikler korundu.\n" +
+                            rebase.output.trim().take(1_000),
+                )
+            }
             val unmerged = commandRunner.run(listOf("git", "diff", "--name-only", "--diff-filter=U"), root)
             commandRunner.run(listOf("git", "rebase", "--abort"), root)
+            val restoredStash = popLeftoverAutostash()
             val files = parseConflictPaths(rebase.output, unmerged.output)
             val summary =
                 buildString {
@@ -1900,6 +1912,10 @@ class VpsLocalTools(
                     if (files.isNotEmpty()) {
                         append("\nÇatışan dosyalar: ")
                         append(files.joinToString(", "))
+                    }
+                    if (restoredStash != null) {
+                        append("\n")
+                        append(restoredStash)
                     }
                     val tail = rebase.output.trim()
                     if (tail.isNotBlank()) {
@@ -1922,6 +1938,38 @@ class VpsLocalTools(
             summary = "rebase FETCH_HEAD ($base) temiz",
             codeFilesChanged = codeChanged,
         )
+    }
+
+    /** True when git refused the rebase because the working tree has uncommitted changes (not a real conflict). */
+    internal fun isDirtyTreeRebaseOutput(output: String): Boolean {
+        val text = output.lowercase()
+        return text.contains("unstaged changes") ||
+            text.contains("uncommitted changes") ||
+            text.contains("please commit or stash")
+    }
+
+    /**
+     * After a failed autostash rebase and `git rebase --abort`, a leftover "autostash" entry at stash@{0} means the
+     * worker's edits were not re-applied. Pops it back so the edits return to the working tree. Returns a summary
+     * line when something was restored or could not be restored, or null when there was nothing to do.
+     * Only stash@{0} is touched, and only when its message is "autostash", so other stashes are never popped.
+     */
+    private fun popLeftoverAutostash(): String? {
+        val top =
+            commandRunner.run(listOf("git", "stash", "list", "--format=%gs"), root)
+                .output
+                .lineSequence()
+                .firstOrNull()
+                ?.trim()
+                .orEmpty()
+        if (top.isEmpty() || !top.contains("autostash", ignoreCase = true)) return null
+        val pop = commandRunner.run(listOf("git", "stash", "pop", "stash@{0}"), root)
+        return if (pop.exitCode == 0) {
+            "Otomatik stash geri uygulandı (git stash pop); yerel düzenlemeler korundu."
+        } else {
+            "UYARI: otomatik stash geri uygulanamadı (git stash pop exit=${pop.exitCode}); stash listede bırakıldı. " +
+                pop.output.trim().take(400)
+        }
     }
 
     // ---------------------------------------------------------------- commit + push + draft PR
