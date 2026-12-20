@@ -48,7 +48,7 @@ class CodeGraphCli internal constructor(
             Thread {
                 val next =
                     runCatching {
-                        if (exec(listOf(bin, "init"), indexTimeoutSec, CODEGRAPH_ENV).exitCode == 0) IndexState.READY else IndexState.FAILED
+                        if (exec(listOf(bin, "init", "--yes"), indexTimeoutSec, CODEGRAPH_ENV).exitCode == 0) IndexState.READY else IndexState.FAILED
                     }.getOrDefault(IndexState.FAILED)
                 state.set(next)
             }
@@ -122,7 +122,7 @@ class CodeGraphCli internal constructor(
 
     companion object {
         const val ENV_BIN = "TESSERA_CODEGRAPH_BIN"
-        const val INDEX_TIMEOUT_SEC = 180
+        const val INDEX_TIMEOUT_SEC = 300
         const val QUERY_TIMEOUT_SEC = 20
         const val SYNC_TIMEOUT_SEC = 10
         const val MAX_OUTPUT_CHARS = 8_000
