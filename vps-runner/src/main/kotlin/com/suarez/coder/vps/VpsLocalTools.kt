@@ -28,6 +28,7 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
@@ -146,14 +147,12 @@ class VpsLocalTools(
     var lastPrNodeId: String = ""
         private set
 
-    var rtkShellBytesSaved: Long = 0L
-        private set
+    val rtkShellBytesSaved = AtomicLong(0L)
+    val rtkShellTokensSaved = AtomicLong(0L)
+    val rtkShellCalls = AtomicLong(0L)
 
-    var rtkShellTokensSaved: Long = 0L
-        private set
-
-    var rtkShellCalls: Int = 0
-        private set
+    /** Paths whose whole content this instance has seen (a full read or its own write). write_file needs one. */
+    private val fullyKnownPaths: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
 
     private var isolatedToolRef: String? = null
 
@@ -244,6 +243,11 @@ class VpsLocalTools(
             is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Found -> outcome.text.take(LSP_OUTPUT_MAX_CHARS)
             is com.suarez.coder.vps.lsp.HotSandboxLspClient.Outcome.Failed -> outcome.message
         }
+    }
+
+    /** Records that the model already has the whole of [path] in context (e.g. a swarm prefetch), so write_file may replace it. */
+    fun markFullyKnown(path: String) {
+        runCatching { relative(resolve(path)) }.getOrNull()?.let { fullyKnownPaths += it }
     }
 
     private fun relative(file: File): String =
@@ -926,6 +930,7 @@ class VpsLocalTools(
         val lines = f.readText().split('\n')
         val from = ((startLine ?: 1) - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
         val to = ((endLine ?: lines.size) - 1).coerceIn(from, (lines.size - 1).coerceAtLeast(0))
+        if (from == 0 && to == lines.lastIndex) fullyKnownPaths += relative(f)
         val output = lines.subList(from, to + 1).mapIndexed { i, l -> "${from + i + 1}: $l" }.joinToString("\n")
         return if (to == lines.lastIndex) "$output\n[EOF - line ${to + 1} of ${lines.size}]" else output
     }
@@ -988,8 +993,16 @@ class VpsLocalTools(
         val before = if (f.isFile) f.readText() else null
         WriteFileShrinkGuard.rejectionReason(before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
         SymbolDeletionGuard.rejectionReason(path, before, content, allowDestructiveShrink)?.let { throw WriteGuardRejectedException(it) }
+        val key = relative(f)
+        if (before != null && key !in fullyKnownPaths) {
+            throw WriteGuardRejectedException(
+                "write_file rejected: $path was not read in full in this job, so its other lines would be lost. " +
+                    "Read the whole file (read_file without start_line/end_line) first, or change it with patch_file.",
+            )
+        }
         f.parentFile?.mkdirs()
         f.writeText(content)
+        fullyKnownPaths += key
         staged.stage(path.trim().removePrefix("./"), before, content)
         return "write_file OK: $path (${content.length} bayt)"
     }
@@ -1184,9 +1197,9 @@ class VpsLocalTools(
                 exitCode = raw.exitCode,
                 config = RtkOutputCompressor.Config(onEmpty = ""),
             )
-        rtkShellBytesSaved += compressed.bytesSaved
-        rtkShellTokensSaved += compressed.estimatedTokensSaved
-        rtkShellCalls++
+        rtkShellBytesSaved.addAndGet(compressed.bytesSaved.toLong())
+        rtkShellTokensSaved.addAndGet(compressed.estimatedTokensSaved.toLong())
+        rtkShellCalls.incrementAndGet()
         val capped = capCombinedOutput(compressed.output)
         val hint = if (raw.exitCode == 126) shellExit126Hint(root.canonicalFile.path) else ""
         return CommandResult(raw.exitCode, "exit=${raw.exitCode} duration_ms=$elapsedMs\n$cwdNote$hint$capped")
@@ -1240,6 +1253,7 @@ class VpsLocalTools(
                 .walkTopDown()
                 .onEnter { dir -> dir == base || !isSkippedDir(dir) }
                 .filter { it.isFile && !isInsideSkippedDir(it) }
+                .takeWhile { hits.size < cap }
                 .forEach { accept(it) }
         }
         val shown = hits.sorted().take(cap)
