@@ -1,0 +1,155 @@
+package com.suarez.coder.vps.routing
+
+import com.suarez.coder.llm.ModelPresetRegistry
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Pure helpers that shape the per-request sampling / output / reasoning parameters of the VPS chat-completions call.
+ *
+ * - B7: output cap keyed by the provider-specific name, plus temperature only where the model accepts it.
+ * - B8: reasoning_effort mapped to the provider's valid set, and an invalid-value 400 is told apart from an unknown-param 400.
+ */
+object LlmRequestParams {
+    const val WORKER_MAX_OUTPUT_TOKENS = 8_192
+    const val REVIEW_MAX_OUTPUT_TOKENS = 4_096
+
+    private const val TEMPERATURE_WORKER = 0.2
+    private const val TEMPERATURE_PLANNER = 0.3
+
+    /** Effort values from highest to lowest. */
+    private val EFFORT_LADDER = listOf("xhigh", "high", "medium", "low")
+
+    /**
+     * Models verified to accept `reasoning_effort=xhigh`. Empty on purpose: until a model is verified, xhigh is sent as high.
+     * Entries are matched against the bare, lowercased model id.
+     */
+    private val XHIGH_ACCEPTING_PREFIXES: List<String> = emptyList()
+
+    /** Models that reject the `temperature` field (reasoning families). Checked in addition to the preset flag. */
+    private val TEMPERATURE_REJECTING_REGEX = Regex("""^(?:grok-4|o[134](?:[-.:]|$)|gpt-5)""")
+
+    /** 400 body markers that mean the VALUE of a parameter is invalid (the parameter itself is accepted). */
+    private val INVALID_VALUE_MARKERS =
+        listOf("unsupported value", "invalid value", "invalid_value", "not one of", "must be one of", "supported values are")
+
+    private val PARAMS_TO_CHECK = listOf("reasoning_effort", "temperature")
+
+    private fun bareModel(model: String): String =
+        model.trim().lowercase(Locale.ROOT).substringAfterLast('/')
+
+    fun maxOutputTokensForRole(role: String): Int =
+        if (role.trim().equals("worker", ignoreCase = true)) WORKER_MAX_OUTPUT_TOKENS else REVIEW_MAX_OUTPUT_TOKENS
+
+    /**
+     * Writes the output cap under the key the model accepts (`max_tokens` or `max_completion_tokens`).
+     * The value is the role cap, never above the preset's own maximum.
+     */
+    fun putOutputCap(
+        payload: JSONObject,
+        model: String,
+        role: String,
+    ) {
+        val preset = ModelPresetRegistry.resolve(model)
+        val cap = minOf(maxOutputTokensForRole(role), preset.maxOutputTokens)
+        payload.put(ModelPresetRegistry.maxOutputParamName(model), cap)
+    }
+
+    /** True when the model is known to reject `temperature` (grok-4*, o1/o3/o4, gpt-5*) regardless of the preset. */
+    fun rejectsTemperature(model: String): Boolean = TEMPERATURE_REJECTING_REGEX.containsMatchIn(bareModel(model))
+
+    /**
+     * Temperature for [role], or null when the model must not receive one.
+     * Worker uses 0.2; planner/architect use 0.3; other roles keep 0.2.
+     */
+    fun temperatureFor(
+        role: String,
+        model: String,
+    ): Double? {
+        val preset = ModelPresetRegistry.resolve(model)
+        if (!preset.supportsTemperature || rejectsTemperature(model)) return null
+        return when (role.trim().lowercase(Locale.ROOT)) {
+            "planner", "architect" -> TEMPERATURE_PLANNER
+            else -> TEMPERATURE_WORKER
+        }
+    }
+
+    fun acceptsXhigh(model: String): Boolean {
+        val bare = bareModel(model)
+        return XHIGH_ACCEPTING_PREFIXES.any { bare.startsWith(it) }
+    }
+
+    /** Maps an effort to the provider's valid set: `xhigh` becomes `high` unless the model is known to accept it. */
+    fun mapEffort(
+        model: String,
+        effort: String,
+    ): String {
+        val normalized = effort.trim().lowercase(Locale.ROOT)
+        return if (normalized == "xhigh" && !acceptsXhigh(model)) "high" else normalized
+    }
+
+    /** The next lower effort, or null when [effort] is already the lowest or is not on the ladder. */
+    fun lowerEffort(effort: String): String? {
+        val idx = EFFORT_LADDER.indexOf(effort.trim().lowercase(Locale.ROOT))
+        return if (idx < 0 || idx == EFFORT_LADDER.lastIndex) null else EFFORT_LADDER[idx + 1]
+    }
+
+    /**
+     * Classification of an HTTP 400 body.
+     * - [unknownParams]: the provider says the PARAMETER is unsupported or unknown. Safe to cache per (endpoint, model).
+     * - [invalidValueParams]: the parameter is known but its VALUE was rejected. Never cached.
+     */
+    data class Diagnosis(
+        val unknownParams: List<String>,
+        val invalidValueParams: List<String>,
+    )
+
+    fun diagnose400(body: String): Diagnosis {
+        val lower = body.lowercase(Locale.ROOT)
+        val unknown = ArrayList<String>(2)
+        val invalid = ArrayList<String>(2)
+        val valueRejected = INVALID_VALUE_MARKERS.any { lower.contains(it) }
+        for (param in PARAMS_TO_CHECK) {
+            if (!lower.contains(param)) continue
+            if (valueRejected) invalid += param else unknown += param
+        }
+        return Diagnosis(unknownParams = unknown, invalidValueParams = invalid)
+    }
+}
+
+/**
+ * B5: caps consecutive turns on a model without prompt cache, per job scope.
+ * After [maxConsecutive] uncached turns in a row, the next call waits for the primary's cooldown (at most [maxWaitMs])
+ * instead of taking another uncached turn. Any cached turn resets the streak.
+ */
+class UncachedTurnCap(
+    private val maxConsecutive: Int = MAX_CONSECUTIVE_UNCACHED_TURNS,
+    private val maxWaitMs: Long = MAX_UNCACHED_WAIT_MS,
+) {
+    private val streaks = ConcurrentHashMap<String, Int>()
+
+    fun isBlocked(scope: String): Boolean = (streaks[scope] ?: 0) >= maxConsecutive
+
+    /** Records the binding actually used for a call. [cached] is `hasPromptCache` of that binding. */
+    fun record(
+        scope: String,
+        cached: Boolean,
+    ) {
+        if (cached) {
+            streaks.remove(scope)
+        } else {
+            streaks.merge(scope, 1) { a, b -> a + b }
+        }
+    }
+
+    fun streak(scope: String): Int = streaks[scope] ?: 0
+
+    /** Wait before the primary is retried: its remaining cooldown, capped at [maxWaitMs]. */
+    fun waitMs(primaryCooldownMs: Long): Long = primaryCooldownMs.coerceIn(0L, maxWaitMs)
+
+    companion object {
+        const val MAX_CONSECUTIVE_UNCACHED_TURNS = 2
+        const val MAX_UNCACHED_WAIT_MS = 60_000L
+    }
+}
