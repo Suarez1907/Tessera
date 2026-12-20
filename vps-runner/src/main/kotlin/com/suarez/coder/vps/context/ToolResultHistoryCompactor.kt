@@ -5,12 +5,12 @@ import org.json.JSONObject
 import java.util.IdentityHashMap
 
 /**
- * P33b: opt-in compaction of older native tool results in the worker prompt. Behind env flag
- * `TESSERA_TOOL_RESULT_COMPACTION` (default OFF; only the exact value `on`, case-insensitive, enables it).
+ * P33b: compaction of older native tool results in the worker prompt.
  *
  * Rules:
  * - The newest [KEEP_RECENT_TOOL_RESULTS] `role=tool` messages stay verbatim, limited by [RECENT_CHAR_BUDGET]
  *   (the newest result always stays, even when it alone is larger).
+ * - The most recent `run_gradle` result stays verbatim, even outside the recent window.
  * - Older tool results of at least [MIN_COMPACT_CHARS] chars are candidates. They are replaced by a one-line
  *   summary (tool, path, line range, exit code, error count or symbols, original size) only when the candidates'
  *   raw size reaches [BATCH_TRIGGER_CHARS]. The whole pending batch is replaced in one step.
@@ -24,24 +24,19 @@ import java.util.IdentityHashMap
  * Only the content of `role=tool` messages changes. Assistant `tool_calls` and `tool_call_id` pairing stay intact, and
  * the input list is never mutated. Fail-safe: any exception returns the input list unchanged.
  */
-class ToolResultHistoryCompactor(
-    private val env: Map<String, String> = System.getenv(),
-) {
+class ToolResultHistoryCompactor {
     /** Original message -> replacement. Identity keys: the same message object is reused across turns. */
     private val replacements = IdentityHashMap<JSONObject, JSONObject>()
 
-    fun isEnabled(): Boolean = isEnabled(env)
-
     /**
      * Returns the prompt view of [messages]. [emit] receives one `tool_result_compaction` event per batch.
-     * Returns [messages] itself when the flag is off, nothing was replaced, or any error occurred.
+     * Returns [messages] itself when nothing was replaced, or any error occurred.
      */
     fun view(
         messages: List<JSONObject>,
         cacheWarm: Boolean = true,
         emit: (String, JSONObject) -> Unit = { _, _ -> },
     ): List<JSONObject> {
-        if (!isEnabled()) return messages
         return try {
             viewInternal(messages, cacheWarm, emit)
         } catch (e: CancellationException) {
@@ -57,18 +52,23 @@ class ToolResultHistoryCompactor(
         emit: (String, JSONObject) -> Unit,
     ): List<JSONObject> {
         val toolIndices = messages.indices.filter { messages[it].optString("role") == ROLE_TOOL }
+        val calls = indexToolCalls(messages)
+        val latestGradle = toolIndices.lastOrNull { index ->
+            val message = messages[index]
+            val callId = message.optString("tool_call_id")
+            (calls[callId]?.first ?: message.optString("name")) == "run_gradle"
+        }
         if (toolIndices.isNotEmpty()) {
             val recentFrom = recentWindowStart(messages, toolIndices)
             val pending =
                 toolIndices
-                    .filter { it < recentFrom }
+                    .filter { it < recentFrom && it != latestGradle }
                     .map { messages[it] }
                     .filter { !replacements.containsKey(it) && it.optString("content").length >= MIN_COMPACT_CHARS }
             // Warm cache: a rewrite breaks the cached prefix, so wait for a large pending batch.
             // Cold cache: the next call pays full prefill anyway, so the rewrite costs nothing extra.
             val threshold = if (cacheWarm) BATCH_TRIGGER_CHARS else MIN_COMPACT_CHARS
             if (pending.sumOf { it.optString("content").length } >= threshold) {
-                val calls = indexToolCalls(messages)
                 var beforeChars = 0
                 var afterChars = 0
                 for (message in pending) {
@@ -94,7 +94,9 @@ class ToolResultHistoryCompactor(
             }
         }
         if (replacements.isEmpty()) return messages
-        return messages.map { replacements[it] ?: it }
+        return messages.mapIndexed { index, message ->
+            if (index == latestGradle) message else replacements[message] ?: message
+        }
     }
 
     /**
@@ -199,7 +201,6 @@ class ToolResultHistoryCompactor(
     private fun clean(value: String): String = value.replace(WHITESPACE, "_").take(MAX_FIELD_CHARS)
 
     companion object {
-        const val ENV_FLAG = "TESSERA_TOOL_RESULT_COMPACTION"
         /** Newest tool results kept verbatim (the newest always counts, even if it alone exceeds the char budget). */
         const val KEEP_RECENT_TOOL_RESULTS = 4
         const val RECENT_CHAR_BUDGET = 16_000
@@ -219,9 +220,5 @@ class ToolResultHistoryCompactor(
         private val ERROR_LINE = Regex("""(?i)\b(error|exception|failed|failure|fatal|panic)\b|^e: """)
         private val EXIT_PREFIX = Regex("""^exit=(-?\d+)""", RegexOption.MULTILINE)
         private val EXIT_LABEL = Regex("""exit(?:\s*code)?\s*[:=]\s*(-?\d+)""", RegexOption.IGNORE_CASE)
-
-        /** True only when the flag is exactly `on` (case-insensitive, trimmed). Default OFF. */
-        fun isEnabled(env: Map<String, String> = System.getenv()): Boolean =
-            env[ENV_FLAG]?.trim()?.equals("on", ignoreCase = true) == true
     }
 }

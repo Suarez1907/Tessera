@@ -9,9 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToolResultHistoryCompactorTest {
-    private val on = mapOf(ToolResultHistoryCompactor.ENV_FLAG to "on")
-    private val off = mapOf(ToolResultHistoryCompactor.ENV_FLAG to "off")
-
     private fun fileBody(
         start: Int,
         count: Int,
@@ -82,14 +79,51 @@ class ToolResultHistoryCompactorTest {
     ): Boolean = prev.size <= cur.size && prev.indices.all { prev[it].toString() == cur[it].toString() }
 
     @Test
-    fun `flag off returns the same list instance`() {
-        val messages = prefix() + tool("a", fileBody(1, 250)) + tool("b", fileBody(1, 250)) + tool("c", fileBody(1, 250)) +
-            tool("d", fileBody(1, 250)) + tool("e", fileBody(1, 250))
-        val view = ToolResultHistoryCompactor(off).view(messages)
-        assertSame(messages, view)
-        assertFalse(ToolResultHistoryCompactor.isEnabled(emptyMap()))
-        assertFalse(ToolResultHistoryCompactor.isEnabled(mapOf(ToolResultHistoryCompactor.ENV_FLAG to "true")))
-        assertTrue(ToolResultHistoryCompactor.isEnabled(mapOf(ToolResultHistoryCompactor.ENV_FLAG to " ON ")))
+    fun `compaction is active by default`() {
+        val messages = prefix() + (1..3).flatMap { i -> readPair("r$i", fileBody(1, 250)) }
+        val view = ToolResultHistoryCompactor().view(messages, cacheWarm = false)
+
+        assertTrue(view[3].optString("content").startsWith("[COMPACTED"))
+        assertSame(messages.last(), view.last())
+    }
+
+    @Test
+    fun `latest gradle result stays verbatim until a newer gradle result arrives`() {
+        val compactor = ToolResultHistoryCompactor()
+        val history = ArrayList(prefix())
+        history += assistant(Triple("g1", "run_gradle", JSONObject()))
+        history += tool("g1", gradleOutput(1))
+        history += assistant(Triple("g2", "run_gradle", JSONObject()))
+        history += tool("g2", gradleOutput(2))
+        history += (1..3).flatMap { i -> readPair("r$i", fileBody(1, 250)) }
+
+        val first = compactor.view(history, cacheWarm = false)
+        assertTrue(first[3].optString("content").startsWith("[COMPACTED tool=run_gradle"))
+        assertSame(history[5], first[5])
+        assertTrue(first[7].optString("content").startsWith("[COMPACTED tool=read_file"))
+
+        history += assistant(Triple("g3", "run_gradle", JSONObject()))
+        history += tool("g3", gradleOutput(3))
+        val second = compactor.view(history, cacheWarm = false)
+        assertSame(first[3], second[3])
+        assertTrue(second[5].optString("content").startsWith("[COMPACTED tool=run_gradle"))
+        assertSame(history.last(), second.last())
+    }
+
+    @Test
+    fun `protected gradle result does not count towards warm batch threshold`() {
+        val gradle = tool("g", "x".repeat(20_000)).put("name", "run_gradle")
+        val messages = prefix() + gradle + readPair("r1", fileBody(1, 40)) + readPair("r2", fileBody(1, 250))
+        val compactor = ToolResultHistoryCompactor()
+        var events = 0
+        val emit: (String, JSONObject) -> Unit = { _, _ -> events++ }
+
+        assertSame(messages, compactor.view(messages, cacheWarm = true, emit = emit))
+        assertEquals(0, events)
+        val cold = compactor.view(messages, cacheWarm = false, emit = emit)
+        assertSame(gradle, cold[2])
+        assertTrue(cold[4].optString("content").startsWith("[COMPACTED tool=read_file"))
+        assertEquals(1, events)
     }
 
     @Test
@@ -99,19 +133,19 @@ class ToolResultHistoryCompactorTest {
             prefix() +
                 tool("a", "x".repeat(500)) + tool("b", "x".repeat(500)) + tool("c", "x".repeat(500)) +
                 tool("d", "x".repeat(500)) + tool("e", "x".repeat(500)) + tool("f", "x".repeat(500))
-        assertSame(messages, ToolResultHistoryCompactor(on).view(messages))
+        assertSame(messages, ToolResultHistoryCompactor().view(messages))
 
         val mid = prefix() + tool("a", fileBody(1, 40)) + tool("b", fileBody(1, 40)) + tool("c", fileBody(1, 40)) +
             tool("d", fileBody(1, 40)) + tool("e", fileBody(1, 40))
         // 5 results of ~2.8k chars: the older one is 2.8k, below the 16k warm trigger.
-        assertSame(mid, ToolResultHistoryCompactor(on).view(mid, cacheWarm = true))
+        assertSame(mid, ToolResultHistoryCompactor().view(mid, cacheWarm = true))
     }
 
     @Test
     fun `cold cache compacts pending older results at once and keeps the newest verbatim`() {
         val messages = prefix() + (1..6).flatMap { i -> readPair("r$i", fileBody(1, 40)) }
         var emitted: JSONObject? = null
-        val view = ToolResultHistoryCompactor(on).view(messages, cacheWarm = false) { type, payload ->
+        val view = ToolResultHistoryCompactor().view(messages, cacheWarm = false) { type, payload ->
             if (type == "tool_result_compaction") emitted = payload
         }
         // The newest 4 tool results stay verbatim (count limit); the 2 older ones are summarized right away.
@@ -135,7 +169,7 @@ class ToolResultHistoryCompactorTest {
         var events = 0
         var compactedCount = -1
         val view =
-            ToolResultHistoryCompactor(on).view(messages, cacheWarm = true) { type, payload ->
+            ToolResultHistoryCompactor().view(messages, cacheWarm = true) { type, payload ->
                 if (type == "tool_result_compaction") {
                     events++
                     compactedCount = payload.optInt("compactedCount")
@@ -160,7 +194,7 @@ class ToolResultHistoryCompactorTest {
 
     @Test
     fun `summary keeps path, line range, symbols and fits in one short line`() {
-        val compactor = ToolResultHistoryCompactor(on)
+        val compactor = ToolResultHistoryCompactor()
         val args = JSONObject().put("path", "src/feature/Parser.kt").put("start_line", 1).put("end_line", 250)
         val summary = compactor.summarize("read_file", args, fileBody(1, 250))
         assertEquals(
@@ -173,7 +207,7 @@ class ToolResultHistoryCompactorTest {
 
     @Test
     fun `shell summary keeps exit code and error count`() {
-        val compactor = ToolResultHistoryCompactor(on)
+        val compactor = ToolResultHistoryCompactor()
         val summary = compactor.summarize("run_gradle", null, gradleOutput(1))
         assertTrue(summary, summary.contains("exit=1"))
         assertTrue(summary, summary.contains("errors=4"))
@@ -183,7 +217,7 @@ class ToolResultHistoryCompactorTest {
 
     @Test
     fun `search summary keeps the files it searched`() {
-        val compactor = ToolResultHistoryCompactor(on)
+        val compactor = ToolResultHistoryCompactor()
         val summary = compactor.summarize("rg_search", JSONObject().put("query", "handler").put("path", "src"), rgOutput(3))
         assertTrue(summary, summary.startsWith("[COMPACTED tool=rg_search path=src"))
         assertTrue(summary, summary.contains("errors=0"))
@@ -191,7 +225,7 @@ class ToolResultHistoryCompactorTest {
 
     @Test
     fun `replacements are sticky and reused by identity across later turns`() {
-        val compactor = ToolResultHistoryCompactor(on)
+        val compactor = ToolResultHistoryCompactor()
         val history = ArrayList(prefix())
         for (i in 1..6) history += tool("t$i", fileBody(1, 250))
         val first = compactor.view(history, cacheWarm = true)
@@ -220,12 +254,12 @@ class ToolResultHistoryCompactorTest {
                 ): String = throw IllegalStateException("boom")
             }
         val messages = prefix() + listOf(boom, tool("x", fileBody(1, 250)))
-        assertSame(messages, ToolResultHistoryCompactor(on).view(messages, cacheWarm = false))
+        assertSame(messages, ToolResultHistoryCompactor().view(messages, cacheWarm = false))
     }
 
     @Test
     fun `replay of 30 turns cuts worker input over half, keeps recent context, and breaks the cache only on batch events`() {
-        val compactor = ToolResultHistoryCompactor(on)
+        val compactor = ToolResultHistoryCompactor()
         var batchEvents = 0
         val emit: (String, JSONObject) -> Unit = { type, _ -> if (type == "tool_result_compaction") batchEvents++ }
         val history = ArrayList(prefix())
