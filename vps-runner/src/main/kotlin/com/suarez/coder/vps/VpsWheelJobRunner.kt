@@ -1167,6 +1167,8 @@ class VpsWheelJobRunner(
                             .getOrDefault(TaskStarterPack.Pack(emptyList(), ""))
                             .let { it.copy(text = secretMasker.mask(it.text)) }
                     }
+                // Files the starter pack showed whole may be rewritten with write_file without another read_file (P2-8).
+                starterPack.fullFiles.forEach { tools.markFullyKnown(it) }
                 if (starterPack.files.isNotEmpty()) {
                     ctx.emit(
                         "status",
