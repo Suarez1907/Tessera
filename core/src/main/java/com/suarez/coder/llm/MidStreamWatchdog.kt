@@ -3,6 +3,10 @@ package com.suarez.coder.llm
 /**
  * Watches an in-flight answer and stops it when the output is clearly wasted.
  * The check is local: no model call. A cut never changes which architect model is locked.
+ *
+ * Each character is read once and nothing rescans the accumulated text. Line checks (identical lines, fenced
+ * blocks and full-file matches) run when a line completes. The same-block check runs per character against a
+ * small history ring, because a repeated block can be cut mid-line.
  */
 class MidStreamWatchdog(
     /** Prose overflow applies only to a non-question write turn. */
@@ -22,10 +26,31 @@ class MidStreamWatchdog(
 
     data class Verdict(val cut: Boolean, val reason: Reason?, val consumedChars: Int)
 
+    /** Text for [captured]. Trimmed in bulk, so trimming costs amortized O(1) per character. */
     private val full = StringBuilder()
+    private var charCount = 0
     private var prose = 0
     private var codeStarted = false
     private var toolSeen = false
+
+    /** Characters read by the scanner. Each character is read once, so this equals the characters received. */
+    var scannedChars: Long = 0L
+        private set
+
+    private val history = CharArray(HISTORY_SIZE)
+    private val periodRun = IntArray(MAX_PERIOD + 1)
+    private val line = StringBuilder()
+    private var prevLine: String? = null
+    private var sameLineRun = 1
+    /** Last [REWRITE_LINES] completed lines of the whole answer. */
+    private val textLines = ArrayDeque<String>()
+    /** Last [REWRITE_LINES] completed lines inside the open code fence. */
+    private val fenceLines = ArrayDeque<String>()
+    private var inFence = false
+    private var fenceSeen = false
+    /** Last two characters seen, so a fence marker split across deltas is still found. */
+    private var fenceCarry = ""
+    private var rewriteHit = false
 
     private class IndexedSource(val lines: List<String>, val windows: Map<Int, List<Int>>)
 
@@ -38,29 +63,33 @@ class MidStreamWatchdog(
         }
     }
 
-    fun captured(): String = full.toString()
+    fun captured(): String = full.substring(maxOf(0, full.length - MAX_KEEP))
 
     fun observe(delta: String, sawToolCall: Boolean = false): Verdict {
-        if (!enabled) return Verdict(false, null, full.length)
+        if (!enabled) return Verdict(false, null, consumed())
         if (sawToolCall) toolSeen = true
-        if (delta.isNotEmpty()) {
-            full.append(delta)
-            if (full.length > MAX_KEEP) full.delete(0, full.length - MAX_KEEP)
-        }
-        val text = full.toString()
-        val window = if (text.length <= WINDOW) text else text.substring(text.length - WINDOW)
+        if (delta.isEmpty()) return Verdict(false, null, consumed())
+        full.append(delta)
+        if (full.length > 2 * MAX_KEEP) full.delete(0, full.length - MAX_KEEP)
+        val probe = fenceCarry + delta
+        if (probe.contains("```")) fenceSeen = true
+        fenceCarry = probe.takeLast(2)
+        rewriteHit = false
+        val repeat = scan(delta)
         val reason = when {
-            repeated(window) -> Reason.REPEAT
+            repeat -> Reason.REPEAT
             proseOverflow(delta) -> Reason.PROSE
-            rewrite(text) -> Reason.REWRITE
+            rewriteHit -> Reason.REWRITE
             else -> null
         }
-        return Verdict(reason != null, reason, text.length)
+        return Verdict(reason != null, reason, consumed())
     }
+
+    private fun consumed(): Int = minOf(charCount, MAX_KEEP)
 
     private fun proseOverflow(delta: String): Boolean {
         if (!proseGuard || toolSeen || codeStarted) return false
-        if (delta.contains("```") || full.contains("```")) {
+        if (fenceSeen) {
             codeStarted = true
             return false
         }
@@ -68,19 +97,74 @@ class MidStreamWatchdog(
         return prose > proseLimit
     }
 
-    private fun rewrite(text: String): Boolean {
-        if (!diffToolAvailable || largeFiles.isEmpty() || text.length < 400) return false
-        if (text.count { it == '\n' } < REWRITE_LINES - 1) return false
-        val sources = indexedSources
-        if (sources.isEmpty()) return false
-        val regions = (codeRegions(text) + text).mapNotNull { region ->
-            if (region.count { it == '\n' } < REWRITE_LINES - 1) null else region.lines()
-        }
-        if (regions.isEmpty()) return false
-        for (src in sources) {
-            for (emitted in regions) {
-                if (unchangedRunIndexed(src.lines, src.windows, emitted, REWRITE_LINES)) return true
+    /** Reads [delta] once, character by character. Returns true when a repeat is found. */
+    private fun scan(delta: String): Boolean {
+        for (c in delta) {
+            scannedChars++
+            if (sameBlockCompleted(c)) return true
+            if (c == '\n') {
+                if (lineCompleted()) return true
+            } else if (line.length < MAX_KEEP) {
+                line.append(c)
             }
+        }
+        return false
+    }
+
+    /**
+     * True when the last [REPEAT_TIMES] copies of a block of [REPEAT_CHARS]..[MAX_PERIOD] characters are identical.
+     * periodRun[len] counts consecutive characters that equal the character [len] earlier. Reaching
+     * (REPEAT_TIMES - 1) * len means the last REPEAT_TIMES * len characters repeat with period len.
+     */
+    private fun sameBlockCompleted(c: Char): Boolean {
+        val p = charCount
+        charCount = p + 1
+        history[p and HISTORY_MASK] = c
+        var hit = false
+        for (len in REPEAT_CHARS..MAX_PERIOD) {
+            if (p >= len && history[(p - len) and HISTORY_MASK] == c) {
+                periodRun[len]++
+                if (periodRun[len] >= (REPEAT_TIMES - 1) * len) hit = true
+            } else {
+                periodRun[len] = 0
+            }
+        }
+        return hit
+    }
+
+    /** Runs the line checks on one finished line. Returns true when the same long line repeats [REPEAT_TIMES] times in a row. */
+    private fun lineCompleted(): Boolean {
+        val text = line.toString()
+        line.setLength(0)
+        sameLineRun = if (text.length >= REPEAT_CHARS && text == prevLine) sameLineRun + 1 else 1
+        prevLine = text
+        pushLine(textLines, text)
+        if (text.contains("```")) {
+            if (inFence) {
+                inFence = false
+            } else {
+                inFence = true
+                fenceLines.clear()
+            }
+        } else if (inFence) {
+            pushLine(fenceLines, text)
+            if (rewriteMatches(fenceLines)) rewriteHit = true
+        }
+        if (rewriteMatches(textLines)) rewriteHit = true
+        return sameLineRun >= REPEAT_TIMES
+    }
+
+    private fun pushLine(lines: ArrayDeque<String>, text: String) {
+        lines.addLast(text)
+        if (lines.size > REWRITE_LINES) lines.removeFirst()
+    }
+
+    private fun rewriteMatches(lines: ArrayDeque<String>): Boolean {
+        if (!diffToolAvailable || largeFiles.isEmpty() || charCount < 400) return false
+        if (lines.size < REWRITE_LINES) return false
+        val sources = indexedSources
+        for (src in sources) {
+            if (unchangedRunIndexed(src.lines, src.windows, lines, REWRITE_LINES)) return true
         }
         return false
     }
@@ -93,6 +177,10 @@ class MidStreamWatchdog(
         const val REWRITE_LINES = 80
         const val LARGE_FILE_LINES = 200
         const val MAX_KEEP = 80_000
+        /** Longest block the same-block check looks for. Must be below [HISTORY_SIZE]. */
+        const val MAX_PERIOD = 500
+        const val HISTORY_SIZE = 512
+        const val HISTORY_MASK = HISTORY_SIZE - 1
         const val CONSTRAINT =
             "[WATCHDOG]: Tekrarlayan/aşırı çıktı kesildi. Doğrudan ilgili araçla minimal diff uygula."
 
@@ -109,7 +197,7 @@ class MidStreamWatchdog(
                 } else run = 1
             }
             val n = window.length
-            val maxL = minOf(n / REPEAT_TIMES, 500)
+            val maxL = minOf(n / REPEAT_TIMES, MAX_PERIOD)
             var len = REPEAT_CHARS
             while (len <= maxL) {
                 val start = n - REPEAT_TIMES * len
@@ -161,24 +249,6 @@ class MidStreamWatchdog(
             var h = 1
             for (i in at until at + n) h = 31 * h + lines[i].hashCode()
             return h
-        }
-
-        private fun codeRegions(text: String): List<String> {
-            val out = ArrayList<String>()
-            var from = 0
-            while (from < text.length) {
-                val open = text.indexOf("```", from)
-                if (open < 0) break
-                val body = text.indexOf('\n', open + 3).let { if (it < 0) open + 3 else it + 1 }
-                val close = text.indexOf("```", body)
-                if (close < 0) {
-                    out += text.substring(body)
-                    break
-                }
-                out += text.substring(body, close)
-                from = close + 3
-            }
-            return out
         }
     }
 }
