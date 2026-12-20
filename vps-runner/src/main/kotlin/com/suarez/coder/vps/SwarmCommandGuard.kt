@@ -3,10 +3,20 @@ package com.suarez.coder.vps
 /**
  * Swarm alt işçisinin ortam kurulum komutlarını engeller.
  * Projenin kendi derleme/test komutları (./gradlew, npm test, npm run, pytest, godot --headless) serbesttir.
+ *
+ * Açık izin yalnızca tek bir basit komut için geçerlidir. Komut zincirleme (`;`, `&&`, `||`, `|`, `&`),
+ * yeni satır, komut yerine koyma (`$(...)`, backtick, `<(...)`, `>(...)`) içeriyorsa izin uygulanmaz ve
+ * kurulum kalıbı engellenir.
  */
 object SwarmCommandGuard {
     const val BLOCKED_MESSAGE =
         "Ortam kurulumu alt işçide yapılmaz; doğrulamayı atla ve özetinde belirt"
+
+    /** Shell operators and substitutions that let a second command run behind an allowed prefix. */
+    private val shellChainPattern = Regex("""[;&|`\n\r]|\$\(|<\(|>\(""")
+
+    /** Quotes and backslashes are removed before matching, so `ap""t-get` or `"apt"-get` cannot split a pattern. */
+    private val quoteNoise = Regex("""["'\\]""")
 
     private val blockedPatterns: List<Regex> =
         listOf(
@@ -17,11 +27,12 @@ object SwarmCommandGuard {
             // npm install -g / npm i -g
             Regex("""\bnpm\s+(?:install|i)\s+(?:-\S+\s+)*-g\b"""),
             Regex("""\bnpm\s+(?:install|i)\s+--global\b"""),
+            // npm -g install / npm --global install (global flag before the subcommand)
+            Regex("""\bnpm\s+(?:-\S+\s+)*(?:-g|--global)\s+(?:install|i|add)\b"""),
             // sdkmanager
             Regex("""\bsdkmanager\b"""),
             // curl ... | sh / bash ; wget ... | sh
             Regex("""\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b"""),
-            // wget ile kurulum: wget ... -O ... | sh zaten yukarıda; wget -qO- URL | sh de kapsanır.
             // curl/wget ile doğrudan script çalıştırma biçimleri
             Regex("""\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:env\s+\S+\s+)*(?:sh|bash)\b"""),
         )
@@ -30,12 +41,10 @@ object SwarmCommandGuard {
     fun blockedReason(command: String?): String? {
         if (command.isNullOrBlank()) return null
         val cmd = command.trim()
-        // İzinli proje komutları asla engellenmez (tek başına veya zincirin parçası olsa bile
-        // kurulum kalıbı içermiyorsa). Kurulum kalıbı varsa yine de engelle.
-        val hasInstallPattern = blockedPatterns.any { it.containsMatchIn(cmd) }
+        val matchable = quoteNoise.replace(cmd, "")
+        val hasInstallPattern = blockedPatterns.any { it.containsMatchIn(matchable) }
         if (!hasInstallPattern) return null
-        // ./gradlew, npm test/run, pytest, godot --headless tek başına kurulum kalıbı içermez;
-        // hasInstallPattern zaten false olur. Yine de açık izin listesi:
+        // İzin yalnızca zincir/komut yerine koyma içermeyen tek komutlarda geçerli.
         if (isAllowedProjectCommand(cmd)) return null
         return BLOCKED_MESSAGE
     }
@@ -44,6 +53,7 @@ object SwarmCommandGuard {
 
     fun isAllowedProjectCommand(command: String): Boolean {
         val cmd = command.trim()
+        if (shellChainPattern.containsMatchIn(cmd)) return false
         return cmd.startsWith("./gradlew") ||
             cmd.startsWith("gradlew") ||
             Regex("""^npm\s+(test|run)\b""").containsMatchIn(cmd) ||

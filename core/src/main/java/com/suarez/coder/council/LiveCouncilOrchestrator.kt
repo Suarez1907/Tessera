@@ -288,7 +288,11 @@ class LiveCouncilOrchestrator(
 
         val safeConfig = config.sanitized()
         // P35a: a pack that cannot be planned is left out, and the debate runs as before.
-        val evidencePlan = evidence?.let { pack -> runCatching { CouncilEvidencePacker.plan(pack) }.getOrNull() }
+        // A pack with no readable text (empty or whitespace-only docs) yields no pages, so it is left out too.
+        val evidencePlan =
+            evidence
+                ?.let { pack -> runCatching { CouncilEvidencePacker.plan(pack) }.getOrNull() }
+                ?.takeIf { it.pages.isNotEmpty() }
         val initialTarget = safeConfig.debateRounds.coerceIn(KonseyConfig.MIN_DEBATE_ROUNDS, KonseyConfig.MAX_DEBATE_ROUNDS)
         val agendaId = "ag-" + UUID.randomUUID().toString().take(8)
         synchronized(stateLock) {

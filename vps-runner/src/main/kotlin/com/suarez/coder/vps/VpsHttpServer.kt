@@ -188,6 +188,8 @@ class VpsHttpServer(
         // Background CI repair jobs (trusted repos) go through the same queue and duplicate rule as POST /v2/jobs.
         (engine as? VpsWheelJobRunner)?.ciFollowUp?.submitRepair = { spec -> submitInternalJob(spec) }
         VpsToolkitProbe.installedTools()
+        // Resolve the deployed commit SHA once here, so /v2/health never runs git on a request.
+        VpsCommitSha.value
         if (enablePricingCatalogSync) {
             PricingCatalogSync.launchBackgroundSync(
                 scope = scope,

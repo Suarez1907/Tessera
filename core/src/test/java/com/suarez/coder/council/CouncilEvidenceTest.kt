@@ -40,6 +40,72 @@ class CouncilEvidenceTest {
     }
 
     @Test
+    fun blankAndWhitespaceOnlyDocsAreSkipped() {
+        val plan =
+            CouncilEvidencePacker.plan(
+                CouncilEvidencePack(
+                    title = "blank",
+                    docs =
+                        listOf(
+                            CouncilEvidenceDoc("a/Empty.kt", ""),
+                            CouncilEvidenceDoc("b/Spaces.kt", "   \n\t  "),
+                            CouncilEvidenceDoc("c/Real.kt", "fun real() = 1"),
+                        ),
+                ),
+            )
+        assertEquals(listOf("c/Real.kt" to "fun real() = 1".length), plan.manifest)
+        assertEquals(1, plan.pages.size)
+        assertEquals(listOf("c/Real.kt"), plan.pages.single().parts.map { it.path })
+    }
+
+    @Test
+    fun allBlankPackHasNoPages() {
+        val plan =
+            CouncilEvidencePacker.plan(
+                CouncilEvidencePack(
+                    title = "blank",
+                    docs = listOf(CouncilEvidenceDoc("a/Empty.kt", ""), CouncilEvidenceDoc("b/Spaces.kt", " \n ")),
+                ),
+            )
+        assertTrue(plan.manifest.isEmpty())
+        assertTrue(plan.pages.isEmpty())
+    }
+
+    @Test
+    fun blankOnlyPackSendsNoPageCallAndDebateRunsAsBefore() =
+        runBlocking {
+            val config = KonseyConfig.defaultConfig().let { it.copy(seats = it.seats.take(2), debateRounds = 1) }
+            val prompts = Collections.synchronizedList(ArrayList<String>())
+            val orchestrator =
+                LiveCouncilOrchestrator(
+                    clientFactory = { ref ->
+                        object : LlmClient {
+                            override val model: String = ref.model
+
+                            override suspend fun listModels(): List<String> = emptyList()
+
+                            override suspend fun complete(
+                                system: String,
+                                history: List<ChatMessage>,
+                                tools: List<ToolSpec>,
+                                options: CallOptions,
+                            ): LlmResponse {
+                                prompts += (history.last() as ChatMessage.User).text
+                                return LlmResponse(ChatMessage.Assistant(text = "görüş"), Usage(input = 1, output = 1))
+                            }
+                        }
+                    },
+                )
+            val blankPack =
+                CouncilEvidencePack(
+                    title = "blank",
+                    docs = listOf(CouncilEvidenceDoc("a/Spaces.kt", "   "), CouncilEvidenceDoc("b/Empty.kt", "")),
+                )
+            orchestrator.runDebate("Konu", config, blankPack)
+            assertTrue(prompts.none { it.contains("İNCELEME") })
+        }
+
+    @Test
     fun planIsDeterministic() {
         assertEquals(CouncilEvidencePacker.plan(pack(10_000)), CouncilEvidencePacker.plan(pack(10_000)))
     }
