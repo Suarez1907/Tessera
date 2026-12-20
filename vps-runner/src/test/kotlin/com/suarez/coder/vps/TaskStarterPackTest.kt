@@ -66,4 +66,15 @@ class TaskStarterPackTest {
         assertTrue(prefetch.files.isEmpty())
         assertTrue(TaskStarterPack.build(tmp.root, "src/Widget.kt", prefetchedFiles = prefetch.files).text.contains("class Widget"))
     }
+
+    @Test
+    fun oversizedFileIsTruncatedWithinWholePackBudget() {
+        write(tmp.root, "src/Large.kt", (1..300).joinToString("\n") { "line $it " + "x".repeat(100) })
+        val pack = TaskStarterPack.build(tmp.root, "src/Large.kt")
+        assertEquals(listOf("src/Large.kt"), pack.files)
+        assertTrue(pack.text.length <= TaskStarterPack.DEFAULT_BUDGET_CHARS)
+        assertTrue(pack.text.contains("1: line 1 "))
+        assertFalse(pack.text.contains("300: line 300 "))
+        assertTrue(pack.text.endsWith("```\n"))
+    }
 }
