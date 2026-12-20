@@ -35,12 +35,12 @@ class PreCallBudgetPricingTest {
 
     @Test
     fun priced_model_is_the_one_passed_in() {
-        // grok-3 is $3 input per 1M. The guard must not price the call at a different model's rate.
+        // anthropic/claude-sonnet-4.6 is $3 input per 1M. The guard must not price the call at a different model's rate.
         val decision =
             wiring.preCallBudgetDecision(
                 spentUsd = 0.0,
                 maxBudgetUsd = 10.0,
-                model = "grok-3",
+                model = "anthropic/claude-sonnet-4.6",
                 estimateInputTokens = { 1_000_000 },
                 estimatedOutputTokens = 0,
             )!!
@@ -56,9 +56,9 @@ class PreCallBudgetPricingTest {
                 model = "some-unlisted-model-x",
                 estimateInputTokens = { 1_000_000 },
                 estimatedOutputTokens = 0,
-                pricedModels = listOf("some-unlisted-model-x", "grok-3"),
+                pricedModels = listOf("some-unlisted-model-x", "anthropic/claude-sonnet-4.6"),
             )!!
-        // The chain's highest input rate is grok-3's $3 per 1M, not the generic fallback.
+        // The chain's highest input rate is claude-sonnet-4.6's $3 per 1M, not the generic fallback.
         assertEquals(3.00, decision.estimatedNextCallUsd, 1e-9)
     }
 }
