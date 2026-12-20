@@ -677,6 +677,7 @@ class VpsJobContext(
     private val job: VpsJobRegistry.Job,
     private val registry: VpsJobRegistry,
 ) {
+    internal var lessons: List<com.suarez.coder.vps.evolution.JobLesson> = emptyList()
     val jobId: String get() = job.id
     val spec: VpsJobSpec get() = job.spec
     val isCancelled: Boolean get() = job.cancelled.get()

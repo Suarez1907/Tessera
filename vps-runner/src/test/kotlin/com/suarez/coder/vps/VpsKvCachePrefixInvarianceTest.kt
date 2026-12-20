@@ -1,5 +1,8 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.vps.chat.VpsJobLifecycle
+import com.suarez.coder.vps.evolution.JobLessonLog
+import com.suarez.coder.vps.evolution.LessonCategory
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -129,7 +132,21 @@ class VpsKvCachePrefixInvarianceTest {
             )
         val registry = VpsJobRegistry()
         val job = registry.create(spec, "job-kv")
-        runner.run(VpsJobContext(job, registry))
+        val log = JobLessonLog(File(tempRoot, JobLessonLog.RELATIVE_PATH))
+        log.record(
+            VpsJobLifecycle(
+                jobId = "previous",
+                repo = spec.repo,
+                baseBranch = "main",
+                branch = "feat/previous",
+                status = "error",
+                terminal = true,
+                model = "qwen",
+                lastError = "tests failed",
+            ),
+        )
+        val context = VpsJobContext(job, registry).apply { lessons = log.recent() }
+        runner.run(context)
         assertEquals("completed", job.status)
 
         val requests = mutableListOf<RecordedRequest>()
@@ -141,6 +158,8 @@ class VpsKvCachePrefixInvarianceTest {
         val t1 = workerBodies[0].getJSONArray("messages")
         val t5 = workerBodies[4].getJSONArray("messages")
         val t10 = workerBodies[9].getJSONArray("messages")
+        assertTrue(t1.getJSONObject(0).getString("content").contains(LessonCategory.TEST_FAILURE.guidance))
+        assertTrue(!bodies[0].getJSONArray("messages").getJSONObject(0).getString("content").contains(LessonCategory.TEST_FAILURE.guidance))
 
         // 1) Sistem + ilk kullanıcı mesajı Turn 1/5/10 arasında bayt bazında aynı.
         assertEquals(t1.getJSONObject(0).getString("content"), t5.getJSONObject(0).getString("content"))

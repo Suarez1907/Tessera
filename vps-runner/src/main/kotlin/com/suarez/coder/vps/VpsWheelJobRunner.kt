@@ -55,6 +55,8 @@ import com.suarez.coder.vps.context.ToolResultHistoryCompactor
 import com.suarez.coder.vps.context.TurnContextCompactor
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
+import com.suarez.coder.vps.evolution.LessonPrompt
+import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
@@ -1163,6 +1165,16 @@ class VpsWheelJobRunner(
                 // plan/işçi/mimar/critic tüm roller aynı bayt dizilimini kullansın (KV-cache öneki sabit).
                 val repoMapBlock =
                     runCatching { com.suarez.coder.vps.symbols.RankedRepoMap.prefixBlock(workdir, envProvider) }.getOrDefault("")
+                val lessonBlock =
+                    if (CheapTierGate.isCheapTier(
+                            roles.outer.model,
+                            isZeroMarginalCostEndpoint(roles.outer.baseUrl, roles.outer.model, roles.outer.provider),
+                        )
+                    ) {
+                        runCatching { LessonPrompt.select(spec.prompt, ctx.lessons) }.getOrDefault("")
+                    } else {
+                        ""
+                    }
                 val jobStaticPrefix = effectiveStaticPrefix() + repoMapBlock
                 val jobStartSnapshot =
                     JobStartSnapshot.capture(
@@ -1372,7 +1384,7 @@ class VpsWheelJobRunner(
                                     } else {
                                         content
                                     }
-                                },
+                                } + lessonBlock,
                             ),
                             JSONObject().put("role", "user").put(
                                 "content",
@@ -5649,7 +5661,13 @@ class VpsWheelJobRunner(
             currentMessages: List<JSONObject>,
         ): JSONObject {
             val msgArray = JSONArray()
-            for (m in OpenAiMessageSanitizer.sanitize(currentMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
+            val eligibleMessages =
+                LessonPrompt.forModel(
+                    currentMessages,
+                    currentBinding.model,
+                    isZeroMarginalCostEndpoint(currentBinding.baseUrl, currentBinding.model, currentBinding.provider),
+                )
+            for (m in OpenAiMessageSanitizer.sanitize(eligibleMessages)) msgArray.put(dropNullReasoningContent(JSONObject(m.toString())))
             return JSONObject().put("model", currentBinding.model).put("messages", msgArray)
         }
 
