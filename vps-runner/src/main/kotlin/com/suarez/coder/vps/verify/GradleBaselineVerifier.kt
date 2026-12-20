@@ -14,7 +14,11 @@ class GradleBaselineVerifier {
     private val cache = ConcurrentHashMap<CacheKey, Boolean>()
     private val locks = ConcurrentHashMap<Pair<String, String>, Any>()
 
-    data class Result(val decision: BaselineVerification.Decision)
+    data class Result(val decision: BaselineVerification.Decision, val onlyTestFailures: Boolean) {
+        val passed: Boolean get() = onlyTestFailures && decision.passed
+    }
+
+    private data class Evidence(val failures: Set<TestId>, val onlyTestFailures: Boolean)
 
     fun check(
         repo: String,
@@ -28,7 +32,8 @@ class GradleBaselineVerifier {
         if (!sha.matches(Regex("[0-9a-fA-F]{40,64}"))) return null
         val buildRoot = BuildRootDetector.gradleRoot(root) ?: root.takeIf { gradleExecutable != null } ?: return null
         if (!inside(root, buildRoot)) return null
-        val failures = testFailures(output, buildRoot, startedMs) ?: return null
+        val evidence = testEvidence(output, buildRoot, startedMs) ?: return null
+        val failures = evidence.failures
         if (failures.isEmpty()) return null
         synchronized(locks.computeIfAbsent(repo to sha) { Any() }) {
             val unknown = failures.filter { !cache.containsKey(CacheKey(repo, sha, it)) }.toSet()
@@ -41,9 +46,14 @@ class GradleBaselineVerifier {
                     if (added) {
                         val relativeRoot = buildRoot.relativeTo(root).path
                         val baseRoot = File(checkout, relativeRoot)
+                        if (!inside(checkout, baseRoot)) return null
                         for ((task, ids) in unknown.groupBy { it.task }) {
                             val executable =
-                                if (File(baseRoot, "gradlew").isFile) "./gradlew" else gradleExecutable ?: continue
+                                if (File(baseRoot, "gradlew").isFile && inside(checkout, File(baseRoot, "gradlew"))) {
+                                    "./gradlew"
+                                } else {
+                                    gradleExecutable ?: continue
+                                }
                             val args = mutableListOf(executable, task)
                             ids.forEach { args.addAll(listOf("--tests", it.filter)) }
                             args.addAll(listOf("--rerun-tasks", "--no-build-cache", "--no-configuration-cache"))
@@ -69,22 +79,25 @@ class GradleBaselineVerifier {
             }
         }
         val red = failures.filter { cache[CacheKey(repo, sha, it)] == true }.toSet()
-        return Result(BaselineVerification.decide(failures, red))
+        return Result(BaselineVerification.decide(failures, red), evidence.onlyTestFailures)
     }
 
-    internal fun testFailures(output: String, root: File, sinceMs: Long): Set<TestId>? {
+    internal fun testFailures(output: String, root: File, sinceMs: Long): Set<TestId>? =
+        testEvidence(output, root, sinceMs)?.takeIf { it.onlyTestFailures }?.failures
+
+    private fun testEvidence(output: String, root: File, sinceMs: Long): Evidence? {
         if (output.length >= VpsLocalTools.OUTPUT_CAP * 4 || !output.contains("BUILD FAILED")) return null
         val tasks = taskFailure.findAll(output).map { it.groupValues[1] }.toList()
         if (tasks.isEmpty() || tasks.toSet().size != tasks.size) return null
-        if (whatWentWrong.findAll(output).count() != tasks.size ||
-            failingTests.findAll(output).count() != tasks.size
-        ) return null
+        if (whatWentWrong.findAll(output).count() != tasks.size) return null
+        val testTasks = failingTests.findAll(output).map { it.groupValues[1] }.toSet()
+        if (testTasks.isEmpty() || !tasks.containsAll(testTasks)) return null
         val count = failureCount.findAll(output).sumOf { it.groupValues[1].toIntOrNull() ?: return null }
         if (count == 0) return null
-        val observed = reports(root, tasks.toSet(), sinceMs) ?: return null
+        val observed = reports(root, testTasks, sinceMs) ?: return null
         val failures = observed.filterValues { it }.keys
-        if (failures.size != count || failures.map { it.task }.toSet() != tasks.toSet()) return null
-        return failures
+        if (failures.size != count || failures.map { it.task }.toSet() != testTasks) return null
+        return Evidence(failures, testTasks.size == tasks.size)
     }
 
     private fun reports(root: File, tasks: Set<String>, sinceMs: Long): Map<TestId, Boolean>? {
@@ -124,7 +137,7 @@ class GradleBaselineVerifier {
     private companion object {
         val taskFailure = Regex("(?m)^Execution failed for task '([^']+)'\\.")
         val whatWentWrong = Regex("(?m)^\\* What went wrong:")
-        val failingTests = Regex("(?m)^> There were failing tests\\.")
+        val failingTests = Regex("(?m)^Execution failed for task '([^']+)'\\.\\r?\\n> There were failing tests\\.")
         val failureCount = Regex("(?m)^\\s*\\d+ tests? completed, (\\d+) failed(?:, \\d+ skipped)?\\s*$")
     }
 }

@@ -3053,7 +3053,7 @@ class VpsWheelJobRunner(
                 handoffLedger.recordVerifiedFact(note)
                 workerMessages += JSONObject().put("role", "user").put("content", note)
             }
-            return (baseline?.decision?.passed == true) to note
+            return (baseline?.passed == true) to note
         }
 
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {

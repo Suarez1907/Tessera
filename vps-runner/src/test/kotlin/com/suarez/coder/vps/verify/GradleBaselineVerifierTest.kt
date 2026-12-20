@@ -103,6 +103,13 @@ class GradleBaselineVerifierTest {
         val second = verifier.check("owner/repo", sha, root, output(2), 0, null, run)!!
         assertEquals(first, second)
         assertEquals(1, calls)
+        report(root, setOf(old))
+        val mixedOutput =
+            output(1) + "\n* What went wrong:\nExecution failed for task ':core:compileKotlin'.\n> Compilation error"
+        val mixed = verifier.check("owner/repo", sha, root, mixedOutput, 0, null, run)!!
+        assertEquals(setOf(old), mixed.decision.alreadyRed)
+        assertFalse(mixed.passed)
+        report(root, setOf(old, fresh))
         verifier.check("other/repo", sha, root, output(2), 0, null, run)
         assertEquals(2, calls)
         File(root, "another").writeText("next base")
