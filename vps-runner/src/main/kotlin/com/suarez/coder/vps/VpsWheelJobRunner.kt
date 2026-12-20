@@ -3375,7 +3375,12 @@ class VpsWheelJobRunner(
                         round = turn,
                         queryForIntent = spec.prompt,
                     )
-                val rec = recovery.onBlocked("Gradle derleme hatası: ${gradle.output.take(1_500)}")
+                val rec =
+                    recovery.onBlocked(
+                        "Gradle derleme hatası: ${gradle.output.take(1_500)}",
+                        errorCount = parseErrorCount(gradle.output),
+                        passedTests = gradle.output.lineSequence().count { it.trimEnd().endsWith(" PASSED") },
+                    )
                 val verifyFeedback =
                     when (resolution) {
                         is SemanticWheelBus.VerifierFailureResolution.LocalBackEdge -> {
@@ -6655,7 +6660,8 @@ class VpsWheelJobRunner(
                 } else {
                     executeTool(tools, normTool, args, harness)
                 }
-            val didWrite = normTool in WRITE_TOOLS && path.isNotBlank()
+            // Result-based: a rejected (ENGELLENDİ) or failed (ARAÇ HATASI) write is not an edit.
+            val didWrite = wroteFile(normTool, path, out)
             if (didWrite) {
                 if (normTool != "delete_file") speculativeEditGuard?.recordWritten(path)
                 explorationBudgetGuard?.recordEdit(path)
@@ -7518,6 +7524,13 @@ class VpsWheelJobRunner(
             }
             return bounded
         }
+
+        /** True only when a write/patch/delete tool actually changed a file, judged from its result. */
+        fun wroteFile(
+            tool: String,
+            path: String,
+            output: String,
+        ): Boolean = tool in WRITE_TOOLS && path.isNotBlank() && toolMayHaveModifiedFiles(tool, output)
 
         /** True when a tool call may have changed files in the worktree. */
         fun toolMayHaveModifiedFiles(
