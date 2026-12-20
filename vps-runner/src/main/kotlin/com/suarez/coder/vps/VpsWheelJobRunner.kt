@@ -52,7 +52,10 @@ import com.suarez.coder.vps.checklist.ChecklistCoverage
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.ToolResultHistoryCompactor
+import com.suarez.coder.vps.context.L2PageRecall
+import com.suarez.coder.vps.context.L2RecalledPage
 import com.suarez.coder.vps.context.TurnContextCompactor
+import com.suarez.coder.vps.context.isStaleFilePage
 import com.suarez.coder.vps.context.TurnEntry
 import com.suarez.coder.vps.critic.CriticVerifierContext
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
@@ -2733,7 +2736,19 @@ class VpsWheelJobRunner(
          * Keeps the append-only ledger intact; applies tail-only hysteresis and reuses the exact cached digest between compactions
          * so KV-cache stays warm across turns.
          */
-        private fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail, model: String, freeTier: Boolean): List<JSONObject> {
+        /** L2 pages from the job's NPU memory; staleness is checked against the job's worktree. */
+        private fun l2PageRecall(): L2PageRecall =
+            object : L2PageRecall {
+                override suspend fun search(query: String, topK: Int): List<L2RecalledPage> =
+                    mmu.searchMemoryPages(query, topK).map { hit ->
+                        L2RecalledPage(hit.page.sourceLabel, hit.page.fullContent, hit.page.createdAtMs)
+                    }
+
+                override fun isStale(sourceLabel: String, storedAtMs: Long): Boolean =
+                    isStaleFilePage(workdir, sourceLabel, storedAtMs)
+            }
+
+        private suspend fun compactWorkerPromptIfNeeded(workerMessages: AppendOnlyTail, model: String, freeTier: Boolean): List<JSONObject> {
             val prefixCount = workerMessages.prefixCount.coerceAtMost(workerMessages.size)
             val prefix = workerMessages.take(prefixCount)
             val activePrompt =
@@ -2748,7 +2763,14 @@ class VpsWheelJobRunner(
                 return activePrompt
             }
             val entries = workerMessages.drop(prefixCount).map(TurnEntry::fromChatMessage)
-            val result = TurnContextCompactor.compact(entries, keepRecentTurns = 4, targetTokenBudget = budget.target)
+            val result =
+                TurnContextCompactor.compactWithL2Recall(
+                    entries,
+                    keepRecentTurns = 4,
+                    targetTokenBudget = budget.target,
+                    jobPrompt = spec.prompt,
+                    recall = l2PageRecall(),
+                )
             if (!result.compacted) return activePrompt
             resetReadStateAfterCompaction()
             ctx.emit("context_compacted", result.toEventJson().put("round", turn))
