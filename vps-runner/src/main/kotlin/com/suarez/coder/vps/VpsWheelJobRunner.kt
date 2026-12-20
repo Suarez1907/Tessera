@@ -6485,7 +6485,7 @@ class VpsWheelJobRunner(
                 )
         dropNullReasoningContent(rawMsg)
         val content = rawMsg.opt("content")
-        val text =
+        val rawText =
             when (content) {
                 is String -> {
                     content
@@ -6501,7 +6501,21 @@ class VpsWheelJobRunner(
                     ""
                 }
             }
-        val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        val structuredToolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        // A model may write its tool call as DSML text instead. Only used when no structured call came back.
+        // The text is checked first, then reasoning_content. The DSML markup is stripped from the stored text.
+        val fromContent = if (structuredToolCalls.isEmpty()) DsmlToolCalls.extract(rawText) else null
+        val fromReasoning =
+            if (structuredToolCalls.isEmpty() && fromContent?.calls.isNullOrEmpty()) {
+                DsmlToolCalls.extract(rawMsg.optString("reasoning_content"))
+            } else {
+                null
+            }
+        val dsmlCalls = fromContent?.calls?.ifEmpty { fromReasoning?.calls.orEmpty() } ?: fromReasoning?.calls.orEmpty()
+        val toolCalls =
+            structuredToolCalls +
+                dsmlCalls.mapIndexed { i, c -> ToolCallSpec(id = "dsml_${i + 1}", name = c.name, args = c.args) }
+        val text = fromContent?.takeIf { it.calls.isNotEmpty() }?.text ?: rawText
         if (text.isBlank() && toolCalls.isEmpty()) {
             return ParsedLlmBody(
                 errorMessage = "LLM boş yanıt ($role)",
@@ -8280,7 +8294,8 @@ class VpsWheelJobRunner(
             readOnly: Boolean = false,
         ): String {
             val cleanSummary =
-                workerSummary
+                DsmlToolCalls
+                    .stripMarkup(workerSummary)
                     .trim()
                     .lines()
                     .map { it.trim() }
