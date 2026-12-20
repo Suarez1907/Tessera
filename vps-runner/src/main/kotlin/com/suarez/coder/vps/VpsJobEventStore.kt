@@ -37,7 +37,7 @@ class VpsJobEventStore(
 
         private const val LOCK_STRIPE_COUNT = 64
         private const val MAX_JOB_ID_CHARS = 120
-        private val TERMINAL_EVENT_TYPES = setOf("completed", "done", "cancelled", "canceled", "error")
+        private val TERMINAL_EVENT_TYPES = setOf("completed", "done", "cancelled", "canceled", "error", "interrupted")
 
         /** Creates a store rooted at `<storeDir>/events`, sibling to `VpsJobStore`'s `index.jsonl`. */
         fun forStoreDir(
@@ -155,6 +155,22 @@ class VpsJobEventStore(
             }.onFailure {
                 System.err.println("[vps-job-event-store] hasEvents failed: ${it.javaClass.simpleName}")
             }.getOrElse { false }
+        }
+
+        fun nextEventId(jobId: String): Long {
+            val safeId = sanitizeJobId(jobId)
+            if (safeId.isBlank()) return 1L
+            return synchronized(lockFor(safeId)) {
+                val file = File(dir, "$safeId$FILE_EXTENSION")
+                runCatching {
+                    if (!file.isFile) return@synchronized 1L
+                    val lastId =
+                        file.useLines { lines ->
+                            lines.mapNotNull { EventRecord.fromNdjsonLine(it)?.id }.maxOrNull() ?: 0L
+                        }
+                    lastId + 1L
+                }.getOrDefault(1L)
+            }
         }
     }
 

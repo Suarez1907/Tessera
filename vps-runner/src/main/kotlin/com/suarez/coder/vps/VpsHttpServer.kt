@@ -84,6 +84,7 @@ class VpsHttpServer(
         VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
+    private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
 
     /**
@@ -196,16 +197,12 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
-        // Jobs left RUNNING by a crashed previous process go back to QUEUED (or FAILED after repeated crashes).
-        runCatching {
-            com.suarez.coder.vps.queue
-                .PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                .recoverInterruptedJobs()
-        }
+        recoverInterruptedJobs()
         val s = HttpServer.create(InetSocketAddress(host, requestedPort), 0)
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/queue") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
@@ -217,6 +214,46 @@ class VpsHttpServer(
         s.executor = executor
         s.start()
         server = s
+    }
+
+    private fun recoverInterruptedJobs() {
+        val recoveredCheckpoints =
+            runCatching { checkpointStore.recoverInterrupted() }
+                .onFailure { System.err.println("[job-checkpoint] recovery skipped: ${it.javaClass.simpleName}") }
+                .getOrDefault(emptyList())
+        val jobsToInterrupt = LinkedHashMap<String, VpsPendingJobStore.Entry>()
+        pendingJobStore.snapshot().filterNot { it.status == "interrupted" }.forEach { jobsToInterrupt[it.jobId] = it }
+        recoveredCheckpoints.forEach { checkpoint ->
+            jobsToInterrupt.putIfAbsent(
+                checkpoint.jobId,
+                VpsPendingJobStore.Entry(
+                    jobId = checkpoint.jobId,
+                    repo = checkpoint.repo,
+                    baseBranch = checkpoint.baseBranch,
+                    branch = checkpoint.branch,
+                    status = "interrupted",
+                    createdAtMs = checkpoint.updatedAtMs,
+                ),
+            )
+        }
+        jobsToInterrupt.values.forEach { entry ->
+            val spec =
+                VpsJobSpec(
+                    repo = entry.repo,
+                    baseBranch = entry.baseBranch,
+                    newBranch = entry.branch,
+                    prompt = "",
+                )
+            val job = registry.create(spec, entry.jobId)
+            registry.finish(
+                job,
+                "interrupted",
+                JSONObject()
+                    .put("reason", RESTART_INTERRUPTION_REASON)
+                    .put("message", RESTART_INTERRUPTION_REASON)
+                    .put("summary", RESTART_INTERRUPTION_REASON),
+            )
+        }
     }
 
     fun stop() {
@@ -293,45 +330,19 @@ class VpsHttpServer(
             }
 
             path == "/v2/queue" && exchange.requestMethod == "GET" -> {
-                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                queue.restart()
-                val jobs = queue.snapshot()
                 val arr = JSONArray()
-                jobs.forEach { job ->
+                pendingJobStore.snapshot().forEach { job ->
                     arr.put(
                         JSONObject()
-                            .put("id", job.id)
+                            .put("id", job.jobId)
                             .put("repo", job.repo)
+                            .put("baseBranch", job.baseBranch)
                             .put("branch", job.branch)
-                            .put("priority", job.priority)
-                            .put("triggerType", job.triggerType.name)
-                            .put("dependsOnJobId", job.dependsOnJobId ?: JSONObject.NULL)
-                            .put("prNumber", job.prNumber ?: JSONObject.NULL)
-                            .put("enqueuedAtMs", job.enqueuedAtMs)
-                            .put("status", job.status.name),
+                            .put("status", job.status)
+                            .put("createdAtMs", job.createdAtMs),
                     )
                 }
                 sendJson(exchange, 200, JSONObject().put("ok", true).put("jobs", arr))
-            }
-
-            path == "/v2/queue/enqueue" && exchange.requestMethod == "POST" -> {
-                val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
-                val job = com.suarez.coder.vps.queue.model.Job(
-                    id = body.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
-                    repo = body.getString("repo"),
-                    branch = body.getString("branch"),
-                    priority = body.optInt("priority", 0),
-                    triggerType = com.suarez.coder.vps.queue.model.TriggerType.valueOf(
-                        body.optString("triggerType", "IMMEDIATE").uppercase(),
-                    ),
-                    dependsOnJobId = body.optString("dependsOnJobId", "").ifBlank { null },
-                    prNumber = if (body.has("prNumber") && !body.isNull("prNumber")) body.getLong("prNumber") else null,
-                    enqueuedAtMs = body.optLong("enqueuedAtMs", System.currentTimeMillis()),
-                    status = com.suarez.coder.vps.queue.model.JobStatus.QUEUED,
-                )
-                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                queue.enqueue(job)
-                sendJson(exchange, 200, JSONObject().put("ok", true).put("jobId", job.id))
             }
 
             path == "/v2/pulls/merge" && exchange.requestMethod == "POST" -> {
@@ -1021,6 +1032,11 @@ class VpsHttpServer(
      * Each step is isolated, so a failure in one never blocks the job or the other step.
      */
     private fun onJobLifecycleChanged(job: VpsJobRegistry.Job) {
+        runCatching {
+            if (job.terminal && job.status != "interrupted") pendingJobStore.remove(job.id) else pendingJobStore.save(job)
+        }.onFailure {
+            System.err.println("[vps-pending-jobs] lifecycle persist skipped: ${it.javaClass.simpleName}")
+        }
         runCatching {
             val lifecycle = lifecycleOf(job)
             runCatching { jobChatMirror.sync(lifecycle) }.onFailure { logJobHookFailure("chat", it) }
@@ -2073,6 +2089,7 @@ class VpsHttpServer(
         const val MIN_TOKEN_CHARS = 32
         const val MAX_HTTP_THREADS = 96
         const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
+        private const val RESTART_INTERRUPTION_REASON = "runner restarted; resubmit the job"
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
         private val TOOL_ENDPOINT_PATHS =
             setOf(

@@ -87,6 +87,12 @@ class VpsJobRegistry(
         @Volatile
         var started: Boolean = false
 
+        fun initializeNextEventId(id: Long) {
+            synchronized(monitor) {
+                if (events.isEmpty()) nextId = id.coerceAtLeast(1L)
+            }
+        }
+
         /** Kuyruktan çıkan iş: duraklatılmışsa "paused" kalır, değilse "running". */
         fun markStarted() {
             started = true
@@ -185,7 +191,9 @@ class VpsJobRegistry(
                 id = jobId,
                 spec = spec,
                 onEvent = eventStore?.let { es -> { evt -> es.append(jobId, evt.id, evt.type, evt.data) } },
-            )
+            ).apply {
+                initializeNextEventId(eventStore?.nextEventId(jobId) ?: 1L)
+            }
         jobs[jobId] = job
         persist(job)
         notifyLifecycleChanged(job)
@@ -348,7 +356,7 @@ class VpsJobRegistry(
                     payload?.optString(key)?.trim()?.takeIf { it.isNotBlank() && it != "null" }
                 }
         if (!explicit.isNullOrBlank()) return explicit.take(MAX_LAST_ERROR_CHARS)
-        if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped")) {
+        if (status in setOf("error", "cancelled", "canceled", "hard_stop", "stopped", "interrupted")) {
             val msg = payload?.optString("message")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
             if (!msg.isNullOrBlank()) return msg.take(MAX_LAST_ERROR_CHARS)
             return "job_terminated_$status"
@@ -583,6 +591,7 @@ class VpsJobRegistry(
             job.status = when (type) {
                 "completed", "done" -> "completed"
                 "cancelled", "canceled" -> "cancelled"
+                "interrupted" -> "interrupted"
                 else -> "error"
             }
             job.emit(type, payload, isTerminal = true)
