@@ -182,6 +182,7 @@ class VpsWheelJobRunner(
             cacheAwarePin = {
                 DefaultOnFlag.isActive(envProvider("TESSERA_CACHE_AWARE_PIN"))
             },
+            envProvider = envProvider,
         ),
     private val blindEditPolicy: BlindEditPolicy = BlindEditPolicy.WARN,
     private val explorationBudgetWarnThreshold: Int = ExplorationBudgetGuard.DEFAULT_WARN_THRESHOLD,
@@ -204,6 +205,8 @@ class VpsWheelJobRunner(
         val inner: VpsModelBinding,
         val outer: VpsModelBinding,
         val architect: VpsModelBinding,
+        /** B3: the planner's own binding. An unbound planner uses the cheap worker before the architect. */
+        val planner: VpsModelBinding = inner,
     )
 
     private data class WorkerReply(
@@ -1248,7 +1251,7 @@ class VpsWheelJobRunner(
                 val planDecision =
                     gearCtl.resolveTurnEffort(
                         WheelGearAndThinkingController.TurnEffortContext(
-                            modelId = roles.inner.model,
+                            modelId = roles.planner.model,
                             activeRing = WheelRing.INNER_STRATEGY,
                             wheelNode = WheelNode.PLANNER,
                             isPlanOrAuditTurn = true,
@@ -1256,15 +1259,15 @@ class VpsWheelJobRunner(
                         recordTelemetry = true,
                     )
                 val freeTierPlannerChain =
-                    freeRouter?.let { freeTierFailoverCandidates(it, roles, roles.inner) }.orEmpty()
+                    freeRouter?.let { freeTierFailoverCandidates(it, roles, roles.planner) }.orEmpty()
                 val plannerEscalationCandidates =
                     if (freeRouter != null) {
                         freeTierPlannerChain
                     } else {
-                        distinctAvailableFailoverCandidates(roles.inner, spec.escalationTiers())
+                        distinctAvailableFailoverCandidates(roles.planner, spec.escalationTiers())
                     }
                 val plannerStallCandidates =
-                    if (freeRouter != null) freeTierPlannerChain else plannerFailoverCandidates(spec, roles, roles.inner)
+                    if (freeRouter != null) freeTierPlannerChain else plannerFailoverCandidates(spec, roles, roles.planner)
                 val plannerFallback = plannerStallCandidates.firstOrNull() ?: roles.architect
 
                 suspend fun callPlanner(
@@ -1296,8 +1299,8 @@ class VpsWheelJobRunner(
                                     role = "planner",
                                     fallbackModel = plannerFallback.model,
                                     primary = {
-                                        val r = callPlanner(roles.inner, plannerEscalationCandidates, plannerStallCandidates)
-                                        r to (r.servedBy ?: roles.inner)
+                                        val r = callPlanner(roles.planner, plannerEscalationCandidates, plannerStallCandidates)
+                                        r to (r.servedBy ?: roles.planner)
                                     },
                                     fallback = {
                                         val remainingEscalations =
@@ -4789,7 +4792,18 @@ class VpsWheelJobRunner(
             } else {
                 architectRaw
             }
-        return ResolvedRoles(inner = inner, outer = outer, architect = architect)
+        // B3: an unbound planner uses the cheap worker binding, not the architect (often an expensive or low-TPM model).
+        val planner = pick("planner") ?: pick("worker", "implementer", "agent") ?: inner
+        return ResolvedRoles(inner = inner, outer = outer, architect = architect, planner = planner)
+    }
+
+    /**
+     * B3: low-TPM models (grok-*) reach their 429 quota within a few calls. They are ordered last in a failover chain
+     * so a worker 429 never lands on them first. The relative order of every other candidate is kept.
+     */
+    internal fun lowTpmLast(candidates: List<VpsModelBinding>): List<VpsModelBinding> {
+        val (lowTpm, others) = candidates.partition { it.model.trim().lowercase(Locale.ROOT).contains("grok") }
+        return others + lowTpm
     }
 
     private fun resolveCriticBinding(
@@ -5101,7 +5115,7 @@ class VpsWheelJobRunner(
                     else ->
                         distinctAvailableFailoverCandidates(
                             roles.outer,
-                            listOf(roles.inner) + escalationTiers + listOf(roles.architect),
+                            lowTpmLast(listOf(roles.inner) + escalationTiers + listOf(roles.architect)),
                         )
                 }
             callLlmMessages(
@@ -5115,7 +5129,7 @@ class VpsWheelJobRunner(
                 immutablePrefixCount = immutablePrefixCount,
                 sse = sse,
                 freeTier = freeTier,
-                escalationCandidates = if (freeTier != null || routedFrom != null) emptyList() else listOf(roles.inner),
+                escalationCandidates = if (freeTier != null || routedFrom != null) emptyList() else lowTpmLast(listOf(roles.inner)),
                 stallFailoverCandidates = outerStallCandidates,
             ).let { resp ->
                 val served = resp.servedBy ?: roles.outer
@@ -7064,7 +7078,7 @@ class VpsWheelJobRunner(
                     gradleKey,
                     workspaceFingerprint(tools),
                 )
-                val keptOutput = compressed.output.take(2_000)
+                val keptOutput = gradleKeptOutput(g.exitCode, compressed.output, g.output)
                 telemetry?.rtk?.note(compressed.output, keptOutput)
                 val exemplar = if (g.exitCode != 0) gradleGuard.testExemplarHint(tools.root, g.output) else null
                 val text = if (exemplar == null) "exit=${g.exitCode}\n$keptOutput" else "exit=${g.exitCode}\n$keptOutput\n\n$exemplar"
@@ -8126,6 +8140,23 @@ class VpsWheelJobRunner(
             output: String,
             maxChars: Int = 200,
         ): String = ExecutionWatchdog.extractRootCauseLine(output, maxChars)
+
+        /**
+         * E2: the run_gradle text the model sees. Exit 0 keeps the head of the compressed output (2,000 chars). A non-zero
+         * exit puts the compiler errors and failing assertions first (up to 1,500 chars), then the compressed head, in 4,000 chars.
+         */
+        internal fun gradleKeptOutput(
+            exitCode: Int,
+            compressedOutput: String,
+            rawOutput: String,
+        ): String {
+            if (exitCode == 0) return compressedOutput.take(2_000)
+            val errors = actionableGradleLines(rawOutput).joinToString("\n").take(1_500)
+            return buildString {
+                if (errors.isNotEmpty()) append(errors).append("\n")
+                append(compressedOutput)
+            }.take(4_000)
+        }
 
         /**
          * Gradle failure fallback: up to 35 meaningful lines and 6,000 characters, preferring

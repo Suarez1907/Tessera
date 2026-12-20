@@ -213,7 +213,8 @@ class ModelRateBudgetSchedulerTest {
         assertEquals(0L, scheduler.waitMsBeforeCall(kimi, estimatedTokens = 50_000))
 
         val unknown = binding("gpt-5.4")
-        scheduler.recordUsage(unknown.provider, unknown.model, inputTokens = 5_000_000, outputTokens = 0)
+        // B2: the unknown default is 2M TPM (90% ceiling 1.8M), so 1M used + 500K estimate still fits.
+        scheduler.recordUsage(unknown.provider, unknown.model, inputTokens = 1_000_000, outputTokens = 0)
         assertEquals(0L, scheduler.waitMsBeforeCall(unknown, estimatedTokens = 500_000))
     }
 
