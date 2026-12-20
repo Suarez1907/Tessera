@@ -1,6 +1,7 @@
 package com.suarez.coder.vps
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -23,11 +24,14 @@ class VpsJobScheduler(
     ) {
         var coroutine: Job? = null
         var cancelled: Boolean = false
+        var reacquire: CompletableDeferred<Unit>? = null
+        var ready: (() -> Boolean)? = null
     }
 
     private val lock = Any()
     private val queue = ArrayDeque<Entry>()
     private val running = LinkedHashMap<String, Entry>()
+    private val suspended = HashMap<String, Entry>()
     private var activeCountInternal = 0
 
     val maxConcurrentJobs: Int get() = maxConcurrent.coerceAtLeast(1)
@@ -61,55 +65,74 @@ class VpsJobScheduler(
         val entry = Entry(id, onQueued, onPositionChanged, block)
         var queuedPos: Int? = null
         var started: Job? = null
+        var queueChanged = false
         synchronized(lock) {
             if (activeCountInternal < maxConcurrentJobs && queue.isEmpty()) {
                 started = startLocked(entry)
             } else {
                 queue.addLast(entry)
-                queuedPos = queuePositionLocked(id)
+                queueChanged = startNextLocked()
+                if (running[id] === entry) started = entry.coroutine else queuedPos = queuePositionLocked(id)
             }
         }
         queuedPos?.let { runCatching { entry.onQueued(it) } }
+        if (queueChanged) notifyPositions()
         return started
     }
 
     /** Kuyruktaki işi kaldırır (hiç başlamaz); çalışıyorsa coroutine'i iptal eder. */
     fun cancel(id: String): Boolean {
         var runningEntry: Entry? = null
-        val updates = mutableListOf<Pair<(Int) -> Unit, Int>>()
-        synchronized(lock) {
-            val idx = queue.indexOfFirst { it.id == id }
-            if (idx >= 0) {
-                queue.removeAt(idx).cancelled = true
-                queue.forEachIndexed { i, e -> updates += e.onPositionChanged to (i + 1) }
-            } else {
-                runningEntry = running[id]?.also { it.cancelled = true }
-            }
-        }
-        updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
-        runningEntry?.coroutine?.cancel(CancellationException("İş iptal edildi ($id)"))
-        return updates.isNotEmpty() || runningEntry != null || synchronized(lock) { running.containsKey(id) }
-    }
-
-    /** Yalnızca kuyruktaki işi iptal eder; çalışıyorsa false döner. */
-    fun cancelQueued(id: String): Boolean {
         var removed = false
         val updates = mutableListOf<Pair<(Int) -> Unit, Int>>()
         synchronized(lock) {
             val idx = queue.indexOfFirst { it.id == id }
             if (idx >= 0) {
-                queue.removeAt(idx).cancelled = true
+                val entry = queue.removeAt(idx)
+                entry.cancelled = true
+                runningEntry = entry.takeIf { it.coroutine != null }
+                removed = true
+                queue.forEachIndexed { i, e -> updates += e.onPositionChanged to (i + 1) }
+            } else {
+                runningEntry = (running[id] ?: suspended[id])?.also { it.cancelled = true }
+            }
+        }
+        updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
+        runningEntry?.coroutine?.cancel(CancellationException("İş iptal edildi ($id)"))
+        return removed || runningEntry != null || synchronized(lock) { running.containsKey(id) }
+    }
+
+    /** Yalnızca kuyruktaki işi iptal eder; çalışıyorsa false döner. */
+    fun cancelQueued(id: String): Boolean {
+        var removed = false
+        var coroutine: Job? = null
+        val updates = mutableListOf<Pair<(Int) -> Unit, Int>>()
+        synchronized(lock) {
+            val idx = queue.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                val entry = queue.removeAt(idx)
+                entry.cancelled = true
+                coroutine = entry.coroutine
                 removed = true
                 queue.forEachIndexed { i, e -> updates += e.onPositionChanged to (i + 1) }
             }
         }
         updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
+        coroutine?.cancel(CancellationException("İş iptal edildi ($id)"))
         return removed
     }
 
     private fun startLocked(entry: Entry): Job {
         activeCountInternal++
         running[entry.id] = entry
+        val waiting = entry.reacquire
+        if (waiting != null) {
+            entry.reacquire = null
+            entry.ready = null
+            suspended.remove(entry.id)
+            waiting.complete(Unit)
+            return checkNotNull(entry.coroutine)
+        }
         val job =
             scope.launch {
                 try {
@@ -117,23 +140,65 @@ class VpsJobScheduler(
                 } catch (ce: CancellationException) {
                     if (!entry.cancelled) throw ce
                 } finally {
-                    releaseAndStartNext(entry.id)
+                    releaseAndStartNext(entry)
                 }
             }
         entry.coroutine = job
         return job
     }
 
-    private fun releaseAndStartNext(finishedId: String) {
+    internal fun releasePaused(id: String): Boolean {
+        synchronized(lock) {
+            val entry = running.remove(id) ?: return false
+            suspended[id] = entry
+            activeCountInternal--
+            startNextLocked()
+            return true
+        }
+    }
+
+    internal suspend fun reacquire(id: String, ready: () -> Boolean) {
+        val waiting = CompletableDeferred<Unit>()
+        synchronized(lock) {
+            val entry = suspended[id] ?: throw CancellationException("İş iptal edildi ($id)")
+            entry.reacquire = waiting
+            entry.ready = ready
+            queue.addLast(entry)
+            startNextLocked()
+        }
+        notifyPositions()
+        waiting.await()
+    }
+
+    internal fun wake() {
+        if (synchronized(lock) { startNextLocked() }) notifyPositions()
+    }
+
+    internal fun notifyPositions() {
+        val updates = synchronized(lock) {
+            queue.mapIndexed { i, entry -> entry.onPositionChanged to (i + 1) }
+        }
+        updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
+    }
+
+    private fun startNextLocked(): Boolean {
+        var changed = false
+        while (activeCountInternal < maxConcurrentJobs) {
+            val index = queue.indexOfFirst { !it.cancelled && (it.ready?.invoke() != false) }
+            if (index < 0) break
+            startLocked(queue.removeAt(index))
+            changed = true
+        }
+        return changed
+    }
+
+    private fun releaseAndStartNext(entry: Entry) {
         val updates = mutableListOf<Pair<(Int) -> Unit, Int>>()
         synchronized(lock) {
-            running.remove(finishedId)
-            activeCountInternal = (activeCountInternal - 1).coerceAtLeast(0)
-            while (activeCountInternal < maxConcurrentJobs && queue.isNotEmpty()) {
-                val next = queue.removeFirst()
-                if (next.cancelled) continue
-                startLocked(next)
-            }
+            if (running.remove(entry.id, entry)) activeCountInternal--
+            suspended.remove(entry.id, entry)
+            queue.remove(entry)
+            startNextLocked()
             queue.forEachIndexed { i, e -> updates += e.onPositionChanged to (i + 1) }
         }
         updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
