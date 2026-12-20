@@ -44,6 +44,23 @@ class VpsGradleErrorExtractionTest {
     }
 
     @Test
+    fun compilerDiagnosticsRankFirstEvenWhenTestFailureLinesFlood() {
+        // 60 FAILED/Exception lines come before the compiler error. The 35-line cap must not drop it.
+        val flood = (1..60).joinToString("\n") { "com.example.Case$it > run FAILED" }
+        val log =
+            "> Task :compileTestKotlin FAILED\n" +
+                flood + "\n" +
+                "e: file:///work/src/test/kotlin/FooTest.kt:5:10 Unresolved reference: bar\n" +
+                "e: file:///work/src/main/kotlin/Foo.kt:9:3 Unresolved reference: baz\n" +
+                "Post job cleanup."
+        val lines = VpsWheelJobRunner.actionableGradleLines(log)
+        assertEquals(35, lines.size)
+        assertEquals("e: file:///work/src/test/kotlin/FooTest.kt:5:10 Unresolved reference: bar", lines[0])
+        assertEquals("e: file:///work/src/main/kotlin/Foo.kt:9:3 Unresolved reference: baz", lines[1])
+        assertTrue(lines.none { it.contains("Post job cleanup") })
+    }
+
+    @Test
     fun capsMeaningfulLinesAt6000Characters() {
         val huge = (1..40).joinToString("\n") { "java.lang.AssertionError: " + "E".repeat(400) + " case $it" }
         val lines = VpsWheelJobRunner.actionableGradleLines(huge)

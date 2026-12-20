@@ -187,6 +187,23 @@ class ToolOutputBudgetTest {
     }
 
     @Test
+    fun `head tail keeps compiler diagnostic in middle ahead of more than 60 test failure lines`() {
+        val sb = StringBuilder()
+        for (i in 1..200) sb.append("head line ").append(i).append(' ').append("p".repeat(100)).append('\n')
+        for (i in 1..100) sb.append("java.lang.AssertionError: case ").append(i).append('\n')
+        sb.append("e: file:///work/src/main/kotlin/Foo.kt:9:3 Unresolved reference: baz\n")
+        for (i in 1..50) sb.append("middle filler ").append(i).append(' ').append("q".repeat(100)).append('\n')
+        for (i in 1..200) sb.append("tail line ").append(i).append(' ').append("t".repeat(100)).append('\n')
+        val out = sb.toString()
+        assertTrue(out.length > 24_000)
+
+        val result = ToolOutputBudget.apply("run_shell", null, out, env = on)
+        assertTrue(result.contains("e: file:///work/src/main/kotlin/Foo.kt:9:3 Unresolved reference: baz"))
+        assertFalse(result.contains("java.lang.AssertionError: case 100\n"))
+        assertTrue(result.indexOf("e: file:///") < result.indexOf("[TRUNCATED run_shell:"))
+    }
+
+    @Test
     fun `fail-safe returns original output when budget code throws`() {
         // A JSONObject subclass whose optInt throws forces the budget body to fail.
         val boom =

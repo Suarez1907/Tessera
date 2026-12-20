@@ -31,6 +31,9 @@ object ToolOutputBudget {
     private val NUMBERED_LINE = Regex("""^(\d+):""")
     private val EOF_MARKER = Regex("""^\[EOF - line (\d+) of (\d+)\]$""")
 
+    /** Kotlin/Gradle compiler diagnostic line, e.g. `e: file:///.../Foo.kt:5:10 Unresolved reference: bar`. */
+    fun isCompilerDiagnostic(line: String): Boolean = line.trimStart().startsWith("e:")
+
     /** True only when the env flag is exactly `on` (case-insensitive, trimmed). */
     fun isEnabled(env: Map<String, String> = System.getenv()): Boolean = env[ENV_FLAG]?.trim()?.equals("on", ignoreCase = true) == true
 
@@ -143,6 +146,8 @@ object ToolOutputBudget {
             middle
                 .split('\n')
                 .filter { line -> ERROR_LINE_PATTERNS.any { line.contains(it, ignoreCase = true) } }
+                // Stable sort: compiler diagnostics first, original order kept inside each group.
+                .sortedBy { if (isCompilerDiagnostic(it)) 0 else 1 }
                 .take(GENERIC_MID_ERROR_LINES)
         val omitted = (output.length - head.length - tail.length).coerceAtLeast(0)
         val marker =
