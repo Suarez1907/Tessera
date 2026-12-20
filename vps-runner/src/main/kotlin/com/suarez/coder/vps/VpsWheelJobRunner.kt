@@ -745,6 +745,8 @@ class VpsWheelJobRunner(
         var rateLimit429Count = 0
         var loopBreakerHits = 0
         var jobSummaryEmitted = false
+        /** D12: the planner error that caused a planner bypass in this job, if any. Shown in the job summary. */
+        private var plannerFailureTrace: PlannerFailureTrace? = null
 
         /** The last few tool calls, so a failed job's summary can say what it was doing when it stopped. */
         val recentToolCalls = ArrayDeque<JobFailureSummaryFormatter.ToolCall>()
@@ -982,6 +984,7 @@ class VpsWheelJobRunner(
                     modifiedFiles = modified,
                     durationMs = elapsedMs,
                     costUsd = telemetry.estimatedUsd,
+                    plannerFailure = plannerFailureTrace,
                 ).toJson()
             runCatching {
                 JobFailureSummaryFormatter.summarize(
@@ -1264,12 +1267,14 @@ class VpsWheelJobRunner(
                         freeRouter = freeRouter,
                     )
                 val plannerSkipped = FastVerifyWiring.shouldSkipPlanner(spec.prompt)
+                var plannerFailureCapture: PlannerFailureTrace? = null
                 val planResult =
                     if (plannerSkipped) {
                         null
                     } else {
                         bus.executeNodeWithBypass(WheelNode.PLANNER, currentGear = gear) {
                             val (resp, usedBinding) =
+                                recordPlannerFailure(onFailure = { trace -> plannerFailureCapture = trace }) {
                                 roleTimeoutGuard.execute(
                                     role = "planner",
                                     fallbackModel = plannerFallback.model,
@@ -1288,6 +1293,7 @@ class VpsWheelJobRunner(
                                     isBlank = { pair -> pair.first.text.isBlank() },
                                     onTimeout = { event -> ctx.emit("role_timeout", event.toJson()) },
                                 )
+                                }
                             telemetry.record(WheelRing.INNER_STRATEGY, usedBinding, resp.usage, roleOverride = "planner")
                             resp.text
                         }
@@ -1308,6 +1314,13 @@ class VpsWheelJobRunner(
                             .put("node", "PLANNER")
                             .put("reason", planResult.reason)
                             .put("message", "PLANNER kısa devre · ${planResult.reason.take(80)}"),
+                    )
+                    // D12: keep the error type and message. A timeout or empty reply has no exception, so it is recorded as "bypass".
+                    val trace = plannerFailureCapture ?: PlannerFailureTrace("bypass", planResult.reason)
+                    plannerFailureTrace = trace
+                    ctx.emit(
+                        "planner_failed",
+                        trace.toJson().put("message", "Planlayıcı başarısız (${trace.errorType}); görev doğrudan uygulanacak"),
                     )
                 }
                 val plan =
