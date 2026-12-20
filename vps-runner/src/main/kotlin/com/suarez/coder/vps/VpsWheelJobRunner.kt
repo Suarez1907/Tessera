@@ -62,6 +62,7 @@ import com.suarez.coder.vps.evolution.LessonPrompt
 import com.suarez.coder.vps.harness.CheapTierGate
 import com.suarez.coder.vps.harness.HarnessFlagOverrides
 import com.suarez.coder.vps.harness.HarnessWiring
+import com.suarez.coder.vps.lsp.HotSandboxLspClient
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
@@ -707,7 +708,13 @@ class VpsWheelJobRunner(
         val workdir = File(workspacesRoot, ctx.jobId)
         val tools =
             toolsFactory?.invoke(spec, workdir)
-                ?: VpsLocalTools(workdir, githubApiBase = githubApiBase, httpClient = httpClient, envProvider = envProvider)
+                ?: VpsLocalTools(
+                    workdir,
+                    githubApiBase = githubApiBase,
+                    httpClient = httpClient,
+                    envProvider = envProvider,
+                    lspClient = HotSandboxLspClient.fromEnv(envProvider, spec.repo, spec.baseBranch, httpClient),
+                )
         private val turnChangedPaths = TurnChangedPaths(tools::changedPaths)
         val criticVerifierContext = CriticVerifierContext()
         var fileMutatingTurns = 0
@@ -6869,6 +6876,10 @@ class VpsWheelJobRunner(
                 tools.rgSearch(a.optString("query"), a.optString("path").ifBlank { "." })
             }
 
+            "find_definition" -> {
+                tools.findDefinition(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
+            }
+
             "read_file" -> {
                 val start = a.optInt("start_line", -1).takeIf { it > 0 }
                 val end = a.optInt("end_line", -1).takeIf { it > 0 }
@@ -7674,6 +7685,7 @@ class VpsWheelJobRunner(
             setOf(
                 "read_file",
                 "rg_search",
+                "find_definition",
                 "list_files",
                 "git_inspect",
                 "verify_web_ui",
@@ -8242,6 +8254,16 @@ class VpsWheelJobRunner(
                             .put("query", JSONObject().put("type", "string"))
                             .put("path", JSONObject().put("type", "string")),
                         listOf("query"),
+                    ),
+                ).put(
+                    toolDef(
+                        "find_definition",
+                        "Symbol definition at path:line (line 1-based, character 0-based) via live LSP. If LSP is down, use rg_search.",
+                        JSONObject()
+                            .put("path", JSONObject().put("type", "string"))
+                            .put("line", JSONObject().put("type", "integer"))
+                            .put("character", JSONObject().put("type", "integer")),
+                        listOf("path", "line"),
                     ),
                 ).put(
                     toolDef(
