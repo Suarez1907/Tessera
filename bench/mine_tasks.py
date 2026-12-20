@@ -468,6 +468,67 @@ def build_prompt(message, interface, tests=(), lang='kotlin', asserts=(), max_ch
     return prompt
 
 
+STRING_LIT = re.compile(r'"([^"\\\n$]+)"')  # plain Kotlin string: no escapes, no templates
+REQUIRED_HEAD = "\n\nRequired exact strings:\n"
+
+
+def assert_literals(repo, base, fix, test_files, min_len=4):
+    """String literals inside the assert calls the fix added or changed in the hidden tests (the test files are read
+    from the fix commit, since tasks store only their paths), in source order, deduplicated."""
+    out = []
+    for t in test_files:
+        src = sh(['git', 'show', f'{fix}:{t}'], repo, check=False)
+        if src.returncode != 0:
+            continue
+        added = _added_lines(sh(['git', 'diff', '-U0', base, fix, '--', t], repo).stdout)
+        for stmt in extract_assert_statements(src.stdout, lambda a, b: any(x in added for x in range(a, b + 1))):
+            for lit in STRING_LIT.findall(stmt):
+                if len(lit) >= min_len and lit not in out:
+                    out.append(lit)
+    return out
+
+
+def prompt_gaps(task, repo='.'):
+    """String literals the hidden tests pass into their assert calls that appear nowhere in the task's prompt (assert
+    hints included: a hint is cut at 300 characters, and the whole block is dropped over PROMPT_MAX_CHARS)."""
+    text = task.get('prompt') or ''
+    lits = assert_literals(repo, task['base_sha'], task['fix_sha'], task.get('hidden_test_files') or [])
+    return [lit for lit in lits if lit not in text]
+
+
+ENUM_LABEL = re.compile(r'^[A-Z][A-Z0-9_]{3,}$')  # CRITICAL, COOLDOWN, AZURE_AI
+
+
+def user_visible(lit):
+    """Heuristic: a message, header or label the agent has to produce, not a fixture (a file name, an identifier, a
+    code fragment, a path or a URL). Review the result by hand before it goes into a prompt."""
+    if any(c in lit for c in '()[]{}<>;') or '://' in lit or lit != lit.strip():
+        return False
+    if ' ' in lit or any(ord(c) > 127 for c in lit) or re.search(r'[:|%·!?]', lit):
+        return True
+    return bool(ENUM_LABEL.match(lit))
+
+
+def required_gaps(task, repo='.'):
+    """prompt_gaps() narrowed to the user-visible literals: what goes into the 'Required exact strings:' section."""
+    return [lit for lit in prompt_gaps(task, repo) if user_visible(lit)]
+
+
+def append_required_strings(prompt, literals, max_chars=PROMPT_MAX_CHARS):
+    """The prompt with a 'Required exact strings:' list appended, as many literals as fit under max_chars.
+    Returns (prompt, literals that did not fit)."""
+    block, kept = REQUIRED_HEAD, 0
+    for lit in literals:
+        item = f'- "{lit}"\n'
+        if len(prompt) + len(block) + len(item) > max_chars:
+            break
+        block += item
+        kept += 1
+    if not kept:
+        return prompt, list(literals)
+    return prompt + block.rstrip('\n'), list(literals[kept:])
+
+
 def load_tasks(directory):
     return [json.load(open(os.path.join(directory, fn))) for fn in sorted(os.listdir(directory)) if fn.endswith('.json')]
 
@@ -512,6 +573,9 @@ def main():
                     help='with --refresh-prompts: leave the exact hidden-test assert lines out of the prompts')
     ap.add_argument('--check-duplicates', action='store_true',
                     help='print the commits that more than one task in --out names, and exit 1 if there are any')
+    ap.add_argument('--check-prompt-gaps', action='store_true',
+                    help='print each task in --out whose hidden tests assert a string literal its prompt lacks, '
+                         'and exit 1 if there are any')
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
     if a.check_duplicates:
@@ -521,6 +585,16 @@ def main():
             print(sha, *ids)
         print(f"{len(dups)} fix_sha shared by several tasks, {len(tasks)} tasks in {a.out}")
         sys.exit(1 if dups else 0)
+    if a.check_prompt_gaps:
+        tasks = load_tasks(a.out)
+        gapped = 0
+        for t in tasks:
+            gaps = prompt_gaps(t, repo)
+            if gaps:
+                gapped += 1
+                print(t['id'], json.dumps(gaps, ensure_ascii=False))
+        print(f"{gapped} of {len(tasks)} tasks have prompt gaps in {a.out}")
+        sys.exit(1 if gapped else 0)
     if a.refresh_prompts:
         if a.lang != 'kotlin':
             sys.exit('--refresh-prompts supports Kotlin tasks only')
@@ -536,6 +610,7 @@ def main():
             tests = hidden_test_names(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
             asserts = [] if a.no_assert_hints else hidden_test_asserts(repo, t['base_sha'], t['fix_sha'], t['hidden_test_files'])
             t['prompt'] = build_prompt(msg, iface, tests, asserts=asserts)
+            t['prompt'], _ = append_required_strings(t['prompt'], required_gaps(dict(t, prompt=t['prompt']), repo))
             t['assert_hints'] = len(asserts)
             t['interface_symbols'] = iface.count('\n') + 1 if iface else 0
             with open(path, 'w') as f:

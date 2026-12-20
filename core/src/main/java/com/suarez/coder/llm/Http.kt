@@ -79,6 +79,8 @@ object Http {
             "x-ratelimit-limit-requests",
             "x-ratelimit-remaining-tokens",
             "x-ratelimit-limit-tokens",
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-reset-tokens",
             "retry-after",
         )
 
