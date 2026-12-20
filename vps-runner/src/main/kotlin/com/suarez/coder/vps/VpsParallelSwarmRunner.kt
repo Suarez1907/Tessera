@@ -670,7 +670,9 @@ class VpsParallelSwarmRunner(
                 withContext(Dispatchers.IO) {
                     runCatching { integrationTools.resolveHeadSha(worktreeDir) }.getOrDefault("")
                 }
-            val ownedContents = withContext(Dispatchers.IO) { ownedFileContents(worktreeDir, subtask) }
+            val fullyShown = mutableSetOf<String>()
+            val ownedContents = withContext(Dispatchers.IO) { ownedFileContents(worktreeDir, subtask, fullyShown) }
+            fullyShown.forEach { tools.markFullyKnown(it) }
             val outcome =
                 subWorker(
                     SubWorkerContext(
@@ -842,6 +844,8 @@ class VpsParallelSwarmRunner(
     internal fun ownedFileContents(
         worktreeDir: File,
         subtask: SwarmSubtask,
+        /** Receives the relative path of every file shown in full, so its tools may write it without a read_file. */
+        fullyShown: MutableSet<String>? = null,
     ): String {
         val root = runCatching { worktreeDir.canonicalFile }.getOrNull() ?: return ""
         val out = StringBuilder()
@@ -862,7 +866,11 @@ class VpsParallelSwarmRunner(
                 if (budget <= 200) break
                 out.append("--- ").append(rel).append('\n')
                 out.append(text.take(budget))
-                if (text.length > budget) out.append("\n… (kısaltıldı; devamı için read_file)")
+                if (text.length > budget) {
+                    out.append("\n… (kısaltıldı; devamı için read_file)")
+                } else {
+                    fullyShown?.add(rel)
+                }
                 out.append('\n')
             } else if (f.isDirectory) {
                 val files =

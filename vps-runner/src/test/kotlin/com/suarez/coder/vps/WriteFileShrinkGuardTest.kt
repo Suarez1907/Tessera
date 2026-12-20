@@ -49,6 +49,7 @@ class WriteFileShrinkGuardTest {
         assertEquals(original, File(root, "Large.kt").readText())
         assertFalse(tools.staged.paths().contains("Large.kt"))
 
+        tools.readFile("Large.kt")
         tools.writeFile("Large.kt", "intentional", allowDestructiveShrink = true)
         assertEquals("intentional", File(root, "Large.kt").readText())
     }

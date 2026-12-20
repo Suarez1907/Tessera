@@ -440,8 +440,8 @@ class VpsWheelJobRunner(
         @Volatile var outputTokens: Long = 0L
         @Volatile var cachedTokens: Long = 0L
         @Volatile var estimatedUsd: Double = 0.0
-        @Volatile var rtkGradleBytesSaved: Long = 0L
-        @Volatile var rtkGradleTokensSaved: Long = 0L
+        val rtkGradleBytesSaved = java.util.concurrent.atomic.AtomicLong(0L)
+        val rtkGradleTokensSaved = java.util.concurrent.atomic.AtomicLong(0L)
         @Volatile var readDedupeHits: Int = 0
         @Volatile var readDedupeBytesSaved: Long = 0L
         @Volatile var readDedupeTokensSaved: Long = 0L
@@ -501,10 +501,8 @@ class VpsWheelJobRunner(
             bytes: Int,
             tokens: Int,
         ) {
-            synchronized(counterLock) {
-                rtkGradleBytesSaved += bytes.coerceAtLeast(0)
-                rtkGradleTokensSaved += tokens.coerceAtLeast(0)
-            }
+            rtkGradleBytesSaved.addAndGet(bytes.coerceAtLeast(0).toLong())
+            rtkGradleTokensSaved.addAndGet(tokens.coerceAtLeast(0).toLong())
         }
 
         fun recordReadDedupe(
@@ -1169,6 +1167,8 @@ class VpsWheelJobRunner(
                             .getOrDefault(TaskStarterPack.Pack(emptyList(), ""))
                             .let { it.copy(text = secretMasker.mask(it.text)) }
                     }
+                // Files the starter pack showed whole may be rewritten with write_file without another read_file (P2-8).
+                starterPack.fullFiles.forEach { tools.markFullyKnown(it) }
                 if (starterPack.files.isNotEmpty()) {
                     ctx.emit(
                         "status",
@@ -4139,8 +4139,8 @@ class VpsWheelJobRunner(
                     .put("reportPath", persistedReport?.path ?: JSONObject.NULL)
                     .put("reportSummary", persistedReport?.summary ?: JSONObject.NULL),
             )
-            val rtkBytesSaved = telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved
-            val rtkTokensSaved = telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved
+            val rtkBytesSaved = telemetry.rtkGradleBytesSaved.get() + tools.rtkShellBytesSaved.get()
+            val rtkTokensSaved = telemetry.rtkGradleTokensSaved.get() + tools.rtkShellTokensSaved.get()
             telemetryFlushed = true
             runCatching {
                 emitBenchmarkSummary(
@@ -4151,7 +4151,7 @@ class VpsWheelJobRunner(
                     elapsedMs = elapsedMs,
                     terminalType = "completed",
                     prUrl = benchmarkPrUrl,
-                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
                 )
             }
             runCatching { emitJobSummary(status = "completed", elapsedMs = elapsedMs) }
@@ -4278,8 +4278,8 @@ class VpsWheelJobRunner(
                     roles = roles,
                     failureChords = failureChords,
                     elapsedMs = elapsedMs,
-                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
-                    rtkShellTokensSaved = tools.rtkShellTokensSaved,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
+                    rtkShellTokensSaved = tools.rtkShellTokensSaved.get(),
                     maskedSecretsCount = secretMasker.maskedSecretCount(),
                 )
             if (t is CancellationException && t !is TimeoutCancellationException) {
@@ -4405,8 +4405,8 @@ class VpsWheelJobRunner(
                     .put("outputTokens", telemetry.outputTokens)
                     .put("cachedTokens", telemetry.cachedTokens)
                     .put("estimatedUsd", telemetry.estimatedUsd)
-                    .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + tools.rtkShellBytesSaved)
-                    .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + tools.rtkShellTokensSaved)
+                    .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved.get() + tools.rtkShellBytesSaved.get())
+                    .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved.get() + tools.rtkShellTokensSaved.get())
                     .put("readDedupeHits", telemetry.readDedupeHits)
                     .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
                     .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
@@ -4435,7 +4435,7 @@ class VpsWheelJobRunner(
                     elapsedMs = elapsedMs,
                     terminalType = terminalType,
                     prUrl = benchmarkPrUrl,
-                    rtkShellBytesSaved = tools.rtkShellBytesSaved,
+                    rtkShellBytesSaved = tools.rtkShellBytesSaved.get(),
                 )
             }
             runCatching {
@@ -6539,6 +6539,7 @@ class VpsWheelJobRunner(
                         jobId = jobId,
                         toolCallLoopGuard = toolCallLoopGuard,
                         thresholds = thresholds,
+                        harness = harness,
                     ).first
                 }
             return batchOut to false
@@ -7038,8 +7039,8 @@ class VpsWheelJobRunner(
             .put("outputTokens", telemetry.outputTokens)
             .put("cachedTokens", telemetry.cachedTokens)
             .put("estimatedUsd", telemetry.estimatedUsd)
-            .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved + rtkShellBytesSaved)
-            .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved + rtkShellTokensSaved)
+            .put("rtkBytesSaved", telemetry.rtkGradleBytesSaved.get() + rtkShellBytesSaved)
+            .put("rtkTokensSaved", telemetry.rtkGradleTokensSaved.get() + rtkShellTokensSaved)
             .put("readDedupeHits", telemetry.readDedupeHits)
             .put("readDedupeBytesSaved", telemetry.readDedupeBytesSaved)
             .put("readDedupeTokensSaved", telemetry.readDedupeTokensSaved)
@@ -7099,7 +7100,7 @@ class VpsWheelJobRunner(
                 cachedInputTokens = telemetry.cachedTokens,
                 outputTokens = telemetry.outputTokens,
                 kvCacheHitPct = SessionBenchmarkRecord.kvCacheHitPct(telemetry.inputTokens, telemetry.cachedTokens),
-                rtkBytesSaved = telemetry.rtkGradleBytesSaved + rtkShellBytesSaved + telemetry.rtk.bytesSaved,
+                rtkBytesSaved = telemetry.rtkGradleBytesSaved.get() + rtkShellBytesSaved + telemetry.rtk.bytesSaved,
                 dedupHits = maxOf(telemetry.dedup.hits, telemetry.readDedupeHits),
                 actualCostUsd = telemetry.estimatedUsd,
                 uncachedBaselineUsd = telemetry.uncachedUsd,
