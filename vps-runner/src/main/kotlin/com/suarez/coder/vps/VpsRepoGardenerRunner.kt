@@ -71,13 +71,13 @@ class VpsRepoGardenerRunner(
                     .replace("-", "")
                     .take(12)
         currentRunId = runId
-        val startedAtMs = clock()
-        // Fresh VPS deployments may not have the workspaces root yet; git commands
-        // run with this directory as their working directory must not fail.
-        workspacesRoot.mkdirs()
         val worktreeRoot = File(workspacesRoot, "run-$runId")
         var tools: VpsLocalTools? = null
         try {
+            val startedAtMs = clock()
+            // Fresh VPS deployments may not have the workspaces root yet; git commands
+            // run with this directory as their working directory must not fail.
+            workspacesRoot.mkdirs()
             tools = toolsFactory(worktreeRoot)
             tools.prepareIsolatedToolWorktree(repo = config.repo, branch = config.baseBranch, githubToken = githubToken)
             val allFindings = scanner.scan(worktreeRoot, config)

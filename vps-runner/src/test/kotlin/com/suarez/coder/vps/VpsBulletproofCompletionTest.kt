@@ -168,7 +168,7 @@ class VpsBulletproofCompletionTest {
         assertEquals(listOf("git", "rev-list", "--count", "HEAD..FETCH_HEAD"), revListArgs)
 
         val (rebaseArgs, _) = commands.first { it.first.getOrNull(1) == "rebase" }
-        assertEquals(listOf("git", "rebase", "FETCH_HEAD"), rebaseArgs)
+        assertEquals(listOf("git", "rebase", "--autostash", "FETCH_HEAD"), rebaseArgs)
 
         val failingTools =
             VpsLocalTools(

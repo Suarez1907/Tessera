@@ -72,9 +72,10 @@ class VpsHttpServerHardeningTest {
         client.newCall(req).execute().use { resp ->
             return resp.code to (resp.body?.string() ?: "")
         }
+    }
 
-        @Test
-        fun unknownEndpointsDoNotReflectPaths() {
+    @Test
+    fun unknownEndpointsDoNotReflectPaths() {
             val s = startServer(object : VpsJobEngine {
                 override suspend fun run(ctx: VpsJobContext) {}
             })
@@ -84,7 +85,6 @@ class VpsHttpServerHardeningTest {
                 assertFalse(body.contains("private-sentinel"))
             }
         }
-    }
 
     @Test
     fun postJobsRejectsPayloadOver4MbWith413() {

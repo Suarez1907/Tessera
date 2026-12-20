@@ -1,12 +1,13 @@
 package com.suarez.coder.vps.routing
 
+import com.suarez.coder.vps.DefaultOnFlag
 import com.suarez.coder.vps.VpsModelBinding
 import java.util.Locale
 
 /**
  * P32a: opt-in cheap overflow routing for the Azure `DeepSeek-V4.1-Flash-1017` worker.
  *
- * Behind `TESSERA_BEDROCK_OVERFLOW` (default OFF). When the primary is rate limited or cooling down, the runner
+ * Behind `TESSERA_BEDROCK_OVERFLOW` (default ON; `off`, `false` or `0` disables it). When the primary is rate limited or cooling down, the runner
  * tries these models first, in this strict order, and only when the endpoint is configured:
  * 1. Azure deployment `DeepSeek-V4.1-Flash`
  * 2. AWS Bedrock `deepseek.v3.2`, `qwen.qwen3-coder-next`, `openai.gpt-oss-120b-1:0`
@@ -43,12 +44,8 @@ object BedrockOverflowPlanner {
     /** Short cooldown applied to an overflow model after any error, so the next candidate is tried. */
     const val ERROR_COOLDOWN_SEC: Long = 60L
 
-    /** True for `on`, `true` or `1` (case-insensitive, whitespace ignored). Everything else is OFF. */
-    fun isEnabled(flagValue: String?): Boolean =
-        when (flagValue?.trim()?.lowercase(Locale.ROOT)) {
-            "on", "true", "1" -> true
-            else -> false
-        }
+    /** Active unless the flag is explicitly `off`, `false` or `0` (see [DefaultOnFlag]). */
+    fun isEnabled(flagValue: String?): Boolean = DefaultOnFlag.isActive(flagValue)
 
     fun isPrimary(binding: VpsModelBinding): Boolean = binding.model.trim().equals(PRIMARY_MODEL, ignoreCase = true)
 

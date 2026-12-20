@@ -58,6 +58,14 @@ class GardenerLedgerTest {
         assertTrue(ledger.isKnownFingerprint("fp1"))
     }
 
+    @Test fun dedupSuppressesDuplicatesWithinOneRun() {
+        val ledger = GardenerLedger(clock = { 0L })
+        val (fresh, suppressed) = ledger.recordRun(report("r1", listOf("fp1", "fp1", "fp2")))
+        assertEquals(listOf("fp1", "fp2"), fresh.map { it.fingerprint })
+        assertEquals(1, suppressed)
+        assertEquals(2, ledger.snapshot().getInt("knownFingerprints"))
+    }
+
     @Test fun pauseResumeAndRedLines() {
         val ledger = GardenerLedger(clock = { 0L })
         ledger.pause("hold")

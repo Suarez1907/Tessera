@@ -81,9 +81,9 @@ class VpsLocalToolsTest {
     }
 
     @Test
-    fun resolveAffectedGradleTask_unrelatedPathsFallBackToDefault() {
+    fun resolveAffectedGradleTask_docsOnlyRunsNoGradle() {
         assertEquals(
-            "testDebugUnitTest",
+            VpsLocalTools.NO_GRADLE_MODULE_TASK,
             VpsLocalTools.resolveAffectedGradleTask(listOf("docs/readme.md")),
         )
     }

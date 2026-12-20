@@ -303,4 +303,14 @@ class FreeTierPoolRouterTest {
         assertNotNull(r.select(now))
         assertNull(r.status(now).endpoints.single().remainingRequests)
     }
+
+    @Test
+    fun quotaExhaustedPaymentRequiredCoolsOnlyThatEndpoint() {
+        val r = router(endpoint("a"), endpoint("b", priority = 1))
+        assertEquals("a", r.selectOrThrow().endpoint.id)
+        r.recordResponse("a", 402, now = now)
+        val next = r.selectOrThrow(now)
+        assertEquals("b", next.endpoint.id)
+        assertEquals(60_000L, r.status(now).endpoints.first { it.id == "a" }.cooldownRemainingSec * 1_000L)
+    }
 }

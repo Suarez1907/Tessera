@@ -32,6 +32,8 @@ data class VpsFreePoolEndpoint(
     val tpmLimit: Int = 60_000,
     val priority: Int = 0,
     val enabled: Boolean = true,
+    /** P2-5: the user confirmed this key is free-tier. Gemini and Qwen endpoints are dropped without it. */
+    val verifiedFreeTier: Boolean = false,
 ) {
     fun wipeSecret() {
         apiKey = ""
@@ -54,6 +56,7 @@ data class VpsFreePoolEndpoint(
                 tpmLimit = o.optInt("tpmLimit", 60_000).coerceAtLeast(0),
                 priority = o.optInt("priority", 0),
                 enabled = o.optBoolean("enabled", true),
+                verifiedFreeTier = o.optBoolean("verifiedFreeTier", false),
             )
         }
     }
@@ -101,7 +104,8 @@ data class VpsJobSpec(
     /** Bot branch prefix (`feat/`, `evo/`, `bot/`, …) allowed for `--force-with-lease`. */
     val branchPrefix: String = "",
     /**
-     * Paid-endpoint ceiling in USD. `0` disables the cap (FREE_ONLY and older clients).
+     * Paid-endpoint ceiling in USD. Requests that omit it, or send a negative / non-finite value, get
+     * [DEFAULT_MAX_BUDGET_USD] when parsed from JSON. An explicit `0` is the documented opt-out and disables the cap.
      * Zero-marginal-cost endpoints are never stopped by this value.
      */
     val maxBudgetUsd: Double = 0.0,
@@ -130,11 +134,11 @@ data class VpsJobSpec(
     /** Denenecek mutant üst sınırı; her zaman `1..12` aralığına clamp'lenir. */
     val mutationMaxMutants: Int = DEFAULT_MUTATION_MAX_MUTANTS,
     /**
-     * SpinBreaker (Konsey onaylı). `false` (varsayılan) → Shadow gözlem modu: adaylar
-     * yalnızca telemetriye yazılır, döngü asla durdurulmaz. `true` → Enforce:
-     * `ARCHITECT_HANDOFF` -> `STOP_INCOMPLETE`.
+     * SpinBreaker (Konsey onaylı). `true` (varsayılan, P1-14) → Enforce:
+     * `ARCHITECT_HANDOFF` -> `STOP_INCOMPLETE`. `false` yalnızca açıkça gönderilirse → Shadow gözlem modu: adaylar
+     * yalnızca telemetriye yazılır, döngü durdurulmaz.
      */
-    val spinBreakerEnforce: Boolean = false,
+    val spinBreakerEnforce: Boolean = true,
     /** SpinBreaker eşiği; her zaman `2..6` aralığına clamp'lenir. */
     val spinBreakerThreshold: Int = DEFAULT_SPIN_BREAKER_THRESHOLD,
     /** Enforce modunda izin verilen architect handoff sayısı; `0..5` aralığına clamp'lenir. */
@@ -294,7 +298,7 @@ data class VpsJobSpec(
                     .trim()
                     .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
-            val budget = o.optDouble("maxBudgetUsd", 0.0)
+            val budget = resolveMaxBudgetUsd(o)
             return VpsJobSpec(
                 repo = o.optString("repo").trim(),
                 baseBranch = base,
@@ -325,7 +329,7 @@ data class VpsJobSpec(
                         .coerceIn(0, MAX_REBASE_RETRIES),
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
-                maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
+                maxBudgetUsd = budget,
                 pushWipCheckpoint =
                     if (readOnly) {
                         false
@@ -360,7 +364,7 @@ data class VpsJobSpec(
                         .optInt("mutationMaxMutants", DEFAULT_MUTATION_MAX_MUTANTS)
                         .coerceIn(MIN_MUTATION_MAX_MUTANTS, MAX_MUTATION_MAX_MUTANTS),
                 spinBreakerEnforce =
-                    o.optBoolean("spinBreakerEnforce", false) ||
+                    o.optBoolean("spinBreakerEnforce", true) ||
                         redLines.optBoolean("spinBreakerEnforce", false),
                 spinBreakerThreshold =
                     o
@@ -424,6 +428,16 @@ data class VpsJobSpec(
             o: JSONObject,
             key: String,
         ): Boolean = o.opt(key) as? Boolean ?: false
+
+        /** Default paid-endpoint ceiling (USD) when a request omits `maxBudgetUsd` or sends an invalid value. */
+        const val DEFAULT_MAX_BUDGET_USD = 5.0
+
+        /** Missing, negative, NaN or infinite -> [DEFAULT_MAX_BUDGET_USD]; explicit `0` stays 0 (uncapped). */
+        internal fun resolveMaxBudgetUsd(o: JSONObject): Double {
+            if (!o.has("maxBudgetUsd") || o.isNull("maxBudgetUsd")) return DEFAULT_MAX_BUDGET_USD
+            val v = o.optDouble("maxBudgetUsd", Double.NaN)
+            return if (v.isNaN() || v.isInfinite() || v < 0.0) DEFAULT_MAX_BUDGET_USD else v
+        }
 
         /** Relative, non-escaping paths only; at most 50 files and 2 MB in total. */
         internal fun parseEvalFiles(o: JSONObject?): Map<String, String> {

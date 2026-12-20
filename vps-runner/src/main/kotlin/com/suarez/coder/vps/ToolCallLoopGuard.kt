@@ -1,5 +1,6 @@
 package com.suarez.coder.vps
 
+import com.suarez.coder.policy.HarnessThresholds
 import org.json.JSONObject
 
 /**
@@ -14,7 +15,14 @@ class ToolCallLoopGuard(
         val normalizedArgs: String,
     )
 
-    private val counts = mutableMapOf<CallKey, Int>()
+    /** [firstStep] is the 1-based check number of the first identical call, used to refer back to its result. */
+    private class Entry(
+        var count: Int,
+        val firstStep: Int,
+    )
+
+    private val counts = mutableMapOf<CallKey, Entry>()
+    private var step = 0
 
     init {
         require(threshold >= 2) { "threshold must be at least 2" }
@@ -34,12 +42,13 @@ class ToolCallLoopGuard(
         normalizedArgs: String,
     ): String? {
         val normalizedTool = tool.trim()
+        step++
         val key = CallKey(normalizedTool, normalizedArgs.trim())
-        val count = (counts[key] ?: 0) + 1
-        counts[key] = count
-        if (count < threshold) return null
+        val entry = counts.getOrPut(key) { Entry(0, step) }
+        entry.count++
+        if (entry.count < threshold) return null
         return if (normalizedTool == "read_file" || normalizedTool == "rg_search") {
-            READ_LOOP_BREAKER_WARNING
+            readLoopWarning(entry.firstStep)
         } else {
             "[LOOP-BREAKER:$normalizedTool] Identical tool call repeated $threshold times. " +
                 "Stop repeating this call and proceed with a different action or different arguments."
@@ -59,9 +68,13 @@ class ToolCallLoopGuard(
     fun reset() = counts.clear()
 
     companion object {
-        const val DEFAULT_THRESHOLD = 3
-        const val READ_LOOP_BREAKER_WARNING =
-            "[UYARI: Bu arama/dosya daha önce okundu; tekrar okuma, mevcut içerikle write_file/patch_file yazıp run_gradle ile doğrula.]"
+        val DEFAULT_THRESHOLD = HarnessThresholds.DEFAULT.toolCallLoopThreshold
+        /** Common start of every read-loop note; the runner matches its own breaker message on it too. */
+        const val READ_LOOP_BREAKER_PREFIX = "[Bu arama/dosya "
+
+        /** Neutral note: the earlier result is still in context, so the model can reuse it without a re-read. */
+        fun readLoopWarning(shownAtStep: Int): String =
+            "[Bu arama/dosya $shownAtStep. adımda gösterildi; sonuç bağlamda mevcut.]"
 
         /** Stable key ordering and read-window defaults make semantically identical calls compare equal. */
         fun normalizeArguments(

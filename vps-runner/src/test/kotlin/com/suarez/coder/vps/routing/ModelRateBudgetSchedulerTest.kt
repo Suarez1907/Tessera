@@ -1,6 +1,8 @@
 package com.suarez.coder.vps.routing
 
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.budget.TokenEstimator
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,15 +33,60 @@ class ModelRateBudgetSchedulerTest {
 
     @Test
     fun estimateTokensUsesCharacterHeuristicAndOutputReserve() {
-        assertEquals(2_058, scheduler.estimateTokens("a".repeat(20), "b".repeat(15)))
-        assertEquals(2_048, scheduler.estimateTokens("", ""))
+        val messages = listOf(
+            JSONObject().put("role", "system").put("content", "a".repeat(20)),
+            JSONObject().put("role", "user").put("content", "b".repeat(15)),
+        )
+        // Role strings are message text too: 20 + 15 + "system"(6) + "user"(4) = 45 chars, ceil(45 / 3.5) = 13, plus the 2048 reserve.
+        assertEquals(2_061, scheduler.estimateTokens(messages))
+        assertEquals(2_048, scheduler.estimateTokens(emptyList()))
+    }
+
+    @Test
+    fun b13_estimateCountsToolSchemaAndToolCallArgumentsLikeTheGuard() {
+        // A tool_calls turn: its arguments are a JSON string that the old estimator never counted.
+        val toolCall = JSONObject()
+            .put("role", "assistant")
+            .put(
+                "tool_calls",
+                org.json.JSONArray().put(
+                    JSONObject().put("id", "c1").put("type", "function").put(
+                        "function",
+                        JSONObject().put("name", "read_file").put("arguments", "x".repeat(700)),
+                    ),
+                ),
+            )
+        val schemaChars = 350L
+        val withTools = scheduler.estimateTokens(listOf(toolCall), toolSchemaChars = schemaChars, maxOutputTokens = 0)
+        val withoutTools = scheduler.estimateTokens(listOf(toolCall), maxOutputTokens = 0)
+        // Message text (role, id, type, name, 700 argument chars) plus the 350 tool-schema chars, divided by 3.5, rounded up.
+        val messageText = TokenEstimator.messagesChars(listOf(toolCall))
+        assertTrue(messageText >= 700L + "read_file".length)
+        assertEquals(TokenEstimator.tokensFromChars(messageText + schemaChars).toInt(), withTools)
+        assertTrue(withTools > withoutTools)
+        assertTrue(withoutTools >= TokenEstimator.tokensFromChars(700L).toInt())
+    }
+
+    @Test
+    fun b14_previewCandidateMatchesSelectionWithoutMutatingPins() {
+        val primary = binding("Kimi-K2.7-Code")
+        val fallback = binding("Kimi-K3.1-Pro")
+        val estimated = scheduler.estimateTokens(listOf(JSONObject().put("role", "user").put("content", "u".repeat(60_000))))
+        val preview = scheduler.previewCandidate(primary, listOf(fallback), estimated)
+        val selected = scheduler.selectCandidate(primary, listOf(fallback), estimated)
+        assertEquals(selected.binding, preview)
     }
 
     @Test
     fun largeContextRoutesFromLowTpmToHigherTpmCandidate() {
         val primary = binding("Kimi-K2.7-Code")
         val fallback = binding("Kimi-K3.1-Pro")
-        val estimated = scheduler.estimateTokens(systemPrompt = "s".repeat(60_000), userPrompt = "u".repeat(5_000))
+        val estimated = scheduler.estimateTokens(
+            listOf(
+                JSONObject().put("role", "system").put("content", "s".repeat(60_000)),
+                JSONObject().put("role", "user").put("content", "u".repeat(5_000)),
+            ),
+        )
 
         val result = scheduler.selectCandidate(primary, listOf(fallback), estimated)
 

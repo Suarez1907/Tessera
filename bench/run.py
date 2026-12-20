@@ -144,17 +144,31 @@ def parse_claude_json(stdout):
 
 
 def parse_codex_jsonl(stdout):
-    inp = out = cached = 0
+    """Token totals for a codex run (P2-9).
+
+    `usage` on a turn event is that turn's own count, so those are summed. `total_token_usage` is a running total,
+    so only its largest value counts. When a stream carries both, the larger of the two totals wins.
+    """
+    turn = dict(input_tokens=0, output_tokens=0, cached_input_tokens=0)
+    running = dict(input_tokens=0, output_tokens=0, cached_input_tokens=0)
     for line in stdout.splitlines():
         try:
             o = json.loads(line)
         except Exception:
             continue
-        u = o.get('usage') or (o.get('msg') or {}).get('info', {}).get('total_token_usage') or {}
-        if isinstance(u, dict) and u:
-            inp = max(inp, u.get('input_tokens', 0) or 0)
-            out = max(out, u.get('output_tokens', 0) or 0)
-            cached = max(cached, u.get('cached_input_tokens', 0) or 0)
+        if not isinstance(o, dict):
+            continue
+        per_turn = o.get('usage')
+        if isinstance(per_turn, dict):
+            for k in turn:
+                turn[k] += per_turn.get(k, 0) or 0
+        cumulative = ((o.get('msg') or {}).get('info') or {}).get('total_token_usage')
+        if isinstance(cumulative, dict):
+            for k in running:
+                running[k] = max(running[k], cumulative.get(k, 0) or 0)
+    inp = max(turn['input_tokens'], running['input_tokens'])
+    out = max(turn['output_tokens'], running['output_tokens'])
+    cached = max(turn['cached_input_tokens'], running['cached_input_tokens'])
     return dict(input_tokens=inp or None, output_tokens=out or None, cached_tokens=cached or None)
 
 

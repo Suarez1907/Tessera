@@ -18,6 +18,7 @@ class ToolLatencySummary {
         val errors: Int,
         val totalMs: Long,
         val maxMs: Long,
+        val outputChars: Long = 0L,
     ) {
         val avgMs: Long get() = if (calls > 0) totalMs / calls else 0L
 
@@ -29,6 +30,7 @@ class ToolLatencySummary {
                 .put("totalMs", totalMs)
                 .put("avgMs", avgMs)
                 .put("maxMs", maxMs)
+                .put("outputChars", outputChars)
     }
 
     private class Acc {
@@ -36,6 +38,7 @@ class ToolLatencySummary {
         var errors = 0
         var totalMs = 0L
         var maxMs = 0L
+        var outputChars = 0L
     }
 
     private val lock = Any()
@@ -44,11 +47,15 @@ class ToolLatencySummary {
     private var cachedTokens = 0L
     private var llmCalls = 0
 
-    /** Records one finished tool call. Negative durations are clamped to 0; a blank name becomes "unknown". */
+    /**
+     * Records one finished tool call. Negative durations are clamped to 0; a blank name becomes "unknown".
+     * [outputChars] is the size of the tool's result, so before/after token comparisons are possible per tool.
+     */
     fun recordToolCall(
         tool: String,
         durationMs: Long,
         isError: Boolean,
+        outputChars: Long = 0L,
     ) {
         val name = tool.trim().take(MAX_TOOL_NAME_CHARS).ifBlank { "unknown" }
         val ms = durationMs.coerceAtLeast(0L)
@@ -59,6 +66,7 @@ class ToolLatencySummary {
             if (isError) acc.errors++
             acc.totalMs += ms
             if (ms > acc.maxMs) acc.maxMs = ms
+            acc.outputChars += outputChars.coerceAtLeast(0L)
         }
     }
 
@@ -87,7 +95,7 @@ class ToolLatencySummary {
     /** Per-tool stats, slowest total time first; ties broken by tool name for deterministic output. */
     fun stats(): List<ToolStat> =
         synchronized(lock) {
-            byTool.map { (name, a) -> ToolStat(name, a.calls, a.errors, a.totalMs, a.maxMs) }
+            byTool.map { (name, a) -> ToolStat(name, a.calls, a.errors, a.totalMs, a.maxMs, a.outputChars) }
         }.sortedWith(compareByDescending<ToolStat> { it.totalMs }.thenBy { it.tool })
 
     fun toJson(): JSONObject = synchronized(lock) {

@@ -2,7 +2,6 @@ package com.suarez.coder.vps.context
 
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
-import java.util.IdentityHashMap
 
 /**
  * P33b: compaction of older native tool results in the worker prompt.
@@ -14,7 +13,8 @@ import java.util.IdentityHashMap
  * - Older tool results of at least [MIN_COMPACT_CHARS] chars are candidates. They are replaced by a one-line
  *   summary (tool, path, line range, exit code, error count or symbols, original size) only when the candidates'
  *   raw size reaches [BATCH_TRIGGER_CHARS]. The whole pending batch is replaced in one step.
- * - Each replacement is stored by message identity and reused on every later turn, so it never changes again.
+ * - Each replacement is stored by `tool_call_id` and reused on every later turn, so it never changes again. A copy of
+ *   a message (same id, new object) gets the same replacement; a result without an id is never compacted.
  *
  * KV-cache: between batch events the prompt bytes only grow by appending, so the cached prefix stays valid. A batch
  * event rewrites bytes starting at the oldest replaced message, which breaks the cache once. When [view] is told the
@@ -25,8 +25,8 @@ import java.util.IdentityHashMap
  * the input list is never mutated. Fail-safe: any exception returns the input list unchanged.
  */
 class ToolResultHistoryCompactor {
-    /** Original message -> replacement. Identity keys: the same message object is reused across turns. */
-    private val replacements = IdentityHashMap<JSONObject, JSONObject>()
+    /** `tool_call_id` -> replacement. Keyed by value, so cloned message objects still match. */
+    private val replacements = HashMap<String, JSONObject>()
 
     /**
      * Returns the prompt view of [messages]. [emit] receives one `tool_result_compaction` event per batch.
@@ -64,7 +64,7 @@ class ToolResultHistoryCompactor {
                 toolIndices
                     .filter { it < recentFrom && it != latestGradle }
                     .map { messages[it] }
-                    .filter { !replacements.containsKey(it) && it.optString("content").length >= MIN_COMPACT_CHARS }
+                    .filter { keyOf(it)?.let { key -> !replacements.containsKey(key) } == true && it.optString("content").length >= MIN_COMPACT_CHARS }
             // Warm cache: a rewrite breaks the cached prefix, so wait for a large pending batch.
             // Cold cache: the next call pays full prefill anyway, so the rewrite costs nothing extra.
             val threshold = if (cacheWarm) BATCH_TRIGGER_CHARS else MIN_COMPACT_CHARS
@@ -73,10 +73,10 @@ class ToolResultHistoryCompactor {
                 var afterChars = 0
                 for (message in pending) {
                     val content = message.optString("content")
-                    val callId = message.optString("tool_call_id")
-                    val (name, args) = calls[callId] ?: (message.optString("name") to null)
+                    val key = keyOf(message) ?: continue
+                    val (name, args) = calls[key] ?: (message.optString("name") to null)
                     val summary = summarize(name, args, content)
-                    replacements[message] = JSONObject(message.toString()).put("content", summary)
+                    replacements[key] = JSONObject(message.toString()).put("content", summary)
                     beforeChars += content.length
                     afterChars += summary.length
                 }
@@ -95,9 +95,11 @@ class ToolResultHistoryCompactor {
         }
         if (replacements.isEmpty()) return messages
         return messages.mapIndexed { index, message ->
-            if (index == latestGradle) message else replacements[message] ?: message
+            if (index == latestGradle) message else keyOf(message)?.let { replacements[it] } ?: message
         }
     }
+
+    private fun keyOf(message: JSONObject): String? = message.optString("tool_call_id").trim().takeIf { it.isNotEmpty() }
 
     /**
      * Index of the oldest tool message kept verbatim. Walks back from the newest result: the newest is always kept,

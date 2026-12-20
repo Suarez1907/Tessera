@@ -625,6 +625,12 @@ internal fun ChatViewModel.activeSingleModelOverride(a: Agent = agent): ModelRef
         else -> null
     }
 
+/** Per-job paid-endpoint cap forwarded to the runner; invalid or non-positive settings fall back to the safe default. */
+internal fun vpsJobBudgetUsd(settingBudgetUsd: Double): Double =
+    if (settingBudgetUsd.isFinite() && settingBudgetUsd > 0.0) settingBudgetUsd else DEFAULT_VPS_JOB_BUDGET_USD
+
+internal const val DEFAULT_VPS_JOB_BUDGET_USD = 5.0
+
 internal fun ChatViewModel.buildVpsCreateJobRequest(
     a: Agent,
     repo: String,
@@ -653,6 +659,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                     ),
             ),
         npuSemanticHints = npuSemanticHints,
+        maxBudgetUsd = vpsJobBudgetUsd(settings.budgetUsd),
         freeTierMode = settings.freeTierModeEnabled,
         freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
         // Read-only jobs never run the swarm DAG; the runner also enforces this server-side.

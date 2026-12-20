@@ -9,6 +9,9 @@ import org.junit.Test
 import java.net.InetAddress
 
 class VpsWebToolsTest {
+    /** The SSRF check resolves the host before the fetcher runs. A fixed public address keeps these tests off DNS. */
+    private val publicResolver: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByName("93.184.216.34")) }
+
     private fun htmlFetcher(
         html: String,
         status: Int = 200,
@@ -171,6 +174,7 @@ class VpsWebToolsTest {
                             "User-agent: *\nDisallow:\n".toByteArray(),
                         )
                     },
+                resolver = publicResolver,
             )
         assertNull(result.error)
         assertEquals(200, result.status)
@@ -179,7 +183,12 @@ class VpsWebToolsTest {
 
     @Test
     fun webFetchReportsHttpErrorStatus() {
-        val result = VpsWebTools.webFetch("https://example.com/x", fetcher = htmlFetcher("gone", status = 404))
+        val result =
+            VpsWebTools.webFetch(
+                "https://example.com/x",
+                fetcher = htmlFetcher("gone", status = 404),
+                resolver = publicResolver,
+            )
         assertNotNull(result.error)
         assertEquals(404, result.status)
     }

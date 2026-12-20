@@ -16,7 +16,15 @@ import org.json.JSONObject
 class AppendOnlyTail private constructor(
     private val items: ArrayList<JSONObject>,
     private val prefixBytes: List<String>,
-) : List<JSONObject> by items {
+) : AbstractList<JSONObject>() {
+    /**
+     * P2-3 contract: callers get a copy of each message, never the stored object. A caller that edits the copy
+     * cannot change the cached prefix. Edits made through the list have no effect on the tail.
+     */
+    override val size: Int get() = items.size
+
+    override fun get(index: Int): JSONObject = copyOf(items[index])
+
     /** İş başında dondurulmuş önek mesajı sayısı (sistem + ilk kullanıcı). */
     val prefixCount: Int get() = prefixBytes.size
 
@@ -25,6 +33,21 @@ class AppendOnlyTail private constructor(
 
     /** Yalnızca sona ekler; önceki mesajlara dokunmaz. Savunma amaçlı kopya eklenir. */
     operator fun plusAssign(message: JSONObject) {
+        items.add(JSONObject(message.toString()))
+    }
+
+    /**
+     * B17: appends [message]. Appending a `user` message starts a new turn, so every assistant message before it is
+     * now an older turn, and its `reasoning_content` is removed right here, once. Assistant messages in the current
+     * turn keep theirs, because the tool-call round trip needs them. An older message is therefore changed only at
+     * the append that ends its turn. After that its bytes never change, so the cached prefix stays stable.
+     */
+    fun appendStrippingOlderReasoning(message: JSONObject) {
+        if (message.optString("role") == "user") {
+            for (earlier in items) {
+                if (earlier.optString("role") == "assistant") earlier.remove(REASONING_KEY)
+            }
+        }
         items.add(JSONObject(message.toString()))
     }
 
@@ -42,11 +65,17 @@ class AppendOnlyTail private constructor(
     fun verify(): PrefixInvariants.Report = PrefixInvariants.verify(prefixBytes, items)
 
     companion object {
+        private const val REASONING_KEY = "reasoning_content"
+
         /** [prefix] mesajlarını dondurarak boş bir kuyruk oluşturur. */
         fun of(prefix: List<JSONObject>): AppendOnlyTail {
-            val copies = ArrayList(prefix.map { JSONObject(it.toString()) })
-            return AppendOnlyTail(copies, copies.map { it.toString() })
+            val copies = ArrayList(prefix.map { copyOf(it) })
+            // P2-3: the frozen prefix is compared on canonical JSON, so key order and formatting never count as a change.
+            return AppendOnlyTail(copies, copies.map { CanonicalJson.write(it) })
         }
+
+        /** A deep copy of [message], made from its canonical text. */
+        private fun copyOf(message: JSONObject): JSONObject = JSONObject(message.toString())
 
         /**
          * Dinamik tur geri bildirimini taşıyan kullanıcı mesajı kurar (yalnızca sona eklenmek üzere).

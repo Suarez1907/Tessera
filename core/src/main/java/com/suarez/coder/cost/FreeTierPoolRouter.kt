@@ -20,6 +20,12 @@ data class FreePoolEndpoint(
     val tpmLimit: Int = 60_000,
     val priority: Int = 0,
     val enabled: Boolean = true,
+    /**
+     * P2-5: the user confirmed this endpoint's key is on a free tier. Providers whose name alone is not proof of a free
+     * key (Gemini, Qwen/DashScope) are used only when this is true. Default false: such an endpoint is not used in
+     * free mode until verified, so a paid key cannot be billed by accident.
+     */
+    val verifiedFreeTier: Boolean = false,
 ) {
     /** API anahtarını bellekten siler (diske hiç yazılmadı). */
     fun wipeSecret() {
@@ -137,12 +143,12 @@ class FreeTierPoolRouter(
     @Synchronized
     fun rotationOrder(): List<FreePoolEndpoint> =
         endpoints
-            .filter { it.enabled && isAllowedInFreeTier(it.provider, it.model) }
+            .filter { it.enabled && isAllowedInFreeTier(it) }
             .sortedBy { it.priority }
 
     /** Ücretli sağlayıcıların havuza sızıp sızmadığını denetler (sert guard için). */
     @Synchronized
-    fun rejectedEndpoints(): List<FreePoolEndpoint> = endpoints.filter { !isAllowedInFreeTier(it.provider, it.model) }
+    fun rejectedEndpoints(): List<FreePoolEndpoint> = endpoints.filter { !isAllowedInFreeTier(it) }
 
     /** En az bir geçerli ücretsiz uç yapılandırıldı mı? */
     @Synchronized
@@ -219,7 +225,10 @@ class FreeTierPoolRouter(
         }
         val cooldownSec =
             when {
-                httpStatus == HTTP_TOO_MANY_REQUESTS -> snapshot?.retryAfterSeconds ?: DEFAULT_COOLDOWN_SEC
+                // 402 is how several providers report an exhausted quota. Cooling the endpoint stops the router from
+                // picking it again on every turn.
+                httpStatus == HTTP_TOO_MANY_REQUESTS || httpStatus == HTTP_PAYMENT_REQUIRED ->
+                    snapshot?.retryAfterSeconds ?: DEFAULT_COOLDOWN_SEC
                 httpStatus in HTTP_SERVER_ERRORS -> snapshot?.retryAfterSeconds ?: SERVER_ERROR_COOLDOWN_SEC
                 else -> null
             }
@@ -333,7 +342,7 @@ class FreeTierPoolRouter(
         now: Long,
     ): Boolean {
         if (!ep.enabled) return false
-        if (!isAllowedInFreeTier(ep.provider, ep.model)) return false
+        if (!isAllowedInFreeTier(ep)) return false
         if ((cooldownUntilMs[ep.id] ?: 0L) > now) return false
         val rpm = ep.rpmLimit
         if (rpm > 0 && usedRpm(ep.id) >= rpm) return false
@@ -451,6 +460,7 @@ class FreeTierPoolRouter(
         const val SERVER_ERROR_COOLDOWN_SEC = 30L
 
         private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val HTTP_PAYMENT_REQUIRED = 402
         private val HTTP_SERVER_ERRORS = setOf(500, 502, 503, 504)
 
         /**
@@ -463,6 +473,33 @@ class FreeTierPoolRouter(
          * Reddedilen: `AZURE_AI`, `AWS_BEDROCK`, `ANTHROPIC`, `DEEPSEEK`, `:free` olmayan OpenRouter ve
          * tanınmayan tüm sağlayıcılar (fail-safe).
          */
+        /**
+         * P2-5: the endpoint-level guard. Providers that need proof (Gemini, Qwen/DashScope) are allowed only when
+         * [FreePoolEndpoint.verifiedFreeTier] is true. The provider name alone is not enough.
+         */
+        @JvmStatic
+        fun isAllowedInFreeTier(endpoint: FreePoolEndpoint): Boolean =
+            isAllowedInFreeTier(endpoint.provider, endpoint.model, endpoint.verifiedFreeTier)
+
+        /** [isAllowedInFreeTier] for a provider/model pair plus its per-endpoint [verified] flag (P2-5). */
+        @JvmStatic
+        fun isAllowedInFreeTier(
+            provider: String,
+            model: String,
+            verified: Boolean,
+        ): Boolean {
+            if (!isAllowedInFreeTier(provider, model)) return false
+            return !requiresPerEndpointVerification(provider) || verified
+        }
+
+        /** Providers whose free access depends on the key, so each endpoint must be verified individually. */
+        @JvmStatic
+        fun requiresPerEndpointVerification(provider: String): Boolean =
+            when (provider.trim().uppercase(Locale.ROOT).replace('-', '_')) {
+                "GEMINI", "GOOGLE", "QWEN", "ALIBABA_QWEN", "DASHSCOPE" -> true
+                else -> false
+            }
+
         @JvmStatic
         fun isAllowedInFreeTier(
             provider: String,

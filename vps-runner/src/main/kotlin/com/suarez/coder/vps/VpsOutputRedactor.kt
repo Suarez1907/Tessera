@@ -5,15 +5,21 @@ import org.json.JSONObject
 
 internal object VpsOutputRedactor {
     private val authHeader = Regex("(?i)\\bbearer\\s+[^\\s,;\"']+")
-    private val assignment = Regex("(?i)\\b(api[_-]?key|token|secret|password)\\s*[:=]\\s*[^\\s,;\"']+")
+    private val assignment = Regex("(?i)\\b(api[_-]?key|token|secret|password)\\s*[:=]\\s*[A-Za-z0-9_\\-+/=.]{8,}")
     private val absolutePath = Regex("(?<![A-Za-z0-9_./:-])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
     private val windowsPath = Regex("(?i)\\b[A-Z]:\\\\(?:[^\\s\\\\\"']+\\\\)*[^\\s\\\\\"']+")
     private val secretKey = Regex("(?i)^(authorization|api[_-]?key|.*token|password|secret)$")
 
+    /**
+     * Canlı sır değerleri bu uzunluğun altındaysa metinde aranmaz: tek harflik bir değer her harfi maskeler
+     * ve olay metnini bozar. Gerçek API anahtarları ve token'lar bu sınırın çok üstündedir.
+     */
+    private const val MIN_SECRET_CHARS = 6
+
     fun text(value: String, secrets: Collection<String> = emptyList()): String {
-        var result = VpsLocalTools.redactShellOutput(value, secrets.filter { it.isNotBlank() })
-        result = authHeader.replace(result, "[redacted]")
-        result = assignment.replace(result, "$1=[redacted]")
+        var result = VpsLocalTools.redactShellOutput(value, secrets.filter { it.length >= MIN_SECRET_CHARS })
+        result = authHeader.replace(result, "***REDACTED***")
+        result = assignment.replace(result, "$1=***REDACTED***")
         result = absolutePath.replace(result, "[path]")
         return windowsPath.replace(result, "[path]")
     }
@@ -22,7 +28,7 @@ internal object VpsOutputRedactor {
         val result = JSONObject()
         for (key in value.keySet()) {
             val item = value.opt(key)
-            result.put(text(key, secrets), if (secretKey.matches(key) && item is String) "[redacted]" else clean(item, secrets))
+            result.put(key, if (secretKey.matches(key) && item is String) "***REDACTED***" else clean(item, secrets))
         }
         return result
     }
