@@ -32,7 +32,8 @@ class AgentRoomViewModel(
 
     fun selectRoom(room: String) {
         val clean = room.trim().removePrefix("#")
-        if (clean !in AGENT_ROOM_CHANNELS || clean == _state.value.selectedRoom) return
+        val knownRooms = _state.value.channels.map { it.room }.toSet()
+        if (clean.isBlank() || (clean !in AGENT_ROOM_CHANNELS && clean !in knownRooms) || clean == _state.value.selectedRoom) return
         streamJob?.cancel()
         refreshJob?.cancel()
         sendGeneration++
@@ -62,14 +63,7 @@ class AgentRoomViewModel(
                     val history = client.fetchMessages(room)
                     if (room != _state.value.selectedRoom) return@launch
                     _state.update { current ->
-                        val knownChannels = current.channels.associateBy { it.room }
-                        val mergedChannels =
-                            AGENT_ROOM_CHANNELS.map { name ->
-                                status.channels.firstOrNull { it.room == name }
-                                    ?: knownChannels[name]
-                                    ?: com.suarez.coder.vps
-                                        .AgentRoomChannelStatus(name)
-                            }
+                        val mergedChannels = mergeAgentRoomChannels(current.channels, status.channels)
                         current.copy(
                             channels = mergedChannels,
                             activeLocks = status.activeLocks,
