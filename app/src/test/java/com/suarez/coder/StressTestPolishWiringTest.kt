@@ -41,8 +41,8 @@ class StressTestPolishWiringTest {
         val guardsKt = File(src, "agent/CommitGuards.kt").readText()
         val smartsKt = File(src, "agent/Smarts.kt").readText()
 
-        assertTrue(watchdogKt.contains("ARCHITECT_HANDOFF_GRACE_MS = 180_000L"))
-        assertTrue(watchdogKt.contains("hardStopStagnationMs + if (architectGraceApplied) ARCHITECT_HANDOFF_GRACE_MS else 0L"))
+        assertTrue(watchdogKt.contains("ARCHITECT_HANDOFF_GRACE_MS = HarnessThresholds.DEFAULT.watchdogArchitectGraceMs"))
+        assertTrue(watchdogKt.contains("hardStopStagnationMs + if (architectGraceApplied) architectGraceMs else 0L"))
         assertTrue(smartsKt.contains("fun truncationRecoveryHint"))
         assertTrue(guardsKt.contains("SelfReview.truncationRecoveryHint(v.problems)"))
     }

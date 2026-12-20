@@ -2117,6 +2117,7 @@ class VpsLocalTools(
         visualProofMarkdown: String = "",
         draftPr: Boolean = true,
         localVerifiedMarker: Boolean = false,
+        gradleOutputCapChars: Int = com.suarez.coder.policy.HarnessThresholds.DEFAULT.gradleOutputCapChars,
     ): String? {
         require(!readOnly) { "readOnly=true: commit, push, and Draft PR delivery are forbidden" }
         if (securityGate != null && securityGate.blocked) {
@@ -2238,7 +2239,7 @@ class VpsLocalTools(
                 appendLine(diffStat.take(4_000))
                 appendLine()
                 appendLine("## Gradle")
-                appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(2_000))
+                appendLine(gradleSummary.ifBlank { "Gradle doğrulaması bu çağrıda ayrıca özetlenmedi." }.take(gradleOutputCapChars))
                 appendLine()
                 appendLine(
                     securityChecklist.trim().ifBlank {

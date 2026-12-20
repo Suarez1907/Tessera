@@ -69,6 +69,7 @@ import com.suarez.coder.vps.routing.OverflowJobContext
 import com.suarez.coder.vps.routing.ComplexitySignals
 import com.suarez.coder.vps.routing.ModelRateBudgetScheduler
 import com.suarez.coder.vps.routing.RateLimitObservation
+import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.vps.routing.UnsupportedLlmParamCache
 import com.suarez.coder.vps.timeout.RoleTimeoutGuard
 import com.suarez.coder.vps.tools.OptInWorkerTools
@@ -175,7 +176,7 @@ class VpsWheelJobRunner(
     /**
      * Short-circuit identical unchanged `read_file` calls on the 2nd attempt via [ExplorationBudgetGuard].
      * The production runner turns it on; it stays off by default so legacy unit tests asserting
-     * `SessionReadDeduplicator` / `MAX_REPEAT_READ_SEARCH=2` keep their exact 2nd-read behavior.
+     * `SessionReadDeduplicator` / `HarnessThresholds.readRepeatThreshold=2` keep their exact 2nd-read behavior.
      * The 20-step exploration steering warning and 40-step `read_file`/`list_files` block are always active.
      */
     private val explorationDuplicateReadBlock: Boolean = false,
@@ -297,8 +298,8 @@ class VpsWheelJobRunner(
      * `sed -i`, dosyaya yönlendirme…) ve aynı komutun exit kodunun değişmesi ilerleme sayılıp sayacı sıfırlar.
      */
     class RunShellLoopGuard(
-        val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
-        val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
+        val threshold: Int = HarnessThresholds.DEFAULT.runShellSteerThreshold,
+        val hardStopThreshold: Int = HarnessThresholds.DEFAULT.runShellHardStopThreshold,
     ) {
         enum class Action(
             val severity: Int,
@@ -672,14 +673,24 @@ class VpsWheelJobRunner(
         var freeActiveEndpointId: String? = null
         val backend = JvmCoreEmbeddingBackend()
         val mmu = NpuVirtualMemoryMmu(embeddingManager = backend)
-        val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu)
+        // Per-job harness thresholds (D9). The env var is read once per job; unset, blank or invalid means the defaults.
+        val envThresholds =
+            envProvider(HARNESS_THRESHOLDS_ENV)?.takeIf { it.isNotBlank() }?.let { HarnessThresholds.fromJson(it) }
+        val thresholds = envThresholds ?: HarnessThresholds.DEFAULT
+        val bus = SemanticWheelBus(embeddingManager = backend, memoryMmu = mmu, thresholds = thresholds)
         val gearCtl = WheelGearAndThinkingController()
         val watchdog =
             ExecutionWatchdog(
-                hardStopStagnationMs = watchdogHardStopMs,
+                hardStopStagnationMs = envThresholds?.watchdogHardStopMs ?: watchdogHardStopMs,
                 clock = watchdogClock,
+                thresholds = thresholds,
             )
-        val recovery = AutoRecoveryPolicy()
+        val recovery =
+            AutoRecoveryPolicy(
+                maxWorkerRounds = thresholds.autoRecoveryWorkerRounds,
+                maxArchitectRounds = thresholds.autoRecoveryArchitectRounds,
+                maxBuildWorkerRounds = thresholds.autoRecoveryBuildWorkerRounds,
+            )
         val workdir = File(workspacesRoot, ctx.jobId)
         val tools =
             toolsFactory?.invoke(spec, workdir)
@@ -725,7 +736,11 @@ class VpsWheelJobRunner(
         // Paralel salt-okunur araç çağrıları dedup/okuma sayaçlarını eşzamanlı günceller; tek kilit.
         val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
-        val shellLoopGuard = RunShellLoopGuard()
+        val shellLoopGuard =
+            RunShellLoopGuard(
+                threshold = thresholds.runShellSteerThreshold,
+                hardStopThreshold = thresholds.runShellHardStopThreshold,
+            )
         // P27c: soft and urgent run_shell nudges, counted by shellLoopGuard with the guard's own thresholds.
         val runShellNudge =
             RunShellLoopNudgeInjector(
@@ -747,11 +762,11 @@ class VpsWheelJobRunner(
         val speculativeEditGuard = SpeculativeEditGuardSession.forWorktree(workdir, ctx.jobId, blindEditPolicy)
         val explorationBudgetGuard =
             ExplorationBudgetGuard(
-                warnThreshold = explorationBudgetWarnThreshold,
-                blockThreshold = explorationBudgetBlockThreshold,
+                warnThreshold = envThresholds?.explorationWarnSteps ?: explorationBudgetWarnThreshold,
+                blockThreshold = envThresholds?.explorationBlockSteps ?: explorationBudgetBlockThreshold,
                 blockDuplicateReads = explorationDuplicateReadBlock,
             )
-        val toolCallLoopGuard = ToolCallLoopGuard()
+        val toolCallLoopGuard = ToolCallLoopGuard(thresholds.toolCallLoopThreshold)
         var lastVerifyFailureCount: Int? = null
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
@@ -1662,6 +1677,7 @@ class VpsWheelJobRunner(
                             githubToken = spec.githubToken,
                             proofSummary = proof.prSummary(),
                             gradleSummary = gradleSummary,
+                            gradleOutputCapChars = thresholds.gradleOutputCapChars,
                             selfReview = selfReview,
                             adversarialReviewSummary = tools.redactSensitiveText(criticReviewSummary),
                             securityChecklist = finalGate.checklist,
@@ -2809,6 +2825,7 @@ class VpsWheelJobRunner(
                         jobId = ctx.jobId,
                         harness = harness,
                         toolCallLoopGuard = toolCallLoopGuard,
+                        thresholds = thresholds,
                     )
                 val safeOut =
                     ToolOutputBudget.apply(
@@ -3517,6 +3534,7 @@ class VpsWheelJobRunner(
                                                 jobId = ctx.jobId,
                                                 harness = harness,
                                                 toolCallLoopGuard = toolCallLoopGuard,
+                                                thresholds = thresholds,
                                             )
                                         }
                                     }
@@ -3543,6 +3561,7 @@ class VpsWheelJobRunner(
                                 jobId = ctx.jobId,
                                 harness = harness,
                                 toolCallLoopGuard = toolCallLoopGuard,
+                                thresholds = thresholds,
                             ),
                         )
                     }
@@ -5863,8 +5882,10 @@ class VpsWheelJobRunner(
                     activeBinding = failover.binding
                     if (reasonCode == "instant_failover_429") {
                         // Stay on the failover model for a sticky window; flipping back drops its warm KV-cache.
-                        rateBudgetScheduler.pinFailover(failedBinding, activeBinding)
-                        if (!sameModelBinding(binding, failedBinding)) rateBudgetScheduler.pinFailover(binding, activeBinding)
+                        rateBudgetScheduler.pinFailover(failedBinding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                        if (!sameModelBinding(binding, failedBinding)) {
+                            rateBudgetScheduler.pinFailover(binding, activeBinding, minMs = watchdog.thresholds.stickyRoutePinMs)
+                        }
                     }
                     url = resolveChatCompletionsUrl(activeBinding.baseUrl)
                     if (!activeBinding.provider.equals(failedBinding.provider, ignoreCase = true) ||
@@ -6370,6 +6391,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
         var isError = true
@@ -6393,6 +6415,7 @@ class VpsWheelJobRunner(
                     jobId = jobId,
                     harness = harness,
                     toolCallLoopGuard = toolCallLoopGuard,
+                    thresholds = thresholds,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
             return result
@@ -6423,6 +6446,7 @@ class VpsWheelJobRunner(
         jobId: String = "",
         harness: HarnessWiring? = null,
         toolCallLoopGuard: ToolCallLoopGuard,
+        thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($normTool): $it" to false }
@@ -6454,6 +6478,7 @@ class VpsWheelJobRunner(
                         explorationBudgetGuard = explorationBudgetGuard,
                         jobId = jobId,
                         toolCallLoopGuard = toolCallLoopGuard,
+                        thresholds = thresholds,
                     ).first
                 }
             return batchOut to false
@@ -6644,7 +6669,7 @@ class VpsWheelJobRunner(
             val normArgs = normalizeToolArgs(normTool, args)
             val key = normTool to normArgs
             val existing = synchronized(readSearchLock) { readSearchCounts[key] }
-            if (existing != null && existing.count >= MAX_REPEAT_READ_SEARCH) {
+            if (existing != null && existing.count >= thresholds.readRepeatThreshold) {
                 // Loop-breaker tekrar okumayı engelledi: kaçınılan bayt gerçek RTK/dedup tasarrufudur.
                 telemetry?.dedup?.noteBlocked(existing.bytes)
                 return LOOP_BREAKER_WARNING to false
@@ -7313,7 +7338,6 @@ class VpsWheelJobRunner(
         /** Tur bütçesi uyarısı: son N tur kala alt işçiye toparlaması söylenir. */
         internal const val SWARM_WRAP_UP_TURNS_LEFT = 3
         internal const val SWARM_WRAP_UP_MIN_CAP = 8
-        const val MAX_REPEAT_READ_SEARCH = 2
 
         /** Bir tur içinde paralel koşabilen saf salt-okunur araçlar (yan etkisiz). */
         val PARALLEL_READ_ONLY_TOOLS =
@@ -7345,11 +7369,12 @@ class VpsWheelJobRunner(
             return batches
         }
 
-        const val MAX_CONSECUTIVE_RUN_SHELL = 12
-        const val HARD_STOP_CONSECUTIVE_RUN_SHELL = 24
         const val MAX_FREE_VERIFY_SHELL_CALLS = 8
         const val RECENT_TOOL_CALLS_KEPT = 3
         const val RUN_SHELL_PREVIEW_MAX_CHARS = 42
+
+        /** Optional JSON object of [HarnessThresholds] overrides, read once per job (engel raporu D9). */
+        const val HARNESS_THRESHOLDS_ENV = "TESSERA_HARNESS_THRESHOLDS"
         const val RUN_SHELL_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:run_shell]"
         const val LOOP_BREAKER_WARNING = ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING
         const val GRADLE_LOOP_BREAKER_PREFIX = "[LOOP-BREAKER:Gradle]"

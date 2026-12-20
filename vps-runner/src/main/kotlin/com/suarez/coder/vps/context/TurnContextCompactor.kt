@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.context
 
+import com.suarez.coder.policy.HarnessThresholds
 import org.json.JSONObject
 import kotlin.math.ceil
 import kotlin.math.max
@@ -87,10 +88,10 @@ object TurnContextCompactor {
     private val urlPattern = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     private val lineSuffixPattern = Regex(":\\d+(?:-\\d+)?$")
 
-    const val DEFAULT_HIGH_WATERMARK_TOKENS = 32_000
-    const val DEFAULT_TARGET_TOKENS = 18_000
+    val DEFAULT_HIGH_WATERMARK_TOKENS = HarnessThresholds.DEFAULT.compactorHighWatermarkTokens
+    val DEFAULT_TARGET_TOKENS = HarnessThresholds.DEFAULT.compactorTargetTokens
     const val DEFAULT_EMERGENCY_TOKENS = 60_000
-    const val DEFAULT_COOLDOWN_TURNS = 3
+    val DEFAULT_COOLDOWN_TURNS = HarnessThresholds.DEFAULT.compactorCooldownTurns
 
     data class Budget(val high: Int, val target: Int, val emergency: Int)
 
@@ -141,7 +142,7 @@ object TurnContextCompactor {
     fun compact(
         turns: List<TurnEntry>,
         keepRecentTurns: Int = 4,
-        targetTokenBudget: Int = 18_000,
+        targetTokenBudget: Int = DEFAULT_TARGET_TOKENS,
     ): CompactionResult {
         val beforeChars = turns.sumOf { it.rawMessage?.toString()?.length ?: it.content.length }
         val beforeTokens = estimateTokens(beforeChars)
