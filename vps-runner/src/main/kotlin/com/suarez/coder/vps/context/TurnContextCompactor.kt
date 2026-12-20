@@ -213,13 +213,19 @@ object TurnContextCompactor {
                 val cut = (turns.size - keep).coerceAtLeast(0)
                 assistantGroupStart(turns, cut) ?: cut
             }
+        // The last verification stays verbatim only when it is close to the tail. An older one is summarized like any
+        // other turn, otherwise one early run_gradle would pin everything after it and compaction could never bound
+        // the prompt.
         val lastVerification = turns.indexOfLast(::isVerificationTurn)
-        if (lastVerification in 0 until start) {
+        if (lastVerification in (start - MAX_VERIFICATION_REACH).coerceAtLeast(0) until start) {
             val verificationStart = assistantGroupStart(turns, lastVerification)
-            if (verificationStart != null && verificationStart < start) start = verificationStart
+            if (verificationStart != null && verificationStart in 1 until start) start = verificationStart
         }
         return start
     }
+
+    /** How many turns before the normal cut the last verification run may sit and still be kept verbatim. */
+    private const val MAX_VERIFICATION_REACH = 6
 
     /**
      * Walks back over `tool` messages from [index] to the assistant message whose tool calls they answer. Null when

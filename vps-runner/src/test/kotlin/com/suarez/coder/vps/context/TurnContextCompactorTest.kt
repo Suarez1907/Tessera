@@ -130,4 +130,25 @@ class TurnContextCompactorTest {
         assertEquals(1, result.compactedTurns)
         assertEquals(turns.drop(1), result.keptTurns)
     }
+
+    @Test
+    fun anEarlyVerificationRunDoesNotPinTheWholeHistory() {
+        val turns =
+            listOf(
+                TurnEntry(role = "user", content = "task"),
+                TurnEntry(role = "assistant", content = "", toolName = "run_gradle"),
+                TurnEntry(role = "tool", content = "e: early failure"),
+            ) +
+                (1..12).flatMap {
+                    listOf(
+                        TurnEntry(role = "assistant", content = "", toolName = "read_file"),
+                        TurnEntry(role = "tool", content = "x".repeat(4_000)),
+                    )
+                }
+
+        val result = TurnContextCompactor.compact(turns, keepRecentTurns = 4, targetTokenBudget = 1_000)
+
+        assertTrue(result.compacted)
+        assertEquals(4, result.keptTurns.size)
+    }
 }
