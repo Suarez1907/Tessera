@@ -489,6 +489,7 @@ class CoreHardeningDagAndToolsTest {
             "UnknownHostException: api.github.com",
             "CrossModelDiffVerifier kör diff BLOCKER",
             "SymbolContractGuard imza ihlali",
+            "allowAutoMerge=true",
         )
         for (sig in signals) {
             val dec = AutoRecoveryPolicy.classifyDecision(sig)

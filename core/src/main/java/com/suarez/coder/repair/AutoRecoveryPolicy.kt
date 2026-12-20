@@ -60,14 +60,10 @@ class AutoRecoveryPolicy(
 
         /**
          * Engeli tek ortak kaynaktan sınıflandırır: kırmızı çizgi değilse RECOVERABLE ve yönerge üretir.
-         * [redLines] varsayılan olarak yalnızca bütçe aşımını hata metninden okur: dal, applicationId ve auto-merge
-         * eşleşmeleri test adları ve git çıktısında yanlış pozitif verdiği için yalnızca diff/config için
-         * [diffRedLineDecision] ile taranır. Bütçe aşımı ise yeniden denemeyle düzelmez, bu yüzden hâlâ durdurur.
+         * [RedLineCheck.from] doğrulama çıktısı satırlarını (Gradle, test, git) atlar, böylece test adları ve git
+         * durumu iş durdurmaz (D3); ajanın diff/config metni için [diffRedLineDecision] kullanılır.
          */
-        fun classifyDecision(
-            signal: String,
-            redLines: RedLineCheck = RedLineCheck(budgetExceeded = RedLineCheck.from(signal).budgetExceeded),
-        ): RecoveryDecision {
+        fun classifyDecision(signal: String, redLines: RedLineCheck = RedLineCheck.from(signal)): RecoveryDecision {
             redLines.violation()?.let { return redLineStop(it) }
             val s = signal.lowercase()
             if (SecretScanner.looksLikeSecretSignal(signal) ||

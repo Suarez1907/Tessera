@@ -22,9 +22,10 @@ class AutoRecoveryCoreTest {
 
     @Test
     fun verificationOutputWordsDoNotHardStop() {
-        // Gradle/test output that merely mentions applicationId changes or branch main.
+        // Gradle/test output that merely mentions budget limits, applicationId changes or branch main.
         val gradle = """
             > Task :core:test FAILED
+            BudgetGuardTest > budget limit exceeded is reported FAILED
             ApplicationIdTest > applicationid changed in release build FAILED
             On branch main, your branch is up to date
         """.trimIndent()
@@ -32,6 +33,11 @@ class AutoRecoveryCoreTest {
         assertEquals(
             AutoRecoveryPolicy.Action.FEED_WORKER,
             AutoRecoveryPolicy().onBlocked(gradle).action,
+        )
+        // The agent's own report outside verification output still stops.
+        assertEquals(
+            RecoveryVerdict.HARD_STOP,
+            AutoRecoveryPolicy.classifyDecision("$gradle\nMimar: allowAutoMerge=true kuralı zorlandı").verdict,
         )
         // A budget overrun in the error text still stops: retrying cannot fix it.
         assertEquals(
