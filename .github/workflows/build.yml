@@ -10,9 +10,6 @@ on:
       - '.coder/**'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - '**.md'
-      - '.coder/**'
   workflow_dispatch:
     inputs:
       publish:
