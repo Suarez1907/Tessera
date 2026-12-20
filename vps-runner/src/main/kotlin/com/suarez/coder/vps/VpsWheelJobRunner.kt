@@ -48,6 +48,7 @@ import com.suarez.coder.wheel.WheelNode
 import com.suarez.coder.wheel.WheelRing
 import com.suarez.coder.vps.batch.BatchReadTools
 import com.suarez.coder.vps.budget.PreCallBudgetGuard
+import com.suarez.coder.vps.checklist.ChecklistCoverage
 import com.suarez.coder.vps.checkpoint.JobCheckpoint
 import com.suarez.coder.vps.checkpoint.JobCheckpointStore
 import com.suarez.coder.vps.context.ToolResultHistoryCompactor
@@ -58,6 +59,7 @@ import com.suarez.coder.vps.harness.HarnessWiring
 import com.suarez.coder.vps.planning.FileLinePlanValidator
 import com.suarez.coder.vps.planning.ValidationResult
 import com.suarez.coder.vps.resilience.RunShellLoopNudgeInjector
+import com.suarez.coder.vps.resilience.RunShellLoopNudgePolicy
 import com.suarez.coder.vps.resume.JobResumeService
 import com.suarez.coder.vps.routing.BedrockOverflowPlanner
 import com.suarez.coder.vps.routing.ComplexityRouteDecision
@@ -286,14 +288,13 @@ class VpsWheelJobRunner(
      * olmadan art arda [threshold] (varsayılan 12) `run_shell` çağrısı yapılırsa işçiye sistem yönlendirmesi
      * verir; [hardStopThreshold] (varsayılan 24) aşılırsa döngüyü durdurur.
      *
-     * Yalnızca keşif sayılır: derleme/test/lint komutları (her düzenlemesiz seride en fazla
-     * [maxFreeVerifyCalls] kez) sayacı artırmaz; kabuktan yapılan değişiklikler (`git commit`, `git apply`,
+     * Yalnızca keşif sayılır: derleme/test/lint komutları (./gradlew, gradle, cargo test, pytest…) hiçbir zaman
+     * sayacı artırmaz; kabuktan yapılan değişiklikler (`git commit`, `git apply`,
      * `sed -i`, dosyaya yönlendirme…) ve aynı komutun exit kodunun değişmesi ilerleme sayılıp sayacı sıfırlar.
      */
     class RunShellLoopGuard(
-        private val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
-        private val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
-        private val maxFreeVerifyCalls: Int = MAX_FREE_VERIFY_SHELL_CALLS,
+        val threshold: Int = MAX_CONSECUTIVE_RUN_SHELL,
+        val hardStopThreshold: Int = HARD_STOP_CONSECUTIVE_RUN_SHELL,
     ) {
         enum class Action(
             val severity: Int,
@@ -312,12 +313,10 @@ class VpsWheelJobRunner(
         var consecutiveShellCalls: Int = 0
             private set
 
-        private var freeVerifyCalls = 0
         private val lastExitByCommand = HashMap<String, Int>()
 
         private fun resetProgress(): Decision {
             consecutiveShellCalls = 0
-            freeVerifyCalls = 0
             return Decision(Action.NONE, 0)
         }
 
@@ -343,8 +342,8 @@ class VpsWheelJobRunner(
                 if (cmd.isNotEmpty() && mutationSucceeded && SHELL_MUTATION_REGEX.containsMatchIn(cmd)) {
                     return resetProgress()
                 }
-                if (cmd.isNotEmpty() && SHELL_VERIFY_REGEX.containsMatchIn(cmd) && freeVerifyCalls < maxFreeVerifyCalls) {
-                    freeVerifyCalls++
+                // Build, test and lint runs are verification, not exploration: they never move the counter.
+                if (cmd.isNotEmpty() && SHELL_VERIFY_REGEX.containsMatchIn(cmd)) {
                     return Decision(Action.NONE, consecutiveShellCalls)
                 }
                 consecutiveShellCalls++
@@ -717,8 +716,14 @@ class VpsWheelJobRunner(
         val readSearchLock = Any()
         val gradleGuard = GradleLoopGuard()
         val shellLoopGuard = RunShellLoopGuard()
-        // P27c: null when TESSERA_RUN_SHELL_LOOP_NUDGE is off, so the tool paths below run unchanged.
-        val runShellNudge = RunShellLoopNudgeInjector.createIfEnabled(envProvider = envProvider)
+        // P27c: soft and urgent run_shell nudges, counted by shellLoopGuard with the guard's own thresholds.
+        val runShellNudge =
+            RunShellLoopNudgeInjector(
+                RunShellLoopNudgePolicy(
+                    softNudgeThreshold = shellLoopGuard.threshold,
+                    hardStopThreshold = shellLoopGuard.hardStopThreshold,
+                ),
+            )
         val gitErrorLoopDetector = GitErrorLoopDetector()
 
         // SpinBreaker: iş-ömürlü, epoch/handoff ile sıfırlanmaz. Varsayılan Shadow (enforce=false).
@@ -2627,9 +2632,10 @@ class VpsWheelJobRunner(
 
             if (checklistGate.isActive && checklistNudges < MAX_CHECKLIST_NUDGES && turn < turnBudget) {
                 val check =
-                    checklistGate.evaluate(
-                        summaryText = (workerSummaries + reply.summary + llmResp.text).joinToString("\n"),
-                        touchedFiles = (allTouchedFiles + tools.changedPaths()).distinct(),
+                    ChecklistCoverage.evaluate(
+                        items = checklistGate.items,
+                        changedPaths = (allTouchedFiles + tools.changedPaths()).distinct(),
+                        diff = jobDiffText(),
                     )
                 if (!check.allAddressed) {
                     checklistNudges++
@@ -2702,6 +2708,19 @@ class VpsWheelJobRunner(
             return prefix + digest + result.keptTurns.mapNotNull { it.rawMessage }
         }
 
+        /**
+         * Diff of this job against its base branch, committed and uncommitted, for the requirement coverage check.
+         * Empty when git cannot produce it; the coverage check then relies on the changed paths alone.
+         */
+        private fun jobDiffText(): String {
+            val base = spec.baseBranch.trim()
+            for (ref in listOf(base, "origin/$base")) {
+                val result = runCatching { tools.runCommand(listOf("git", "diff", "--no-color", "--unified=0", ref)) }.getOrNull() ?: continue
+                if (result.exitCode == 0) return result.output.take(2_000_000)
+            }
+            return ""
+        }
+
         /** P27c: telemetry/SSE note for an injected soft or urgent `run_shell` nudge. It never aborts the job. */
         private fun emitRunShellNudge(
             tool: String,
@@ -2763,9 +2782,11 @@ class VpsWheelJobRunner(
                 toolStep = nextToolStep
                 telemetry.recordStep()
                 val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
-                val modelOut = nudge?.modelOutput ?: safeOut
-                nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
+                val nudge = runShellNudge.onToolResult(shellLoopGuard.consecutiveShellCalls, safeOut)
+                val modelOut = nudge.modelOutput
+                nudge.nudge?.let { emitRunShellNudge(normName, it) }
                 outputs += "[$tool] $modelOut"
                 if (isFileEdit) {
                     gitErrorLoopDetector.reset()
@@ -2792,7 +2813,6 @@ class VpsWheelJobRunner(
                 }
                 val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                 noteRecentToolCall(normName, displayArg, shellExit)
-                val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
                 }
@@ -3487,9 +3507,11 @@ class VpsWheelJobRunner(
                     toolStep = batchStartStep + offset + 1
                     telemetry.recordStep()
                     val isFileEdit = normName in FILE_EDIT_TOOLS && didWrite
-                    val nudge = runShellNudge?.onToolResult(normName, isFileEdit, safeOut)
-                    val modelOut = nudge?.modelOutput ?: safeOut
-                    nudge?.nudge?.let { emitRunShellNudge(normName, it) }
+                    val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
+                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
+                    val nudge = runShellNudge.onToolResult(shellLoopGuard.consecutiveShellCalls, safeOut)
+                    val modelOut = nudge.modelOutput
+                    nudge.nudge?.let { emitRunShellNudge(normName, it) }
                     outputs += "[${tc.name}] $modelOut"
                     if (isFileEdit) {
                         gitErrorLoopDetector.reset()
@@ -3516,7 +3538,6 @@ class VpsWheelJobRunner(
                     }
                     val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                     noteRecentToolCall(normName, displayArg, shellExit)
-                    val shellDecision = shellLoopGuard.onToolCall(normName, isFileEdit, displayArg, shellExit)
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
                     }
