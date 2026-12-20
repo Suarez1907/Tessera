@@ -2811,7 +2811,6 @@ class VpsWheelJobRunner(
                         }
                     }
                 }
-                val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                 noteRecentToolCall(normName, displayArg, shellExit)
                 if (shellDecision.action.severity > legacyShellDecision.action.severity) {
                     legacyShellDecision = shellDecision
@@ -3536,7 +3535,6 @@ class VpsWheelJobRunner(
                             }
                         }
                     }
-                    val shellExit = if (normName == "run_shell") parseExitCode(safeOut) else null
                     noteRecentToolCall(normName, displayArg, shellExit)
                     if (shellDecision.action.severity > batchShellDecision.action.severity) {
                         batchShellDecision = shellDecision
