@@ -8188,7 +8188,7 @@ class VpsWheelJobRunner(
                 .put(
                     toolDef(
                         "read_file",
-                        "Çalışma ağacındaki bir dosyayı satır numaralarıyla okur.",
+                        "Dosyayı satır numaralarıyla okur. path worktree köküne göreli (src/A.kt).",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("start_line", JSONObject().put("type", "integer"))
@@ -8198,7 +8198,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "rg_search",
-                        "Çalışma ağacında metin/regex araması yapar.",
+                        "Worktree'de regex arar; dosya:satır döner, en fazla 200 eşleşme. path ile kapsamı daraltır.",
                         JSONObject()
                             .put("query", JSONObject().put("type", "string"))
                             .put("path", JSONObject().put("type", "string")),
@@ -8207,7 +8207,8 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "patch_file",
-                        "Dosyadaki benzersiz old_block metnini new_block ile değiştirir.",
+                        "Tercih edilen düzenleme aracı. path worktree köküne göreli. old_block dosyada tam 1 kez geçmeli; " +
+                            "birebir kopyala (girinti dahil). Eşleşmezse en yakın satırlar döner.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("old_block", JSONObject().put("type", "string"))
@@ -8217,7 +8218,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "write_file",
-                        "Dosyayı oluşturur veya üzerine yazar.",
+                        "Dosyayı oluşturur ya da tamamen yazar. Mevcut dosyada küçük değişiklik için patch_file kullan.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put("content", JSONObject().put("type", "string"))
@@ -8227,16 +8228,14 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "delete_file",
-                        "Çalışma ağacındaki bir dosyayı siler.",
+                        "Worktree'deki bir dosyayı siler (dizin değil).",
                         JSONObject().put("path", JSONObject().put("type", "string")),
                         listOf("path"),
                     ),
                 ).put(
                     toolDef(
                         "run_gradle",
-                        "Gradle doğrulama/test görevini çalıştırır. Ara turlarda hızlı geri bildirim için " +
-                            "opsiyonel tests filtresi (örn. com.suarez.coder.vps.VpsLocalToolsTest) verilebilir; " +
-                            "final pre-PR kapısı tam etkilenen-modül görevini koşar.",
+                        "Gradle görevini çalıştırır. Ara turda tests ile tek sınıf filtrelenebilir; başarısız testler JUnit raporundan listelenir.",
                         JSONObject()
                             .put("task", JSONObject().put("type", "string"))
                             .put("tests", JSONObject().put("type", "string")),
@@ -8245,8 +8244,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "run_shell",
-                        "Worktree içinde bash -lc çalıştırır (git status/diff, rg, gradle, python3, ktlint). " +
-                            "rm -rf /, sudo, systemctl, main/master push ve sır dosyaları yasaktır.",
+                        "Worktree kökünde bash -lc çalıştırır (cd gerekmez). Yasak: rm -rf /, sudo, systemctl, main/master push, sır dosyaları. Çıktı kırpılır.",
                         JSONObject()
                             .put("command", JSONObject().put("type", "string"))
                             .put("timeout_sec", JSONObject().put("type", "integer")),
@@ -8265,7 +8263,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "apply_patch",
-                        "Tek dosyaya birden fazla old_block/new_block hunk'ını atomik uygular. Biri eşleşmezse hepsi geri alınır.",
+                        "Tek dosyada birden çok old_block/new_block hunk'ını uygular; biri eşleşmezse hiçbiri yazılmaz.",
                         JSONObject()
                             .put("path", JSONObject().put("type", "string"))
                             .put(
@@ -8298,8 +8296,7 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "web_fetch",
-                        "Bir URL'i indirir ve script/style temizlenmiş düz metne çevirir. " +
-                            "Yalnızca http/https; loopback, RFC1918, link-local ve multicast adresler SSRF korumasıyla engellenir.",
+                        "URL'i indirip düz metne çevirir. Yalnızca http/https; özel ağ hedefleri SSRF nedeniyle engellenir.",
                         JSONObject()
                             .put("url", JSONObject().put("type", "string"))
                             .put("max_chars", JSONObject().put("type", "integer")),
@@ -8330,10 +8327,8 @@ class VpsWheelJobRunner(
                 ).put(
                     toolDef(
                         "verify_web_ui",
-                        "Headless Chromium (Playwright, PLAYWRIGHT_BROWSERS_PATH) ile worktree içindeki bir HTML dosyasını " +
-                            "veya http://127.0.0.1 / http://localhost adresini açar. JS konsol hataları, yakalanmamış sayfa hataları, " +
-                            "HTTP>=400 ve yatay viewport taşmasını toplar. capture_ocr=true ise ekran görüntüsünde tesseract çalışır. " +
-                            "Playwright/Chromium yoksa açık bir mesajla geri döner; dış ağ yasaktır.",
+                        "Headless Chromium ile worktree HTML dosyasını veya localhost adresini açar; JS/sayfa hatalarını, HTTP>=400 ve " +
+                            "yatay taşmayı toplar. Dış ağ yasak.",
                         JSONObject()
                             .put("target", JSONObject().put("type", "string"))
                             .put("wait_ms", JSONObject().put("type", "integer"))
