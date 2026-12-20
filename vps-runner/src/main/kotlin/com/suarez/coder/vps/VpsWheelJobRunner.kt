@@ -6406,8 +6406,12 @@ class VpsWheelJobRunner(
                         // The wait sits outside runWithIdleBreaker, so the idle watchdog never counts it as a stall.
                         // Free Tier calls skip this and rotate to another endpoint at once.
                         if (res.code == 429 && rateLimitWaits == 0 && freeTier == null && freeRouter == null) {
-                            val waitMs = com.suarez.coder.llm.RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)
-                            if (waitMs != null && waitMs <= LLM_RETRY_AFTER_CAP_MS) {
+                            // X5: without a Retry-After header the same model still gets one short wait, so a brief
+                            // quota blip does not move the job to another model and drop its warm prompt cache.
+                            val waitMs =
+                                com.suarez.coder.llm.RetryPolicy.retryAfterMs(res.retryAfter, Long.MAX_VALUE)
+                                    ?: NO_RETRY_AFTER_429_WAIT_MS
+                            if (waitMs <= LLM_RETRY_AFTER_CAP_MS) {
                                 rateLimitWaits++
                                 rateBudgetScheduler.recordFailure(
                                     activeBinding.provider,
@@ -7839,6 +7843,9 @@ class VpsWheelJobRunner(
         internal const val MAX_CHECKLIST_NUDGES = 2
         val LLM_RETRY_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 12_000L)
         const val LLM_RETRY_AFTER_CAP_MS: Long = 90_000L
+
+        /** X5: the single wait on a 429 that carries no Retry-After header, before any failover. */
+        const val NO_RETRY_AFTER_429_WAIT_MS: Long = 5_000L
         private val TRANSIENT_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
         /** Statuses that some providers use for an exhausted quota; they count as rate limits only with a quota body. */

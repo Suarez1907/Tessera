@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.routing
 
+import com.suarez.coder.cost.Pricing
 import com.suarez.coder.vps.DefaultOnFlag
 import com.suarez.coder.vps.VpsModelBinding
 import java.util.Locale
@@ -10,7 +11,8 @@ import java.util.Locale
  * Behind `TESSERA_BEDROCK_OVERFLOW` (default ON; `off`, `false` or `0` disables it). When the primary is rate limited or cooling down, the runner
  * tries these models first, in this strict order, and only when the endpoint is configured:
  * 1. Azure deployment `DeepSeek-V4.1-Flash`
- * 2. AWS Bedrock `deepseek.v3.2`, `qwen.qwen3-coder-next`, `openai.gpt-oss-120b-1:0`
+ * 2. AWS Bedrock `deepseek.v3.2`, `qwen.qwen3-coder-next`, `openai.gpt-oss-120b-1:0`, each only when its list price is not
+ *    above the primary's (X5), so today `deepseek.v3.2` is left out
  * The existing failover chain (for example `grok-4-1-fast-reasoning`) follows unchanged.
  *
  * Only models in [BEDROCK_ALLOWLIST] ever enter the pool. Expensive Bedrock models (Claude, Kimi, Mistral Large, ...)
@@ -50,6 +52,20 @@ object BedrockOverflowPlanner {
     fun isPrimary(binding: VpsModelBinding): Boolean = binding.model.trim().equals(PRIMARY_MODEL, ignoreCase = true)
 
     fun isAllowedBedrockModel(model: String): Boolean = BEDROCK_ALLOWLIST.any { it == model.trim().lowercase(Locale.ROOT) }
+
+    /**
+     * X5: true when [model]'s published input and output prices are both at or below [primaryModel]'s. A model with
+     * no published price, or a primary with none, counts as pricier, so an unknown cost never slips in.
+     */
+    fun notPricierThanPrimary(
+        primaryModel: String,
+        model: String,
+    ): Boolean {
+        if (!Pricing.isKnown(primaryModel) || !Pricing.isKnown(model)) return false
+        val p = Pricing.defaultFor(primaryModel)
+        val m = Pricing.defaultFor(model)
+        return m.input <= p.input && m.output <= p.output
+    }
 
     /** True when [binding] was produced by this planner (so an error on it must fall through, never crash). */
     fun isOverflowBinding(binding: VpsModelBinding): Boolean =
@@ -96,7 +112,9 @@ object BedrockOverflowPlanner {
                         VpsModelBinding(role = OVERFLOW_ROLE, provider = BEDROCK_PROVIDER, model = model, baseUrl = baseUrl, apiKey = apiKey)
                     else -> null
                 }
-            if (binding != null) out += binding
+            // X5: a Bedrock model joins only when its list price is not above the primary's (Akın: no needlessly
+            // expensive models). deepseek.v3.2 costs about twice DeepSeek-V4.1-Flash, so it never enters the pool.
+            if (binding != null && notPricierThanPrimary(primary.model, model)) out += binding
         }
         return out.filter { runCatching { budgetAllows(it.model) }.getOrDefault(true) }
     }
