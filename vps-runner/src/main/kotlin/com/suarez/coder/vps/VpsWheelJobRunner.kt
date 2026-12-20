@@ -6535,7 +6535,7 @@ class VpsWheelJobRunner(
                 )
         dropNullReasoningContent(rawMsg)
         val content = rawMsg.opt("content")
-        val text =
+        val rawText =
             when (content) {
                 is String -> {
                     content
@@ -6551,7 +6551,29 @@ class VpsWheelJobRunner(
                     ""
                 }
             }
-        val toolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        val structuredToolCalls = parseOpenAiToolCalls(rawMsg.optJSONArray("tool_calls"))
+        // A model may write its tool call as DSML text instead. Only used when no structured call came back.
+        // The text is checked first, then reasoning_content. The DSML markup is stripped from the stored text.
+        val fromContent = if (structuredToolCalls.isEmpty()) DsmlToolCalls.extract(rawText) else null
+        val fromReasoning =
+            if (structuredToolCalls.isEmpty() && fromContent?.calls.isNullOrEmpty()) {
+                DsmlToolCalls.extract(rawMsg.optString("reasoning_content"))
+            } else {
+                null
+            }
+        val dsmlCalls = fromContent?.calls?.ifEmpty { fromReasoning?.calls.orEmpty() } ?: fromReasoning?.calls.orEmpty()
+        val dsmlSpecs =
+            dsmlCalls.mapIndexed { i, c ->
+                ToolCallSpec(id = "dsml_${java.util.UUID.randomUUID().toString().take(8)}_${i + 1}", name = c.name, args = c.args)
+            }
+        val toolCalls = structuredToolCalls + dsmlSpecs
+        val text = fromContent?.takeIf { it.calls.isNotEmpty() }?.text ?: rawText
+        if (dsmlSpecs.isNotEmpty()) {
+            // The stored assistant message must carry the calls, or the tool results that follow have no matching
+            // tool_calls entry and the next request is rejected.
+            rawMsg.put("content", text)
+            rawMsg.put("tool_calls", dsmlToolCallsJson(dsmlSpecs))
+        }
         if (text.isBlank() && toolCalls.isEmpty()) {
             return ParsedLlmBody(
                 errorMessage = "LLM boş yanıt ($role)",
@@ -6579,6 +6601,19 @@ class VpsWheelJobRunner(
     )
 
     // ---------------------------------------------------------------- yardımcılar
+
+    /** OpenAI-style `tool_calls` entries for calls recovered from DSML text. */
+    private fun dsmlToolCallsJson(calls: List<ToolCallSpec>): JSONArray =
+        JSONArray().apply {
+            calls.forEach { c ->
+                put(
+                    JSONObject()
+                        .put("id", c.id)
+                        .put("type", "function")
+                        .put("function", JSONObject().put("name", c.name).put("arguments", c.args.toString())),
+                )
+            }
+        }
 
     private fun parseOpenAiToolCalls(arr: JSONArray?): List<ToolCallSpec> {
         if (arr == null || arr.length() == 0) return emptyList()
@@ -8357,7 +8392,8 @@ class VpsWheelJobRunner(
             readOnly: Boolean = false,
         ): String {
             val cleanSummary =
-                workerSummary
+                DsmlToolCalls
+                    .stripMarkup(workerSummary)
                     .trim()
                     .lines()
                     .map { it.trim() }
