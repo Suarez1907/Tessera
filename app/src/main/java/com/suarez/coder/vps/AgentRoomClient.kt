@@ -3,6 +3,8 @@ package com.suarez.coder.vps
 import com.suarez.coder.llm.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -35,6 +37,11 @@ class AgentRoomClient(
             .build(),
 ) {
     private var cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+    private val requestHttp = http.newBuilder()
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun currentBaseUrl(): String = cleanBaseUrl
 
@@ -52,7 +59,7 @@ class AgentRoomClient(
                     .withAuth()
                     .get()
                     .build()
-            val res = Http.execute(req, http)
+            val res = Http.execute(req, requestHttp)
             if (res.code !in 200..299) throw AgentRoomException(res.code, res.body)
             AgentRoomJson.parseStatus(res.body)
         }
@@ -72,7 +79,7 @@ class AgentRoomClient(
                     .withAuth()
                     .get()
                     .build()
-            val res = Http.execute(req, http)
+            val res = Http.execute(req, requestHttp)
             if (res.code !in 200..299) throw AgentRoomException(res.code, res.body)
             AgentRoomJson.parseMessages(res.body)
         }
@@ -97,7 +104,7 @@ class AgentRoomClient(
                     .withAuth()
                     .post(payload.toString().toRequestBody(JSON_MEDIA))
                     .build()
-            val res = Http.execute(req, http)
+            val res = Http.execute(req, requestHttp)
             if (res.code !in 200..299) throw AgentRoomException(res.code, res.body)
             val json = JSONObject(res.body)
             AgentRoomJson.parseMessage(json.optJSONObject("message") ?: json)
@@ -128,36 +135,36 @@ class AgentRoomClient(
                 .build()
 
         val call = sseHttp.newCall(req)
-        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
-        val cancelHandle =
-            job?.invokeOnCompletion { cause ->
-                if (cause != null) call.cancel()
-            }
-
         try {
-            withContext(Dispatchers.IO) {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        throw AgentRoomException(resp.code, body)
-                    }
-                    onConnected()
-                    val stream = resp.body?.byteStream() ?: return@use
-                    val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
-                    val parser = AgentRoomSseParser()
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val line = reader.readLine() ?: break
-                        val event = parser.acceptLine(line)
-                        if (event != null) {
-                            onEvent(event)
-                            AgentRoomJson.parseSseMessage(event)?.let { onMessage(it) }
+            coroutineScope {
+                try {
+                    async(Dispatchers.IO) {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                val body = resp.body?.string().orEmpty()
+                                throw AgentRoomException(resp.code, body)
+                            }
+                            onConnected()
+                            val stream = resp.body?.byteStream() ?: return@use
+                            val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
+                            val parser = AgentRoomSseParser()
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val line = reader.readLine() ?: break
+                                val event = parser.acceptLine(line)
+                                if (event != null) {
+                                    onEvent(event)
+                                    AgentRoomJson.parseSseMessage(event)?.let { onMessage(it) }
+                                }
+                            }
+                            parser.finish()?.let { event ->
+                                onEvent(event)
+                                AgentRoomJson.parseSseMessage(event)?.let { onMessage(it) }
+                            }
                         }
-                    }
-                    parser.finish()?.let { event ->
-                        onEvent(event)
-                        AgentRoomJson.parseSseMessage(event)?.let { onMessage(it) }
-                    }
+                    }.await()
+                } finally {
+                    call.cancel()
                 }
             }
         } catch (ce: CancellationException) {
@@ -168,9 +175,6 @@ class AgentRoomClient(
         } catch (ae: AgentRoomException) {
             onError(ae)
             throw ae
-        } finally {
-            cancelHandle?.dispose()
-            if (!call.isCanceled()) call.cancel()
         }
     }
 

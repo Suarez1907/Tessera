@@ -8,14 +8,36 @@ import com.suarez.coder.vps.AgentRoomJson
 import com.suarez.coder.vps.AgentRoomRole
 import com.suarez.coder.vps.AgentRoomSseEvent
 import com.suarez.coder.vps.AgentRoomSseParser
+import com.suarez.coder.vps.AgentRoomClient
 import com.suarez.coder.vps.formatAgentRoomLocks
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class AgentRoomClientAndStateTest {
+    @Test
+    fun cancellingBlockedStreamClosesCallPromptly() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val client = AgentRoomClient(server.url("/").toString(), http = OkHttpClient())
+            val job = launch(Dispatchers.IO) { client.streamEvents("genel", onMessage = {}) }
+            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            withTimeout(2_000) { job.cancelAndJoin() }
+        }
+    }
+
     @Test
     fun parseStatus_contract() {
         val json =

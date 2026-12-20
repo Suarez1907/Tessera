@@ -135,7 +135,7 @@ class VpsJobsController(
                             }
                             notice = ""
                             attachedJobId?.let { id ->
-                                list.firstOrNull { it.jobId == id }?.let { attachedStatus = it.status }
+                                attachedStatus = list.firstOrNull { it.jobId == id }?.status.orEmpty()
                             }
                         }
                     }.onFailure { t ->
@@ -155,6 +155,7 @@ class VpsJobsController(
             notice = "VPS bağlı değil."
             return
         }
+        if (selectedJobId != jobId) detail = null
         selectedJobId = jobId
         detailNotice = ""
         detailLoading = true
@@ -172,6 +173,7 @@ class VpsJobsController(
                     result
                         .onSuccess { d ->
                             if (d == null) {
+                                detail = null
                                 detailNotice = "Bu koşucu sürümü iş detayını desteklemiyor (GET /v2/jobs/{id} → 404)."
                             } else {
                                 detail = d
@@ -256,14 +258,33 @@ class VpsJobsController(
                                     .trim()
                                     .take(240)
                             withContext(Dispatchers.Main) {
-                                evt.json
-                                    ?.optString("status")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { attachedStatus = it }
+                                if (attachedJobId != jobId) return@withContext
+                                val status = evt.json?.optString("status")?.takeIf { it.isNotBlank() }
+                                    ?: if (evt.isTerminal) evt.type else null
+                                if (status != null) {
+                                    attachedStatus = status
+                                    jobs = jobs.map {
+                                        if (it.jobId == jobId) it.copy(status = status, terminal = evt.isTerminal || it.terminal) else it
+                                    }
+                                }
                                 evt.failureSummary?.let { recordFailureSummary(jobId, it) }
                                 if (line.isNotBlank()) {
                                     attachedLive = line
                                     appendDigestEvent(jobId, line)
+                                }
+                            }
+                        }, onReconnect = { attempt, _, _ ->
+                            withContext(Dispatchers.Main) {
+                                if (attachedJobId == jobId) {
+                                    attachedLive = "Canlı akış yeniden bağlanıyor ($attempt)…"
+                                }
+                            }
+                        }, onReconnected = {
+                            withContext(Dispatchers.Main) {
+                                if (attachedJobId == jobId) {
+                                    attachedLive = "Canlı akış yeniden bağlandı."
+                                    refresh()
+                                    if (selectedJobId == jobId) openJob(jobId)
                                 }
                             }
                         })
@@ -275,7 +296,12 @@ class VpsJobsController(
                                 attachedLive =
                                     terminal?.let { "İş sonlandı: ${it.type}" } ?: "Akış sunucu tarafında kapandı."
                                 attachedStatus = terminal?.json?.optString("status")?.takeIf { it.isNotBlank() } ?: attachedStatus
+                                if (terminal != null && selectedJobId == jobId) openJob(jobId)
                             }.onFailure { t ->
+                                if (t is PersistentVpsRunnerClient.PersistentRunnerException && t.code == 404) {
+                                    attachedStatus = ""
+                                    if (selectedJobId == jobId) detail = null
+                                }
                                 attachedLive = "Akış hatası: ${t.message?.take(160).orEmpty()}"
                             }
                     }

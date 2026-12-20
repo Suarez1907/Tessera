@@ -84,6 +84,7 @@ class SingleModelOverrideBindingTest {
         val vm = createVm()
         val chosen = ModelRef(Provider.AWS_BEDROCK, "global.amazon.ergo-1.0")
         vm.selectSingle(chosen)
+        vm.settings.budgetUsd = 2.5
 
         val req =
             vm.buildVpsCreateJobRequest(
@@ -94,6 +95,8 @@ class SingleModelOverrideBindingTest {
             )
 
         val byRole = req.modelBindings.associateBy { it.role }
+        assertEquals(2.5, req.maxBudgetUsd, 0.0)
+        assertEquals(2.5, PersistentVpsRunnerClient("https://example.com").buildCreateJobPayload(req).getDouble("maxBudgetUsd"), 0.0)
         assertEquals("global.amazon.ergo-1.0", byRole.getValue("implementer").model)
         assertEquals("AWS_BEDROCK", byRole.getValue("implementer").provider)
         assertEquals("bedrock-key", byRole.getValue("implementer").apiKey)

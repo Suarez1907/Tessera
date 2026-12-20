@@ -653,6 +653,7 @@ internal fun ChatViewModel.buildVpsCreateJobRequest(
                     ),
             ),
         npuSemanticHints = npuSemanticHints,
+        maxBudgetUsd = settings.budgetUsd,
         freeTierMode = settings.freeTierModeEnabled,
         freeTierPool = PersistentVpsRunnerClient.freeTierPoolPayloads(settings),
         // Read-only jobs never run the swarm DAG; the runner also enforces this server-side.
@@ -1846,12 +1847,19 @@ fun ChatViewModel.controlActiveVpsJob(action: PersistentVpsRunnerClient.JobContr
     if (targetUrl.isBlank()) return
     viewModelScope.launch(Dispatchers.IO) {
         val client = buildPersistentRunnerClient(targetUrl)
-        val res = runCatching { client.control(targetJobId, action) }.getOrNull()
-        if (action == PersistentVpsRunnerClient.JobControlAction.CANCEL) {
+        val result = runCatchingCancellable { client.control(targetJobId, action) }
+        val res = result.getOrNull()
+        if (action == PersistentVpsRunnerClient.JobControlAction.CANCEL && res?.ok == true) {
             sessionStore.clearVpsJob(sid)
             vpsJobStreams.remove(sid)?.cancel()
         }
         viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (res?.ok != true) {
+                if (sid == currentSessionId) {
+                    runError = "VPS komutu gönderilemedi${res?.code?.let { " (HTTP $it)" }.orEmpty()}."
+                }
+                return@launch
+            }
             when (action) {
                 PersistentVpsRunnerClient.JobControlAction.PAUSE -> {
                     if (res?.ok == true) activeVpsJobPaused = true
