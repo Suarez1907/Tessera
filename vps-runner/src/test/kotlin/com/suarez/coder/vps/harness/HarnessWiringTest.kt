@@ -2,6 +2,7 @@ package com.suarez.coder.vps.harness
 
 import com.suarez.coder.vps.PromptPrefixPinningGuard
 import com.suarez.coder.vps.resilience.HypothesisResetTracker
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -72,8 +73,8 @@ class HarnessWiringTest {
                 write = noWrite,
             )
         assertNull(out)
-        assertNull(wiring.observePrefix(1, "SYSTEM"))
-        assertNull(wiring.observePrefix(2, "SYSTEM CHANGED"))
+        assertNull(wiring.observePrefix(1, msg("SYSTEM")))
+        assertNull(wiring.observePrefix(2, msg("SYSTEM CHANGED")))
     }
 
     @Test
@@ -176,17 +177,47 @@ class HarnessWiringTest {
     @Test
     fun prefix_flag_on_pins_turn_one_and_reports_drift() {
         val wiring = HarnessWiring(envProvider = env(PromptPrefixPinningGuard.ENV_FLAG to "on"))
-        val pinned = wiring.observePrefix(1, "SYSTEM PROMPT")!!
+        val pinned = wiring.observePrefix(1, msg("SYSTEM PROMPT"))!!
         assertFalse(pinned.drifted)
         assertNotNull(pinned.expectedHash)
         assertEquals(pinned.expectedHash, pinned.actualHash)
 
-        assertFalse(wiring.observePrefix(2, "SYSTEM PROMPT")!!.drifted)
+        assertFalse(wiring.observePrefix(2, msg("SYSTEM PROMPT"))!!.drifted)
 
-        val drift = wiring.observePrefix(3, "SYSTEM PROMPT CHANGED")!!
+        val drift = wiring.observePrefix(3, msg("SYSTEM PROMPT CHANGED"))!!
         assertTrue(drift.drifted)
         assertNotNull(drift.suspectedCause)
     }
+
+    @Test
+    fun prefix_serialization_ignores_json_key_order_and_tool_order() {
+        val wiring = HarnessWiring(envProvider = env(PromptPrefixPinningGuard.ENV_FLAG to "on"))
+        val first =
+            wiring.observePrefix(
+                1,
+                JSONObject().put("role", "system").put("content", "rules"),
+                listOf(JSONObject().put("name", "read_file"), JSONObject().put("name", "patch_file")),
+            )!!
+        // Same content with the keys and tools registered in a different order must hash the same.
+        val second =
+            wiring.observePrefix(
+                2,
+                JSONObject().put("content", "rules").put("role", "system"),
+                listOf(JSONObject().put("name", "patch_file"), JSONObject().put("name", "read_file")),
+            )!!
+        assertFalse(second.drifted)
+        assertEquals(first.expectedHash, second.actualHash)
+        assertFalse(second.volatileLeakDetected)
+    }
+
+    @Test
+    fun prefix_with_timestamp_reports_volatile_leak() {
+        val wiring = HarnessWiring(envProvider = env(PromptPrefixPinningGuard.ENV_FLAG to "on"))
+        val pinned = wiring.observePrefix(1, msg("Run at 2024-05-01T12:34:56Z"))!!
+        assertTrue(pinned.volatileLeakDetected)
+    }
+
+    private fun msg(content: String): JSONObject = JSONObject().put("role", "system").put("content", content)
 
     // ---- (c) injected exceptions fail open without aborting ---------------------------------------------
 
@@ -243,6 +274,6 @@ class HarnessWiringTest {
             )
         assertEquals(failingBuild, wiring.afterBuildOutcome(failingBuild, "gradlew test", 1, failingBuild, tmp.root) { "F" })
         assertNull(wiring.fuzzyPatchFallback("a.kt", "old", "new", notFound, read = { "old" }, write = noWrite))
-        assertNull(wiring.observePrefix(1, "SYSTEM"))
+        assertNull(wiring.observePrefix(1, msg("SYSTEM")))
     }
 }

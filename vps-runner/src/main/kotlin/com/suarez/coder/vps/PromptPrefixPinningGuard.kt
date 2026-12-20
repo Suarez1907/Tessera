@@ -9,10 +9,12 @@ import java.security.MessageDigest
  * job. Any mutation of the prefix invalidates the provider-side KV cache and inflates input token costs by 3-5x.
  *
  * The guard:
- * - Computes a SHA-256 fingerprint of the canonicalized static prefix on Turn 1 of a job.
+ * - Computes a SHA-256 fingerprint of the raw static prefix on Turn 1 of a job. Tool schemas are sorted by their
+ *   canonical JSON text, so the fingerprint does not depend on the order the tools were registered in.
  * - On subsequent turns, re-computes the fingerprint and reports drift when it differs.
- * - [canonicalizePrefix] strips volatile timestamps/turn-counters from the prefix and moves dynamic turn context strictly
- *   to the tail, so legitimate per-turn changes do not register as drift.
+ * - Does not hide volatile values. A timestamp, epoch, or turn/step counter inside the static prefix is part of the hash,
+ *   so it reports drift. [PrefixDriftReport.volatileLeakDetected] flags it so the cause is visible in telemetry.
+ *   Per-turn context belongs in the dynamic tail, passed to [canonicalizePrefix] as `dynamicTurnContext`.
  *
  * The guard is behind the `TESSERA_PREFIX_PINNING=on` env flag (default OFF) and is 100% fail-open: every public entry
  * point catches all exceptions and returns a safe no-op result. It never aborts a job.
@@ -45,6 +47,8 @@ object PromptPrefixPinningGuard {
 
     private const val VOLATILE_PLACEHOLDER = "<volatile>"
 
+    private val VOLATILE_PATTERNS = listOf(ISO_TIMESTAMP, EPOCH_TIMESTAMP, TURN_COUNTER, STEP_COUNTER)
+
     /** Structured telemetry for one observed turn. Never throws; on any internal failure this is a safe no-op. */
     data class PrefixDriftReport(
         val drifted: Boolean,
@@ -52,6 +56,8 @@ object PromptPrefixPinningGuard {
         val expectedHash: String?,
         val actualHash: String?,
         val suspectedCause: String?,
+        /** True when the raw static prefix contains a timestamp, epoch, or turn/step counter. Those values are hashed. */
+        val volatileLeakDetected: Boolean = false,
     ) {
         companion object {
             /** Safe no-op result used when the flag is off or an internal error occurred. */
@@ -78,8 +84,8 @@ object PromptPrefixPinningGuard {
         }
 
     /**
-     * Strips volatile timestamps and turn/step counters from the static prefix so the fingerprint is stable across turns,
-     * then appends [dynamicTurnContext] strictly at the tail (never inside the static prefix).
+     * Builds the hashed static prefix: the system prompt, then the tool schemas sorted by their text. The text is not
+     * modified, so volatile values stay visible to the hash. [dynamicTurnContext] is appended strictly at the tail.
      */
     fun canonicalizePrefix(
         systemPrompt: String,
@@ -89,10 +95,9 @@ object PromptPrefixPinningGuard {
         try {
             val staticPart =
                 buildString {
-                    append(stripVolatile(systemPrompt))
+                    append(systemPrompt)
                     append('\n')
                     toolSchemas
-                        .map { stripVolatile(it) }
                         .sorted()
                         .forEach {
                             append(it)
@@ -106,7 +111,18 @@ object PromptPrefixPinningGuard {
             systemPrompt + "\n" + toolSchemas.sorted().joinToString("\n")
         }
 
-    /** Replaces volatile timestamps and turn/step counters with a stable placeholder. */
+    /** True when [text] contains a timestamp, epoch, or turn/step counter. Used for telemetry only; it does not change text. */
+    fun containsVolatilePattern(text: String): Boolean =
+        try {
+            VOLATILE_PATTERNS.any { it.containsMatchIn(text) }
+        } catch (t: Throwable) {
+            false
+        }
+
+    /**
+     * Replaces volatile timestamps and turn/step counters with a placeholder. This is a diagnostic helper. The guard
+     * does not call it before hashing, because stripping would hide the drift these values cause.
+     */
     fun stripVolatile(text: String): String =
         try {
             text
@@ -120,11 +136,14 @@ object PromptPrefixPinningGuard {
             text
         }
 
-    /** SHA-256 hex fingerprint of the canonicalized static prefix. */
+    /** SHA-256 hex fingerprint of the canonical static prefix (no volatile stripping). */
     fun fingerprint(
         systemPrompt: String,
         toolSchemas: List<String>,
-    ): String = sha256Hex(canonicalizePrefix(systemPrompt, toolSchemas))
+    ): String = fingerprintOfCanonical(canonicalizePrefix(systemPrompt, toolSchemas))
+
+    /** SHA-256 hex of an already canonicalized prefix string. */
+    fun fingerprintOfCanonical(canonical: String): String = sha256Hex(canonical)
 
     private fun sha256Hex(text: String): String =
         MessageDigest
@@ -157,6 +176,7 @@ class PrefixPinningSession(
     /**
      * Observes one turn. On turn 1 (or the first observed turn) the fingerprint is pinned. On later turns the
      * fingerprint is compared; a mismatch yields [PrefixDriftReport.drifted] = true with a suspected cause.
+     * [toolSchemas] should be canonical JSON text per tool, so the same tool set always produces the same bytes.
      */
     fun observe(
         turn: Int,
@@ -165,7 +185,9 @@ class PrefixPinningSession(
     ): PromptPrefixPinningGuard.PrefixDriftReport {
         return try {
             if (!enabled) return PromptPrefixPinningGuard.PrefixDriftReport.noOp(turn, cause = "flag_off")
-            val actual = PromptPrefixPinningGuard.fingerprint(systemPrompt, toolSchemas)
+            val canonical = PromptPrefixPinningGuard.canonicalizePrefix(systemPrompt, toolSchemas)
+            val actual = PromptPrefixPinningGuard.fingerprintOfCanonical(canonical)
+            val leak = PromptPrefixPinningGuard.containsVolatilePattern(canonical)
             val pinned = pinnedHash
             if (pinned == null) {
                 pinnedHash = actual
@@ -176,6 +198,7 @@ class PrefixPinningSession(
                     expectedHash = actual,
                     actualHash = actual,
                     suspectedCause = null,
+                    volatileLeakDetected = leak,
                 )
             }
             if (actual == pinned) {
@@ -185,16 +208,24 @@ class PrefixPinningSession(
                     expectedHash = pinned,
                     actualHash = actual,
                     suspectedCause = null,
+                    volatileLeakDetected = leak,
                 )
             } else {
+                val base =
+                    "static prefix mutated after turn $pinnedTurn " +
+                        "(system prompt or tool schemas changed; KV-cache invalidated)"
                 PromptPrefixPinningGuard.PrefixDriftReport(
                     drifted = true,
                     turn = turn,
                     expectedHash = pinned,
                     actualHash = actual,
                     suspectedCause =
-                        "static prefix mutated after turn $pinnedTurn " +
-                            "(system prompt or tool schemas changed; KV-cache invalidated)",
+                        if (leak) {
+                            "$base; volatile timestamp/turn/step value present in static prefix"
+                        } else {
+                            base
+                        },
+                    volatileLeakDetected = leak,
                 )
             }
         } catch (t: Throwable) {

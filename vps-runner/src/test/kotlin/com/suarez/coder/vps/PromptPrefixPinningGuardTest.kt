@@ -107,7 +107,7 @@ class PromptPrefixPinningGuardTest {
     }
 
     @Test
-    fun canonicalize_prefix_is_stable_across_volatile_turn_context() {
+    fun canonicalize_prefix_keeps_volatile_values_visible_to_the_hash() {
         val base = PromptPrefixPinningGuard.canonicalizePrefix(systemPrompt, toolSchemas)
         val withTimestamp =
             PromptPrefixPinningGuard.canonicalizePrefix(
@@ -119,8 +119,18 @@ class PromptPrefixPinningGuardTest {
                 "$systemPrompt turn 5",
                 toolSchemas,
             )
-        assertEquals(base, withTimestamp)
-        assertEquals(base, withTurn)
+        assertTrue(withTimestamp.contains("2024-05-01T12:34:56Z"))
+        assertTrue(withTurn.contains("turn 5"))
+        assertNotEquals(base, withTimestamp)
+        assertNotEquals(base, withTurn)
+    }
+
+    @Test
+    fun containsVolatilePattern_detects_timestamps_and_counters_only() {
+        assertTrue(PromptPrefixPinningGuard.containsVolatilePattern("at 2024-05-01T12:34:56Z"))
+        assertTrue(PromptPrefixPinningGuard.containsVolatilePattern("turn 3 of 40"))
+        assertTrue(PromptPrefixPinningGuard.containsVolatilePattern("step 7"))
+        assertFalse(PromptPrefixPinningGuard.containsVolatilePattern(systemPrompt))
     }
 
     @Test
@@ -181,12 +191,30 @@ class PromptPrefixPinningGuardTest {
     }
 
     @Test
-    fun volatile_only_changes_do_not_drift() {
+    fun volatile_values_in_static_prefix_drift_and_flag_leak() {
         val guard = enabledGuard()
         guard.observe(1, systemPrompt, toolSchemas)
         val report = guard.observe(2, "$systemPrompt turn 2 at 2024-05-01T13:00:00Z", toolSchemas)
-        assertFalse(report.drifted)
-        assertEquals(report.expectedHash, report.actualHash)
+        assertTrue(report.drifted)
+        assertTrue(report.volatileLeakDetected)
+        assertTrue(report.suspectedCause!!.contains("volatile"))
+    }
+
+    @Test
+    fun clean_prefix_reports_no_volatile_leak() {
+        val guard = enabledGuard()
+        val pinned = guard.observe(1, systemPrompt, toolSchemas)
+        assertFalse(pinned.volatileLeakDetected)
+        val later = guard.observe(2, systemPrompt, toolSchemas)
+        assertFalse(later.volatileLeakDetected)
+    }
+
+    @Test
+    fun turn_one_with_leak_is_flagged_without_drift() {
+        val guard = enabledGuard()
+        val pinned = guard.observe(1, "$systemPrompt step 1", toolSchemas)
+        assertFalse(pinned.drifted)
+        assertTrue(pinned.volatileLeakDetected)
     }
 
     @Test

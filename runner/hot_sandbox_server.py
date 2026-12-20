@@ -86,6 +86,10 @@ REPO_LOCK = threading.Lock()
 STDIO_LOCK = threading.Lock()
 BROWSER_LOCK = threading.Lock()
 LSP_LOCK = threading.Lock()
+# Guards LSP_DAEMONS and LSP_KEY_LOCKS only. Spawning and handshaking one server happens under its own per-key lock,
+# so a slow or hung server for one repo cannot block lookups for every other repo.
+LSP_KEY_LOCKS: dict[str, threading.Lock] = {}
+MCP_STOP_GRACE_SEC = 3.0
 LAST_ACTIVITY = time.time()
 ACTIVITY_FILE = os.path.join(WORK, ".last_activity")
 EVENTS_FILE = os.path.join(WORK, "webhook_events.jsonl")
@@ -752,11 +756,31 @@ def stop_mcp_stdio(name: str, authorization: str | None = Header(default=None)):
     with STDIO_LOCK:
         entry = STDIO_PROCS.pop(name, None)
     if entry:
-        try:
-            entry["proc"].terminate()
-        except Exception:
-            pass
+        _stop_subprocess(entry["proc"])
     return {"ok": True, "stopped": bool(entry)}
+
+
+def _stop_subprocess(proc: subprocess.Popen, grace_sec: float = MCP_STOP_GRACE_SEC) -> None:
+    """Terminate a child, wait briefly, then kill and reap it so it never stays a zombie."""
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=grace_sec)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    except Exception:
+        return
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=grace_sec)
+    except Exception:
+        pass
 
 
 @app.post("/v1/mcp/stdio")
@@ -1164,10 +1188,25 @@ def _lsp_read_msg(proc, timeout_sec: float = 8.0) -> dict | None:
     return None
 
 
+def _lsp_key_lock(key: str) -> threading.Lock:
+    with LSP_LOCK:
+        lock = LSP_KEY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            LSP_KEY_LOCKS[key] = lock
+        return lock
+
+
 def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
     key = f"{root}::{lang}"
     with LSP_LOCK:
         entry = LSP_DAEMONS.get(key)
+    if entry and entry["proc"].poll() is None:
+        return entry
+    # Only callers for this same repo/language wait on each other; the spawn and handshake run without LSP_LOCK.
+    with _lsp_key_lock(key):
+        with LSP_LOCK:
+            entry = LSP_DAEMONS.get(key)
         if entry and entry["proc"].poll() is None:
             return entry
         try:
@@ -1192,7 +1231,8 @@ def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
                     break
             _lsp_send(proc, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
             entry = {"proc": proc, "io_lock": threading.Lock(), "next_id": 2}
-            LSP_DAEMONS[key] = entry
+            with LSP_LOCK:
+                LSP_DAEMONS[key] = entry
             return entry
         except Exception:
             return None
