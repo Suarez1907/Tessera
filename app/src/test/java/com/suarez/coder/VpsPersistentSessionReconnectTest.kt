@@ -1,6 +1,7 @@
 package com.suarez.coder
 
 import com.suarez.coder.ui.activeVpsJobStreamForTest
+import com.suarez.coder.ui.controlActiveVpsJob
 import com.suarez.coder.ui.reconnectActiveVpsJob
 import android.Manifest
 import android.app.Application
@@ -56,6 +57,45 @@ class VpsPersistentSessionReconnectTest {
     fun tearDown() {
         ChatViewModel.testPersistentRunnerFactoryOverride = null
         server.shutdown()
+    }
+
+    @Test
+    fun rejectedCancelKeepsActiveJobAndShowsError() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = ChatViewModel(app)
+        vm.settings.sandboxUrl = server.url("/").toString().trimEnd('/')
+        vm.activeVpsJobId = "job-cancel"
+        vm.running = true
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ok":false}"""))
+        vm.controlActiveVpsJob(PersistentVpsRunnerClient.JobControlAction.CANCEL)
+        repeat(200) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (vm.runError != null) return@repeat
+            delay(10)
+        }
+        assertEquals("job-cancel", vm.activeVpsJobId)
+        assertTrue(vm.running)
+        assertTrue(vm.runError.orEmpty().contains("409"))
+        vm.settings.sandboxUrl = ""
+    }
+
+    @Test
+    fun acceptedCancelKeepsTrackingUntilTerminalEvent() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = ChatViewModel(app)
+        vm.settings.sandboxUrl = server.url("/").toString().trimEnd('/')
+        vm.activeVpsJobId = "job-cancel"
+        vm.running = true
+        server.enqueue(MockResponse().setBody("""{"ok":true,"status":"cancelling"}"""))
+        vm.controlActiveVpsJob(PersistentVpsRunnerClient.JobControlAction.CANCEL)
+        repeat(200) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (vm.status != "VPS iptali bekleniyor…") delay(10)
+        }
+        assertEquals("job-cancel", vm.activeVpsJobId)
+        assertTrue(vm.running)
+        assertEquals("VPS iptali bekleniyor…", vm.status)
+        vm.settings.sandboxUrl = ""
     }
 
     @Test

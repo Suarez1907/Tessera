@@ -205,8 +205,11 @@ fun ChatViewModel.dismissPlan() {
 }
 
 fun ChatViewModel.stop() {
-    job?.cancel()
-    if (activeVpsJobId != null) controlActiveVpsJob(PersistentVpsRunnerClient.JobControlAction.CANCEL)
+    if (activeVpsJobId != null) {
+        controlActiveVpsJob(PersistentVpsRunnerClient.JobControlAction.CANCEL)
+    } else {
+        job?.cancel()
+    }
 }
 
 /** Starts a fresh chat; the current one stays in the history. */

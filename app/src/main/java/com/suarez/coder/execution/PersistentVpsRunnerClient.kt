@@ -8,6 +8,8 @@ import com.suarez.coder.llm.ModelRef
 import com.suarez.coder.llm.RoleBindingResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -26,7 +28,6 @@ import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.coroutineContext
 
 /**
  * Kalıcı VPS koşucusu istemcisi (`POST /v2/jobs`, `GET /v2/jobs/{id}/events` SSE, `POST /v2/jobs/{id}/control`).
@@ -364,6 +365,10 @@ class PersistentVpsRunnerClient(
     )
 
     fun buildCreateJobPayload(req: CreateJobRequest): JSONObject {
+        require(req.repo.isNotBlank()) { "Depo boş olamaz." }
+        require(req.baseBranch.isNotBlank()) { "Temel dal boş olamaz." }
+        require(req.prompt.isNotBlank()) { "Görev boş olamaz." }
+        require(req.maxBudgetUsd.isFinite() && req.maxBudgetUsd >= 0.0) { "Geçersiz bütçe." }
         val safeRedLines = enforceRedLines(req.redLines)
         val redLinesJson =
             JSONObject()
@@ -559,7 +564,7 @@ class PersistentVpsRunnerClient(
         val isTerminalState: Boolean get() = terminal || status.lowercase(Locale.US) in TERMINAL_JOB_STATUSES
 
         companion object {
-            private val TERMINAL_JOB_STATUSES = setOf("completed", "cancelled", "canceled", "error", "done", "interrupted", "hard_stop")
+            private val TERMINAL_JOB_STATUSES = setOf("completed", "cancelled", "canceled", "error", "failed", "done", "interrupted", "hard_stop")
 
             fun fromJson(o: JSONObject): JobSummary? {
                 val id = o.optString("jobId").trim().ifBlank { o.optString("job_id").trim() }
@@ -780,6 +785,7 @@ class PersistentVpsRunnerClient(
         onReconnected: (suspend (lastEventId: String?) -> Unit)? = null,
     ): JobEvent? {
         if (cleanBaseUrl.isBlank()) throw PersistentRunnerException(0, "Sandbox adresi boş.")
+        require(jobId.isNotBlank()) { "İş kimliği boş olamaz." }
         val encodedId = URLEncoder.encode(jobId.trim(), "UTF-8")
         val eventsUrl = "$cleanBaseUrl/v2/jobs/$encodedId/events"
         var lastEventId: String? = initialLastEventId?.takeIf { it.isNotBlank() }
@@ -813,7 +819,7 @@ class PersistentVpsRunnerClient(
 
             try {
                 terminalEvent =
-                    withContext(Dispatchers.IO) {
+                    coroutineScope {
                         suspend fun notifyReconnectedOnce() {
                             if (reconnectedSignalPending) {
                                 reconnectedSignalPending = false
@@ -821,13 +827,8 @@ class PersistentVpsRunnerClient(
                             }
                         }
                         val call = streamHttp.newCall(reqBuilder.build())
-                        val job = coroutineContext[kotlinx.coroutines.Job]
-                        val cancelHandle =
-                            job?.invokeOnCompletion { cause ->
-                                if (cause != null) call.cancel()
-                            }
                         try {
-                            call.execute().use { resp ->
+                            async(Dispatchers.IO) { call.execute().use { resp ->
                                 if (resp.code in 400..499) {
                                     val errBody = resp.body?.string().orEmpty()
                                     throw PersistentRunnerException(
@@ -837,12 +838,12 @@ class PersistentVpsRunnerClient(
                                 }
                                 if (resp.code !in 200..299) {
                                     failureReason = "HTTP ${resp.code}"
-                                    return@withContext null
+                                    return@async null
                                 }
                                 val bodyStream =
                                     resp.body?.byteStream() ?: run {
                                         failureReason = "Boş SSE akışı"
-                                        return@withContext null
+                                        return@async null
                                     }
                                 // HTTP 200 açıldı: reconnect sonrası ilk canlı sinyal.
                                 notifyReconnectedOnce()
@@ -874,10 +875,10 @@ class PersistentVpsRunnerClient(
 
                                     receivedAnyInAttempt = true
                                     consecutiveDisconnects = 0
+                                    onEvent(evt)
                                     if (!evt.id.isNullOrBlank()) {
                                         lastEventId = evt.id
                                     }
-                                    onEvent(evt)
                                     return if (evt.isTerminal) evt else null
                                 }
 
@@ -886,7 +887,7 @@ class PersistentVpsRunnerClient(
                                     val line = reader.readLine() ?: break
                                     when {
                                         line.isEmpty() -> {
-                                            flushBuffer()?.let { return@withContext it }
+                                            flushBuffer()?.let { return@async it }
                                         }
 
                                         // `: keepalive` canlı sinyal
@@ -919,12 +920,12 @@ class PersistentVpsRunnerClient(
                                         }
                                     }
                                 }
-                                flushBuffer()?.let { return@withContext it }
+                                flushBuffer()?.let { return@async it }
                                 failureReason = "Akış tamamlanmadan kapandı (EOF)"
                                 null
-                            }
+                            } }.await()
                         } finally {
-                            cancelHandle?.dispose()
+                            call.cancel()
                         }
                     }
             } catch (ce: CancellationException) {
