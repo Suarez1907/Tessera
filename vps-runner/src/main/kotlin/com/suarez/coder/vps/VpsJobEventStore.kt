@@ -161,21 +161,22 @@ class VpsJobEventStore(
                 System.err.println("[vps-job-event-store] hasEvents failed: ${it.javaClass.simpleName}")
             }.getOrElse { false }
         }
+    }
 
-        fun nextEventId(jobId: String): Long {
-            val safeId = sanitizeJobId(jobId)
-            if (safeId.isBlank()) return 1L
-            return synchronized(lockFor(safeId)) {
-                val file = File(dir, "$safeId$FILE_EXTENSION")
-                runCatching {
-                    if (!file.isFile) return@synchronized 1L
-                    val lastId =
-                        file.useLines { lines ->
-                            lines.mapNotNull { EventRecord.fromNdjsonLine(it)?.id }.maxOrNull() ?: 0L
-                        }
-                    lastId + 1L
-                }.getOrDefault(1L)
-            }
+    /** Next event id for [jobId]: one past the highest stored id, or 1 when nothing is stored. Never throws. */
+    fun nextEventId(jobId: String): Long {
+        val safeId = sanitizeJobId(jobId)
+        if (safeId.isBlank()) return 1L
+        return synchronized(lockFor(safeId)) {
+            val file = File(dir, "$safeId$FILE_EXTENSION")
+            runCatching {
+                if (!file.isFile) return@synchronized 1L
+                val lastId =
+                    file.useLines { lines ->
+                        lines.mapNotNull { EventRecord.fromNdjsonLine(it)?.id }.maxOrNull() ?: 0L
+                    }
+                lastId + 1L
+            }.getOrDefault(1L)
         }
     }
 
