@@ -2502,6 +2502,7 @@ class VpsWheelJobRunner(
                                 callWorker,
                                 guardChain,
                                 estimateCallInputTokens() + PreCallBudgetGuard.DEFAULT_OUTPUT_TOKEN_ESTIMATE,
+                                scope = ctx.jobId,
                             ).model
                     harness.preCallBudgetDecision(
                         spentUsd = telemetry.estimatedUsd,

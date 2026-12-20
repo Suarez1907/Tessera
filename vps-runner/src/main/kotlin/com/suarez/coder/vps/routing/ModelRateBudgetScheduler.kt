@@ -197,14 +197,15 @@ class ModelRateBudgetScheduler(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
         estimatedTokens: Int,
+        scope: String = "",
     ): VpsModelBinding =
         synchronized(lock) {
             val now = clockMs()
             val estimate = estimatedTokens.coerceAtLeast(0).toLong()
             val primaryKey = key(primary.provider, primary.model)
-            pins[primaryKey]?.let { pin ->
+            pins[scope to primaryKey]?.let { pin ->
                 val targetKey = key(pin.target.provider, pin.target.model)
-                val active = pin.turnsLeft > 0 || now < pin.untilMs
+                val active = isActivePin(pin, now)
                 val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
                 if (active && inCandidates && !isSustainedlyDown(states[targetKey], now)) return pin.target
             }
