@@ -291,4 +291,16 @@ class FreeTierPoolRouterTest {
             FreeTierPoolRouter(listOf(endpoint("dup"), endpoint("dup")))
         }
     }
+
+    @Test
+    fun zeroRemainingHeaderExpiresAfterRateWindow() {
+        val r = router(endpoint("a"))
+        r.selectOrThrow()
+        r.recordResponse("a", 200, RateLimitSnapshot(remainingRequests = 0, remainingTokens = 0), now = now)
+        assertNull(r.select(now))
+        assertEquals(60_000L, r.waitMsUntilNextAvailable(now))
+        now += 60_000L
+        assertNotNull(r.select(now))
+        assertNull(r.status(now).endpoints.single().remainingRequests)
+    }
 }

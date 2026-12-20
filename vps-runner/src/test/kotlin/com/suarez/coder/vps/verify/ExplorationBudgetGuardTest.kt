@@ -130,7 +130,7 @@ class ExplorationBudgetGuardTest {
         val blockedRead = guard.evaluate("read_file", JSONObject().put("path", "src/File40.kt"))
         assertFalse(blockedRead.allowed)
         assertEquals(ExplorationBudgetGuard.Action.BLOCKED_BUDGET_EXHAUSTED, blockedRead.action)
-        assertEquals(40, blockedRead.consecutiveExplorationCalls)
+        assertEquals(39, blockedRead.consecutiveExplorationCalls)
         assertTrue(blockedRead.shouldEmitSse)
         assertNotNull(blockedRead.directive)
         assertTrue(blockedRead.directive!!.contains("rg_search"))
@@ -485,13 +485,13 @@ class ExplorationBudgetGuardTest {
                         textResponse("Plan: inspect files and update $fileA"),
                         // 1: read A.kt (allowed, count=1)
                         toolCallResponse("e1", "read_file", JSONObject().put("path", fileA).put("start_line", 1).put("end_line", 10).toString()),
-                        // 2: duplicate read A.kt 1..10 (BLOCKED_DUPLICATE_READ, count=2)
+                        // 2: duplicate read A.kt 1..10 (BLOCKED_DUPLICATE_READ, counter not advanced, stays 1)
                         toolCallResponse("e2", "read_file", JSONObject().put("path", fileA).put("start_line", 1).put("end_line", 10).toString()),
-                        // 3: read B.kt (allowed, hits warnThreshold=3 -> steering warning injected + SSE emitted!)
+                        // 3: read B.kt (allowed, hits warnThreshold=2 -> steering warning injected + SSE emitted!)
                         toolCallResponse("e3", "read_file", JSONObject().put("path", fileB).toString()),
-                        // 4: read C.kt (allowed, count=4)
+                        // 4: read C.kt (allowed, count=3)
                         toolCallResponse("e4", "read_file", JSONObject().put("path", fileC).toString()),
-                        // 5: list_files (hits blockThreshold=5 -> BLOCKED_BUDGET_EXHAUSTED!)
+                        // 5: list_files (next call would hit blockThreshold=4 -> BLOCKED_BUDGET_EXHAUSTED!)
                         toolCallResponse("e5", "list_files", JSONObject().put("path", "src").toString()),
                         // 6: rg_search at cap -> STILL ALLOWED!
                         toolCallResponse("e6", "rg_search", JSONObject().put("query", "fun a").put("path", "src").toString()),
@@ -525,8 +525,8 @@ class ExplorationBudgetGuardTest {
                         gradleTask = VpsWheelJobRunner.DEFAULT_GRADLE_TASK,
                         maxWorkerTurns = 14,
                         githubApiBase = github.url("/").toString().trimEnd('/'),
-                        explorationBudgetWarnThreshold = 3,
-                        explorationBudgetBlockThreshold = 5,
+                        explorationBudgetWarnThreshold = 2,
+                        explorationBudgetBlockThreshold = 4,
                         explorationDuplicateReadBlock = true,
                         toolsFactory = { _, dir ->
                             seedMiniRepo(dir)
@@ -567,7 +567,7 @@ class ExplorationBudgetGuardTest {
                 // Verify ExplorationBudgetGuard SSE events (duplicate block, warn, budget exhausted).
                 val budgetEvents = job.events.filter { it.type == "exploration_budget_guard" }.map { JSONObject(it.data) }
                 assertEquals(
-                    listOf("blocked_duplicate_read", "warn", "blocked_budget_exhausted"),
+                    listOf("blocked_duplicate_read", "warn", "blocked_budget_exhausted", "warn"),
                     budgetEvents.map { it.getString("action") },
                 )
 
@@ -583,7 +583,7 @@ class ExplorationBudgetGuardTest {
                     }
                 }
                 assertTrue("e2 must be short-circuited: ${toolOutputs["e2"]}", toolOutputs["e2"]!!.startsWith("ENGELLENDİ:"))
-                assertTrue("e3 must carry steering warning: ${toolOutputs["e3"]}", toolOutputs["e3"]!!.contains("[UYARI] Art arda 3 keşif adımı"))
+                assertTrue("e3 must carry steering warning: ${toolOutputs["e3"]}", toolOutputs["e3"]!!.contains("[UYARI] Art arda 2 keşif adımı"))
                 assertTrue("e5 list_files must be blocked at cap: ${toolOutputs["e5"]}", toolOutputs["e5"]!!.startsWith("ENGELLENDİ:"))
                 assertFalse("e6 rg_search must NOT be blocked: ${toolOutputs["e6"]}", toolOutputs["e6"]!!.startsWith("ENGELLENDİ:"))
                 assertTrue("e8 re-read after edit must see updated code: ${toolOutputs["e8"]}", toolOutputs["e8"]!!.contains("fun a() = 2"))
@@ -765,5 +765,39 @@ class ExplorationBudgetGuardTest {
         guard.clearReadHistory()
         assertEquals(0, guard.trackedReadCount())
         assertTrue(guard.evaluate("read_file", args).allowed)
+    }
+
+    @Test
+    fun `blocked calls do not advance the consecutive counter`() {
+        val guard = ExplorationBudgetGuard(warnThreshold = 2, blockThreshold = 4)
+        fun read(p: String) = JSONObject().put("path", p)
+        assertTrue(guard.evaluate("read_file", read("a.kt")).allowed)
+        val dup = guard.evaluate("read_file", read("a.kt"))
+        assertEquals(ExplorationBudgetGuard.Action.BLOCKED_DUPLICATE_READ, dup.action)
+        assertEquals(1, guard.consecutiveCount())
+        guard.evaluate("read_file", read("b.kt"))
+        guard.evaluate("read_file", read("c.kt"))
+        assertEquals(3, guard.consecutiveCount())
+        repeat(5) {
+            val d = guard.evaluate("read_file", read("d.kt"))
+            assertEquals(ExplorationBudgetGuard.Action.BLOCKED_BUDGET_EXHAUSTED, d.action)
+        }
+        assertEquals(3, guard.consecutiveCount())
+    }
+
+    @Test
+    fun `targeted read exemption passes budget and duplicate blocks without counting`() {
+        val guard = ExplorationBudgetGuard(warnThreshold = 2, blockThreshold = 3)
+        fun read(p: String) = JSONObject().put("path", p)
+        guard.evaluate("read_file", read("a.kt"))
+        guard.evaluate("read_file", read("b.kt"))
+        assertFalse(guard.evaluate("read_file", read("target.kt")).allowed)
+        val exempt = guard.evaluate("read_file", read("target.kt"), targetedReadExempt = true)
+        assertTrue(exempt.allowed)
+        assertEquals(2, guard.consecutiveCount())
+        // Exempt read of an already-seen range is also allowed.
+        assertTrue(guard.evaluate("read_file", read("target.kt"), targetedReadExempt = true).allowed)
+        // Without the exemption other reads stay blocked.
+        assertFalse(guard.evaluate("read_file", read("other.kt")).allowed)
     }
 }

@@ -144,6 +144,18 @@ class SpeculativeGuardAndPlannerWiringTest {
     }
 
     @Test
+    fun `blocked edit marks exact path as awaiting read until it is read`() {
+        val worktree = tempFolder.newFolder("guard-await")
+        val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-await", BlindEditPolicy.BLOCK)
+        assertFalse(session.hasBlockedEditAwaitingRead("src/Unread.kt"))
+        assertFalse(session.evaluateEdit(worktree.toPath(), "job-await", "src/Unread.kt", fileExists = true).allowed)
+        assertTrue(session.hasBlockedEditAwaitingRead("./src/Unread.kt"))
+        assertFalse(session.hasBlockedEditAwaitingRead("src/Other.kt"))
+        session.recordRead("src/Unread.kt")
+        assertFalse(session.hasBlockedEditAwaitingRead("src/Unread.kt"))
+    }
+
+    @Test
     fun `guard blocks blind edit in BLOCK mode until file is read or created`() {
         val worktree = tempFolder.newFolder("guard-block")
         val session = SpeculativeEditGuardSession.forWorktree(worktree, "job-block", BlindEditPolicy.BLOCK)

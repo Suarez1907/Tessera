@@ -96,10 +96,14 @@ class ExplorationBudgetGuard(
      *   - At [warnThreshold] (default 20), a steering warning is returned and flagged for SSE emission.
      *   - At [blockThreshold] (default 40), `read_file` and `list_files` are blocked while targeted `rg_search`
      *     and mutating edit tools remain allowed.
+     *   - Blocked calls ([Action.BLOCKED_DUPLICATE_READ], [Action.BLOCKED_BUDGET_EXHAUSTED]) do not advance the counter.
+     *   - [targetedReadExempt] lets a `read_file` through the duplicate and budget blocks when the edit guard
+     *     rejected an edit on that exact path and needs the read to unblock it. The exempt read does not advance the counter.
      */
     fun evaluate(
         toolName: String,
         args: JSONObject = JSONObject(),
+        targetedReadExempt: Boolean = false,
     ): Decision {
         val normTool = toolName.trim()
         synchronized(lock) {
@@ -129,8 +133,19 @@ class ExplorationBudgetGuard(
             val normPath = signature?.path ?: normalizePath(args.optString("path"))
             val nextCount = consecutiveExplorationCalls + 1
 
+            if (targetedReadExempt && normTool == "read_file" && signature != null) {
+                seenReads += signature
+                return Decision(
+                    allowed = true,
+                    action = Action.ALLOW,
+                    consecutiveExplorationCalls = consecutiveExplorationCalls,
+                    warnThreshold = warnThreshold,
+                    blockThreshold = blockThreshold,
+                    normalizedPath = normPath,
+                )
+            }
+
             if (nextCount >= blockThreshold && normTool in BLOCKED_AT_CAP_TOOLS) {
-                consecutiveExplorationCalls = nextCount
                 return Decision(
                     allowed = false,
                     action = Action.BLOCKED_BUDGET_EXHAUSTED,
@@ -146,7 +161,6 @@ class ExplorationBudgetGuard(
             }
 
             if (normTool == "read_file" && blockDuplicateReads && signature != null && isCovered(signature)) {
-                consecutiveExplorationCalls = nextCount
                 return Decision(
                     allowed = false,
                     action = Action.BLOCKED_DUPLICATE_READ,

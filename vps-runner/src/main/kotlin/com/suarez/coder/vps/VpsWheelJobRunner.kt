@@ -172,7 +172,6 @@ class VpsWheelJobRunner(
      */
     private val explorationDuplicateReadBlock: Boolean = false,
 ) : VpsJobEngine {
-    private val toolCallLoopGuard = ToolCallLoopGuard()
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
     private val unsupportedParams = UnsupportedLlmParamCache()
@@ -735,6 +734,7 @@ class VpsWheelJobRunner(
                 blockThreshold = explorationBudgetBlockThreshold,
                 blockDuplicateReads = explorationDuplicateReadBlock,
             )
+        val toolCallLoopGuard = ToolCallLoopGuard()
         var lastVerifyFailureCount: Int? = null
         val knowledgeGraph = RepoKnowledgeGraph()
         val sensitiveValues =
@@ -2774,6 +2774,7 @@ class VpsWheelJobRunner(
                         explorationBudgetGuard = explorationBudgetGuard,
                         jobId = ctx.jobId,
                         harness = harness,
+                        toolCallLoopGuard = toolCallLoopGuard,
                     )
                 val safeOut =
                     ToolOutputBudget.apply(
@@ -3463,6 +3464,7 @@ class VpsWheelJobRunner(
                                                 explorationBudgetGuard = explorationBudgetGuard,
                                                 jobId = ctx.jobId,
                                                 harness = harness,
+                                                toolCallLoopGuard = toolCallLoopGuard,
                                             )
                                         }
                                     }
@@ -3488,6 +3490,7 @@ class VpsWheelJobRunner(
                                 explorationBudgetGuard = explorationBudgetGuard,
                                 jobId = ctx.jobId,
                                 harness = harness,
+                                toolCallLoopGuard = toolCallLoopGuard,
                             ),
                         )
                     }
@@ -6179,6 +6182,7 @@ class VpsWheelJobRunner(
         explorationBudgetGuard: ExplorationBudgetGuard? = null,
         jobId: String = "",
         harness: HarnessWiring? = null,
+        toolCallLoopGuard: ToolCallLoopGuard,
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
         var isError = true
@@ -6201,6 +6205,7 @@ class VpsWheelJobRunner(
                     explorationBudgetGuard = explorationBudgetGuard,
                     jobId = jobId,
                     harness = harness,
+                    toolCallLoopGuard = toolCallLoopGuard,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
             return result
@@ -6230,6 +6235,7 @@ class VpsWheelJobRunner(
         explorationBudgetGuard: ExplorationBudgetGuard? = null,
         jobId: String = "",
         harness: HarnessWiring? = null,
+        toolCallLoopGuard: ToolCallLoopGuard,
     ): Pair<String, Boolean> {
         val normTool = toolName.trim()
         ToolArgsRepair.unrepairableHint(args)?.let { return "ARAÇ HATASI ($normTool): $it" to false }
@@ -6260,13 +6266,18 @@ class VpsWheelJobRunner(
                         speculativeEditGuard = speculativeEditGuard,
                         explorationBudgetGuard = explorationBudgetGuard,
                         jobId = jobId,
+                        toolCallLoopGuard = toolCallLoopGuard,
                     ).first
                 }
             return batchOut to false
         }
         val explorationDecision =
             if (!readOnly && explorationBudgetGuard != null && normTool in ExplorationBudgetGuard.EXPLORATION_TOOLS) {
-                explorationBudgetGuard.evaluate(normTool, args).also { decision ->
+                val readTarget = args.optString("path")
+                val readExempt =
+                    normTool == "read_file" &&
+                        speculativeEditGuard?.hasBlockedEditAwaitingRead(readTarget) == true
+                explorationBudgetGuard.evaluate(normTool, args, targetedReadExempt = readExempt).also { decision ->
                     if (decision.shouldEmitSse) {
                         emitEvent?.invoke("exploration_budget_guard", decision.toSsePayload(normTool))
                     }
