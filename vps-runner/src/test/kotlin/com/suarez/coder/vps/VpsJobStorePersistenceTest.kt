@@ -111,6 +111,93 @@ class VpsJobStorePersistenceTest {
     }
 
     @Test
+    fun updates_append_to_the_existing_index_file() {
+        val dir = tmp.newFolder("append")
+        val store = VpsJobStore(dir)
+        store.upsert(record("job-a", created = 1L))
+        val index = File(dir, "index.jsonl")
+        val original = index.readText()
+
+        index.inputStream().use { existingFile ->
+            store.upsert(record("job-b", created = 2L))
+            val appended = index.readText()
+            assertTrue(appended.startsWith(original))
+            assertEquals(appended, existingFile.bufferedReader().readText())
+            assertEquals(2, appended.lines().count { it.isNotBlank() })
+        }
+    }
+
+    @Test
+    fun load_compacts_index_and_persists_interrupted_records() {
+        val dir = tmp.newFolder("compact")
+        val store = VpsJobStore(dir)
+        store.upsert(record("job-a", created = 1L))
+        store.upsert(record("job-b", created = 2L, status = "running", terminal = false))
+        store.upsert(record("job-a", created = 1L, status = "done"))
+        File(dir, "index.jsonl").appendText("corrupt\n")
+
+        val reloaded = VpsJobStore(dir)
+        reloaded.load()
+        val index = File(dir, "index.jsonl")
+        assertEquals(2, index.readLines().size)
+        assertEquals("done", reloaded.get("job-a")!!.status)
+        val interrupted = reloaded.get("job-b")!!
+        assertEquals("interrupted", interrupted.status)
+
+        val secondReload = VpsJobStore(dir)
+        secondReload.load()
+        assertEquals(interrupted, secondReload.get("job-b"))
+    }
+
+    @Test
+    fun append_after_incomplete_line_keeps_the_new_record_readable() {
+        val dir = tmp.newFolder("incomplete")
+        val store = VpsJobStore(dir)
+        store.upsert(record("job-a", created = 1L))
+        File(dir, "index.jsonl").appendText("{incomplete")
+        store.upsert(record("job-b", created = 2L))
+
+        val reloaded = VpsJobStore(dir)
+        reloaded.load()
+        assertEquals(setOf("job-a", "job-b"), reloaded.all().map { it.jobId }.toSet())
+    }
+
+    @Test
+    fun failed_compaction_preserves_the_original_index() {
+        val dir = tmp.newFolder("failed-compact")
+        val store = VpsJobStore(dir)
+        store.upsert(record("job-a", created = 1L))
+        store.upsert(record("job-a", created = 1L, status = "done"))
+        val index = File(dir, "index.jsonl")
+        val original = index.readText()
+        val blockedTemp = File(dir, "index.jsonl.tmp")
+        assertTrue(blockedTemp.mkdir())
+
+        val reloaded = VpsJobStore(dir)
+        reloaded.load()
+        assertEquals(original, index.readText())
+        assertEquals("done", reloaded.get("job-a")!!.status)
+
+        assertTrue(blockedTemp.delete())
+        VpsJobStore(dir).load()
+        assertEquals(1, index.readLines().size)
+    }
+
+    @Test
+    fun event_snapshots_are_replaced_without_deleting_a_failed_destination() {
+        val dir = tmp.newFolder("events")
+        val store = VpsJobStore(dir)
+        store.saveEvents("job-a", listOf(VpsJobStore.StoredEvent(1L, "start", "first", 1L)))
+        store.saveEvents("job-a", listOf(VpsJobStore.StoredEvent(2L, "done", "second", 2L)))
+        assertEquals("second", store.eventsOf("job-a").single().message)
+
+        val destination = File(dir, "events/job-b.jsonl")
+        assertTrue(destination.mkdir())
+        store.saveEvents("job-b", listOf(VpsJobStore.StoredEvent(3L, "done", "third", 3L)))
+        assertTrue(destination.isDirectory)
+    }
+
+    @Test
     fun stale_running_records_become_interrupted_on_load() {
         val dir = tmp.newFolder("job-history")
         val store = VpsJobStore(dir)

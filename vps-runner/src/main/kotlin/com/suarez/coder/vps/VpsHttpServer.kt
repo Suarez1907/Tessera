@@ -1062,6 +1062,7 @@ class VpsHttpServer(
         spec: VpsJobSpec,
         jobId: String,
     ) {
+        job.scheduler = jobScheduler
         val jobSecrets =
             ArrayList<String>().apply {
                 if (spec.githubToken.isNotBlank()) add(spec.githubToken)
@@ -1100,6 +1101,10 @@ class VpsHttpServer(
                 registry.notifyLifecycleChanged(job)
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
+                ctx.lessons =
+                    runCatching { jobLessonLog.recent(limit = JobLessonLog.MAX_RECORDS) }
+                        .onFailure { logJobHookFailure("lesson", it) }
+                        .getOrDefault(emptyList())
                 // Secrets are wiped BEFORE the job turns terminal, so anyone who sees
                 // the terminal state (SSE clients, tests) never sees a live token.
                 var outcome: Pair<String, JSONObject>
@@ -1142,6 +1147,7 @@ class VpsHttpServer(
 
     private fun launchAutopilotJob(job: VpsJobRegistry.Job) {
         val spec = job.spec
+        job.scheduler = jobScheduler
         job.coroutine =
             jobScheduler.submit(
                 id = job.id,

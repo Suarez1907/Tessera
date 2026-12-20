@@ -222,6 +222,58 @@ class VpsParallelSwarmHardeningTest {
     }
 
     @Test
+    fun mergeExceptionFallsBackAndCleansRunningWorktrees() =
+        runBlocking {
+            assumeGitAvailable()
+            val parent = tmp.newFolder("hardening-merge-exception")
+            val fx = setup(parent)
+            val spec = specJson("job-hardening-merge")
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "job-hardening-merge")
+            val ctx = VpsJobContext(job, registry)
+            val calls = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+            val tools =
+                VpsLocalTools(
+                    root = fx.integration,
+                    envProvider = { null },
+                    commandRunner = { args, dir ->
+                        calls += args
+                        when {
+                            args.contains("--no-ff") -> throw IllegalStateException("git merge failed")
+                            args.contains("worktree") && args.contains("remove") -> throw IllegalStateException("remove failed")
+                            else -> VpsLocalTools.DefaultCommandRunner.run(args, dir)
+                        }
+                    },
+                )
+            val bothStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val starts = java.util.concurrent.atomic.AtomicInteger()
+            val runner =
+                VpsParallelSwarmRunner(workspacesRoot = parent) { sub ->
+                    if (starts.incrementAndGet() == 2) bothStarted.complete(Unit)
+                    bothStarted.await()
+                    if (sub.subtask.id == "b") kotlinx.coroutines.awaitCancellation()
+                    File(sub.worktreeDir, "core/A.kt").writeText("// changed\n")
+                    VpsParallelSwarmRunner.SubWorkerOutcome(success = true)
+                }
+            val dag =
+                """{"sharedInterfaceContract":"c","integrationVerifyCommand":"v","subtasks":[
+                  {"id":"a","title":"A","ownedPaths":["core/A.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"},
+                  {"id":"b","title":"B","ownedPaths":["core/B.kt"],"moduleScope":"core","instructions":"i","verifyCommand":"v"}
+                ]}"""
+            val result = kotlinx.coroutines.withTimeout(60_000) { runner.runSwarm(ctx, spec, dag, tools) }
+            assertTrue(result.fallbackToSingleBranch)
+            assertTrue(result.fallbackReason.orEmpty().contains("git merge failed"))
+            assertTrue(job.events.any { it.type == "swarm_fallback" })
+            assertTrue(calls.any { it == listOf("git", "merge", "--abort") })
+            assertFalse(File(parent, "job-hardening-merge-swarm-1").exists())
+            assertFalse(File(parent, "job-hardening-merge-swarm-2").exists())
+            val worktrees = git("-C", fx.mirror.absolutePath, "worktree", "list", workdir = parent).output
+            assertFalse(worktrees.contains("-swarm-"))
+            val branches = git("-C", fx.mirror.absolutePath, "branch", "--list", "feat/vps-hardening-part-*", workdir = parent).output
+            assertTrue(branches.isBlank())
+        }
+
+    @Test
     fun outOfScopeWorkerEditsAreNeverMerged() =
         runBlocking {
             assumeGitAvailable()
