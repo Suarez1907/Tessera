@@ -59,8 +59,26 @@ data class RedLineCheck(
         private val BUDGET = Regex("(?i)(bütçe|budget)[^\\n]{0,30}(aşıl|exceed|limit)")
         private val CHANGE = listOf("değiş", "değiştir", "ezme", "ezildi", "changed", "override", "rewrite")
 
-        /** Hata metninden kırmızı çizgi izlerini çıkarır (hızlı metin kontrolü). */
-        fun from(signal: String): RedLineCheck {
+        /**
+         * D3: doğrulama çıktısına benzeyen satırlar (Gradle görevleri, test sonuçları, derleyici hataları, git durum
+         * satırları). Bu satırlardaki test adları ve git metni ("budget limit", "On branch main") kırmızı çizgi değildir.
+         */
+        private val VERIFICATION_LINE = Regex(
+            "^\\s*(> Task |> Configure |\\S+ > \\S.*(FAILED|PASSED|SKIPPED)\\s*$|e: |w: |" +
+                "On branch |Your branch |HEAD detached|BUILD (SUCCESSFUL|FAILED)|FAILURE: |\\* What went wrong|" +
+                "\\d+ tests? completed|at [\\w.$]+\\(|Caused by: |expected:<|\\[(ERROR|INFO|WARN)\\])",
+        )
+
+        /** [signal] içinden doğrulama çıktısı satırlarını atar; kırmızı çizgi yalnızca kalan metinde aranır. */
+        fun withoutVerificationOutput(signal: String): String =
+            signal.lineSequence().filterNot { VERIFICATION_LINE.containsMatchIn(it) }.joinToString("\n")
+
+        /**
+         * Hata metninden kırmızı çizgi izlerini çıkarır (hızlı metin kontrolü). Doğrulama çıktısı satırları
+         * ([withoutVerificationOutput]) taranmaz; ajanın kendi raporu ve diff/config metni taranır.
+         */
+        fun from(rawSignal: String): RedLineCheck {
+            val signal = withoutVerificationOutput(rawSignal)
             val s = signal.lowercase()
             val change = CHANGE.any { it in s }
             return RedLineCheck(

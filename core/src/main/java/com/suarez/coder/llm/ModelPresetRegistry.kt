@@ -1412,6 +1412,20 @@ object ModelPresetRegistry {
             .replace("meta/llama-", "meta-llama/llama-")
             .replace("deepseek-ai/", "deepseek/")
 
+    /**
+     * Request field that caps output tokens for [modelId]. OpenAI reasoning models (o1, o3, o4 and gpt-5 families) reject
+     * `max_tokens` with HTTP 400 and accept only `max_completion_tokens`. Every other model keeps `max_tokens`.
+     * The provider prefix (`openai/`, `azure_ai/`, ...) is ignored.
+     */
+    fun maxOutputParamName(modelId: String): String {
+        val bare = modelId.trim().lowercase().substringAfterLast('/').removePrefix("openai.")
+        return if (OPENAI_COMPLETION_TOKEN_REGEX.containsMatchIn(bare)) MAX_COMPLETION_TOKENS else MAX_TOKENS
+    }
+
+    const val MAX_TOKENS = "max_tokens"
+    const val MAX_COMPLETION_TOKENS = "max_completion_tokens"
+    private val OPENAI_COMPLETION_TOKEN_REGEX = Regex("""^(?:o[134](?:[-.:]|$)|gpt-5(?:[-.:]|$))""")
+
     /** AWS Bedrock ve Azure AI model kimliklerini (`us.anthropic.claude-...`, `deepseek.r1-v1:0`, `azure_ai/gpt-5.4`) normalleştirir. */
     fun normalizeCloudId(modelId: String): String {
         var id = normalizeNvidiaNimId(modelId)

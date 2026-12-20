@@ -159,16 +159,43 @@ class VpsWatchdogWipTelemetryAndShellPreviewTest {
     }
 
     @Test
-    fun runShellLoopGuardCapsFreeVerificationRunsAndIgnoresLogRedirects() {
-        val guard = VpsWheelJobRunner.RunShellLoopGuard(threshold = 12, hardStopThreshold = 24, maxFreeVerifyCalls = 2)
-        repeat(5) { guard.onToolCall("run_shell", didEditFile = false, command = "cargo build", exitCode = 101) }
-        assertEquals(3, guard.consecutiveShellCalls)
+    fun runShellLoopGuardNeverCountsBuildRunsAndIgnoresLogRedirects() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard(threshold = 12, hardStopThreshold = 24)
+        repeat(30) { guard.onToolCall("run_shell", didEditFile = false, command = "cargo build", exitCode = 101) }
+        assertEquals(0, guard.consecutiveShellCalls)
         guard.onToolCall("run_shell", didEditFile = false, command = "rg foo > /tmp/hits.txt 2>&1", exitCode = 0)
         guard.onToolCall("run_shell", didEditFile = false, command = "cat a.txt > /dev/null", exitCode = 0)
-        assertEquals(5, guard.consecutiveShellCalls)
+        assertEquals(2, guard.consecutiveShellCalls)
         guard.onToolCall("run_shell", didEditFile = false, command = "printf 'x' > src/new.rs", exitCode = 0)
         assertEquals(0, guard.consecutiveShellCalls)
     }
+
+    @Test
+    fun runShellLoopGuardNeverCountsGradleOrTestRunsTowardSteerOrHardStop() {
+        val guard = VpsWheelJobRunner.RunShellLoopGuard()
+        val verifyCommands =
+            listOf(
+                "./gradlew :vps-runner:test",
+                "cd vps-runner && gradle test --tests Foo",
+                "cargo test -q",
+                "npm test",
+                "pytest -x",
+                "./gradlew test && echo ok",
+            )
+        repeat(40) { i ->
+            val decision = guard.onToolCall("run_shell", didEditFile = false, command = verifyCommands[i % verifyCommands.size], exitCode = 0)
+            assertEquals(VpsWheelJobRunner.RunShellLoopGuard.Action.NONE, decision.action)
+        }
+        assertEquals(0, guard.consecutiveShellCalls)
+
+        // Exploration still counts, and the steer comes at 12 exploration calls, not 12 calls in total.
+        repeat(11) { guard.onToolCall("run_shell", didEditFile = false, command = "rg -n foo src", exitCode = 0) }
+        assertEquals(11, guard.consecutiveShellCalls)
+        val twelfth = guard.onToolCall("run_shell", didEditFile = false, command = "rg -n foo src", exitCode = 0)
+        assertEquals(VpsWheelJobRunner.RunShellLoopGuard.Action.STEER, twelfth.action)
+        assertEquals(12, twelfth.count)
+    }
+
 
     @Test
     fun runShellLoopGuardResetsWhenSameCommandChangesExitCode() {

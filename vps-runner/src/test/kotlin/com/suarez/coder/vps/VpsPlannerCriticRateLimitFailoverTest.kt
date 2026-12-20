@@ -265,9 +265,10 @@ class VpsPlannerCriticRateLimitFailoverTest {
 
             assertEquals("completed", job.status)
             assertTrue("architect-backup must serve the inner planner turn", "architect-backup" in requestedModels)
+            // B5: the first call makes two planner requests (the 429, then one retry after Retry-After 1). Later calls skip it.
             assertEquals(
-                "limited planner must be tried once; later calls skip it during cooldown: $requestedModels",
-                1,
+                "limited planner must be tried twice in the first call, then skipped during cooldown: $requestedModels",
+                2,
                 plannerLimitedCalls.get(),
             )
         }
