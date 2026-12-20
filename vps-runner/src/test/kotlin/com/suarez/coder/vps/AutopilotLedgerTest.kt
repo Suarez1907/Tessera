@@ -60,4 +60,39 @@ class AutopilotLedgerTest {
         assertEquals(60L * 60 * 1000, snap.getLong("cooldownMs"))
         assertEquals(3, snap.getInt("maxActivePerRepo"))
     }
+
+    @Test fun startupRecoveryAbandonsOrphanedActiveEntriesAndFreesQuota() {
+        val dir = Files.createTempDirectory("autopilot-ledger-recovery").toFile()
+        val file = File(dir, "ledger.json")
+        var now = 1_000L
+        val first = AutopilotLedger(file, cooldownMs = 10, maxActivePerRepo = 1, clock = { now })
+        assertTrue(first.tryAdmit("o/r", "a", "job-1") is AutopilotLedger.Admission.Admitted)
+        now = 5_000L
+        val second = AutopilotLedger(file, cooldownMs = 10, maxActivePerRepo = 1, clock = { now })
+        assertEquals(0, second.activeCount("o/r"))
+        assertTrue(second.tryAdmit("o/r", "b", "job-2") is AutopilotLedger.Admission.Admitted)
+        val e = second.snapshot().getJSONArray("entries").getJSONObject(0)
+        assertEquals(AutopilotLedger.STATUS_ABANDONED, e.getString("status"))
+    }
+
+    @Test fun staleActiveEntriesAreAbandonedDuringAdmission() {
+        var now = 0L
+        val ledger = AutopilotLedger(cooldownMs = 10, maxActivePerRepo = 1, staleActiveMs = 1_000, clock = { now })
+        assertTrue(ledger.tryAdmit("o/r", "a", "job-1") is AutopilotLedger.Admission.Admitted)
+        now = 500L
+        assertTrue(ledger.tryAdmit("o/r", "b", "job-2") is AutopilotLedger.Admission.QuotaExceeded)
+        now = 1_500L
+        assertTrue(ledger.tryAdmit("o/r", "b", "job-2") is AutopilotLedger.Admission.Admitted)
+    }
+
+    @Test fun ttlPrunesOldFinishedEntries() {
+        var now = 0L
+        val ledger = AutopilotLedger(cooldownMs = 10, entryTtlMs = 1_000, clock = { now })
+        ledger.tryAdmit("o/r", "a", "job-1")
+        ledger.complete("o/r", "a", "job-1")
+        assertEquals(1, ledger.snapshot().getInt("totalEntries"))
+        now = 2_000L
+        assertEquals(1, ledger.sweep())
+        assertEquals(0, ledger.snapshot().getInt("totalEntries"))
+    }
 }

@@ -428,26 +428,26 @@ class VpsWheelJobRunner(
     internal class JobTelemetry(
         val startedAtMs: Long = System.currentTimeMillis(),
     ) {
-        var innerTurns: Int = 0
-        var outerTurns: Int = 0
-        var inputTokens: Long = 0L
-        var outputTokens: Long = 0L
-        var cachedTokens: Long = 0L
-        var estimatedUsd: Double = 0.0
-        var rtkGradleBytesSaved: Long = 0L
-        var rtkGradleTokensSaved: Long = 0L
-        var readDedupeHits: Int = 0
-        var readDedupeBytesSaved: Long = 0L
-        var readDedupeTokensSaved: Long = 0L
-        var stickyWarmHits: Int = 0
-        var graphIndexedFiles: Int = 0
-        var graphNeighborhoodHits: Int = 0
+        @Volatile var innerTurns: Int = 0
+        @Volatile var outerTurns: Int = 0
+        @Volatile var inputTokens: Long = 0L
+        @Volatile var outputTokens: Long = 0L
+        @Volatile var cachedTokens: Long = 0L
+        @Volatile var estimatedUsd: Double = 0.0
+        @Volatile var rtkGradleBytesSaved: Long = 0L
+        @Volatile var rtkGradleTokensSaved: Long = 0L
+        @Volatile var readDedupeHits: Int = 0
+        @Volatile var readDedupeBytesSaved: Long = 0L
+        @Volatile var readDedupeTokensSaved: Long = 0L
+        @Volatile var stickyWarmHits: Int = 0
+        @Volatile var graphIndexedFiles: Int = 0
+        @Volatile var graphNeighborhoodHits: Int = 0
 
         /** Önbelleksiz taban çizgisi: tüm giriş token'ları tam fiyattan sayılır (KV-cache tasarrufu kanıtı). */
-        var uncachedUsd: Double = 0.0
+        @Volatile var uncachedUsd: Double = 0.0
 
         /** İşçi araç adımı sayacı (benchmark `totalSteps`). */
-        var totalSteps: Int = 0
+        @Volatile var totalSteps: Int = 0
 
         /** Per-tool latency, error counts and KV-cache hit ratio (observational only). */
         val toolLatency = ToolLatencySummary()
@@ -473,7 +473,7 @@ class VpsWheelJobRunner(
         }
 
         /** İlk yeşil Gradle/test turu; hiç yeşil görülmediyse null. */
-        var firstGreenTestTurn: Int? = null
+        @Volatile var firstGreenTestTurn: Int? = null
 
         /** RTK çıktı azaltma muhasebesi: modele gönderilmeyen gerçek bayt. */
         val rtk = OutputTrimLedger.Ledger()
@@ -486,7 +486,9 @@ class VpsWheelJobRunner(
         }
 
         fun recordGreenTest(turn: Int) {
-            if (firstGreenTestTurn == null && turn > 0) firstGreenTestTurn = turn
+            synchronized(counterLock) {
+                if (firstGreenTestTurn == null && turn > 0) firstGreenTestTurn = turn
+            }
         }
 
         fun recordRtkGradleSavings(
@@ -511,7 +513,7 @@ class VpsWheelJobRunner(
         }
 
         fun recordStickyDecision(isWarm: Boolean) {
-            if (isWarm) stickyWarmHits++
+            if (isWarm) synchronized(counterLock) { stickyWarmHits++ }
         }
 
         fun record(
@@ -527,7 +529,7 @@ class VpsWheelJobRunner(
             binding: VpsModelBinding,
             usage: Usage,
             roleOverride: String?,
-        ) {
+        ) = synchronized(counterLock) {
             if (ring == WheelRing.INNER_STRATEGY) innerTurns++ else outerTurns++
             val inTok = usage.input.coerceAtLeast(0L)
             val outTok = usage.output.coerceAtLeast(0L)
@@ -565,6 +567,12 @@ class VpsWheelJobRunner(
                 entry.estimatedUsd += callUsd
             }
         }
+
+        /**
+         * Swarm sub-worker findings handed to this job's single-branch worker. Scoped to the job (not the shared
+         * runner) so concurrent jobs never see each other's summary.
+         */
+        @Volatile var swarmIntegrationSummary: String = ""
     }
 
     private val activeJobCount = AtomicInteger(0)
@@ -970,7 +978,7 @@ class VpsWheelJobRunner(
 
         suspend fun execute() {
             try {
-                swarmIntegrationSummaryHolder = ""
+                telemetry.swarmIntegrationSummary = ""
                 ctx.checkpoint()
                 // ---- Free Tier Modu: sert ücretsiz izolasyon + fail-fast + proaktif rotasyon ----
                 // freeTierMode == false (varsayılan) iken bu blok hiç çalışmaz → Normal Mode bit-bit değişmez.
@@ -1377,7 +1385,7 @@ class VpsWheelJobRunner(
                             JSONObject().put("role", "user").put(
                                 "content",
                                 workerUser(
-                                    spec, plan, swarmIntegrationSummaryHolder, mmu, plannerHandoff.renderSummary(), graphBlock,
+                                    spec, plan, telemetry.swarmIntegrationSummary, mmu, plannerHandoff.renderSummary(), graphBlock,
                                     starterPack = starterPack.text,
                                     autoPrefetchBlock = autoPrefetch.block,
                                     repoRulesBlock = repoRulesBlock,
@@ -4993,7 +5001,7 @@ class VpsWheelJobRunner(
             swarmResult.subtaskResults.any { it.summary.isNotBlank() || it.notes.isNotBlank() || it.changedFiles.isNotEmpty() }
         if (mergedBranches.isEmpty() && handoffWorthy) {
             // Hiçbir dal birleşmese de alt işçilerin öğrendikleri tek-dal işçisine aktarılır.
-            swarmIntegrationSummaryHolder = buildSwarmIntegrationSummary(swarmResult)
+            telemetry.swarmIntegrationSummary = buildSwarmIntegrationSummary(swarmResult)
         }
         if (mergedBranches.isNotEmpty()) {
             val summary = buildSwarmIntegrationSummary(swarmResult)
@@ -5009,12 +5017,10 @@ class VpsWheelJobRunner(
             )
             // Entegrasyon bağlamı: ana işçi döngüsü bu özeti workerUser üzerinden görür;
             // kısmi kurtarmada da fallback işçisi yalnızca kalan işi bitirir.
-            swarmIntegrationSummaryHolder = summary
+            telemetry.swarmIntegrationSummary = summary
         }
         return swarmResult
     }
-
-    @Volatile private var swarmIntegrationSummaryHolder: String = ""
 
     /** Architect DAG isteği: görev + planlayıcının planı + gerçek repo dosya listesi. */
     internal fun buildSwarmArchitectUser(
