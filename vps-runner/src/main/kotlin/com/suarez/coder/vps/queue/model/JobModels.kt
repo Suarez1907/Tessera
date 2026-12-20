@@ -24,4 +24,6 @@ data class Job(
     val prNumber: Long? = null,
     val enqueuedAtMs: Long,
     val status: JobStatus = JobStatus.QUEUED,
+    /** Times this job was put back to QUEUED after finding it RUNNING at restart (a crash during execution). */
+    val recoveryAttempts: Int = 0,
 )

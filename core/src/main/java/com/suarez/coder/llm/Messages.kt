@@ -194,6 +194,12 @@ data class LlmResponse(
 interface LlmClient {
     val model: String
 
+    /**
+     * Identity used to remember permanent failures (missing model, exhausted quota). Must include the provider
+     * endpoint, so the same model ID on another provider stays selectable. Defaults to [model] for simple clients.
+     */
+    val exhaustionKey: String get() = model
+
     suspend fun complete(
         system: String,
         history: List<ChatMessage>,

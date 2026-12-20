@@ -324,5 +324,62 @@ class VpsFreeTierPlannerFailoverTest {
             dir.deleteRecursively()
         }
     }
-}
 
+
+    /**
+     * Free-tier rotation must send the same body shape as a normal turn. The rotated OpenRouter worker request has to
+     * keep `usage.include`, which the old hand-built rotation body dropped.
+     */
+    @Test
+    fun freeTierRotationToOpenRouterKeepsUsageAccountingInWorkerBody() =
+        runBlocking {
+            // OPENROUTER pool entries are accepted only for ":free" models.
+            val orQwen = "$qwen:free"
+            val rotatedWorkerBodies = CopyOnWriteArrayList<JSONObject>()
+            llm.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val body = JSONObject(request.body.readUtf8())
+                        val model = body.optString("model")
+                        requestedModels += model
+                        return when (model) {
+                            gemma -> capacityLimited()
+                            orQwen -> {
+                                if (body.has("tools")) {
+                                    rotatedWorkerBodies += body
+                                    MockResponse().setResponseCode(200).setBody(chatJson(workerWriteDoneJson()))
+                                } else {
+                                    MockResponse().setResponseCode(200).setBody(chatJson("Plan: write Hello.kt cleanly."))
+                                }
+                            }
+                            else -> MockResponse().setResponseCode(404).setBody("""{"error":"unknown model $model"}""")
+                        }
+                    }
+                }
+            llm.start()
+
+            val registry = VpsJobRegistry()
+            val job =
+                registry.create(
+                    freeSpec(
+                        pool =
+                            listOf(
+                                poolEndpoint("nim-gemma", provider = "NVIDIA_NIM", model = gemma),
+                                poolEndpoint("or-qwen", provider = "OPENROUTER", model = orQwen),
+                            ),
+                        branch = "feat/p38-rotation-payload",
+                    ),
+                    "job-p38-rotation-payload",
+                )
+            buildRunner().run(VpsJobContext(job, registry))
+
+            assertEquals("job must complete: ${job.events.map { it.type }}", "completed", job.status)
+            assertTrue("worker must send at least one rotated request with tools", rotatedWorkerBodies.isNotEmpty())
+            for (body in rotatedWorkerBodies) {
+                assertTrue(
+                    "rotated OpenRouter body must keep usage.include: $body",
+                    body.optJSONObject("usage")?.optBoolean("include") == true,
+                )
+            }
+        }
+}

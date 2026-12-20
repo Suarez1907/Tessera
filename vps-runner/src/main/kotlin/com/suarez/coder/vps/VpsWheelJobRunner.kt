@@ -2427,16 +2427,19 @@ class VpsWheelJobRunner(
             val callMessages = if (providerSwitched) stripProviderSpecificMessageKeys(promptMessages) else promptMessages
             // P30a: behind TESSERA_PRE_CALL_BUDGET_GUARD (default OFF). Blocks the call before it is sent when its projected
             // cost would pass the cap. Same exemptions as the post-call shouldStopForBudget: uncapped and zero-cost jobs skip it.
+            // Messages plus the serialized tool schema, because the runner sends tools on every outer call.
+            fun estimateCallInputTokens(): Int =
+                PreCallBudgetGuard.estimateInputTokens(
+                    messageChars = callMessages.sumOf { it.toString().length.toLong() },
+                    toolSchemaChars = workerToolDefinitions(spec.readOnly).toString().length.toLong(),
+                )
             val preCallDecision =
                 if (spec.maxBudgetUsd > 0.0 && !isZeroMarginalCostEndpoint(callWorker.baseUrl, callWorker.model, callWorker.provider)) {
                     harness.preCallBudgetDecision(
                         spentUsd = telemetry.estimatedUsd,
                         maxBudgetUsd = spec.maxBudgetUsd,
                         model = callWorker.model,
-                        estimateInputTokens = {
-                            val chars = callMessages.sumOf { it.toString().length.toLong() }
-                            PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                        },
+                        estimateInputTokens = { estimateCallInputTokens() },
                     )
                 } else {
                     null
@@ -2455,10 +2458,7 @@ class VpsWheelJobRunner(
                                     spentUsd = telemetry.estimatedUsd,
                                     maxBudgetUsd = spec.maxBudgetUsd,
                                     model = overflowModel,
-                                    estimateInputTokens = {
-                                        val chars = callMessages.sumOf { it.toString().length.toLong() }
-                                        PreCallBudgetGuard.estimateTokensFromChars(chars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                                    },
+                                    estimateInputTokens = { estimateCallInputTokens() },
                                 )?.allow != false
                     )
             }
@@ -2508,12 +2508,13 @@ class VpsWheelJobRunner(
                     .put("stickyRoute", usedRoute)
                     .put("message", "KV-cache · tur $turn · %$turnCachePct"),
             )
+            // Check the endpoint that actually answered: failover can move a paid call to a zero-cost endpoint or back.
             if (shouldStopForBudget(
-                    baseUrl = roles.outer.baseUrl,
+                    baseUrl = servedBinding.baseUrl,
                     spentUsd = telemetry.estimatedUsd,
                     maxBudgetUsd = spec.maxBudgetUsd,
-                    model = roles.outer.model,
-                    provider = roles.outer.provider,
+                    model = servedBinding.model,
+                    provider = servedBinding.provider,
                 )
             ) {
                 throw StopException(
@@ -5596,13 +5597,10 @@ class VpsWheelJobRunner(
                     url = resolveChatCompletionsUrl(activeBinding.baseUrl)
                     if (!to.provider.equals(fromProvider, ignoreCase = true)) {
                         outgoingMessages = ctx.buildHandoffMessages(fromProvider, to)
-                        body = buildBody(activeBinding, outgoingMessages)
-                        if (includeTools) body.put("tools", workerToolDefinitions(readOnly))
-                        body.put("reasoning_effort", decision.wireValue)
-                        unsupportedParams.stripKnownUnsupported(activeBinding.baseUrl, activeBinding.model, body)
-                    } else {
-                        body.put("model", activeBinding.model)
                     }
+                    // Rebuild through buildPayload so the rotated binding keeps the Gemini 4 effort mapping,
+                    // temperature rules, OpenRouter usage.include and unsupported-parameter stripping.
+                    body = buildPayload(activeBinding, outgoingMessages)
                     ctx.onRotate(to, sel.switchReason ?: reason)
                     return true
                 }

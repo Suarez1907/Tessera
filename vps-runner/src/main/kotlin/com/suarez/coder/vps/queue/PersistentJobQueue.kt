@@ -16,6 +16,8 @@ import java.nio.file.StandardCopyOption
  */
 class PersistentJobQueue(
     private val storeFile: File,
+    /** Crash recoveries allowed per job before it is marked FAILED instead of re-queued. */
+    private val maxRecoveryAttempts: Int = DEFAULT_MAX_RECOVERY_ATTEMPTS,
 ) {
     private val jobs = LinkedHashMap<String, Job>()
     private val satisfiedJobIds = HashSet<String>()
@@ -96,6 +98,7 @@ class PersistentJobQueue(
                     prNumber = if (o.has("prNumber") && !o.isNull("prNumber")) o.getLong("prNumber") else null,
                     enqueuedAtMs = o.getLong("enqueuedAtMs"),
                     status = JobStatus.valueOf(o.getString("status")),
+                    recoveryAttempts = o.optInt("recoveryAttempts", 0),
                 )
             jobs[job.id] = job
         }
@@ -108,6 +111,30 @@ class PersistentJobQueue(
             val p = prs.getJSONObject(i)
             mergedPrs.add(p.getString("repo") to p.getLong("prNumber"))
         }
+    }
+
+    /**
+     * Call once at process startup, before any job runs. A RUNNING job on disk then belongs to a previous process that
+     * died mid-job. It goes back to QUEUED so it runs again. After [maxRecoveryAttempts] recoveries it goes to FAILED,
+     * so a job that crashes the process every time cannot loop forever. Dependents then see a FAILED parent.
+     *
+     * Do not call this from [restart]: request handlers reload the queue per request, and a live RUNNING job would be
+     * requeued by a plain GET.
+     */
+    @Synchronized
+    fun recoverInterruptedJobs() {
+        var changed = false
+        for (job in jobs.values.toList()) {
+            if (job.status != JobStatus.RUNNING) continue
+            changed = true
+            jobs[job.id] =
+                if (job.recoveryAttempts >= maxRecoveryAttempts) {
+                    job.copy(status = JobStatus.FAILED)
+                } else {
+                    job.copy(status = JobStatus.QUEUED, recoveryAttempts = job.recoveryAttempts + 1)
+                }
+        }
+        if (changed) persist()
     }
 
     @Synchronized
@@ -131,6 +158,10 @@ class PersistentJobQueue(
             }
         }
 
+    companion object {
+        const val DEFAULT_MAX_RECOVERY_ATTEMPTS = 3
+    }
+
     private fun persist() {
         storeFile.parentFile?.mkdirs()
         val root = JSONObject()
@@ -146,7 +177,8 @@ class PersistentJobQueue(
                     .put("dependsOnJobId", job.dependsOnJobId ?: JSONObject.NULL)
                     .put("prNumber", job.prNumber ?: JSONObject.NULL)
                     .put("enqueuedAtMs", job.enqueuedAtMs)
-                    .put("status", job.status.name),
+                    .put("status", job.status.name)
+                    .put("recoveryAttempts", job.recoveryAttempts),
             )
         }
         root.put("jobs", arr)

@@ -27,6 +27,8 @@ class GeminiClient(
 ) : LlmClient {
     private val base = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_BASE_URL }
 
+    override val exhaustionKey: String get() = "gemini|$base/$model"
+
     data class CacheInfo(val name: String, val expireAtMillis: Long, val tokens: Long)
 
     /** The cache would be below the model's minimum size. */
