@@ -71,6 +71,7 @@ import com.suarez.coder.vps.tools.OptInWorkerTools
 import com.suarez.coder.vps.verify.BlindEditPolicy
 import com.suarez.coder.vps.verify.ExplorationBudgetGuard
 import com.suarez.coder.vps.verify.FastVerifyWiring
+import com.suarez.coder.vps.verify.GradleBaselineVerifier
 import com.suarez.coder.vps.verify.SpeculativeEditGuardSession
 import com.suarez.coder.vps.verify.TestFailureClassifier
 import com.suarez.coder.vps.verify.VerifierRepairLoopPolicy
@@ -177,6 +178,7 @@ class VpsWheelJobRunner(
 
     /** Parameters an `(endpoint, model)` rejected with HTTP 400; later calls omit them upfront. */
     private val unsupportedParams = UnsupportedLlmParamCache()
+    private val baselineVerifier = GradleBaselineVerifier()
 
     /** İç Halka (planner/architect/verifier) ve Dış Halka (implementer/worker/agent) çözümlemesi. */
     data class ResolvedRoles(
@@ -777,6 +779,7 @@ class VpsWheelJobRunner(
         val workerSummaries = ArrayList<String>()
         val allTouchedFiles = LinkedHashSet<String>()
         var verified = false
+        var baseCommitSha = ""
         var turn = 0
         var toolStep = 0
         var usedNativeToolCalls = false
@@ -998,6 +1001,9 @@ class VpsWheelJobRunner(
                     githubToken = spec.githubToken,
                     targetBranch = spec.newBranch,
                 )
+                baseCommitSha =
+                    tools.runCommand(listOf("git", "rev-parse", "--verify", "refs/heads/${spec.baseBranch}^{commit}"))
+                        .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
                 if (spec.resumeHeadSha.isNotBlank()) {
                     require(spec.resumeHeadSha.matches(Regex("[0-9a-fA-F]{7,64}"))) { "Resume checkpoint SHA geçersiz" }
                     val resumed = tools.runCommand(listOf("git", "checkout", "-B", spec.newBranch, spec.resumeHeadSha))
@@ -1017,6 +1023,7 @@ class VpsWheelJobRunner(
                     // The answer is a later commit of the same repository: cut the history before the agent starts.
                     val iso = tools.isolateHistoryForEval()
                     if (iso.exitCode != 0) throw IllegalStateException("Değerlendirme geçmişi ayrılamadı: ${iso.output.take(200)}")
+                    baseCommitSha = tools.runCommand(listOf("git", "rev-parse", "HEAD")).output.trim()
                 }
                 // Generate compact symbol map and inherit repository rules after the worktree exists (non-fatal, bounded).
                 // The ranked map goes into the static prefix (below); the legacy alphabetical dump is the fallback.
@@ -2111,6 +2118,12 @@ class VpsWheelJobRunner(
                             },
                         ),
                 )
+                if (rebase.kind == VpsLocalTools.RebaseResult.Kind.CLEAN ||
+                    rebase.kind == VpsLocalTools.RebaseResult.Kind.UP_TO_DATE
+                ) {
+                    baseCommitSha = tools.runCommand(listOf("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"))
+                        .takeIf { it.exitCode == 0 }?.output?.trim().orEmpty()
+                }
                 when (rebase.kind) {
                     VpsLocalTools.RebaseResult.Kind.UP_TO_DATE -> {
                         forceWithLeasePush = false
@@ -2138,7 +2151,11 @@ class VpsWheelJobRunner(
                                     .put("task", rebaseGradleTask)
                                     .put("message", "Rebase sonrası doğrulama · $rebaseGradleTask"),
                             )
-                            val gradle = tools.runGradle(rebaseGradleTask)
+                            val startedMs = System.currentTimeMillis()
+                            val rawGradle = tools.runGradle(rebaseGradleTask)
+                            val (baselinePassed, baselineNote) = checkGradleBaseline(rawGradle, startedMs, workerMessages)
+                            val gradle =
+                                if (baselinePassed) VpsLocalTools.GradleResult(0, rawGradle.output) else rawGradle
                             mmu.ledger.recordGradleOutcome(gradle.exitCode, rawOutput = gradle.output)
                             watchdog.recordGradleCompletion(rebaseGradleTask, gradle.exitCode, gradle.output)
                             if (gradle.exitCode != 0) {
@@ -2163,7 +2180,12 @@ class VpsWheelJobRunner(
                                 deliveryPass = true
                                 return DeliveryStep.RETRY
                             }
-                            gradleSummary = "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
+                            gradleSummary =
+                                if (baselinePassed) {
+                                    "BASELINE — $rebaseGradleTask: only tests already failing on base were excluded.\n$baselineNote"
+                                } else {
+                                    "Gradle doğrulaması geçti · $rebaseGradleTask · exit=0"
+                                }
                             val allowKtlintWarn = ktlintRepairTurns >= MAX_KTLINT_REPAIR_TURNS
                             val gate =
                                 tools.runSecurityLintGate(
@@ -2825,7 +2847,8 @@ class VpsWheelJobRunner(
         }
 
         /** The job's own verification really ran and passed (not "skipped, CI verifies"). */
-        fun localVerificationCoversCi(): Boolean = verified && !gradleSummary.startsWith("SKIPPED")
+        fun localVerificationCoversCi(): Boolean =
+            verified && !gradleSummary.startsWith("SKIPPED") && !gradleSummary.startsWith("BASELINE")
 
         /**
          * A Godot repository (no Gradle wrapper, a `project.godot`) gets the engine version its CI downloads, installed
@@ -3001,6 +3024,38 @@ class VpsWheelJobRunner(
             return deferred.await()?.takeIf { it.verdict != VpsAdversarialReviewer.Verdict.UNAVAILABLE }
         }
 
+        private suspend fun checkGradleBaseline(
+            gradle: VpsLocalTools.GradleResult,
+            startedMs: Long,
+            workerMessages: AppendOnlyTail,
+        ): Pair<Boolean, String> {
+            if (gradle.exitCode == 0) return false to ""
+            val baseline =
+                try {
+                    baselineVerifier.check(
+                        spec.repo, baseCommitSha, workdir, gradle.output, startedMs, tools.gradleExecutable, tools::runCommandAt,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            val note =
+                baseline?.decision?.alreadyRed?.takeIf { it.isNotEmpty() }?.let { ids ->
+                    "Tests already failing on base $baseCommitSha (do not repair these as part of this job):\n" +
+                        ids.sortedWith(compareBy({ it.task }, { it.testClass }, { it.test }))
+                            .joinToString("\n") { "- ${it.task}: ${it.filter}" }
+                }.orEmpty()
+            if (note.isNotEmpty()) {
+                ctx.emit("verify", JSONObject().put("baselineFailures", note).put("message", note.take(1_200)))
+                handoffLedger.recordVerifiedFact(note)
+                workerMessages += JSONObject().put("role", "user").put("content", note)
+            }
+            return (baseline?.decision?.passed == true) to note
+        }
+
         private suspend fun finalVerify(workerMessages: AppendOnlyTail): TurnResult {
             // A repository without a Gradle wrapper (Godot, web, …) has no local Gradle check: stopping the job with
             // "./gradlew not found" threw the work away. The change goes to a Draft PR and CI is the verifier.
@@ -3054,11 +3109,18 @@ class VpsWheelJobRunner(
                     .put("message", "Doğrulama · $finalGradleTask (tur $turn)"),
             )
             watchdog.recordProgress(ExecutionWatchdog.ProgressKind.STAGE_CHANGED, "final_verify:$turn")
+            val verifyStartedMs = System.currentTimeMillis()
             val rawGradle =
                 when {
                     godot != null -> runGodotChecks(godot)
                     hasGradle -> tools.runGradle(finalGradleTask)
                     else -> VpsLocalTools.GradleResult(0, "")
+                }
+            val (baselinePassed, baselineNote) =
+                if (hasGradle && godot == null && rawGradle.exitCode != 0) {
+                    checkGradleBaseline(rawGradle, verifyStartedMs, workerMessages)
+                } else {
+                    false to ""
                 }
             if (godot != null || hasGradle) {
                 emitVerifierResult(
@@ -3079,12 +3141,18 @@ class VpsWheelJobRunner(
                     output = rawCargo.output,
                 )
             }
+            val effectiveGradle =
+                if (baselinePassed) {
+                    VpsLocalTools.GradleResult(0, rawGradle.output)
+                } else {
+                    rawGradle
+                }
             val combinedRaw =
                 if (rawCargo == null) {
-                    rawGradle
+                    effectiveGradle
                 } else {
                     VpsLocalTools.GradleResult(
-                        if (rawGradle.exitCode != 0) rawGradle.exitCode else rawCargo.exitCode,
+                        if (effectiveGradle.exitCode != 0) effectiveGradle.exitCode else rawCargo.exitCode,
                         listOf(rawGradle.output, rawCargo.output).filter { it.isNotBlank() }.joinToString("\n"),
                     )
                 }
@@ -3123,6 +3191,8 @@ class VpsWheelJobRunner(
                 val passedSummary =
                     if (godot != null && godotSkipped) {
                         "SKIPPED — Godot içe aktarması bu işte bitmedi; kontroller çalıştırılmadı, doğrulama CI'da."
+                    } else if (baselinePassed) {
+                        "BASELINE — $finalGradleTask: only tests already failing on base were excluded.\n$baselineNote"
                     } else {
                         "$verifierName doğrulaması geçti · $finalGradleTask · exit=0"
                     }
@@ -3178,7 +3248,7 @@ class VpsWheelJobRunner(
                 gateBlockFeedback = null
                 verified = true
                 gradleSummary = passedSummary
-                handoffLedger.recordVerifiedFact("$verifierName geçti · $finalGradleTask · exit=0")
+                handoffLedger.recordVerifiedFact(passedSummary)
                 handoffLedger.clearOpenFailures("gradle")
                 bus.markVerifierPassed()
                 bus.publishToHub(
@@ -3400,7 +3470,7 @@ class VpsWheelJobRunner(
                         .put("role", "user")
                         .put(
                             "content",
-                            "Doğrulama geri bildirimi (tur #$turn):\n${focusedFeedback.take(6_000)}" +
+                            "Doğrulama geri bildirimi (tur #$turn):\n$baselineNote\n${focusedFeedback.take(6_000)}" +
                                 (exemplarHint?.let { "\n\n$it" } ?: ""),
                         )
                 hasBackpressure = true
