@@ -3050,7 +3050,7 @@ class VpsWheelJobRunner(
                 } else if (hasGradle) {
                     FastVerifyWiring.resolveFastVerifyGradle(
                         configuredTask = gradleTask,
-                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles),
+                        changedPaths = currentChangedPathsForFinalVerify(tools, spec.baseBranch, allTouchedFiles, turnChangedPaths::get),
                         isFinalGate = true,
                         resolveFinalTask = { task, paths ->
                             resolveFinalGradleTask(task, paths, spec.evalOnly, spec.prompt, workdir)
@@ -7173,8 +7173,9 @@ class VpsWheelJobRunner(
         tools: VpsLocalTools,
         baseBranch: String,
         touchedFiles: Collection<String>,
+        changedPaths: () -> List<String> = tools::changedPaths,
     ): List<String> {
-        val fromTools = runCatching { tools.changedPaths() }.getOrDefault(emptyList())
+        val fromTools = runCatching { changedPaths() }.getOrDefault(emptyList())
         val fromAdversarial =
             runCatching { tools.adversarialChangedPaths(baseBranch) }.getOrDefault(emptyList())
         return (fromTools + fromAdversarial + touchedFiles)
