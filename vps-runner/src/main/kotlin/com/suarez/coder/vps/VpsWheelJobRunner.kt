@@ -80,6 +80,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1608,40 +1609,7 @@ class VpsWheelJobRunner(
                             .put("dimensionMismatch", diff?.dimensionMismatch ?: false),
                     )
                 }
-                if (spec.evalOnly) {
-                    // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
-                    // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
-                    for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
-                    val verifyCmd =
-                        spec.evalVerifyCommand.ifBlank {
-                            "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
-                        }
-                    // Gradle's report directory keeps only a second's precision on some filesystems.
-                    val verifyStartedMs = System.currentTimeMillis() - 2_000L
-                    val verify =
-                        runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
-                            .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
-                    // Which hidden test failed and why: Gradle's console output names neither.
-                    val failedTests =
-                        if (verify.exitCode == 0) {
-                            emptyList()
-                        } else {
-                            runCatching {
-                                com.suarez.coder.vps.verify.JUnitFailureReader
-                                    .read(tools.root, verifyStartedMs)
-                                    .map { it.copy(message = tools.redactSensitiveText(it.message, sensitiveValues)) }
-                            }.getOrDefault(emptyList())
-                        }
-                    ctx.emit(
-                        "eval_result",
-                        JSONObject()
-                            .put("passed", verify.exitCode == 0)
-                            .put("verifyExit", verify.exitCode)
-                            .put("changedFiles", tools.changedPaths().size)
-                            .put("failedTests", com.suarez.coder.vps.verify.JUnitFailureReader.toJson(failedTests))
-                            .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
-                    )
-                }
+                runHiddenEval(stopReason = "completed")
                 backgroundCi =
                     !spec.evalOnly &&
                     spec.effectiveWaitForCi() &&
@@ -4123,6 +4091,51 @@ class VpsWheelJobRunner(
             cleanCompletedWithDraftPr = !spec.readOnly && !heldPrUrl.isNullOrBlank()
         }
 
+        /** A1: true once this eval job's hidden tests were scored, so no exit path scores twice. */
+        private var hiddenEvalEmitted = false
+
+        /**
+         * A1: scores an eval job from whatever the agent left in the worktree. Runs once, on the clean finish or on
+         * any failure (budget, timeout, watchdog, stop, error); [stopReason] says which.
+         */
+        private suspend fun runHiddenEval(stopReason: String) {
+            if (!spec.evalOnly || hiddenEvalEmitted) return
+            hiddenEvalEmitted = true
+            // Replay measurement: nothing leaves the VM. The verify command decides the outcome.
+            // Hidden tests arrive with the job and overwrite whatever the agent wrote at those paths.
+            for ((path, content) in spec.evalFiles) runCatching { tools.writeFile(path, content) }
+            val verifyCmd =
+                spec.evalVerifyCommand.ifBlank {
+                    "./gradlew testDebugUnitTest --offline -q || ./gradlew test --offline -q"
+                }
+            // Gradle's report directory keeps only a second's precision on some filesystems.
+            val verifyStartedMs = System.currentTimeMillis() - 2_000L
+            val verify =
+                runCatching { tools.runShell(verifyCmd, timeoutSec = 900) }
+                    .getOrElse { VpsLocalTools.CommandResult(1, it.message.orEmpty()) }
+            // Which hidden test failed and why: Gradle's console output names neither.
+            val failedTests =
+                if (verify.exitCode == 0) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        com.suarez.coder.vps.verify.JUnitFailureReader
+                            .read(tools.root, verifyStartedMs)
+                            .map { it.copy(message = tools.redactSensitiveText(it.message, sensitiveValues)) }
+                    }.getOrDefault(emptyList())
+                }
+            ctx.emit(
+                "eval_result",
+                JSONObject()
+                    .put("passed", verify.exitCode == 0)
+                    .put("stopReason", stopReason)
+                    .put("verifyExit", verify.exitCode)
+                    .put("changedFiles", tools.changedPaths().size)
+                    .put("failedTests", com.suarez.coder.vps.verify.JUnitFailureReader.toJson(failedTests))
+                    .put("output", tools.redactSensitiveText(verify.output.takeLast(1_500), sensitiveValues)),
+            )
+        }
+
         /** Failure path: WIP checkpoint when allowed, stop/error event, then rethrows [t]. */
         private suspend fun failJob(t: Throwable): Nothing {
             val elapsedMs = (watchdogClock() - telemetry.startedAtMs).coerceAtLeast(0L)
@@ -4146,6 +4159,13 @@ class VpsWheelJobRunner(
                     emitJobSummary(status = "cancelled", elapsedMs = elapsedMs, lastError = t.message)
                 }
                 throw t
+            }
+            if (spec.evalOnly && com.suarez.coder.vps.verify.HiddenEvalPolicy.scoreOnFailure(t)) {
+                runCatching {
+                    withContext(NonCancellable) {
+                        runHiddenEval(com.suarez.coder.vps.verify.HiddenEvalPolicy.stopReason(t))
+                    }
+                }
             }
             val wipEligible =
                 allowWipCheckpointOnStop && !spec.readOnly && !spec.evalOnly && (
