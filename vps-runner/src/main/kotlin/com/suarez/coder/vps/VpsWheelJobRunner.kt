@@ -1111,6 +1111,8 @@ class VpsWheelJobRunner(
                 )
                 // E10: warm the Gradle caches in the background while the planner runs. Eval-only jobs skip it.
                 if (!spec.evalOnly) tools.startGradlePrewarm()
+                // CodeGraph index, in the background. Inert without the binary; eval jobs score a fixed snapshot, so skip them.
+                if (!spec.evalOnly) tools.codeGraph.startIndexInBackground()
                 setUpGradleIfNeeded()
                 setUpGodotIfNeeded()
 
@@ -6728,6 +6730,7 @@ class VpsWheelJobRunner(
     ): Pair<String, Boolean> {
         val startNs = System.nanoTime()
         var isError = true
+        var outputChars = 0L
         try {
             val result =
                 executeToolGuardedInner(
@@ -6752,12 +6755,14 @@ class VpsWheelJobRunner(
                     thresholds = thresholds,
                 )
             isError = ToolLatencySummary.isErrorResult(toolName.trim(), result.first)
+            outputChars = result.first.length.toLong()
             return result
         } finally {
             telemetry?.toolLatency?.recordToolCall(
                 tool = toolName,
                 durationMs = (System.nanoTime() - startNs) / 1_000_000L,
                 isError = isError,
+                outputChars = outputChars,
             )
         }
     }
@@ -7159,6 +7164,9 @@ class VpsWheelJobRunner(
             "find_references" -> {
                 tools.findReferences(a.optString("path"), a.optInt("line", 1), a.optInt("character", 0))
             }
+            "codegraph_explore" -> tools.codeGraph.explore(a.optString("query"))
+            "codegraph_callers" -> tools.codeGraph.callers(a.optString("symbol"))
+            "codegraph_impact" -> tools.codeGraph.impact(a.optString("symbol"))
 
             "read_file" -> {
                 val start = a.optInt("start_line", -1).takeIf { it > 0 }
@@ -7968,6 +7976,9 @@ class VpsWheelJobRunner(
                 "rg_search",
                 "find_definition",
                 "find_references",
+                "codegraph_explore",
+                "codegraph_callers",
+                "codegraph_impact",
                 "list_files",
                 "git_inspect",
                 "verify_web_ui",
@@ -8725,6 +8736,29 @@ class VpsWheelJobRunner(
                     ),
                 )
 
+        /** The codegraph_* tools. Listed only when the codegraph binary is installed, so the schema stays smaller without it. */
+        private val CODEGRAPH_TOOLS: List<JSONObject> =
+            listOf(
+                toolDef(
+                    "codegraph_explore",
+                    "Code-graph search: relevant source and call paths for a query. Unavailable: rg_search.",
+                    JSONObject().put("query", JSONObject().put("type", "string")),
+                    listOf("query"),
+                ),
+                toolDef(
+                    "codegraph_callers",
+                    "Callers of a symbol from the code-graph index (max 30). Unavailable: rg_search.",
+                    JSONObject().put("symbol", JSONObject().put("type", "string")),
+                    listOf("symbol"),
+                ),
+                toolDef(
+                    "codegraph_impact",
+                    "Symbols affected by changing a symbol, 2 hops, from the code-graph index. Unavailable: rg_search.",
+                    JSONObject().put("symbol", JSONObject().put("type", "string")),
+                    listOf("symbol"),
+                ),
+            )
+
         internal fun workerToolDefinitions(
             readOnly: Boolean,
             envProvider: (String) -> String? = System::getenv,
@@ -8733,13 +8767,20 @@ class VpsWheelJobRunner(
             // P28: opt-in araçlar yalnızca kendi bayrakları açıkken eklenir (kapalıyken şema değişmez).
             val base = (0 until WORKER_TOOLS.length()).mapNotNull { WORKER_TOOLS.optJSONObject(it) }
             val filtered =
-                (base + OptInWorkerTools.schemas(envProvider))
+                (base + OptInWorkerTools.schemas(envProvider) + codeGraphSchemas(envProvider))
                     .filter { definition ->
                         val name = definition.optJSONObject("function")?.optString("name").orEmpty()
                         !readOnly || name in READ_ONLY_TOOLS
                     }.sortedBy { it.optJSONObject("function")?.optString("name").orEmpty() }
             return JSONArray().apply { filtered.forEach { put(JSONObject(it.toString())) } }
         }
+
+        /** The codegraph_* schemas when the binary resolves, else none. */
+        internal fun codeGraphSchemas(
+            envProvider: (String) -> String?,
+            onPath: (String) -> Boolean = VpsToolkitProbe::onPath,
+        ): List<JSONObject> =
+            if (com.suarez.coder.vps.codegraph.CodeGraphCli.resolveBinary(envProvider, onPath) != null) CODEGRAPH_TOOLS else emptyList()
 
         /** :vps-runner'ın kendi sabit öneki; :app AgentPrompts.kt'ye dokunmaz. */
         const val STATIC_PREFIX =
