@@ -73,6 +73,11 @@ data class KonseyConfig(
     val chairman: ModelRef,
     val chairmanDisplayName: String = "",
     val debateRounds: Int = DEFAULT_DEBATE_ROUNDS,
+    /**
+     * Optional spend ceiling for one debate, in USD. Once the summed call cost reaches it, no new seat or peer-ranking
+     * call starts; the chairman still writes the verdict from what exists. Null (the default) means no ceiling.
+     */
+    val maxCostUsd: Double? = null,
 ) {
     fun chairmanLabel(): String = chairmanDisplayName.trim().ifBlank { chairman.model.substringAfterLast('/') }
 
@@ -135,6 +140,7 @@ data class KonseyConfig(
             chairman = cleanChairman,
             chairmanDisplayName = chairName,
             debateRounds = clampedRounds,
+            maxCostUsd = maxCostUsd?.takeIf { it.isFinite() && it > 0.0 },
         )
     }
 
@@ -699,6 +705,15 @@ data class KonseySessionStats(
     }
 }
 
+/** A seat call that failed: where it happened, which seat, the exception type and a short message. */
+data class KonseySeatError(
+    val stage: String,
+    val seatId: String,
+    val seatName: String,
+    val errorType: String,
+    val message: String,
+)
+
 data class KonseyState(
     val agendaId: String = "",
     val topic: String = "",
@@ -717,6 +732,10 @@ data class KonseyState(
     val targetRounds: Int = KonseyConfig.DEFAULT_DEBATE_ROUNDS,
     /** P-6: evidence notes of the agenda, saved so a restart renders the same Round 1 prompt. Null without evidence. */
     val evidence: CouncilEvidenceNotes? = null,
+    /** True once the debate's maxCostUsd was reached and further seat calls were not started. */
+    val costCapReached: Boolean = false,
+    /** Seat calls that failed in this debate, in the order they failed. */
+    val seatErrors: List<KonseySeatError> = emptyList(),
 ) {
     val isDebateActive: Boolean
         get() = phase != KonseyPhase.IDLE && phase != KonseyPhase.COMPLETE
