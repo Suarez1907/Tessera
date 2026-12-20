@@ -36,6 +36,26 @@ class TaskStarterPackTest {
     }
 
     @Test
+    fun onlyFilesShownWholeAreReportedAsFullFiles() {
+        val root = tmp.root
+        write(root, "core/src/main/java/x/Small.kt", "package x\n\nfun small() = 1\n")
+        val big = buildString { append("package x\n\nclass Big {\n"); repeat(600) { append("    fun f$it() = $it\n") }; append("}\n") }
+        write(root, "core/src/main/java/x/Big.kt", big)
+        val pack = TaskStarterPack.build(root, "`core/src/main/java/x/Small.kt` ve `core/src/main/java/x/Big.kt` dosyalarını düzelt")
+        assertEquals(listOf("core/src/main/java/x/Small.kt"), pack.fullFiles)
+        assertTrue(pack.files.contains("core/src/main/java/x/Big.kt"))
+    }
+
+    @Test
+    fun aFileCutByTheBudgetIsNotAFullFile() {
+        val root = tmp.root
+        write(root, "core/src/main/java/x/Mid.kt", buildString { repeat(300) { append("val v$it = $it\n") } })
+        val pack = TaskStarterPack.build(root, "`core/src/main/java/x/Mid.kt` düzelt", budgetChars = 600)
+        assertTrue(pack.files.contains("core/src/main/java/x/Mid.kt"))
+        assertTrue(pack.fullFiles.isEmpty())
+    }
+
+    @Test
     fun nothingNamedMeansNoPack() {
         assertTrue(TaskStarterPack.build(tmp.root, "README'yi güncelle").text.isEmpty())
     }

@@ -16,6 +16,8 @@ class AutopilotLedger(
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val maxActivePerRepo: Int = DEFAULT_MAX_ACTIVE_PER_REPO,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val entryTtlMs: Long = DEFAULT_ENTRY_TTL_MS,
+    private val staleActiveMs: Long = DEFAULT_STALE_ACTIVE_MS,
 ) {
     data class Entry(
         val repo: String,
@@ -56,6 +58,47 @@ class AutopilotLedger(
 
     init {
         load()
+        synchronized(lock) {
+            // Jobs do not survive a process restart: anything still "active" on disk is orphaned.
+            val recovered = recoverOrphanedActiveLocked(clock(), force = true)
+            val pruned = pruneExpiredLocked(clock())
+            if (recovered > 0 || pruned > 0) persistLocked()
+        }
+    }
+
+    /** Marks stale in-progress entries as abandoned and drops expired ones. Returns how many entries changed. */
+    fun sweep(): Int =
+        synchronized(lock) {
+            val now = clock()
+            val n = recoverOrphanedActiveLocked(now, force = false) + pruneExpiredLocked(now)
+            if (n > 0) persistLocked()
+            n
+        }
+
+    /**
+     * An abandoned entry is closed at its own start time, so it no longer holds a quota slot; it still counts for
+     * the dedup cooldown until that expires.
+     */
+    private fun recoverOrphanedActiveLocked(
+        now: Long,
+        force: Boolean,
+    ): Int {
+        var n = 0
+        for (e in entries) {
+            if (e.status == "active" && (force || now - e.startedAtMs >= staleActiveMs.coerceAtLeast(1L))) {
+                e.status = STATUS_ABANDONED
+                e.completedAtMs = e.startedAtMs
+                n++
+            }
+        }
+        return n
+    }
+
+    private fun pruneExpiredLocked(now: Long): Int {
+        val ttl = entryTtlMs.coerceAtLeast(cooldownMs)
+        val before = entries.size
+        entries.removeAll { it.status != "active" && now - (it.completedAtMs ?: it.startedAtMs) >= ttl }
+        return before - entries.size
     }
 
     fun pause(reason: String = "") {
@@ -90,6 +133,7 @@ class AutopilotLedger(
         synchronized(lock) {
             if (paused) return Admission.Paused(pauseReason.ifBlank { "autopilot paused" })
             val now = clock()
+            if (recoverOrphanedActiveLocked(now, force = false) + pruneExpiredLocked(now) > 0) persistLocked()
             val last =
                 entries
                     .filter { it.repo.equals(cleanRepo, true) && it.fingerprint == fp }
@@ -253,6 +297,9 @@ class AutopilotLedger(
     companion object {
         const val DEFAULT_COOLDOWN_MS = 60L * 60L * 1000L
         const val DEFAULT_MAX_ACTIVE_PER_REPO = 3
+        const val DEFAULT_ENTRY_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        const val DEFAULT_STALE_ACTIVE_MS = 6L * 60L * 60L * 1000L
+        const val STATUS_ABANDONED = "abandoned"
         const val MAX_SNAPSHOT_ENTRIES = 100
         const val MAX_PERSISTED_ENTRIES = 500
     }

@@ -101,7 +101,8 @@ data class VpsJobSpec(
     /** Bot branch prefix (`feat/`, `evo/`, `bot/`, …) allowed for `--force-with-lease`. */
     val branchPrefix: String = "",
     /**
-     * Paid-endpoint ceiling in USD. `0` disables the cap (FREE_ONLY and older clients).
+     * Paid-endpoint ceiling in USD. Requests that omit it, or send a negative / non-finite value, get
+     * [DEFAULT_MAX_BUDGET_USD] when parsed from JSON. An explicit `0` is the documented opt-out and disables the cap.
      * Zero-marginal-cost endpoints are never stopped by this value.
      */
     val maxBudgetUsd: Double = 0.0,
@@ -294,7 +295,7 @@ data class VpsJobSpec(
                     .trim()
                     .ifBlank { o.optString("ghToken").trim() }
             val readOnly = o.optBoolean("readOnly", false) || redLines.optBoolean("readOnly", false)
-            val budget = o.optDouble("maxBudgetUsd", 0.0)
+            val budget = resolveMaxBudgetUsd(o)
             return VpsJobSpec(
                 repo = o.optString("repo").trim(),
                 baseBranch = base,
@@ -325,7 +326,7 @@ data class VpsJobSpec(
                         .coerceIn(0, MAX_REBASE_RETRIES),
                 readOnly = readOnly,
                 branchPrefix = o.optString("branchPrefix").trim(),
-                maxBudgetUsd = if (budget.isNaN() || budget < 0.0) 0.0 else budget,
+                maxBudgetUsd = budget,
                 pushWipCheckpoint =
                     if (readOnly) {
                         false
@@ -424,6 +425,16 @@ data class VpsJobSpec(
             o: JSONObject,
             key: String,
         ): Boolean = o.opt(key) as? Boolean ?: false
+
+        /** Default paid-endpoint ceiling (USD) when a request omits `maxBudgetUsd` or sends an invalid value. */
+        const val DEFAULT_MAX_BUDGET_USD = 5.0
+
+        /** Missing, negative, NaN or infinite -> [DEFAULT_MAX_BUDGET_USD]; explicit `0` stays 0 (uncapped). */
+        internal fun resolveMaxBudgetUsd(o: JSONObject): Double {
+            if (!o.has("maxBudgetUsd") || o.isNull("maxBudgetUsd")) return DEFAULT_MAX_BUDGET_USD
+            val v = o.optDouble("maxBudgetUsd", Double.NaN)
+            return if (v.isNaN() || v.isInfinite() || v < 0.0) DEFAULT_MAX_BUDGET_USD else v
+        }
 
         /** Relative, non-escaping paths only; at most 50 files and 2 MB in total. */
         internal fun parseEvalFiles(o: JSONObject?): Map<String, String> {

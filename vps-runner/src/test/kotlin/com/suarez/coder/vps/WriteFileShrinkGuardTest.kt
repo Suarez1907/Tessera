@@ -27,7 +27,7 @@ class WriteFileShrinkGuardTest {
 
         val reason = WriteFileShrinkGuard.rejectionReason(existing, lines(49))
         assertTrue(reason!!.contains("destructive shrink"))
-        assertTrue(reason.contains("replace_in_file"))
+        assertTrue(reason.contains("patch_file"))
         assertNull(WriteFileShrinkGuard.rejectionReason(existing, lines(50)))
     }
 
@@ -45,10 +45,11 @@ class WriteFileShrinkGuardTest {
 
         val failure = runCatching { tools.writeFile("Large.kt", "truncated") }
         assertTrue(failure.isFailure)
-        assertTrue(failure.exceptionOrNull()!!.message!!.contains("replace_in_file"))
+        assertTrue(failure.exceptionOrNull()!!.message!!.contains("patch_file"))
         assertEquals(original, File(root, "Large.kt").readText())
         assertFalse(tools.staged.paths().contains("Large.kt"))
 
+        tools.readFile("Large.kt")
         tools.writeFile("Large.kt", "intentional", allowDestructiveShrink = true)
         assertEquals("intentional", File(root, "Large.kt").readText())
     }

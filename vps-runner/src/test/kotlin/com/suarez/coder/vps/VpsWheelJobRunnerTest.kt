@@ -39,6 +39,7 @@ class VpsWheelJobRunnerTest {
     private val llmQueue = ConcurrentLinkedQueue<String>()
     private val rawLlmQueue = ConcurrentLinkedQueue<String>()
     private val gitLog = CopyOnWriteArrayList<List<String>>()
+    private val statusCountsAtLlm = CopyOnWriteArrayList<Int>()
     private val gradleCalls = AtomicInteger(0)
     private val llmBodyDelayMs = AtomicLong(0)
 
@@ -49,6 +50,7 @@ class VpsWheelJobRunnerTest {
         llm.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    statusCountsAtLlm += gitLog.count { it == listOf("git", "status", "--porcelain") }
                     val raw = rawLlmQueue.poll()
                     val body = raw ?: chatCompletion(llmQueue.poll() ?: """{"summary":"beklenmeyen çağrı","done":true,"actions":[]}""")
                     return MockResponse()
@@ -124,6 +126,72 @@ class VpsWheelJobRunnerTest {
             envProvider = { null },
         )
     }
+
+    @Test
+    fun changed_paths_are_reused_within_a_turn_and_refreshed_after_mutating_tools() {
+        var loads = 0
+        var paths = emptyList<String>()
+        val cache = TurnChangedPaths { loads++; paths }
+
+        assertTrue(cache.get().isEmpty())
+        assertTrue(cache.get().isEmpty())
+        assertEquals(1, loads)
+        paths = listOf("changed.kt")
+        cache.afterTool("read_file")
+        assertTrue(cache.get().isEmpty())
+        assertEquals(1, loads)
+
+        for (tool in listOf("write_file", "patch_file", "apply_patch", "delete_file", "run_shell", "run_gradle")) {
+            cache.afterTool(tool)
+            assertEquals(paths, cache.get())
+            assertEquals(paths, cache.get())
+        }
+        assertEquals(7, loads)
+        cache.invalidate()
+        assertEquals(paths, cache.get())
+        assertEquals(8, loads)
+    }
+
+    @Test
+    fun worker_reuses_changed_paths_between_routing_and_completion_checks() =
+        runBlocking {
+            llmQueue += "Plan: inspect the repository."
+            llmQueue += "I need another turn."
+            llmQueue += workerJson(done = true)
+            val spec =
+                VpsJobSpec(
+                    repo = "Suarez1907/coder",
+                    baseBranch = "main",
+                    newBranch = "feat/turn-cache",
+                    prompt = "Inspect the repository",
+                    readOnly = true,
+                    complexityRouting = true,
+                    enableCriticReview = false,
+                    bindings = listOf(binding("planner", "planner", locked = true), binding("implementer", "worker")),
+                    baseUrl = llm.url("/v1").toString().trimEnd('/'),
+                    model = "worker",
+                )
+            val runner =
+                VpsWheelJobRunner(
+                    workspacesRoot = tempRoot,
+                    maxWorkerTurns = 2,
+                    githubApiBase = github.url("/").toString().trimEnd('/'),
+                    toolsFactory = { _, dir -> fakeTools(dir, listOf(VpsLocalTools.GradleResult(0, "OK"))) },
+                )
+            val registry = VpsJobRegistry()
+            val job = registry.create(spec, "turn-cache")
+            runner.run(VpsJobContext(job, registry))
+
+            assertEquals("completed", job.status)
+            assertEquals(3, statusCountsAtLlm.size)
+            assertEquals(1, statusCountsAtLlm[2] - statusCountsAtLlm[1])
+            val requests = mutableListOf<RecordedRequest>()
+            while (true) requests += llm.takeRequest(1, TimeUnit.MILLISECONDS) ?: break
+            val first = JSONObject(requests[1].body.readUtf8()).getJSONArray("messages")
+            val second = JSONObject(requests[2].body.readUtf8()).getJSONArray("messages")
+            assertEquals(first.getJSONObject(0).toString(), second.getJSONObject(0).toString())
+            assertEquals(first.getJSONObject(1).toString(), second.getJSONObject(1).toString())
+        }
 
     @Test
     fun uctan_uca_wheel_v2_failure_chord_ve_draft_pr() =
@@ -770,7 +838,7 @@ class VpsWheelJobRunnerTest {
                 }
             }
             assertTrue(toolRepliesById["call_read_2"]!!.contains("val price = 1.0"))
-            assertEquals(VpsWheelJobRunner.LOOP_BREAKER_WARNING, toolRepliesById["call_read_3"])
+            assertTrue(toolRepliesById["call_read_3"]!!.startsWith(ToolCallLoopGuard.READ_LOOP_BREAKER_PREFIX))
 
             // 4) patch_file sonrası okuma sayacı sıfırlandığı için call_read_4 güncel içeriği okudu
             val t6Msgs = workerTurn6.getJSONArray("messages")

@@ -84,4 +84,19 @@ class TolerantBlockMatcherTest {
         val r = applied(TolerantBlockMatcher.replaceOnce(file, "a\nb", "A\nB"))
         assertEquals("A\nB\nc\n", r.text)
     }
+
+    @Test
+    fun exactSingleLineMatchInCrlfFileKeepsCrlfInMultiLineReplacement() {
+        // "fn a()" matches exactly inside a CRLF line; the LF-only replacement must not leave mixed endings.
+        val file = "fn a()\r\nfn b()\r\n"
+        val r = applied(TolerantBlockMatcher.replaceOnce(file, "fn a()", "fn x()\nfn y()"))
+        assertEquals(Strategy.EXACT, r.strategy)
+        assertEquals("fn x()\r\nfn y()\r\nfn b()\r\n", r.text)
+    }
+
+    @Test
+    fun exactMatchInLfFileNormalizesCrlfReplacementToLf() {
+        val r = applied(TolerantBlockMatcher.replaceOnce("a\nb\n", "b", "B1\r\nB2"))
+        assertEquals("a\nB1\nB2\n", r.text)
+    }
 }

@@ -90,6 +90,8 @@ LSP_LOCK = threading.Lock()
 # so a slow or hung server for one repo cannot block lookups for every other repo.
 LSP_KEY_LOCKS: dict[str, threading.Lock] = {}
 MCP_STOP_GRACE_SEC = 3.0
+MCP_RESPONSE_TIMEOUT_SEC = 25.0
+MCP_MAX_LINE_CHARS = 4 * 1024 * 1024
 LAST_ACTIVITY = time.time()
 ACTIVITY_FILE = os.path.join(WORK, ".last_activity")
 EVENTS_FILE = os.path.join(WORK, "webhook_events.jsonl")
@@ -710,11 +712,8 @@ def _get_stdio_entry(name: str, command: str, args: list[str], extra_env: dict |
         if entry and entry["proc"].poll() is None and entry["command"] == command and entry["args"] == args:
             return entry
         if entry:
-            run_proc = entry["proc"]
-            try:
-                run_proc.terminate()
-            except Exception:
-                pass
+            # The replaced server is stopped and reaped, not just signalled, so it never lingers as a zombie.
+            _stop_subprocess(entry["proc"], grace_sec=1.0)
         base_bin = os.path.basename(command)
         if base_bin not in ALLOWED_STDIO_BINS and not base_bin.startswith("mcp-"):
             raise HTTPException(status_code=400, detail=f"disallowed stdio binary: {base_bin}")
@@ -724,18 +723,63 @@ def _get_stdio_entry(name: str, command: str, args: list[str], extra_env: dict |
             for k, v in extra_env.items():
                 if isinstance(k, str) and isinstance(v, str):
                     env[k] = v
-        proc = subprocess.Popen(
-            [command, *[str(a) for a in args]],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
+        try:
+            # stderr is discarded: an undrained PIPE fills up and blocks a chatty server mid-request.
+            proc = subprocess.Popen(
+                [command, *[str(a) for a in args]],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
+        except OSError as exc:
+            raise HTTPException(status_code=502, detail=f"stdio MCP could not start {base_bin}: {exc.strerror or type(exc).__name__}")
         entry = {"proc": proc, "command": command, "args": args, "io_lock": threading.Lock()}
         STDIO_PROCS[name] = entry
         return entry
+
+
+def _evict_stdio_entry(name: str, entry: dict) -> None:
+    """Forgets a stdio server whose pipes broke or that stopped answering, then reaps it."""
+    with STDIO_LOCK:
+        if STDIO_PROCS.get(name) is entry:
+            STDIO_PROCS.pop(name, None)
+    _stop_subprocess(entry["proc"], grace_sec=1.0)
+
+
+def _read_mcp_response(proc, timeout_sec: float) -> tuple[str, str]:
+    """Returns ("ok", json_line), ("eof", ""), ("timeout", "") or ("oversize", "").
+
+    readline() blocks without a limit, so it runs on a worker thread that the deadline can stop waiting for.
+    Non-JSON lines on stdout (log noise) are skipped.
+    """
+    result: list[tuple[str, str]] = []
+
+    def _worker() -> None:
+        try:
+            while True:
+                line = proc.stdout.readline(MCP_MAX_LINE_CHARS)
+                if not line:
+                    result.append(("eof", ""))
+                    return
+                if not line.endswith("\n") and len(line) >= MCP_MAX_LINE_CHARS:
+                    result.append(("oversize", ""))
+                    return
+                stripped = line.strip()
+                if stripped.startswith("{"):
+                    result.append(("ok", stripped))
+                    return
+        except (OSError, ValueError):
+            result.append(("eof", ""))
+
+    reader = threading.Thread(target=_worker, name="mcp-stdout-reader", daemon=True)
+    reader.start()
+    reader.join(timeout_sec)
+    if reader.is_alive():
+        return ("timeout", "")
+    return result[0] if result else ("eof", "")
 
 
 @app.get("/v1/mcp/stdio")
@@ -794,32 +838,42 @@ def proxy_mcp_stdio(payload: dict, authorization: str | None = Header(default=No
     rpc_raw = payload.get("rpc")
     if not command or rpc_raw is None:
         raise HTTPException(status_code=400, detail="command and rpc are required")
-    rpc_line = rpc_raw if isinstance(rpc_raw, str) else json.dumps(rpc_raw)
-    rpc_obj = json.loads(rpc_line) if isinstance(rpc_raw, str) else rpc_raw
-    is_notification = "id" not in rpc_obj or rpc_obj.get("id") is None
+    if isinstance(rpc_raw, str):
+        try:
+            rpc_obj = json.loads(rpc_raw)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="rpc is not valid JSON")
+        rpc_line = rpc_raw
+    else:
+        rpc_obj = rpc_raw
+        rpc_line = json.dumps(rpc_raw)
+    if not isinstance(rpc_obj, dict):
+        raise HTTPException(status_code=400, detail="rpc must be a JSON-RPC object")
+    is_notification = rpc_obj.get("id") is None
 
     entry = _get_stdio_entry(name, command, args, extra_env)
     proc = entry["proc"]
     with entry["io_lock"]:
         if proc.poll() is not None:
+            _evict_stdio_entry(name, entry)
             raise HTTPException(status_code=502, detail="stdio MCP process exited")
-        proc.stdin.write(rpc_line.rstrip("\n") + "\n")
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(rpc_line.rstrip("\n") + "\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            _evict_stdio_entry(name, entry)
+            raise HTTPException(status_code=502, detail="stdio MCP process closed its input")
         if is_notification:
             return {"ok": True, "body": ""}
-        resp_line = ""
-        deadline = time.time() + 25.0
-        while time.time() < deadline:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            s = line.strip()
-            if s.startswith("{"):
-                resp_line = s
-                break
-        if not resp_line:
-            raise HTTPException(status_code=504, detail="stdio MCP response timeout")
-        return PlainTextResponse(resp_line, media_type="application/json")
+        status, resp_line = _read_mcp_response(proc, timeout_sec=MCP_RESPONSE_TIMEOUT_SEC)
+        if status == "ok":
+            return PlainTextResponse(resp_line, media_type="application/json")
+        _evict_stdio_entry(name, entry)
+        if status == "eof":
+            raise HTTPException(status_code=502, detail="stdio MCP process exited")
+        if status == "oversize":
+            raise HTTPException(status_code=502, detail="stdio MCP response line too large")
+        raise HTTPException(status_code=504, detail="stdio MCP response timeout")
 
 
 def _cleanup_expired_browsers() -> None:
@@ -1166,7 +1220,24 @@ def _lsp_send(proc, payload: dict) -> None:
     proc.stdin.flush()
 
 
+LSP_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+def _read_exact(stream, n: int) -> bytes | None:
+    """Reads exactly [n] bytes. A raw pipe can return fewer bytes per call, so this loops until done or EOF."""
+    chunks: list[bytes] = []
+    remaining = n
+    while remaining > 0:
+        part = stream.read(remaining)
+        if not part:
+            return None
+        chunks.append(part)
+        remaining -= len(part)
+    return b"".join(chunks)
+
+
 def _lsp_read_msg(proc, timeout_sec: float = 8.0) -> dict | None:
+    """Reads one Content-Length framed JSON-RPC message. Returns None on timeout, EOF, or a malformed frame."""
     import select
     deadline = time.time() + timeout_sec
     buf = b""
@@ -1183,9 +1254,25 @@ def _lsp_read_msg(proc, timeout_sec: float = 8.0) -> dict | None:
             if not m:
                 return None
             length = int(m.group(1))
-            body = proc.stdout.read(length)
-            return json.loads(body.decode("utf-8", errors="replace"))
+            if length > LSP_MAX_MESSAGE_BYTES:
+                return None
+            body = _read_exact(proc.stdout, length)
+            if body is None:
+                return None
+            try:
+                msg = json.loads(body.decode("utf-8", errors="replace"))
+            except ValueError:
+                return None
+            return msg if isinstance(msg, dict) else None
     return None
+
+
+def _evict_lsp_daemon(key: str, entry: dict) -> None:
+    """Drops a daemon whose pipe broke or whose handshake failed, and reaps its process."""
+    with LSP_LOCK:
+        if LSP_DAEMONS.get(key) is entry:
+            LSP_DAEMONS.pop(key, None)
+    _stop_subprocess(entry["proc"], grace_sec=1.0)
 
 
 def _lsp_key_lock(key: str) -> threading.Lock:
@@ -1209,6 +1296,7 @@ def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
             entry = LSP_DAEMONS.get(key)
         if entry and entry["proc"].poll() is None:
             return entry
+        proc = None
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1235,6 +1323,8 @@ def _get_lsp_daemon(root: str, lang: str, cmd: list[str]) -> dict | None:
                 LSP_DAEMONS[key] = entry
             return entry
         except Exception:
+            if proc is not None:
+                _stop_subprocess(proc, grace_sec=1.0)
             return None
 
 
@@ -1247,8 +1337,11 @@ def lsp_query(payload: dict, authorization: str | None = Header(default=None)):
     branch = str(payload.get("branch") or "").strip()
     rel_path = str(payload.get("path") or "").strip().lstrip("/")
     action = str(payload.get("action") or "definition").strip().lower()
-    line = max(0, int(payload.get("line") or 0))
-    character = max(0, int(payload.get("character") or 0))
+    try:
+        line = max(0, int(payload.get("line") or 0))
+        character = max(0, int(payload.get("character") or 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="line and character must be integers")
 
     root = sync_repo_cache(repo, branch)
     if not root or not rel_path:
@@ -1260,44 +1353,65 @@ def lsp_query(payload: dict, authorization: str | None = Header(default=None)):
     full = _safe_join(root, rel_path)
     if not full or not os.path.isfile(full):
         raise HTTPException(status_code=404, detail="file missing")
+    key = f"{root}::{lang}"
     daemon = _get_lsp_daemon(root, lang, cmd)
     if not daemon:
         return {"ok": False, "tool": cmd[0], "elapsed_ms": int((time.time() - t0) * 1000), "note": "LSP daemon init failed"}
 
     uri = f"file://{full}"
-    text = payload.get("content")
-    if text is None:
-        with open(full, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    with daemon["io_lock"]:
-        req_id = daemon["next_id"]
-        daemon["next_id"] += 1
-        _lsp_send(daemon["proc"], {
-            "jsonrpc": "2.0",
-            "method": "textDocument/didOpen",
-            "params": {"textDocument": {"uri": uri, "languageId": lang, "version": req_id, "text": str(text)}},
-        })
-        method = "textDocument/hover" if action == "hover" else "textDocument/definition"
-        _lsp_send(daemon["proc"], {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": method,
-            "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}},
-        })
-        diags = []
-        result = None
-        for _ in range(12):
-            msg = _lsp_read_msg(daemon["proc"], timeout_sec=3.0)
-            if not msg:
-                break
-            if msg.get("method") == "textDocument/publishDiagnostics":
-                diags = msg.get("params", {}).get("diagnostics", [])[:30]
-                if action == "diagnostics":
+    try:
+        text = payload.get("content")
+        if text is None:
+            with open(full, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+    except OSError:
+        raise HTTPException(status_code=404, detail="file unreadable")
+    try:
+        with daemon["io_lock"]:
+            req_id = daemon["next_id"]
+            daemon["next_id"] += 1
+            _lsp_send(daemon["proc"], {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "languageId": lang, "version": req_id, "text": str(text)}},
+            })
+            method = "textDocument/hover" if action == "hover" else "textDocument/definition"
+            _lsp_send(daemon["proc"], {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}},
+            })
+            diags = []
+            result = None
+            for _ in range(12):
+                msg = _lsp_read_msg(daemon["proc"], timeout_sec=3.0)
+                if not msg:
                     break
-            if msg.get("id") == req_id:
-                result = msg.get("result")
-                if action != "diagnostics":
-                    break
+                if msg.get("method") == "textDocument/publishDiagnostics":
+                    diags = msg.get("params", {}).get("diagnostics", [])[:30]
+                    if action == "diagnostics":
+                        break
+                if msg.get("id") == req_id:
+                    result = msg.get("result")
+                    if action != "diagnostics":
+                        break
+            # Close the document so the next query for this file can send didOpen again without a protocol error.
+            _lsp_send(daemon["proc"], {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didClose",
+                "params": {"textDocument": {"uri": uri}},
+            })
+    except (OSError, ValueError):
+        # A broken pipe or an unexpected stream means the daemon is unusable: drop it so the next call respawns it.
+        _evict_lsp_daemon(key, daemon)
+        return {
+            "ok": False,
+            "tool": cmd[0],
+            "action": action,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "note": "LSP daemon I/O failed; it will be restarted on the next query",
+        }
     return {
         "ok": True,
         "tool": cmd[0],
