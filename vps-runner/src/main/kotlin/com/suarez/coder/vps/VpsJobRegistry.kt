@@ -638,6 +638,7 @@ class VpsJobRegistry(
     data class ControlOutcome(val ok: Boolean, val status: String, val message: String = "")
 
     fun control(job: Job, action: String): ControlOutcome {
+        if (action.trim().equals("cancel", ignoreCase = true)) job.scheduler?.cancel(job.id)
         val outcome = synchronized(job.monitor) { when (action.trim().lowercase()) {
             "pause" -> {
                 if (job.terminal) ControlOutcome(false, job.status, "İş zaten sonlandı.")
@@ -737,6 +738,7 @@ class VpsJobContext(
             }
             if (!released && System.nanoTime() - job.pauseStartedNanos >= VpsJobRegistry.PAUSE_TIMEOUT_NANOS) {
                 released = registry.releasePausedSlot(job)
+                if (released) job.scheduler?.notifyPositions()
             }
             delay(50L)
         }

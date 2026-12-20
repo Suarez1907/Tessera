@@ -65,16 +65,18 @@ class VpsJobScheduler(
         val entry = Entry(id, onQueued, onPositionChanged, block)
         var queuedPos: Int? = null
         var started: Job? = null
+        var queueChanged = false
         synchronized(lock) {
             if (activeCountInternal < maxConcurrentJobs && queue.isEmpty()) {
                 started = startLocked(entry)
             } else {
                 queue.addLast(entry)
-                startNextLocked()
+                queueChanged = startNextLocked()
                 if (running[id] === entry) started = entry.coroutine else queuedPos = queuePositionLocked(id)
             }
         }
         queuedPos?.let { runCatching { entry.onQueued(it) } }
+        if (queueChanged) notifyPositions()
         return started
     }
 
@@ -164,19 +166,30 @@ class VpsJobScheduler(
             queue.addLast(entry)
             startNextLocked()
         }
+        notifyPositions()
         waiting.await()
     }
 
     internal fun wake() {
-        synchronized(lock) { startNextLocked() }
+        if (synchronized(lock) { startNextLocked() }) notifyPositions()
     }
 
-    private fun startNextLocked() {
+    internal fun notifyPositions() {
+        val updates = synchronized(lock) {
+            queue.mapIndexed { i, entry -> entry.onPositionChanged to (i + 1) }
+        }
+        updates.forEach { (cb, pos) -> runCatching { cb(pos) } }
+    }
+
+    private fun startNextLocked(): Boolean {
+        var changed = false
         while (activeCountInternal < maxConcurrentJobs) {
             val index = queue.indexOfFirst { !it.cancelled && (it.ready?.invoke() != false) }
             if (index < 0) break
             startLocked(queue.removeAt(index))
+            changed = true
         }
+        return changed
     }
 
     private fun releaseAndStartNext(entry: Entry) {

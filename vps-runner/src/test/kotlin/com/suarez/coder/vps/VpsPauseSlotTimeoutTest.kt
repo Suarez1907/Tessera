@@ -92,6 +92,34 @@ class VpsPauseSlotTimeoutTest {
         assertFalse(job.eventsAfter(0).any { it.type == "slot_released" })
     }
 
+    @Test
+    fun `slot is held before thirty minutes and released at timeout`() {
+        val job = startPausedJob(expired = false)
+        job.pauseStartedNanos = System.nanoTime() - 29L * 60 * 1_000_000_000
+        Thread.sleep(150)
+        assertEquals(1, scheduler.activeCount())
+        assertFalse(job.eventsAfter(0).any { it.type == "slot_released" })
+        job.pauseStartedNanos = System.nanoTime() - 30L * 60 * 1_000_000_000
+        awaitUntil { scheduler.activeCount() == 0 }
+        awaitUntil { job.eventsAfter(0).any { it.type == "slot_released" } }
+    }
+
+    @Test
+    fun `releasing a slot updates remaining queue positions`() {
+        val job = startPausedJob(expired = false)
+        val otherStarted = CompletableDeferred<Unit>()
+        val otherGate = CompletableDeferred<Unit>()
+        val position = AtomicInteger()
+        scheduler.submit("other") {
+            otherStarted.complete(Unit)
+            otherGate.await()
+        }
+        scheduler.submit("next", onPositionChanged = { position.set(it) }) {}
+        job.pauseStartedNanos = System.nanoTime() - 30L * 60 * 1_000_000_000
+        awaitUntil { otherStarted.isCompleted && position.get() == 1 }
+        otherGate.complete(Unit)
+    }
+
     private fun cancelReleasedJob(resumeBeforeCancel: Boolean) {
         val job = startPausedJob(expired = true)
         val otherStarted = CompletableDeferred<Unit>()
@@ -105,7 +133,6 @@ class VpsPauseSlotTimeoutTest {
             registry.control(job, "resume")
             awaitUntil { scheduler.isQueued(job.id) }
         }
-        assertTrue(scheduler.cancel(job.id))
         registry.control(job, "cancel")
         otherGate.complete(Unit)
         awaitUntil { scheduler.activeCount() == 0 }
