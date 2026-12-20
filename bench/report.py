@@ -59,7 +59,7 @@ def main():
         toks = [r['input_tokens'] for r in rs if isinstance(r.get('input_tokens'), (int, float))]
         errs = sum(1 for r in rs if r.get('error'))
         out.append(f"| {ag} | {n} | {k} | {100*k/n:.0f}% ({100*lo:.0f}–{100*hi:.0f}%) | "
-                   f"{fmt(total / len(costs) if costs else None, '${:.2f}')} | {fmt(total / k if costs and k else None, '${:.2f}')} | "
+                   f"{fmt(total / n if costs else None, '${:.2f}')} | {fmt(total / k if costs and k else None, '${:.2f}')} | "
                    f"{fmt(statistics.median(secs) / 60 if secs else None, '{:.1f} min')} | {fmt(statistics.median(toks) if toks else None, '{:,.0f}')} | {errs} |")
     out.append("")
     out.append("Paired comparison on shared tasks (exact McNemar; p < 0.05 means the difference is unlikely to be luck):")

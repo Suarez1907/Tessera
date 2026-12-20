@@ -1,5 +1,6 @@
 package com.suarez.coder.vps.harness
 
+import com.suarez.coder.vps.DefaultOnFlag
 import java.security.MessageDigest
 
 /**
@@ -24,6 +25,9 @@ object HarnessFlagAuditReport {
         )
 
     private val TRUTHY = setOf("1", "true", "yes", "on")
+
+    /** Flags active by default (see [DefaultOnFlag]). Unset or unrecognized values count as enabled for these. */
+    private val DEFAULT_ON = setOf("TESSERA_TOOL_OUTPUT_BUDGET")
     private const val EMPTY_FINGERPRINT = "000000000000"
 
     /**
@@ -59,7 +63,7 @@ object HarnessFlagAuditReport {
             val enabled = ArrayList<String>(FLAGS.size)
             val disabled = ArrayList<String>(FLAGS.size)
             for (flag in FLAGS) {
-                if (isTruthy(envProvider(flag))) enabled += flag else disabled += flag
+                if (isEnabledFlag(flag, envProvider(flag))) enabled += flag else disabled += flag
             }
             FlagSnapshot(
                 enabledFlags = enabled,
@@ -86,7 +90,10 @@ object HarnessFlagAuditReport {
             "flagAudit on=0/${FLAGS.size} fp=$EMPTY_FINGERPRINT"
         }
 
-    private fun isTruthy(raw: String?): Boolean = raw?.trim()?.lowercase() in TRUTHY
+    private fun isEnabledFlag(
+        flag: String,
+        raw: String?,
+    ): Boolean = if (flag in DEFAULT_ON) DefaultOnFlag.isActive(raw) else raw?.trim()?.lowercase() in TRUTHY
 
     private fun fingerprintOf(enabled: List<String>): String {
         if (enabled.isEmpty()) return EMPTY_FINGERPRINT

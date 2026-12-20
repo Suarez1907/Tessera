@@ -144,6 +144,10 @@ class WheelGearAndThinkingController {
         val activeRing: WheelRing? = null,
         val isPlanOrAuditTurn: Boolean = false,
         val isOuterParallelWorker: Boolean = false,
+        /** F7: the architect is splitting the work into subtasks. Never xhigh. */
+        val isSplitTurn: Boolean = false,
+        /** F7: the number of parts, when the caller knows it before the call. Null means unknown. */
+        val splitPartCount: Int? = null,
     )
 
     data class ConcentricRingPlan(
@@ -350,6 +354,12 @@ class WheelGearAndThinkingController {
             reason = "Manuel efor kilidi ($rawRequested) korundu"
         } else {
             when {
+                // F7: a split never gets xhigh. A small split (2-3 parts) gets medium, and any other split gets high.
+                ctx.isSplitTurn -> {
+                    val parts = ctx.splitPartCount
+                    rawRequested = if (parts != null && parts in 2..3) "medium" else "high"
+                    reason = if (parts != null && parts in 2..3) "Mimar bölmesi küçük (2-3 parça)" else "Mimar bölme turu"
+                }
                 ctx.isArchitectRecovery || ctx.repeatedErrorCount >= 2 -> {
                     rawRequested = "xhigh"
                     reason = "2+ tekrarlanan hata / Mimar kurtarma"

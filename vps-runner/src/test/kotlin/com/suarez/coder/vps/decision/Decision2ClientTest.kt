@@ -254,6 +254,11 @@ class Decision2ClientTest {
                 """{"no_answers":true}""",
                 """{"answers":{"needs_plan":{"noul":1.7},"tier":{"choice":"SIMPLE_FIX"},"rel":{"score":1}}}""",
                 """{"answers":{"needs_plan":{"noul":0.5},"tier":{"choice":"UNKNOWN_TIER"},"rel":{"score":1}}}""",
+                """{"answers":{"needs_plan":{},"tier":{"choice":"SIMPLE_FIX"},"rel":{"score":1}}}""",
+                """{"answers":{"needs_plan":{"noul":0.5},"tier":{"choice":"SIMPLE_FIX","confidence":"bad"},"rel":{"score":1}}}""",
+                """{"answers":{"needs_plan":{"noul":0.5},"tier":{"choice":"SIMPLE_FIX","confidence":1.1},"rel":{"score":1}}}""",
+                """{"answers":{"needs_plan":{"noul":0.5},"tier":{"choice":"SIMPLE_FIX"},"rel":{"score":-1}}}""",
+                """{"answers":{"needs_plan":{"noul":0.5},"tier":{"choice":"SIMPLE_FIX"},"rel":{"score":3}}}""",
             )
         for (body in bodies) {
             val client = Decision2Client(enabledConfig, RecordingTransport { ok(body) })

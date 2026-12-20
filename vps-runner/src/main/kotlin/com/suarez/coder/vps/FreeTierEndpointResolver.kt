@@ -68,7 +68,7 @@ object FreeTierEndpointResolver {
 
         for (raw in spec.freeTierPool) {
             val ep = normalizeExplicit(raw)
-            if (!FreeTierPoolRouter.isAllowedInFreeTier(ep.provider, ep.model)) {
+            if (!FreeTierPoolRouter.isAllowedInFreeTier(ep.provider, ep.model, ep.verifiedFreeTier)) {
                 droppedPaid += "${ep.provider.ifBlank { "?" }}/${ep.model.ifBlank { "?" }}"
                 continue
             }

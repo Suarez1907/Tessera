@@ -16,6 +16,7 @@ object AutoContextPrefetchWiring {
         val block: String,
         val matchedFiles: Int,
         val telemetry: String,
+        val files: List<PrefetchedFile> = emptyList(),
     )
 
     /**
@@ -42,6 +43,6 @@ object AutoContextPrefetchWiring {
         }
         val bounded = result.renderedBlock.take(MAX_CONTEXT_CHARS)
         val telemetry = "auto_prefetch=ok files=${result.files.size} chars=${bounded.length}"
-        return WiringResult(block = bounded, matchedFiles = result.files.size, telemetry = telemetry)
+        return WiringResult(block = bounded, matchedFiles = result.files.size, telemetry = telemetry, files = result.files)
     }
 }

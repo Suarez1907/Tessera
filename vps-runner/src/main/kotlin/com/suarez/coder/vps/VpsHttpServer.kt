@@ -55,10 +55,20 @@ import java.util.concurrent.Executors
  *  - `POST /v2/jobs/{id}/control`         → `pause` / `resume` / `cancel`
  *  - `POST /v2/jobs/{id}/messages`        → message for the running worker (steering)
  */
+/**
+ * Bearer token scopes. A token grants its scope and every scope below it: ADMIN > JOBS > READ.
+ * [VpsHttpServer.requiredScope] says which scope each route needs.
+ */
+internal enum class TokenScope(val rank: Int) { READ(1), JOBS(2), ADMIN(3) }
+
 class VpsHttpServer(
     private val requestedPort: Int = DEFAULT_PORT,
     private val host: String = DEFAULT_HOST,
     private val token: String = "",
+    /** Optional read-only token (GET routes only). Blank means not granted. See [TokenScope]. */
+    private val readToken: String = "",
+    /** Optional jobs token: read routes plus creating, controlling and streaming jobs. Blank means not granted. */
+    private val jobsToken: String = "",
     private val engine: VpsJobEngine,
     private val keepAliveMs: Long = 10_000L,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -84,6 +94,7 @@ class VpsHttpServer(
         VpsChatWebTools.defaultExecutors(File(toolWorkspacesRoot, "browser-screenshots")),
 ) {
     private val jobResumeService = JobResumeService(checkpointStore)
+    private val pendingJobStore = VpsPendingJobStore(File(toolWorkspacesRoot, "pending-jobs.json"))
     private val benchmarkCatalog: BenchmarkSuiteCatalog by lazy { BenchmarkSuiteCatalog.loadDefault() }
 
     /**
@@ -196,16 +207,12 @@ class VpsHttpServer(
                 cacheFile = File(System.getProperty("java.io.tmpdir"), "tessera-pricing-catalog.json"),
             )
         }
-        // Jobs left RUNNING by a crashed previous process go back to QUEUED (or FAILED after repeated crashes).
-        runCatching {
-            com.suarez.coder.vps.queue
-                .PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                .recoverInterruptedJobs()
-        }
+        recoverInterruptedJobs()
         val s = HttpServer.create(InetSocketAddress(host, requestedPort), 0)
         s.createContext("/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/health") { exchange -> handleHealthAlias(exchange) }
         s.createContext("/v2/jobs") { exchange -> handleSafely(exchange) }
+        s.createContext("/v2/queue") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/chat") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/rooms") { exchange -> handleSafely(exchange) }
         s.createContext("/v2/autopilot") { exchange -> handleSafely(exchange) }
@@ -217,6 +224,46 @@ class VpsHttpServer(
         s.executor = executor
         s.start()
         server = s
+    }
+
+    private fun recoverInterruptedJobs() {
+        val recoveredCheckpoints =
+            runCatching { checkpointStore.recoverInterrupted() }
+                .onFailure { System.err.println("[job-checkpoint] recovery skipped: ${it.javaClass.simpleName}") }
+                .getOrDefault(emptyList())
+        val jobsToInterrupt = LinkedHashMap<String, VpsPendingJobStore.Entry>()
+        pendingJobStore.snapshot().filterNot { it.status == "interrupted" }.forEach { jobsToInterrupt[it.jobId] = it }
+        recoveredCheckpoints.forEach { checkpoint ->
+            jobsToInterrupt.putIfAbsent(
+                checkpoint.jobId,
+                VpsPendingJobStore.Entry(
+                    jobId = checkpoint.jobId,
+                    repo = checkpoint.repo,
+                    baseBranch = checkpoint.baseBranch,
+                    branch = checkpoint.branch,
+                    status = "interrupted",
+                    createdAtMs = checkpoint.updatedAtMs,
+                ),
+            )
+        }
+        jobsToInterrupt.values.forEach { entry ->
+            val spec =
+                VpsJobSpec(
+                    repo = entry.repo,
+                    baseBranch = entry.baseBranch,
+                    newBranch = entry.branch,
+                    prompt = "",
+                )
+            val job = registry.create(spec, entry.jobId)
+            registry.finish(
+                job,
+                "interrupted",
+                JSONObject()
+                    .put("reason", RESTART_INTERRUPTION_REASON)
+                    .put("message", RESTART_INTERRUPTION_REASON)
+                    .put("summary", RESTART_INTERRUPTION_REASON),
+            )
+        }
     }
 
     fun stop() {
@@ -241,8 +288,8 @@ class VpsHttpServer(
 
     private fun route(exchange: HttpExchange) {
         val path = exchange.requestURI.path.trimEnd('/')
-        val toolEndpoint = path in TOOL_ENDPOINT_PATHS
-        if ((toolEndpoint && token.isBlank()) || !authorized(exchange)) {
+        val required = requiredScope(exchange.requestMethod, path)
+        if (!authorized(exchange, required)) {
             sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
             return
         }
@@ -293,45 +340,19 @@ class VpsHttpServer(
             }
 
             path == "/v2/queue" && exchange.requestMethod == "GET" -> {
-                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                queue.restart()
-                val jobs = queue.snapshot()
                 val arr = JSONArray()
-                jobs.forEach { job ->
+                pendingJobStore.snapshot().forEach { job ->
                     arr.put(
                         JSONObject()
-                            .put("id", job.id)
+                            .put("id", job.jobId)
                             .put("repo", job.repo)
+                            .put("baseBranch", job.baseBranch)
                             .put("branch", job.branch)
-                            .put("priority", job.priority)
-                            .put("triggerType", job.triggerType.name)
-                            .put("dependsOnJobId", job.dependsOnJobId ?: JSONObject.NULL)
-                            .put("prNumber", job.prNumber ?: JSONObject.NULL)
-                            .put("enqueuedAtMs", job.enqueuedAtMs)
-                            .put("status", job.status.name),
+                            .put("status", job.status)
+                            .put("createdAtMs", job.createdAtMs),
                     )
                 }
                 sendJson(exchange, 200, JSONObject().put("ok", true).put("jobs", arr))
-            }
-
-            path == "/v2/queue/enqueue" && exchange.requestMethod == "POST" -> {
-                val body = readBoundedJson(exchange, MAX_TOOL_BODY_BYTES) ?: return
-                val job = com.suarez.coder.vps.queue.model.Job(
-                    id = body.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
-                    repo = body.getString("repo"),
-                    branch = body.getString("branch"),
-                    priority = body.optInt("priority", 0),
-                    triggerType = com.suarez.coder.vps.queue.model.TriggerType.valueOf(
-                        body.optString("triggerType", "IMMEDIATE").uppercase(),
-                    ),
-                    dependsOnJobId = body.optString("dependsOnJobId", "").ifBlank { null },
-                    prNumber = if (body.has("prNumber") && !body.isNull("prNumber")) body.getLong("prNumber") else null,
-                    enqueuedAtMs = body.optLong("enqueuedAtMs", System.currentTimeMillis()),
-                    status = com.suarez.coder.vps.queue.model.JobStatus.QUEUED,
-                )
-                val queue = com.suarez.coder.vps.queue.PersistentJobQueue(File(toolWorkspacesRoot, "persistent-job-queue.json"))
-                queue.enqueue(job)
-                sendJson(exchange, 200, JSONObject().put("ok", true).put("jobId", job.id))
             }
 
             path == "/v2/pulls/merge" && exchange.requestMethod == "POST" -> {
@@ -738,16 +759,25 @@ class VpsHttpServer(
         )
     }
 
-    /** Closed by default: an empty token never means "anyone may run shells, merge or release". Constant-time compare. */
-    private fun authorized(exchange: HttpExchange): Boolean {
-        if (token.isBlank()) return false
-        val got = exchange.requestHeaders.getFirst("Authorization") ?: return false
-        return java.security.MessageDigest.isEqual(got.toByteArray(Charsets.UTF_8), "Bearer $token".toByteArray(Charsets.UTF_8))
+    /**
+     * True when the request's bearer token grants at least [required]. Closed by default: a blank token grants nothing,
+     * so an empty token never means "anyone may run shells, merge or release". Every configured token is compared in
+     * constant time, and no comparison short-circuits.
+     */
+    private fun authorized(exchange: HttpExchange, required: TokenScope = TokenScope.ADMIN): Boolean {
+        val got = exchange.requestHeaders.getFirst("Authorization")?.toByteArray(Charsets.UTF_8) ?: return false
+        var granted: TokenScope? = null
+        for ((tok, scope) in listOf(token to TokenScope.ADMIN, jobsToken to TokenScope.JOBS, readToken to TokenScope.READ)) {
+            if (tok.isBlank()) continue
+            val matches = java.security.MessageDigest.isEqual(got, "Bearer $tok".toByteArray(Charsets.UTF_8))
+            if (matches && (granted == null || scope.rank > granted.rank)) granted = scope
+        }
+        return granted != null && granted.rank >= required.rank
     }
 
     private fun handleHealthAlias(exchange: HttpExchange) {
         try {
-            if (!authorized(exchange)) {
+            if (!authorized(exchange, TokenScope.READ)) {
                 sendJson(exchange, 401, JSONObject().put("ok", false).put("error", "Geçersiz veya eksik Bearer token"))
                 return
             }
@@ -1022,6 +1052,11 @@ class VpsHttpServer(
      */
     private fun onJobLifecycleChanged(job: VpsJobRegistry.Job) {
         runCatching {
+            if (job.terminal && job.status != "interrupted") pendingJobStore.remove(job.id) else pendingJobStore.save(job)
+        }.onFailure {
+            System.err.println("[vps-pending-jobs] lifecycle persist skipped: ${it.javaClass.simpleName}")
+        }
+        runCatching {
             val lifecycle = lifecycleOf(job)
             runCatching { jobChatMirror.sync(lifecycle) }.onFailure { logJobHookFailure("chat", it) }
             if (lifecycle.terminal) {
@@ -1062,6 +1097,7 @@ class VpsHttpServer(
         spec: VpsJobSpec,
         jobId: String,
     ) {
+        job.scheduler = jobScheduler
         val jobSecrets =
             ArrayList<String>().apply {
                 if (spec.githubToken.isNotBlank()) add(spec.githubToken)
@@ -1100,6 +1136,10 @@ class VpsHttpServer(
                 registry.notifyLifecycleChanged(job)
                 job.emit("status", JSONObject().put("message", "İş başladı: ${spec.repo}@${spec.baseBranch} → ${spec.newBranch}"))
                 val ctx = VpsJobContext(job, registry)
+                ctx.lessons =
+                    runCatching { jobLessonLog.recent(limit = JobLessonLog.MAX_RECORDS) }
+                        .onFailure { logJobHookFailure("lesson", it) }
+                        .getOrDefault(emptyList())
                 // Secrets are wiped BEFORE the job turns terminal, so anyone who sees
                 // the terminal state (SSE clients, tests) never sees a live token.
                 var outcome: Pair<String, JSONObject>
@@ -1142,6 +1182,7 @@ class VpsHttpServer(
 
     private fun launchAutopilotJob(job: VpsJobRegistry.Job) {
         val spec = job.spec
+        job.scheduler = jobScheduler
         job.coroutine =
             jobScheduler.submit(
                 id = job.id,
@@ -2073,12 +2114,40 @@ class VpsHttpServer(
         const val MIN_TOKEN_CHARS = 32
         const val MAX_HTTP_THREADS = 96
         const val MAX_JOB_BODY_BYTES = 4 * 1024 * 1024
+        private const val RESTART_INTERRUPTION_REASON = "runner restarted; resubmit the job"
         private const val MAX_TOOL_BODY_BYTES = 32 * 1024
-        private val TOOL_ENDPOINT_PATHS =
+        /**
+         * Scope a route needs. READ: GET on the status, list and stream routes. JOBS: READ plus creating, controlling and
+         * messaging jobs. ADMIN: everything else, including shells, verify, security gate, merge, release, deploy,
+         * autopilot, gardener, benchmarks and chat. Unknown routes default to ADMIN.
+         */
+        internal fun requiredScope(method: String, rawPath: String): TokenScope {
+            val path = rawPath.trimEnd('/')
+            if (method == "GET") {
+                if (path in READ_GET_PATHS) return TokenScope.READ
+                if (DETAIL_PATH.matches(path) || EVENTS_PATH.matches(path) || REPORT_PATH.matches(path) ||
+                    ROOM_MESSAGES_PATH.matches(path)
+                ) {
+                    return TokenScope.READ
+                }
+                return TokenScope.ADMIN
+            }
+            if (method == "POST") {
+                if (path == "/v2/jobs") return TokenScope.JOBS
+                if (CONTROL_PATH.matches(path) || MESSAGES_PATH.matches(path) || RESUME_PATH.matches(path)) return TokenScope.JOBS
+            }
+            return TokenScope.ADMIN
+        }
+
+        private val READ_GET_PATHS =
             setOf(
-                "/v2/jobs/tools/shell",
-                "/v2/jobs/tools/verify-web-ui",
-                "/v2/jobs/tools/security-gate",
+                "/health",
+                "/v2/health",
+                "/v2/jobs",
+                "/v2/jobs/health",
+                "/v2/jobs/ci-parity",
+                "/v2/rooms/status",
+                "/v2/queue",
             )
         private val EVENTS_PATH = Regex("^/v2/jobs/([^/]+)/events$")
         private val CONTROL_PATH = Regex("^/v2/jobs/([^/]+)/control$")

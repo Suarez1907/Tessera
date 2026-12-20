@@ -162,3 +162,95 @@ class DuplicateFixShaTest(unittest.TestCase):
 
     def test_no_duplicates(self):
         self.assertEqual(mt.duplicate_fix_shas([dict(id='a', fix_sha='1' * 40)]), {})
+
+
+GAP_TEST = '''package demo
+class LabelTest {
+    fun t() {
+        assertEquals("Header: ok", render())
+        assertTrue(render().contains("Missing label"))
+        assertEquals("ab", short())
+        assertEquals("Header: ok", render())
+    }
+}
+'''
+
+
+def make_fix_repo(d, test_src):
+    """A repo whose HEAD~1 is the base (no test) and HEAD adds a test file with test_src."""
+    import subprocess
+    def git(*a):
+        subprocess.run(['git', *a], cwd=d, check=True, capture_output=True)
+    git('init', '-q')
+    git('config', 'user.email', 't@t')
+    git('config', 'user.name', 't')
+    os.makedirs(os.path.join(d, 'core/src/test/java/demo'))
+    open(os.path.join(d, 'README'), 'w').write('base\n')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    open(os.path.join(d, 'core/src/test/java/demo/LabelTest.kt'), 'w').write(test_src)
+    git('add', '.')
+    git('commit', '-qm', 'fix')
+
+
+class PromptGapsTest(unittest.TestCase):
+    def _gaps(self, prompt):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            make_fix_repo(d, GAP_TEST)
+            task = dict(prompt=prompt, base_sha='HEAD~1', fix_sha='HEAD',
+                        hidden_test_files=['core/src/test/java/demo/LabelTest.kt'])
+            return mt.prompt_gaps(task, d)
+
+    def test_literal_missing_from_prompt_is_reported_once_and_short_ones_are_not_checked(self):
+        gaps = self._gaps('Fix render. The header is "Header: ok" as written.')
+        self.assertEqual(gaps, ['Missing label'])  # "ab" is under 4 characters; the repeat is listed once
+
+    def test_all_literals_present_means_no_gaps(self):
+        self.assertEqual(self._gaps('Show "Header: ok" and "Missing label".'), [])
+
+    def test_assert_hint_block_counts_as_prompt_text(self):
+        # The hints are part of the prompt the agent gets, so a literal they carry is not a gap.
+        hinted = ('Fix it.\n\nThe hidden tests check, among others, these assertions (exact values matter):\n```kotlin\n'
+                  'assertTrue(render().contains("Missing label"))\n```')
+        self.assertEqual(self._gaps(hinted), ['Header: ok'])
+
+    def test_user_visible_keeps_messages_and_labels_and_drops_fixtures(self):
+        for lit in ('Ship radar', 'Expected WIP commit', 'Wheel · henüz', 'Kill Score: 50%', 'COOLDOWN', 'exit=128 failure'):
+            self.assertTrue(mt.user_visible(lit), lit)
+        for lit in ('A.kt', 'feat/radar', 'abc123', 'content', '***REDACTED***', 'msg.contains(', 'https://x/pr/1',
+                    'Bearer '):
+            self.assertFalse(mt.user_visible(lit), lit)
+
+    def test_append_required_strings_fits_the_limit_and_returns_the_rest(self):
+        prompt = 'x' * 100
+        out, left = mt.append_required_strings(prompt, ['Alpha one', 'Beta two'], max_chars=145)
+        self.assertTrue(out.startswith(prompt + '\n\nRequired exact strings:\n- "Alpha one"'))
+        self.assertLessEqual(len(out), 145)
+        self.assertEqual(left, ['Beta two'])
+
+    def test_append_required_strings_without_literals_is_a_no_op(self):
+        self.assertEqual(mt.append_required_strings('p', []), ('p', []))
+
+
+class CheckPromptGapsCliTest(unittest.TestCase):
+    def test_flag_lists_gapped_tasks_and_exits_nonzero(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            make_fix_repo(d, GAP_TEST)
+            tasks = os.path.join(d, 'tasks')
+            os.makedirs(tasks)
+            base = {'base_sha': 'HEAD~1', 'fix_sha': 'HEAD', 'hidden_test_files': ['core/src/test/java/demo/LabelTest.kt']}
+            json.dump(dict(base, id='demo-gap', prompt='Plain prompt.'), open(os.path.join(tasks, 'demo-gap.json'), 'w'))
+            json.dump(dict(base, id='demo-ok', prompt='"Header: ok" "Missing label"'),
+                      open(os.path.join(tasks, 'demo-ok.json'), 'w'))
+            script = os.path.join(os.path.dirname(os.path.abspath(mt.__file__)), 'mine_tasks.py')
+            r = subprocess.run([sys.executable, script, '--repo', d, '--out', tasks, '--check-prompt-gaps'],
+                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn('demo-gap', r.stdout)
+        self.assertNotIn('demo-ok', r.stdout)
+        self.assertIn('1 of 2 tasks have prompt gaps', r.stdout)

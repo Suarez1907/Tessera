@@ -18,7 +18,7 @@ import java.io.File
 data class PrefetchConfig(
     val maxFiles: Int = 5,
     val maxTotalChars: Int = 6000,
-    val maxLinesPerFile: Int = 80,
+    val maxLinesPerFile: Int = 81,
 )
 
 enum class PrefetchReason { EXPLICIT_PATH, SYMBOL_MATCH }
@@ -31,6 +31,7 @@ data class PrefetchedFile(
     val totalLines: Int,
     val includedLines: Int,
     val truncated: Boolean,
+    val lineNumbers: List<Int> = emptyList(),
 )
 
 data class PrefetchResult(
@@ -71,6 +72,8 @@ object AutoContextPrefetcher {
         )
 
     private val SYMBOL_REGEX = Regex("""\b([A-Z][A-Za-z0-9]{2,})\b""")
+    private val NAMED_SYMBOL_REGEX = Regex("""`([A-Za-z_][A-Za-z0-9_]*)\(?\)?`|\b([a-z_][A-Za-z0-9_]*)\s*\(""")
+    private val CAMEL_SYMBOL_REGEX = Regex("""\b([a-z][a-z0-9_]*[A-Z][A-Za-z0-9_]*)\b""")
 
     private val SYMBOL_STOP_WORDS =
         setOf(
@@ -219,10 +222,8 @@ object AutoContextPrefetcher {
         }
 
         val files = ArrayList<PrefetchedFile>()
-        var budget = config.maxTotalChars
         for ((absPath, reason) in ordered) {
             if (files.size >= config.maxFiles) break
-            if (budget <= 0) break
             val file = File(absPath)
             if (!isReadableSource(file)) continue
             val lines =
@@ -231,50 +232,46 @@ object AutoContextPrefetcher {
                 } catch (_: Exception) {
                     continue
                 }
-            val included = lines.take(config.maxLinesPerFile)
-            val truncated = lines.size > included.size
-            val snippet = renderSnippet(included)
+            val definitions = symbols.flatMap { symbol ->
+                val pattern = definitionPattern(symbol)
+                lines.indices.filter { pattern.containsMatchIn(lines[it]) }
+            }.distinct()
+            val selected = if (definitions.isEmpty()) {
+                lines.indices.take(config.maxLinesPerFile.coerceAtLeast(0)).toMutableList()
+            } else {
+                val selected = linkedSetOf<Int>()
+                for (distance in 0..40) {
+                    for (definition in definitions) {
+                        for (index in if (distance == 0) listOf(definition) else listOf(definition - distance, definition + distance)) {
+                            if (index in lines.indices && selected.size < config.maxLinesPerFile) selected += index
+                        }
+                    }
+                }
+                selected.toMutableList()
+            }
             val rel = relativize(absPath, root)
-            val entryChars = snippet.length + rel.length + 64
-            if (files.isNotEmpty() && entryChars > budget) break
-            val rendered = renderEntry(rel, reason, included.size, lines.size, truncated, snippet)
-            if (files.isNotEmpty() && rendered.length > budget) break
-            files +=
-                PrefetchedFile(
+            while (selected.isNotEmpty()) {
+                val indices = selected.sorted()
+                val entry = PrefetchedFile(
                     relativePath = rel,
                     language = languageOf(file.name),
                     reason = reason,
-                    snippet = snippet,
+                    snippet = renderSnippet(lines, indices),
                     totalLines = lines.size,
-                    includedLines = included.size,
-                    truncated = truncated,
+                    includedLines = indices.size,
+                    truncated = lines.size > indices.size,
+                    lineNumbers = indices.map { it + 1 },
                 )
-            budget -= rendered.length
-        }
-
-        val renderedBlock = renderBlock(files)
-        // Kesin üst sınır: blok, maxTotalChars'i aşamaz; aşarsa sondaki dosya girdileri
-        // bütçeye sığana kadar atılır ve blok yeniden render edilir.
-        val bounded =
-            if (renderedBlock.length <= config.maxTotalChars) {
-                renderedBlock
-            } else {
-                trimBlockToBudget(files, config.maxTotalChars)
+                if (renderBlock(files + entry).length <= config.maxTotalChars) {
+                    files += entry
+                    break
+                }
+                selected.removeAt(selected.lastIndex)
             }
-        return PrefetchResult(files = files, renderedBlock = bounded, totalChars = bounded.length)
-    }
-
-    private fun trimBlockToBudget(
-        files: List<PrefetchedFile>,
-        maxTotalChars: Int,
-    ): String {
-        var kept = files
-        while (kept.isNotEmpty()) {
-            val block = renderBlock(kept)
-            if (block.length <= maxTotalChars) return block
-            kept = kept.dropLast(1)
         }
-        return ""
+
+        val bounded = renderBlock(files)
+        return PrefetchResult(files = files, renderedBlock = bounded, totalChars = bounded.length)
     }
 
     // ---------------------------------------------------------------- extraction
@@ -299,6 +296,10 @@ object AutoContextPrefetcher {
             if (!isPascalCase(symbol)) continue
             out += symbol
         }
+        for (match in NAMED_SYMBOL_REGEX.findAll(prompt)) {
+            out += match.groupValues[1].ifBlank { match.groupValues[2] }
+        }
+        for (match in CAMEL_SYMBOL_REGEX.findAll(prompt)) out += match.groupValues[1]
         return out.toList()
     }
 
@@ -339,13 +340,13 @@ object AutoContextPrefetcher {
     ): String? {
         val candidates = ArrayList<File>()
         collectSourceFiles(root, candidates)
-        // Önce tam ad eşleşmesi (`<Symbol>.kt` vb.), sonra dosya gövdesinde tanım taraması.
+        // Prefer a definition to a similarly named file that does not contain one.
+        for (file in candidates) {
+            if (containsDefinition(file, symbol)) return file.absoluteFile.canonicalFile.path
+        }
         for (file in candidates) {
             val base = file.name.substringBeforeLast('.')
             if (base == symbol) return file.absoluteFile.canonicalFile.path
-        }
-        for (file in candidates) {
-            if (containsDefinition(file, symbol)) return file.absoluteFile.canonicalFile.path
         }
         return null
     }
@@ -375,14 +376,18 @@ object AutoContextPrefetcher {
         symbol: String,
     ): Boolean =
         try {
-            val pattern =
-                Regex("""\b(class|interface|object|enum class|struct|trait|type|enum|function|fun|def|impl)\b[^{\n(]*\b$symbol\b""")
+            val pattern = definitionPattern(symbol)
             file.inputStream().bufferedReader().useLines { lines ->
                 lines.any { pattern.containsMatchIn(it) }
             }
         } catch (_: Exception) {
             false
         }
+
+    private fun definitionPattern(symbol: String): Regex {
+        val name = Regex.escape(symbol)
+        return Regex("""\b(?:class|interface|object|struct|trait|type|enum|function|fun|func|def|impl|fn|val|var|const)\s+(?:<[^>]+>\s*)?(?:[\w<>?.]+\.)?`?$name(?!\w)`?|^\s*(?:(?:public|private|protected|static|final|abstract|async|override|suspend)\s+)*(?:[\w<>\[\].?,]+\s+)+$name\s*\(""")
+    }
 
     // ---------------------------------------------------------------- guards
 
@@ -460,20 +465,23 @@ object AutoContextPrefetcher {
         return if (ext in SOURCE_EXTENSIONS) ext else "other"
     }
 
-    private fun renderSnippet(lines: List<String>): String {
+    private fun renderSnippet(lines: List<String>, indices: List<Int>): String {
         val width =
-            lines.size
+            (indices.lastOrNull()?.plus(1) ?: 0)
                 .toString()
                 .length
                 .coerceAtLeast(2)
         val sb = StringBuilder()
-        lines.forEachIndexed { index, line ->
+        var previous = -2
+        indices.forEach { index ->
+            if (previous >= 0 && index != previous + 1) sb.append("...\n")
             val number = (index + 1).toString().padStart(width, ' ')
             sb
                 .append(number)
                 .append("| ")
-                .append(line)
+                .append(lines[index])
                 .append('\n')
+            previous = index
         }
         return sb.toString()
     }

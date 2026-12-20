@@ -4,21 +4,24 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Append-only NDJSON event store for VPS job SSE streams.
+ * NDJSON event store for VPS job SSE streams.
  *
  * Persists one `<sanitizedJobId>.ndjson` file per job under [dir] (typically `<jobStoreDir>/events`)
  * so `GET /v2/jobs/{id}/events` can replay events after runner deploys/restarts or in-memory eviction
- * and post-deploy latency/bottleneck analysis has the full timestamped event log.
+ * and post-deploy latency/bottleneck analysis has the retained timestamped event log.
  *
  * Thread-safety & durability guarantees:
  * - Per-job striped locking serializes concurrent appends/reads for the same job while allowing
  *   parallel I/O across different jobs.
- * - Individual job files are capped by [maxEventsPerJob] and [maxBytesPerJob].
+ * - Oldest ordinary events are evicted at [maxEventsPerJob] or [maxBytesPerJob].
+ *   Terminal and summary events are retained even if they alone exceed those limits.
  * - Oldest `.ndjson` files are pruned via [pruneOld] (automatically on new job creation and on demand).
  * - All I/O failures fail soft (logged to stderr without payload secrets) and never throw into callers.
  */
@@ -37,7 +40,10 @@ class VpsJobEventStore(
 
         private const val LOCK_STRIPE_COUNT = 64
         private const val MAX_JOB_ID_CHARS = 120
-        private val TERMINAL_EVENT_TYPES = setOf("completed", "done", "cancelled", "canceled", "error")
+        private val TERMINAL_EVENT_TYPES = setOf("completed", "done", "failed", "cancelled", "canceled", "error", "interrupted")
+
+        private fun isProtected(record: EventRecord): Boolean =
+            record.terminal || record.type.lowercase().let { it == "summary" || it.endsWith("_summary") }
 
         /** Creates a store rooted at `<storeDir>/events`, sibling to `VpsJobStore`'s `index.jsonl`. */
         fun forStoreDir(
@@ -128,7 +134,6 @@ class VpsJobEventStore(
     private data class FileStats(
         var eventCount: Int,
         var bytes: Long,
-        var capLogged: Boolean = false,
     )
 
     private val locks = Array(LOCK_STRIPE_COUNT) { Any() }
@@ -158,12 +163,29 @@ class VpsJobEventStore(
         }
     }
 
+    /** Next event id for [jobId]: one past the highest stored id, or 1 when nothing is stored. Never throws. */
+    fun nextEventId(jobId: String): Long {
+        val safeId = sanitizeJobId(jobId)
+        if (safeId.isBlank()) return 1L
+        return synchronized(lockFor(safeId)) {
+            val file = File(dir, "$safeId$FILE_EXTENSION")
+            runCatching {
+                if (!file.isFile) return@synchronized 1L
+                val lastId =
+                    file.useLines { lines ->
+                        lines.mapNotNull { EventRecord.fromNdjsonLine(it)?.id }.maxOrNull() ?: 0L
+                    }
+                lastId + 1L
+            }.getOrDefault(1L)
+        }
+    }
+
     /**
      * Thread-safely appends a single SSE event line to `<dir>/<sanitizedJobId>.ndjson`.
-     * Enforces [maxEventsPerJob] and [maxBytesPerJob] caps, triggers automatic retention pruning
-     * when a new job file is created, and fails soft on any I/O error.
+     * Evicts oldest ordinary events at the configured caps, preserving terminal and summary events,
+     * triggers automatic retention pruning when a new job file is created, and fails soft on I/O errors.
      *
-     * @return `true` if the event was persisted, `false` if skipped (invalid input, cap reached, or I/O error).
+     * @return `true` if persisted, `false` if invalid, unable to fit an ordinary event, or on I/O error.
      */
     fun append(
         jobId: String,
@@ -200,16 +222,6 @@ class VpsJobEventStore(
                 runCatching {
                     val file = File(dir, "$safeId$FILE_EXTENSION")
                     val stats = getOrLoadStatsLocked(safeId, file)
-                    if (stats.eventCount >= maxEventsPerJob || stats.bytes + lineBytes.size.toLong() > maxBytesPerJob) {
-                        if (!stats.capLogged) {
-                            stats.capLogged = true
-                            System.err.println(
-                                "[vps-job-event-store] event cap reached for $safeId " +
-                                    "(events=${stats.eventCount}/$maxEventsPerJob, bytes=${stats.bytes}/$maxBytesPerJob)",
-                            )
-                        }
-                        return@runCatching false
-                    }
                     if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
                         System.err.println("[vps-job-event-store] could not create event directory: ${dir.name}")
                         return@runCatching false
@@ -219,12 +231,16 @@ class VpsJobEventStore(
                         return@runCatching false
                     }
                     createdNewFile = !file.exists()
-                    FileOutputStream(file, true).use { fos ->
-                        fos.write(lineBytes)
-                        fos.flush()
+                    if (stats.eventCount >= maxEventsPerJob || stats.bytes + lineBytes.size.toLong() > maxBytesPerJob) {
+                        if (!compactAndAppendLocked(file, record, lineBytes, stats)) return@runCatching false
+                    } else {
+                        FileOutputStream(file, true).use { fos ->
+                            fos.write(lineBytes)
+                            fos.flush()
+                        }
+                        stats.eventCount += 1
+                        stats.bytes += lineBytes.size.toLong()
                     }
-                    stats.eventCount += 1
-                    stats.bytes += lineBytes.size.toLong()
                     true
                 }.onFailure {
                     System.err.println("[vps-job-event-store] append failed: ${it.javaClass.simpleName}")
@@ -235,6 +251,52 @@ class VpsJobEventStore(
             pruneOldInternal(maxFiles = maxFiles, excludeFileName = "$safeId$FILE_EXTENSION")
         }
         return appended
+    }
+
+    private fun compactAndAppendLocked(
+        file: File,
+        record: EventRecord,
+        lineBytes: ByteArray,
+        stats: FileStats,
+    ): Boolean {
+        val protectedEvent = isProtected(record)
+        if (!protectedEvent && lineBytes.size.toLong() > maxBytesPerJob) return false
+
+        val lines = if (file.isFile) file.readLines(StandardCharsets.UTF_8).filter { it.isNotBlank() } else emptyList()
+        val retained = lines.map { line ->
+            val existing = EventRecord.fromNdjsonLine(line)
+            Triple(line, (line + "\n").toByteArray(StandardCharsets.UTF_8), existing != null && isProtected(existing))
+        }.toMutableList()
+        var bytes = retained.sumOf { it.second.size.toLong() }
+        val iterator = retained.iterator()
+        while ((retained.size >= maxEventsPerJob || bytes + lineBytes.size.toLong() > maxBytesPerJob) && iterator.hasNext()) {
+            val entry = iterator.next()
+            if (!entry.third) {
+                bytes -= entry.second.size.toLong()
+                iterator.remove()
+            }
+        }
+        if (!protectedEvent && (retained.size >= maxEventsPerJob || bytes + lineBytes.size.toLong() > maxBytesPerJob)) {
+            return false
+        }
+
+        val temp = Files.createTempFile(dir.toPath(), ".event-", ".tmp")
+        try {
+            FileOutputStream(temp.toFile()).use { output ->
+                retained.forEach { output.write(it.second) }
+                output.write(lineBytes)
+            }
+            try {
+                Files.move(temp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+        stats.eventCount = retained.size + 1
+        stats.bytes = bytes + lineBytes.size.toLong()
+        return true
     }
 
     /**

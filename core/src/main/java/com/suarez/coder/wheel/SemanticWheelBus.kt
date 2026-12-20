@@ -1,6 +1,7 @@
 package com.suarez.coder.wheel
 
 import com.suarez.coder.memory.Bm25Scorer
+import com.suarez.coder.policy.HarnessThresholds
 import com.suarez.coder.memory.HybridTokenizer
 import com.suarez.coder.memory.CoreEmbeddingBackend
 import com.suarez.coder.memory.EmbeddingRole
@@ -36,6 +37,7 @@ class SemanticWheelBus(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     @Volatile var memoryMmu: NpuVirtualMemoryMmu? = null,
     @Volatile var impactTelemetry: NpuImpactTelemetry? = null,
+    private val thresholds: HarnessThresholds = HarnessThresholds.DEFAULT,
 ) {
 
     enum class VerifierDefectClass {
@@ -605,13 +607,15 @@ class SemanticWheelBus(
         fullErrorOrStacktrace: String = "",
         consecutiveLocalFailures: Int = 0,
     ): VerifierDefectClass {
-        if (consecutiveLocalFailures >= CONSECUTIVE_LOCAL_FAILURE_ESCALATION) {
+        if (consecutiveLocalFailures >= thresholds.semanticChordThreshold) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
         if (brokenContract.isNotBlank()) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
-        val combined = (findings + listOf(fullErrorOrStacktrace)).joinToString("\n")
+        // Only failure lines decide the class. Plain Gradle output also carries generic words such as "dependency"
+        // or "interface" in task headers and progress lines, which made every red build look architectural.
+        val combined = (findings + parsedErrorLines(fullErrorOrStacktrace)).joinToString("\n")
         if (CONTRACT_DEFECT_REGEX.containsMatchIn(combined)) {
             return VerifierDefectClass.ARCHITECTURAL_DEFECT
         }
@@ -990,7 +994,6 @@ class SemanticWheelBus(
         const val DEFAULT_RECALL_TOP_K = 3
         const val RRF_K = 60
         const val DEFAULT_PLANNER_BYPASS_TIMEOUT_MS = 120_000L
-        const val CONSECUTIVE_LOCAL_FAILURE_ESCALATION = 2
 
         private val CONTRACT_DEFECT_REGEX = Regex(
             """SymbolContractGuard|imza/sembol ihlali|sözleşme|contract\s+mismatch|signature\s+mismatch|overrides\s+nothing|does\s+not\s+implement|ProofCarryingPatchGate|Değişmez\s+Kapısı|kırmızı\s+çizgi|allowAutoMerge|architectModel""",
@@ -1000,6 +1003,26 @@ class SemanticWheelBus(
             """tasarım|design|mimari|architect|arayüz|interface|uyumsuz|mismatch|incompatib|çakış|conflict|bağımlılık|dependency|protocol|schema|şema|cross[- ]?file|çoklu\s+dosya""",
             RegexOption.IGNORE_CASE,
         )
+
+        private val TASK_FAILED_LINE_REGEX = Regex("""> Task .+ FAILED""")
+
+        /**
+         * The failure lines of compiler or Gradle output: `e: ...`, `error:`, `FAILED`, `Caused by:`,
+         * `> Task ... FAILED`, and any line naming an exception. Every other line is not a failure.
+         */
+        fun parsedErrorLines(output: String): List<String> =
+            output.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isFailureLine(it) }
+                .toList()
+
+        private fun isFailureLine(line: String): Boolean =
+            line.startsWith("e: ") ||
+                line.startsWith("error:") ||
+                line.startsWith("FAILED") ||
+                line.startsWith("Caused by:") ||
+                TASK_FAILED_LINE_REGEX.matches(line) ||
+                line.contains("Exception")
 
         fun sha256Hex(text: String): String =
             com.suarez.coder.util.Sha256.hex(text)

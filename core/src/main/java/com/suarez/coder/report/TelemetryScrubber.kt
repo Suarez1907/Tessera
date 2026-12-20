@@ -18,7 +18,7 @@ object TelemetryScrubber {
 
     /** KV-cache / prefix-hit / snapshot-cache oran ifadeleri (satır taraması). */
     private val KV_CACHE =
-        Regex("(?i)\\b(kv[-_ ]?cache|kv\\s*%\\s*\\d+|prefix\\s+hit|cache\\s+hit|snapshot\\s+sha|önbellek\\s+isabet)\\b")
+        Regex("(?i)(?<![\\p{L}\\p{N}])(kv[-_ ]?cache|kv\\s*%\\s*\\d+|prefix\\s+hit|cache\\s+hit|snapshot\\s+sha|önbellek\\s+isabet)(?![\\p{L}\\p{N}])")
 
     /** stickyRoute ve iç yönlendirme URL'leri. */
     private val STICKY_ROUTE = Regex("(?i)sticky[-_]?route")
@@ -42,7 +42,7 @@ object TelemetryScrubber {
             Regex("(?i)\\bkv\\s*%\\s*\\d+.*"),
             Regex("(?i)\\bprefix\\s+hit\\b.*"),
             Regex("(?i)\\bcache\\s+hit\\b.*"),
-            Regex("(?i)\\bönbellek\\s+isabet\\b.*"),
+            Regex("(?i)(?<![\\p{L}\\p{N}])önbellek\\s+isabet(?![\\p{L}\\p{N}]).*"),
             Regex("(?i)\\b(prefix|snapshot)\\s+sha(-?256)?\\b.*"),
             Regex("(?i)\\bsticky[-_]?route\\b.*"),
             // Tüm http(s) URL'leri (iç host/log/runner adresleri birincil özete sızmasın).

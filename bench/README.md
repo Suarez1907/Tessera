@@ -74,6 +74,7 @@ comparison are priced alike (the runner's own table may not know every Bedrock o
 
   The summary page shows the table; raw JSONL is an artifact.
 - **Local:** `python3 bench/run.py --agents claude-code --limit 3 --out /tmp/r.jsonl && python3 bench/report.py /tmp/r.jsonl`.
+- **Core set, three times each:** `python3 bench/run.py --agents claude-code --set bench/sets/core30.txt --repeat 3 --out /tmp/r.jsonl` (each line carries `run_index`, 1..N). Check that every task's prompt carries the literals its hidden tests assert: `python3 bench/mine_tasks.py --check-prompt-gaps`.
 
 Each run spends real API money: about tasks × agents × the agent's cost per task.
 

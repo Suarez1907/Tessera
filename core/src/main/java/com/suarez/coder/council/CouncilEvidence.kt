@@ -1,5 +1,8 @@
 package com.suarez.coder.council
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * P35a: read-only evidence for a Konsey debate, such as files of a repo, a pull request diff or a review pack.
  *
@@ -44,6 +47,61 @@ data class CouncilEvidencePlan(
     val pages: List<CouncilEvidencePage>,
 ) {
     fun totalChars(): Long = manifest.sumOf { it.second.toLong() }
+}
+
+/**
+ * P-6: the evidence notes of one debate agenda, kept in [KonseyState] so a restart restores each seat's Round 1
+ * prompt exactly. Holds no document text: the manifest and each seat's notes are enough to render the block again.
+ */
+data class CouncilEvidenceNotes(
+    val title: String,
+    val manifest: List<Pair<String, Int>>,
+    val pageCount: Int,
+    /** Seat id to that seat's note per page, in page order. A null entry is a page the seat could not note. */
+    val notesBySeat: Map<String, List<String?>>,
+) {
+    fun toJson(): JSONObject {
+        val manifestArr = JSONArray()
+        manifest.forEach { (path, chars) ->
+            manifestArr.put(JSONObject().put("path", path).put("chars", chars))
+        }
+        val notesObj = JSONObject()
+        notesBySeat.forEach { (seatId, notes) ->
+            val arr = JSONArray()
+            notes.forEach { note -> arr.put(note ?: JSONObject.NULL) }
+            notesObj.put(seatId, arr)
+        }
+        return JSONObject()
+            .put("title", title)
+            .put("pageCount", pageCount)
+            .put("manifest", manifestArr)
+            .put("notesBySeat", notesObj)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): CouncilEvidenceNotes? {
+            if (obj == null) return null
+            return runCatching {
+                val manifestArr = obj.getJSONArray("manifest")
+                val manifest = (0 until manifestArr.length()).map { i ->
+                    val item = manifestArr.getJSONObject(i)
+                    item.getString("path") to item.getInt("chars")
+                }
+                val notesObj = obj.getJSONObject("notesBySeat")
+                val notesBySeat = LinkedHashMap<String, List<String?>>()
+                notesObj.keys().forEach { seatId ->
+                    val arr = notesObj.getJSONArray(seatId)
+                    notesBySeat[seatId] = (0 until arr.length()).map { i -> if (arr.isNull(i)) null else arr.getString(i) }
+                }
+                CouncilEvidenceNotes(
+                    title = obj.getString("title"),
+                    manifest = manifest,
+                    pageCount = obj.getInt("pageCount"),
+                    notesBySeat = notesBySeat,
+                )
+            }.getOrNull()
+        }
+    }
 }
 
 object CouncilEvidencePacker {
@@ -105,19 +163,28 @@ object CouncilEvidencePacker {
 
     /** The block added to a seat's first-round prompt: the full manifest and the seat's notes for every page. */
     fun renderNotesBlock(
-        plan: CouncilEvidencePlan,
+        notes: CouncilEvidenceNotes,
         notesByPage: List<String?>,
     ): String =
         buildString {
-            appendLine("İNCELEME MATERYALİ (salt okunur): ${plan.title}")
-            appendLine("${plan.manifest.size} belgenin tamamını ${plan.pages.size} sayfada okudun. Belgeler:")
-            plan.manifest.forEach { (path, chars) -> appendLine("- $path ($chars karakter)") }
+            appendLine("İNCELEME MATERYALİ (salt okunur): ${notes.title}")
+            appendLine("${notes.manifest.size} belgenin tamamını ${notes.pageCount} sayfada okudun. Belgeler:")
+            notes.manifest.forEach { (path, chars) -> appendLine("- $path ($chars karakter)") }
             appendLine()
             appendLine("Sayfa sayfa kendi inceleme notların:")
-            plan.pages.forEachIndexed { i, page ->
+            for (i in 0 until notes.pageCount) {
                 val note = notesByPage.getOrNull(i)
-                appendLine("— Sayfa ${page.index}/${page.count}: ${note?.trim()?.ifBlank { null } ?: "okunamadı (model yanıt vermedi)"}")
+                appendLine("— Sayfa ${i + 1}/${notes.pageCount}: ${note?.trim()?.ifBlank { null } ?: "okunamadı (model yanıt vermedi)"}")
             }
             appendLine("===== MATERYAL SONU =====")
         }
+
+    /** Convenience for a freshly read plan: the notes record the seats wrote for it. */
+    fun notesRecord(plan: CouncilEvidencePlan, notesBySeat: Map<String, List<String?>>): CouncilEvidenceNotes =
+        CouncilEvidenceNotes(
+            title = plan.title,
+            manifest = plan.manifest,
+            pageCount = plan.pages.size,
+            notesBySeat = notesBySeat,
+        )
 }

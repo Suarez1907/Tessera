@@ -142,6 +142,58 @@ class AutoContextPrefetcherTest {
     }
 
     @Test
+    fun `explicit file and named functions use bounded definition windows with original line numbers`() {
+        val lines = (1..300).map {
+            when (it) {
+                120 -> "fun firstAction() = Unit"
+                240 -> "fun secondAction() = Unit"
+                else -> "line $it"
+            }
+        }
+        write("src/Actions.kt", lines.joinToString("\n"))
+        val result = AutoContextPrefetcher.prefetch(tmp.root, "Fix src/Actions.kt `firstAction()` and secondAction()")
+        val file = result.files.single()
+        assertEquals(81, file.includedLines)
+        assertTrue(file.snippet.contains("120| fun firstAction()"))
+        assertTrue(file.snippet.contains("240| fun secondAction()"))
+        assertTrue(file.snippet.contains("119| line 119"))
+        assertTrue(file.snippet.contains("241| line 241"))
+        assertFalse(file.snippet.contains("  1| line 1\n"))
+        assertTrue(file.truncated)
+    }
+
+    @Test
+    fun `symbol window is clamped near file boundary and honors line cap`() {
+        write("src/Other.kt", (1..100).joinToString("\n") { if (it == 98) "class EndMarker" else "line $it" })
+        val file = AutoContextPrefetcher.prefetch(
+            tmp.root, "Inspect EndMarker", PrefetchConfig(maxLinesPerFile = 10),
+        ).files.single()
+        assertEquals(10, file.includedLines)
+        assertTrue(file.snippet.contains("98| class EndMarker"))
+        assertTrue(file.snippet.contains("100| line 100"))
+        assertFalse(file.snippet.contains("1| line 1\n"))
+    }
+
+    @Test
+    fun `bare camel case resolves the definition rather than a namesake file`() {
+        write("src/loadWidget.kt", "// unrelated")
+        write("src/Actions.kt", (1..180).joinToString("\n") { if (it == 120) "fun loadWidget() = Unit" else "line $it" })
+        val file = AutoContextPrefetcher.prefetch(tmp.root, "Fix loadWidget").files.single()
+        assertEquals("src/Actions.kt", file.relativePath)
+        assertTrue(file.snippet.contains("120| fun loadWidget()"))
+        assertFalse(file.snippet.contains("  1| line 1\n"))
+    }
+
+    @Test
+    fun `character budget retains a definition even with long surrounding lines`() {
+        write("src/Large.kt", (1..200).joinToString("\n") { if (it == 100) "class Large" else "x".repeat(200) })
+        val result = AutoContextPrefetcher.prefetch(tmp.root, "Large", PrefetchConfig(maxTotalChars = 600))
+        assertTrue(result.totalChars <= 600)
+        assertTrue(result.renderedBlock.contains("100| class Large"))
+        assertTrue(result.files.single().includedLines < 81)
+    }
+
+    @Test
     fun `ignores stop words and non pascal case tokens`() {
         val result = AutoContextPrefetcher.prefetch(tmp.root, "TODO FIXME The Given JSON API fooBar baz")
         assertTrue(result.files.isEmpty())

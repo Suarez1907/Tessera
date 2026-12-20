@@ -32,6 +32,22 @@ class HarnessFlagOverridesTest {
     }
 
     @Test
+    fun `wrap serves overrides as on or off and falls back to the base lookup`() {
+        val base = envOf("A_FLAG" to "off", "B_FLAG" to "on", "C_FLAG" to "maybe")
+        val wrapped = HarnessFlagOverrides(mapOf("A_FLAG" to true, "  b_flag " to false)).wrap(base)
+        assertEquals("on", wrapped("A_FLAG"))
+        assertEquals("off", wrapped("B_FLAG"))
+        assertEquals("off", wrapped("b_flag"))
+        // No override for C_FLAG: the base value comes back untouched.
+        assertEquals("maybe", wrapped("C_FLAG"))
+        assertEquals(null, wrapped("NOT_SET"))
+        // The wrapped lookup keeps the normal isEnabled semantics for overridden keys.
+        assertTrue(HarnessFlagOverrides(mapOf("A_FLAG" to true)).wrap(base).let { HarnessFlagOverrides.EMPTY.isEnabled("A_FLAG", it) })
+        assertFalse(HarnessFlagOverrides(mapOf("B_FLAG" to false)).wrap(base).let { HarnessFlagOverrides.EMPTY.isEnabled("B_FLAG", it) })
+        assertEquals(null, HarnessFlagOverrides.EMPTY.wrap(noEnv)("A_FLAG"))
+    }
+
+    @Test
     fun `env fallback parses true and false words`() {
         val o = HarnessFlagOverrides.EMPTY
         assertTrue(o.isEnabled("F", envOf("F" to "true")))

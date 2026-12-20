@@ -216,6 +216,7 @@ object VpsWebTools {
         fetcher: HttpFetcher = DefaultHttpFetcher,
         connectTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
         readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        resolver: (String) -> List<InetAddress> = SYSTEM_RESOLVER,
     ): WebFetchResult {
         val target = url.trim()
         val limit = maxChars.coerceAtLeast(1)
@@ -227,6 +228,7 @@ object VpsWebTools {
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
                     maxBytes = MAX_BODY_BYTES,
+                    resolver = resolver,
                 )
             val contentType =
                 resp.headers.entries

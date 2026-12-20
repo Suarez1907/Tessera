@@ -5,8 +5,8 @@ import org.json.JSONObject
 
 /**
  * P20a: tool output budget for the worker loop. Trims oversized tool results before they are
- * appended to the conversation, keeping error lines. Behind env flag `TESSERA_TOOL_OUTPUT_BUDGET`
- * (default OFF; only the exact value `on`, case-insensitive, enables it). Fail-safe: any exception
+ * appended to the conversation, keeping error lines. Active by default; the env flag `TESSERA_TOOL_OUTPUT_BUDGET`
+ * set to `off`, `false` or `0` disables it (see [DefaultOnFlag]). Fail-safe: any exception
  * inside the budget code is caught and the original output is returned unchanged. Deterministic,
  * no I/O.
  */
@@ -35,7 +35,7 @@ object ToolOutputBudget {
     fun isCompilerDiagnostic(line: String): Boolean = line.trimStart().startsWith("e:")
 
     /** True only when the env flag is exactly `on` (case-insensitive, trimmed). */
-    fun isEnabled(env: Map<String, String> = System.getenv()): Boolean = env[ENV_FLAG]?.trim()?.equals("on", ignoreCase = true) == true
+    fun isEnabled(env: Map<String, String> = System.getenv()): Boolean = DefaultOnFlag.isActive(env[ENV_FLAG])
 
     /**
      * Applies the budget to a tool result. Returns [output] unchanged when disabled, when the

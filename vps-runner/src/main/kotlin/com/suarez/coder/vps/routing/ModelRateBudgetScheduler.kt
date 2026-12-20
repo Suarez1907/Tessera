@@ -1,9 +1,10 @@
 package com.suarez.coder.vps.routing
 
 import com.suarez.coder.vps.VpsModelBinding
+import com.suarez.coder.vps.budget.TokenEstimator
+import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.Locale
-import kotlin.math.ceil
 import kotlin.random.Random
 
 /** Result of model-aware pre-call routing. */
@@ -17,17 +18,76 @@ data class SelectionResult(
 }
 
 /**
+ * Rate-limit state a provider reported on one response (`x-ratelimit-*` headers). Null fields were absent.
+ * [resetMs] is the time until the provider's quota window reopens, taken from the longer of the token and request resets.
+ */
+data class RateLimitObservation(
+    val limitTokens: Long? = null,
+    val remainingTokens: Long? = null,
+    val limitRequests: Long? = null,
+    val remainingRequests: Long? = null,
+    val resetMs: Long? = null,
+) {
+    val isEmpty: Boolean
+        get() = limitTokens == null && remainingTokens == null && limitRequests == null && remainingRequests == null && resetMs == null
+
+    companion object {
+        /** Reads the headers case-insensitively. [headers] may come straight from an HTTP response. */
+        fun fromHeaders(headers: Map<String, String>): RateLimitObservation {
+            val lower = headers.entries.associate { it.key.lowercase(Locale.ROOT) to it.value.trim() }
+            fun count(name: String): Long? = lower[name]?.toLongOrNull()?.takeIf { it >= 0L }
+            val resets =
+                listOfNotNull(lower["x-ratelimit-reset-tokens"], lower["x-ratelimit-reset-requests"])
+                    .mapNotNull(::parseResetMs)
+            return RateLimitObservation(
+                limitTokens = count("x-ratelimit-limit-tokens"),
+                remainingTokens = count("x-ratelimit-remaining-tokens"),
+                limitRequests = count("x-ratelimit-limit-requests"),
+                remainingRequests = count("x-ratelimit-remaining-requests"),
+                resetMs = resets.maxOrNull(),
+            )
+        }
+
+        private val RESET_PART_REGEX = Regex("""(\d+(?:\.\d+)?)(ms|h|m|s)""")
+
+        /** Parses reset durations such as `20ms`, `1s`, `6m0s`, `1m30.5s`, or a bare number of seconds. Null when unreadable. */
+        fun parseResetMs(raw: String): Long? {
+            val text = raw.trim().lowercase(Locale.ROOT)
+            if (text.isEmpty()) return null
+            text.toDoubleOrNull()?.let { secs ->
+                return if (secs.isFinite() && secs >= 0.0) (secs * 1_000.0).toLong() else null
+            }
+            val parts = RESET_PART_REGEX.findAll(text).toList()
+            if (parts.isEmpty() || parts.joinToString("") { it.value } != text) return null
+            var totalMs = 0.0
+            for (part in parts) {
+                val value = part.groupValues[1].toDouble()
+                totalMs +=
+                    when (part.groupValues[2]) {
+                        "ms" -> value
+                        "s" -> value * 1_000.0
+                        "m" -> value * 60_000.0
+                        else -> value * 3_600_000.0
+                    }
+            }
+            return totalMs.toLong()
+        }
+    }
+}
+
+/**
  * Thread-safe, per-provider/model rolling TPM/RPM budget and cooldown tracker.
  * Unknown models deliberately receive very high limits so existing/test bindings keep their behavior.
  */
 class ModelRateBudgetScheduler(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     /**
-     * P33a (`TESSERA_CACHE_AWARE_PIN`, default off): a sticky 429 pin only keeps the target's KV-cache warm when the
-     * target has a prompt cache. When it is on, a pin to a target without one is dropped as soon as the primary is
-     * available again, so the job goes back to the primary's warm cache instead of paying full price per turn.
+     * P33a (`TESSERA_CACHE_AWARE_PIN`, active by default): a sticky 429 pin only keeps the target's KV-cache warm when the
+     * target has a prompt cache. While it is active, a pin to a target without one is dropped once the primary has been
+     * quiet for [PRIMARY_RECOVERY_QUIET_MS], so the job goes back to the primary's warm cache instead of paying full
+     * price per turn. The runner passes the env flag; the default here is the active setting.
      */
-    private val cacheAwarePin: () -> Boolean = { false },
+    private val cacheAwarePin: () -> Boolean = { true },
     /** Source of jitter in [0, 1) for backoff after consecutive 429/5xx failures. Tests inject a fixed value. */
     private val jitter: () -> Double = { Random.nextDouble() },
 ) {
@@ -40,8 +100,18 @@ class ModelRateBudgetScheduler(
         val usage = ArrayDeque<UsageEvent>()
         var tokens: Long = 0L
         var cooldownUntilMs: Long = 0L
+        /** Set by 404 / model_not_found. Unlike a rate limit, this does not clear within seconds. */
+        var unavailableUntilMs: Long = 0L
         /** Consecutive 429/5xx failures since the last successful call. Drives the exponential backoff. */
         var consecutiveFailures: Int = 0
+        /** Time of the latest failure of any kind (429, 5xx, timeout, model unavailable). 0 when none was recorded. */
+        var lastFailureAtMs: Long = 0L
+        /** Latest rate-limit state the provider reported, and when it was reported. */
+        var observed: RateLimitObservation? = null
+        var observedAtMs: Long = 0L
+        /** Ceilings the provider reported (`x-ratelimit-limit-*`). They replace the static table for this model. */
+        var learnedTpm: Long? = null
+        var learnedRpm: Long? = null
     }
 
     private data class Limits(
@@ -57,19 +127,25 @@ class ModelRateBudgetScheduler(
 
     private val lock = Any()
     private val states = HashMap<String, ModelState>()
-    private val pins = HashMap<String, FailoverPin>()
+
+    /** Pins are keyed by (job scope, primary key), so one job's pin never redirects another job. */
+    private val pins = HashMap<Pair<String, String>, FailoverPin>()
 
     /**
      * Pins [primary] to [target] after a 429 failover so the next turns stay on the warm KV-cache of [target]
      * instead of retrying [primary] (which 429s again and flips back, dropping the cache on both sides).
      * The pin lasts at least [minTurns] pinned selections and at least [minMs] / the primary's cooldown,
-     * whichever is longer. It is dropped as soon as [target] itself becomes unavailable.
+     * whichever is longer. It is dropped as soon as [target] itself is sustainedly down.
+     *
+     * [scope] is the job that owns the pin. Pins never cross scopes. Provider state (cooldowns, rate windows) stays
+     * shared across jobs, because quotas are per account.
      */
     fun pinFailover(
         primary: VpsModelBinding,
         target: VpsModelBinding,
         minTurns: Int = STICKY_MIN_TURNS,
         minMs: Long = STICKY_MIN_MS,
+        scope: String = "",
     ) {
         val primaryKey = key(primary.provider, primary.model)
         if (primaryKey == key(target.provider, target.model)) return
@@ -77,25 +153,70 @@ class ModelRateBudgetScheduler(
             val now = clockMs()
             val cooldownEnd = states[primaryKey]?.cooldownUntilMs ?: 0L
             val until = maxOf(now.saturatingAdd(minMs), cooldownEnd)
-            pins[primaryKey] = FailoverPin(target, until, minTurns.coerceAtLeast(0))
+            // Drop expired pins of every scope so finished jobs do not keep entries forever.
+            pins.entries.removeIf { !isActivePin(it.value, now) }
+            pins[scope to primaryKey] = FailoverPin(target, until, minTurns.coerceAtLeast(0))
         }
     }
 
-    /** True while [primary] is pinned to a failover target. */
-    fun isPinned(primary: VpsModelBinding): Boolean =
+    /** True while [primary] is pinned to a failover target within [scope]. */
+    fun isPinned(
+        primary: VpsModelBinding,
+        scope: String = "",
+    ): Boolean =
         synchronized(lock) {
-            val pin = pins[key(primary.provider, primary.model)] ?: return false
-            pin.turnsLeft > 0 || clockMs() < pin.untilMs
+            val pin = pins[scope to key(primary.provider, primary.model)] ?: return false
+            isActivePin(pin, clockMs())
         }
 
+    private fun isActivePin(
+        pin: FailoverPin,
+        nowMs: Long,
+    ): Boolean = pin.turnsLeft > 0 || nowMs < pin.untilMs
+
+    /**
+     * B13: the same estimator as the pre-call guard ([TokenEstimator]). Counts decoded message text, including
+     * `tool_calls` arguments, plus the serialized tool schema when [toolSchemaChars] is given.
+     */
     fun estimateTokens(
-        systemPrompt: String,
-        userPrompt: String,
+        messages: List<JSONObject>,
+        toolSchemaChars: Long = 0L,
         maxOutputTokens: Int = 2048,
-    ): Int {
-        val input = ceil((systemPrompt.length + userPrompt.length) / 3.5).toLong()
-        return (input + maxOutputTokens.coerceAtLeast(0)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
+    ): Int = TokenEstimator.estimateCallTokens(
+        messageChars = TokenEstimator.messagesChars(messages),
+        toolSchemaChars = toolSchemaChars,
+        anchor = null,
+        maxOutputTokens = maxOutputTokens,
+    )
+
+    /**
+     * B14: the binding that [selectCandidate] would pick for this call. It does not change pins or turn counters, so
+     * the pre-call guard can price the model that will really be sent.
+     */
+    fun previewCandidate(
+        primary: VpsModelBinding,
+        candidates: List<VpsModelBinding>,
+        estimatedTokens: Int,
+        scope: String = "",
+    ): VpsModelBinding =
+        synchronized(lock) {
+            val now = clockMs()
+            val estimate = estimatedTokens.coerceAtLeast(0).toLong()
+            val primaryKey = key(primary.provider, primary.model)
+            pins[scope to primaryKey]?.let { pin ->
+                val targetKey = key(pin.target.provider, pin.target.model)
+                val active = isActivePin(pin, now)
+                val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
+                if (active && inCandidates && !isSustainedlyDown(states[targetKey], now)) return pin.target
+            }
+            if (unavailableReason(primary, states[primaryKey], estimate, now) == null) return primary
+            for (candidate in candidates) {
+                if (key(candidate.provider, candidate.model) == primaryKey) continue
+                val state = states[key(candidate.provider, candidate.model)]
+                if (unavailableReason(candidate, state, estimate, now) == null) return candidate
+            }
+            primary
+        }
 
     fun recordUsage(
         provider: String,
@@ -111,6 +232,27 @@ class ModelRateBudgetScheduler(
             evict(state, now)
             state.usage.addLast(UsageEvent(now, total))
             state.tokens = state.tokens.saturatingAdd(total)
+        }
+    }
+
+    /**
+     * Learns the provider's live budget from one response. The remaining counts and reset time apply to later calls
+     * until they expire (see [observedHeadroomReason]), and reported ceilings replace the static table for this model.
+     * Call this after [recordUsage] for the same response: the provider's remaining counts already include that call.
+     */
+    fun recordRateLimitHeaders(
+        provider: String,
+        model: String,
+        observation: RateLimitObservation,
+    ) {
+        if (observation.isEmpty) return
+        synchronized(lock) {
+            val now = clockMs()
+            val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.observed = observation
+            state.observedAtMs = now
+            observation.limitTokens?.takeIf { it > 0L }?.let { state.learnedTpm = it }
+            observation.limitRequests?.takeIf { it > 0L }?.let { state.learnedRpm = it }
         }
     }
 
@@ -134,6 +276,7 @@ class ModelRateBudgetScheduler(
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.lastFailureAtMs = now
             val cooldownSec =
                 if (retriable) {
                     state.consecutiveFailures = (state.consecutiveFailures + 1).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
@@ -157,7 +300,10 @@ class ModelRateBudgetScheduler(
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
-            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(cooldownSec.coerceAtLeast(1L) * 1_000L))
+            val until = now.saturatingAdd(cooldownSec.coerceAtLeast(1L) * 1_000L)
+            state.lastFailureAtMs = now
+            state.cooldownUntilMs = maxOf(state.cooldownUntilMs, until)
+            state.unavailableUntilMs = maxOf(state.unavailableUntilMs, until)
         }
     }
 
@@ -171,6 +317,7 @@ class ModelRateBudgetScheduler(
         synchronized(lock) {
             val now = clockMs()
             val state = states.getOrPut(key(provider, model)) { ModelState() }
+            state.lastFailureAtMs = now
             state.cooldownUntilMs = maxOf(state.cooldownUntilMs, now.saturatingAdd(boundedSec * 1_000L))
         }
     }
@@ -189,24 +336,31 @@ class ModelRateBudgetScheduler(
         primary: VpsModelBinding,
         candidates: List<VpsModelBinding>,
         estimatedTokens: Int,
+        scope: String = "",
     ): SelectionResult {
         val estimate = estimatedTokens.coerceAtLeast(0).toLong()
         synchronized(lock) {
             val now = clockMs()
             val primaryKey0 = key(primary.provider, primary.model)
-            pins[primaryKey0]?.let { pin ->
+            val pinKey = scope to primaryKey0
+            pins[pinKey]?.let { pin ->
                 val targetKey = key(pin.target.provider, pin.target.model)
-                val active = pin.turnsLeft > 0 || now < pin.untilMs
+                val active = isActivePin(pin, now)
                 val inCandidates = candidates.any { key(it.provider, it.model) == targetKey }
-                val targetOk = unavailableReason(pin.target, states[targetKey], estimate, now) == null
+                // Hysteresis: one 429 or timeout on the pin target is a blip, and the pin stays. Only sustained
+                // failures or a model-unavailable mark release it. Releasing on every blip made the job flap.
+                val targetOk = !isSustainedlyDown(states[targetKey], now)
+                // Return to a cacheless-pin's primary only after the primary has been quiet for a while. A primary
+                // whose cooldown just ended after one blip would otherwise flip back and forth with the target.
                 val primaryBackWithoutCacheGain =
                     runCatching {
                         cacheAwarePin() &&
                             !hasPromptCache(pin.target) &&
-                            unavailableReason(primary, states[primaryKey0], estimate, now) == null
+                            unavailableReason(primary, states[primaryKey0], estimate, now) == null &&
+                            primaryQuietSince(states[primaryKey0], now)
                     }.getOrDefault(false)
                 if (!active || !targetOk || primaryBackWithoutCacheGain) {
-                    pins.remove(primaryKey0)
+                    pins.remove(pinKey)
                     if (primaryBackWithoutCacheGain) {
                         return SelectionResult(
                             binding = primary,
@@ -269,7 +423,7 @@ class ModelRateBudgetScheduler(
             evict(state, now)
             var waitUntil = now
             if (state.cooldownUntilMs > now) waitUntil = state.cooldownUntilMs
-            val limits = limitsFor(binding.model)
+            val limits = limitsOf(binding.model, state)
             val ceiling = tpmCeiling(limits.tpm)
             if (estimate <= ceiling && state.tokens + estimate > ceiling) {
                 // Walk the window from the oldest call until enough tokens have aged out.
@@ -312,12 +466,67 @@ class ModelRateBudgetScheduler(
         if (state != null) {
             evict(state, nowMs)
             if (state.cooldownUntilMs > nowMs) return "cooldown"
+            observedHeadroomReason(state, estimatedTokens, nowMs)?.let { return it }
         }
-        val limits = limitsFor(binding.model)
+        val limits = limitsOf(binding.model, state)
         val usedTokens = state?.tokens ?: 0L
         val usedRequests = state?.usage?.size?.toLong() ?: 0L
         if (estimatedTokens > tpmCeiling(limits.tpm) - usedTokens) return "tpm_headroom"
         if (usedRequests >= limits.rpm) return "rpm_headroom"
+        return null
+    }
+
+    /** True when no failure was recorded for [state] within [PRIMARY_RECOVERY_QUIET_MS]. */
+    private fun primaryQuietSince(
+        state: ModelState?,
+        nowMs: Long,
+    ): Boolean = state == null || nowMs - state.lastFailureAtMs >= PRIMARY_RECOVERY_QUIET_MS
+
+    /** True when [state] failed [PIN_RELEASE_FAILURES] times in a row or was marked unavailable. */
+    private fun isSustainedlyDown(
+        state: ModelState?,
+        nowMs: Long,
+    ): Boolean {
+        if (state == null) return false
+        return state.consecutiveFailures >= PIN_RELEASE_FAILURES || state.unavailableUntilMs > nowMs
+    }
+
+    /** Ceilings for [model]: the provider's reported limits when known, else the static table. */
+    private fun limitsOf(
+        model: String,
+        state: ModelState?,
+    ): Limits {
+        val base = limitsFor(model)
+        return Limits(tpm = state?.learnedTpm ?: base.tpm, rpm = state?.learnedRpm ?: base.rpm)
+    }
+
+    /**
+     * Live headroom from the provider's last `x-ratelimit-*` report. Usage recorded since that report is subtracted.
+     * The report stays valid for its reset window, bounded to [WINDOW_MS]..[MAX_OBSERVED_VALIDITY_MS]. After that the
+     * scheduler falls back to its own rolling counts. Returns null when the report is fine for [estimatedTokens].
+     */
+    private fun observedHeadroomReason(
+        state: ModelState,
+        estimatedTokens: Long,
+        nowMs: Long,
+    ): String? {
+        val observed = state.observed ?: return null
+        val validityMs = (observed.resetMs ?: WINDOW_MS).coerceIn(WINDOW_MS, MAX_OBSERVED_VALIDITY_MS)
+        if (nowMs >= state.observedAtMs + validityMs) return null
+        var tokensSince = 0L
+        var callsSince = 0L
+        for (event in state.usage) {
+            if (event.atMs > state.observedAtMs) {
+                tokensSince += event.tokens
+                callsSince++
+            }
+        }
+        observed.remainingTokens?.let { remaining ->
+            if (estimatedTokens > remaining - tokensSince) return "tpm_headroom"
+        }
+        observed.remainingRequests?.let { remaining ->
+            if (remaining - callsSince <= 0L) return "rpm_headroom"
+        }
         return null
     }
 
@@ -410,7 +619,7 @@ class ModelRateBudgetScheduler(
 
     private companion object {
         const val STICKY_MIN_TURNS = 3
-        const val STICKY_MIN_MS = 60_000L
+        val STICKY_MIN_MS = com.suarez.coder.policy.HarnessThresholds.DEFAULT.stickyRoutePinMs
         const val WINDOW_MS = 60_000L
         const val DEFAULT_RPM = 10_000L
         const val DEFAULT_UNKNOWN_TPM = 100_000_000L
@@ -420,6 +629,15 @@ class ModelRateBudgetScheduler(
         const val MAX_BACKOFF_SEC = 300L
         const val MAX_BACKOFF_DOUBLINGS = 8
         const val MAX_CONSECUTIVE_FAILURES = 64
+
+        /** Consecutive failures on a pinned target before the pin is released. A single blip keeps the pin. */
+        const val PIN_RELEASE_FAILURES = 2
+
+        /** How long the primary must stay free of failures before a cacheless pin hands the call back to it. */
+        const val PRIMARY_RECOVERY_QUIET_MS = 60_000L
+
+        /** Upper bound on how long one provider rate-limit report governs the pre-call headroom check. */
+        const val MAX_OBSERVED_VALIDITY_MS = 180_000L
         const val BACKOFF_JITTER_FRACTION = 0.2
         val RETRIABLE_BACKOFF_STATUSES = setOf(500, 502, 503, 504)
     }

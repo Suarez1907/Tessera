@@ -14,8 +14,8 @@ class ToolCallLoopGuardTest {
 
         assertNull(guard.check("read_file", args))
         assertNull(guard.check("read_file", args))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, guard.check("read_file", args))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, guard.check("read_file", args))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(1), guard.check("read_file", args))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(1), guard.check("read_file", args))
     }
 
     @Test
@@ -26,7 +26,7 @@ class ToolCallLoopGuardTest {
 
         assertNull(guard.check("read_file", first))
         assertNull(guard.check("read_file", second))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, guard.check("read_file", first))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(1), guard.check("read_file", first))
     }
 
     @Test
@@ -39,8 +39,8 @@ class ToolCallLoopGuardTest {
         assertNull(guard.check("read_file", second))
         assertNull(guard.check("read_file", first))
         assertNull(guard.check("read_file", second))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, guard.check("read_file", first))
-        assertEquals(ToolCallLoopGuard.READ_LOOP_BREAKER_WARNING, guard.check("read_file", second))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(1), guard.check("read_file", first))
+        assertEquals(ToolCallLoopGuard.readLoopWarning(2), guard.check("read_file", second))
     }
 
     @Test
